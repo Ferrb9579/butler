@@ -231,6 +231,14 @@ impl Section {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteTarget {
+    AddProjectStartsIn,
+    CloneHostFolders,
+    OpenSourceLicenses,
+    Providers,
+}
+
 #[derive(Clone)]
 pub struct Navigation {
     section: Signal<Section>,
@@ -252,6 +260,16 @@ impl Navigation {
     pub fn open_providers(&self) {
         self.sidebar_scroll.jump_to(0.0);
         self.navigate(Section::Providers);
+    }
+
+    pub fn open_from_palette(&self, target: PaletteTarget) {
+        self.sidebar_scroll.jump_to(0.0);
+        let section = match target {
+            PaletteTarget::AddProjectStartsIn | PaletteTarget::CloneHostFolders => Section::Threads,
+            PaletteTarget::OpenSourceLicenses => Section::About,
+            PaletteTarget::Providers => Section::Providers,
+        };
+        self.navigate(section);
     }
 
     fn navigate(&self, section: Section) {

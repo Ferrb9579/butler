@@ -814,12 +814,42 @@ capture_butler_project_base_settings() {
     "${capture[@]}" -window "$window" "$prefix-git-review.png" || return 1
     if "${transform[@]}" "$prefix-git-review.png" -crop "$editor" +repage -resize 350% -colorspace gray png:- |
         tesseract stdin stdout --psm 7 2>/dev/null | grep -qiE 'Sources/github[.]com/Fixture/ReviewClone'; then
-      [[ ! -e "$state/local-projects" && ! -e "$tmp/butler-project-base-settings/home/Sources/github.com" ]]
-      return
+      [[ ! -e "$state/local-projects" && ! -e "$tmp/butler-project-base-settings/home/Sources/github.com" ]] || return 1
+      if ! capture_native_palette_settings "$window" "$state" "$body"; then
+        echo 'Optional palette-to-settings route did not verify' >&2
+      fi
+      return 0
     fi
     sleep 0.4
   done
   return 1
+}
+
+capture_native_palette_settings() {
+  local window=$1 state=$2 body=$3 prefix="$out/butler-palette-settings"
+  local marker="$out/butler-palette-settings-unverified" input='405x39+386+84'
+  local rows='510x130+367+133' frame tick
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  await_project_phrase "$window" "$prefix-landing.png" '465x103+535+355' 'What should we work on' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input" 'Search commands projects and threads' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers ghq || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" ghq &&
+       settings_phrase "$frame" "$rows" 'Clone into host folders' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-routed.png" "$body" 'Clone into host folders' 11 >/dev/null || return 1
+  settings_phrase "$prefix-routed.png" "$body" 'Add project starts in' 11 >/dev/null || return 1
+  [[ "$(cat -- "$state/add-project-base-directory")" == Sources && "$(cat -- "$state/clone-into-host-folders")" == 1 ]] || return 1
+  rm -f -- "$marker"
 }
 
 verify_butler_project_base_settings() (

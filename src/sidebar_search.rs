@@ -163,7 +163,7 @@ fn js_whitespace(character: char) -> bool {
     character == '\u{feff}' || (character.is_whitespace() && character != '\u{0085}')
 }
 
-fn fold_query(raw: &str) -> String {
+pub(crate) fn fold_query(raw: &str) -> String {
     let bare = raw.trim_matches(|c| {
         js_whitespace(c) || matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’')
     });

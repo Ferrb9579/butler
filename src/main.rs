@@ -882,7 +882,7 @@ fn application_with_services(
             } else {
                 String::new()
             };
-            if message_search::qualifies(&palette_query) {
+            if !palette_query.starts_with('>') && message_search::qualifies(&palette_query) {
                 for row in root_palette
                     .recent
                     .get()
@@ -914,6 +914,8 @@ fn application_with_services(
                 _ => Vec::new(),
             };
             let menu_find_input = thread_find_input.clone();
+            let menu_settings_route = settings_navigation.clone();
+            let menu_settings_open = settings_open.clone();
             let desktop = project_picker::overlay(
                 workspace,
                 picker.clone(),
@@ -967,6 +969,11 @@ fn application_with_services(
                                 root_palette::Action::Scratch if menu_can_scratch => {
                                     menu_step.set(Picker::Closed);
                                     start_scratch();
+                                }
+                                root_palette::Action::OpenSetting(target) => {
+                                    menu_step.set(Picker::Closed);
+                                    menu_settings_route.open_from_palette(target);
+                                    menu_settings_open.set(true);
                                 }
                                 root_palette::Action::FindCurrent if menu_can_find => {
                                     menu_step.set(Picker::Closed);
@@ -4299,6 +4306,51 @@ mod ui_tests {
             fs::read(first.root.join("sample.txt")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[test]
+    fn command_palette_matches_only_working_settings_routes_and_preserves_values() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let saved = Profile::new(&profile);
+        saved.complete_onboarding().unwrap();
+        saved
+            .save_add_project_base_directory("Configured Folder")
+            .unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let open = || {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            open();
+            assert!(sim.focus("Open setting: Clone into host folders").is_err());
+            sim.type_text("ghq").unwrap();
+            sim.focus("Open setting: Clone into host folders").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Add project base directory").unwrap();
+            sim.focus("Clone into host folders").unwrap();
+            sim.click("Back to workspace").unwrap();
+            open();
+            sim.type_text("third-party notices").unwrap();
+            sim.focus("Open setting: Open source licenses").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.click("View licenses").unwrap();
+            sim.focus("Third-party notices").unwrap();
+        });
+        assert_eq!(
+            saved.add_project_base_directory().unwrap(),
+            "Configured Folder"
+        );
+        assert!(!profile.join("local-projects").exists());
     }
 
     #[test]

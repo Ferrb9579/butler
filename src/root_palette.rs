@@ -1,4 +1,5 @@
 //! The source actions that Butler actually implements in the local command palette.
+use crate::provider_settings::PaletteTarget;
 use incular::prelude::*;
 use std::{cell::Cell, rc::Rc};
 
@@ -16,6 +17,7 @@ pub enum Action {
     OpenRecent(uuid::Uuid),
     OpenMessage(uuid::Uuid),
     OpenProject(usize),
+    OpenSetting(PaletteTarget),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +93,42 @@ pub fn entries(
         ));
     }
     actions
+}
+
+/// Only show source rows that have a real settings editor in Butler.
+pub fn settings_entries() -> [Entry; 4] {
+    use PaletteTarget::*;
+    [
+        (
+            AddProjectStartsIn,
+            "Add project starts in",
+            "Threads",
+            "base directory folder browser path home",
+        ),
+        (
+            CloneHostFolders,
+            "Clone into host folders",
+            "Threads",
+            "ghq clone destination host owner repository root layout",
+        ),
+        (
+            OpenSourceLicenses,
+            "Open source licenses",
+            "About",
+            "third-party notices dependencies",
+        ),
+        (
+            Providers,
+            "Providers",
+            "Providers",
+            "agents cli Codex Claude Cursor instances models configuration display name",
+        ),
+    ]
+    .map(|(target, title, section, aliases)| {
+        let mut item = entry(Action::OpenSetting(target), title, "settings", aliases);
+        item.subtitle = Some(format!("Settings · {section}"));
+        item
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,19 +234,28 @@ impl Entry {
         match self.action {
             Action::OpenRecent(_) | Action::OpenMessage(_) => 1,
             Action::OpenProject(_) => 2,
+            Action::OpenSetting(_) => 3,
             _ => 0,
         }
     }
 }
 
 pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
-    let query = query.trim().to_lowercase();
+    let actions_only = query.starts_with('>');
+    let query = crate::sidebar_search::fold_query(query.strip_prefix('>').unwrap_or(query));
+    let in_scope = |item: &Entry| !actions_only || item.section() == 0;
     if query.is_empty() {
         let mut count = 0;
         return actions
             .iter()
             .filter(|item| {
-                if matches!(item.action, Action::OpenProject(_) | Action::OpenMessage(_)) {
+                if !in_scope(item) {
+                    return false;
+                }
+                if matches!(
+                    item.action,
+                    Action::OpenProject(_) | Action::OpenMessage(_) | Action::OpenSetting(_)
+                ) {
                     return false;
                 }
                 if let Action::OpenRecent(_) = item.action {
@@ -226,11 +273,14 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
     let mut matching = actions
         .iter()
         .filter_map(|entry| {
-            let title = entry.title.to_lowercase();
+            if !in_scope(entry) {
+                return None;
+            }
+            let title = crate::sidebar_search::fold_query(&entry.title);
             let phrases = format!(
                 "{title} {} {}",
-                entry.search,
-                entry.subtitle.as_deref().unwrap_or_default().to_lowercase()
+                crate::sidebar_search::fold_query(entry.search),
+                crate::sidebar_search::fold_query(entry.subtitle.as_deref().unwrap_or_default())
             );
             if !matches!(entry.action, Action::OpenMessage(_))
                 && !words.iter().all(|word| phrases.contains(word))
@@ -397,6 +447,27 @@ pub fn list_height(viewport: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_prefix_excludes_settings_and_saved_threads_without_hiding_real_actions() {
+        let mut choices = entries(Some("Café"), true, true, false);
+        choices.extend(settings_entries());
+        assert!(
+            filtered(&choices, "ghq")
+                .iter()
+                .any(|entry| entry.section() == 3)
+        );
+        assert!(filtered(&choices, ">ghq").is_empty());
+        assert!(
+            filtered(&choices, ">")
+                .iter()
+                .all(|entry| entry.section() == 0)
+        );
+        assert_eq!(
+            filtered(&choices, ">thread cafe")[0].action,
+            Action::ThreadHere
+        );
+    }
 
     #[test]
     fn a_late_message_hit_cannot_retarget_an_explicit_keyboard_selection() {

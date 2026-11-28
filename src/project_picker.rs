@@ -1476,6 +1476,7 @@ pub fn overlay(
                 .enumerate()
                 .map(|(index, project)| project.entry(index)),
         );
+        actions.extend(root_palette::settings_entries());
         root_palette::filtered(&actions, &root_query)
     } else {
         Vec::new()
@@ -1936,6 +1937,7 @@ pub fn overlay(
                                 crate::message_search::Results::Failed => {
                                     "Couldn't search thread messages."
                                 }
+                                _ if root_query.starts_with('>') => "No matching actions.",
                                 _ => "No matching commands, projects, or threads.",
                             })
                             .style(
@@ -1963,7 +1965,8 @@ pub fn overlay(
                             0 => "Actions",
                             1 if root_query.trim().is_empty() => "Recent Threads",
                             1 => "Threads",
-                            _ => "Projects",
+                            2 => "Projects",
+                            _ => "Settings",
                         }));
                         list_height += 28.0;
                         section = Some(group);
@@ -2084,6 +2087,7 @@ pub fn overlay(
                             }
                             1 => format!("Open recent thread: {}", entry.title),
                             2 => format!("Open project: {}", entry.title),
+                            3 => format!("Open setting: {}", entry.title),
                             _ => entry.title.clone(),
                         })
                         .hover_color(Color::rgba(241, 241, 244, 255))
