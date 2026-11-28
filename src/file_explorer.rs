@@ -451,15 +451,20 @@ impl Explorer {
         let state = self.clone();
         let selected = selected.to_owned();
         let on_open = Rc::new(open);
+        // Pinned Pierre compact preset: 24 px rows, density factor 0.8,
+        // and the independent SVG lane width. T3 does not override them.
+        const TREE_ROW_HEIGHT: f32 = 24.0;
+        const TREE_ICON_WIDTH: f32 = 16.0;
+        const TREE_ROW_GAP: f32 = 6.0 * 0.8;
         let list = ListView::builder(rows.len(), move |n| {
             let (entry, depth) = &rows[n];
             let is_selected = !entry.directory && entry.path == selected;
             let is_expanded = searching || expanded.contains(&entry.path);
             let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
             let graphic = if entry.directory {
-                file_tree_chevron(is_expanded, 14.0, MUTED)
+                file_tree_chevron(is_expanded, TREE_ICON_WIDTH, MUTED)
             } else {
-                file_tree_file(&entry.path, 14.0, MUTED)
+                file_tree_file(&entry.path, TREE_ICON_WIDTH, MUTED)
             };
             let row = Row::new(vec![
                 graphic,
@@ -476,7 +481,7 @@ impl Explorer {
                 )
                 .into(),
             ])
-            .spacing(4.0)
+            .spacing(TREE_ROW_GAP)
             .cross_axis_alignment(CrossAxisAlignment::Center);
             let search_select = state.clone();
             let open = on_open.clone();
@@ -499,7 +504,7 @@ impl Explorer {
                             .style(
                                 ButtonStyle::new()
                                     .variant(ButtonVariant::Ghost)
-                                    .height(24.0)
+                                    .height(TREE_ROW_HEIGHT)
                                     .padding(EdgeInsets::symmetric(7.0, 0.0))
                                     .alignment(Alignment::CENTER_LEFT)
                                     .background(if is_selected {
@@ -523,7 +528,7 @@ impl Explorer {
             );
             actions.row(row, &entry.path)
         })
-        .item_extent(24.0)
+        .item_extent(TREE_ROW_HEIGHT)
         .controller(self.scroll.clone());
         let mut body = vec![
             Widget::from(header),

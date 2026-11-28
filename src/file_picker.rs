@@ -35,6 +35,7 @@ type PictureView = crate::file_media::FileImage;
 #[derive(Clone, PartialEq)]
 enum PaneContent {
     Text(TextView),
+    Large(crate::large_file_pane::Source),
     Picture(PictureView),
 }
 
@@ -108,6 +109,7 @@ pub struct Files {
     pending_index: Rc<RefCell<Option<(u64, PathBuf)>>>,
     generation: Rc<Cell<u64>>,
     pending_file: Rc<RefCell<Vec<PendingFile>>>,
+    large_files: Rc<RefCell<std::collections::HashMap<FileKey, crate::large_file_pane::Pane>>>,
     file_generation: Rc<Cell<u64>>,
     opened: Signal<Vec<Rc<OpenedFile>>>,
     selected_files: Signal<Vec<FileKey>>,
@@ -154,6 +156,7 @@ impl Files {
             pending_index: Default::default(),
             generation: Default::default(),
             pending_file: Default::default(),
+            large_files: Default::default(),
             file_generation: Default::default(),
             opened: Signal::new(Vec::new()),
             selected_files: Signal::new(Vec::new()),
@@ -210,6 +213,9 @@ impl Files {
     pub fn poll(&self, cx: &incular::runtime::BuildContext, open: bool) {
         self.poll_content(cx, open);
         let tabs = self.opened.get();
+        for pane in self.large_files.borrow().values() {
+            pane.poll(cx);
+        }
         for explorer in self.explorers.borrow().values() {
             explorer.poll(cx);
         }
@@ -265,6 +271,16 @@ impl Files {
                         Ok((PaneContent::Picture(image), None))
                     } else {
                         let preview = project_file_views::read_text(&read.root, &read.path)?;
+                        if preview.truncated
+                            && crate::large_file_pane::supports_plain_source(&read.path)
+                        {
+                            return Ok((
+                                PaneContent::Large(crate::large_file_pane::Source::open(
+                                    &read.root, &read.path, line,
+                                )?),
+                                None,
+                            ));
+                        }
                         let mut lines = preview.text.lines().map(str::to_owned).collect::<Vec<_>>();
                         if preview.text.ends_with('\n') {
                             lines.push(String::new());
@@ -294,6 +310,19 @@ impl Files {
                     };
                     let body = match result {
                         Ok(Ok((content, snapshot))) => {
+                            if let PaneContent::Large(source) = &content {
+                                let scroll = store
+                                    .preview_scrolls
+                                    .borrow()
+                                    .get(&key)
+                                    .cloned()
+                                    .unwrap_or_default()
+                                    .scroll;
+                                store.large_files.borrow_mut().insert(
+                                    key.clone(),
+                                    crate::large_file_pane::Pane::new(source.clone(), scroll),
+                                );
+                            }
                             if let Some(snapshot) = snapshot {
                                 store
                                     .editors
@@ -441,6 +470,7 @@ impl Files {
         {
             return;
         }
+        self.large_files.borrow_mut().remove(&key);
         let id = self.file_generation.get().wrapping_add(1);
         self.file_generation.set(id);
         let offset = line.map_or(0.0, |line| line.saturating_sub(3) as f32 * 20.0);
@@ -495,6 +525,7 @@ impl Files {
     }
 
     fn close_file(&self, key: &FileKey) {
+        self.large_files.borrow_mut().remove(key);
         let mut tabs = self.opened.get();
         let Some(index) = tabs.iter().position(|file| &file.key == key) else {
             return;
@@ -778,6 +809,13 @@ impl Files {
             Loading::Failed(reason) => center_message(reason.as_str()),
             Loading::Ready(content) => match content.as_ref() {
                 PaneContent::Picture(image) => self.picture(&active.key, image.clone()),
+                PaneContent::Large(_) => {
+                    let pane = self.large_files.borrow().get(&active.key).cloned();
+                    pane.map_or_else(
+                        || center_message("Loading file…"),
+                        |pane| pane.view(active.line),
+                    )
+                }
                 PaneContent::Text(_)
                     if self
                         .editors
@@ -815,45 +853,11 @@ impl Files {
                         let PaneContent::Text(preview) = file.as_ref() else {
                             unreachable!()
                         };
-                        Container::new()
-                            .height(20.0)
-                            .color(if target == Some(index + 1) {
-                                Color::rgba(254, 249, 195, 255)
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .child(
-                                Row::new(vec![
-                                    Widget::from(
-                                        Container::new()
-                                            .width(54.0)
-                                            .alignment(Alignment::CENTER_RIGHT)
-                                            .padding(EdgeInsets::from_ltrb(0.0, 0.0, 12.0, 0.0))
-                                            .child(
-                                                Text::new((index + 1).to_string()).style(
-                                                    TextStyle::new()
-                                                        .font_family("Liberation Mono")
-                                                        .font_size(12.0)
-                                                        .color(MUTED),
-                                                ),
-                                            ),
-                                    ),
-                                    Expanded::new(
-                                        Text::new(preview.lines[index].as_str())
-                                            .max_lines(Some(1))
-                                            .overflow(TextOverflow::Ellipsis)
-                                            .style(
-                                                TextStyle::new()
-                                                    .font_family("Liberation Mono")
-                                                    .font_size(13.0)
-                                                    .line_height_absolute(20.0)
-                                                    .color(INK),
-                                            ),
-                                    )
-                                    .into(),
-                                ])
-                                .cross_axis_alignment(CrossAxisAlignment::Center),
-                            )
+                        crate::large_file_pane::numbered_row(
+                            index + 1,
+                            &preview.lines[index],
+                            target == Some(index + 1),
+                        )
                     })
                     .item_extent(20.0)
                     .controller(
@@ -865,7 +869,7 @@ impl Files {
                             .scroll,
                     );
                     if preview.truncated {
-                        Column::new(vec![
+                        Column::new([
                             label("Showing the first 1 MiB", 12.0, FontWeight::W500, MUTED),
                             Expanded::new(content).into(),
                         ])

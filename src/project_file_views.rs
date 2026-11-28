@@ -310,27 +310,27 @@ fn root_descriptor(root: &Path) -> io::Result<rustix::fd::OwnedFd> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
+pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std::fs::File, u64)> {
     use rustix::fs::{self, Mode, OFlags};
-    use std::io::Read;
-    let relative = normal_parts(relative)?;
-    let directory = descend(
-        root_descriptor(root)?,
-        relative.iter().take(relative.len() - 1).copied(),
-    )?;
-    // NOFOLLOW protects the selected leaf too. NONBLOCK avoids holding a
-    // worker indefinitely if an ordinary file was switched for a pipe.
+    let (directory, leaf) = anchored_target(root, relative)?;
+    // NOFOLLOW protects the leaf; NONBLOCK avoids hanging if it is now a pipe.
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let file: std::fs::File =
-        fs::openat(&directory, *relative.last().unwrap(), flags, Mode::empty())?.into();
+    let file = std::fs::File::from(fs::openat(&directory, leaf, flags, Mode::empty())?);
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(invalid_path());
     }
+    Ok((file, metadata.len()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
+    use std::io::Read;
+    let (file, byte_length) = open_regular_file(root, relative)?;
     let mut bytes = Vec::new();
     file.take((TEXT_PREVIEW_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
-    let truncated = metadata.len() > TEXT_PREVIEW_BYTES as u64 || bytes.len() > TEXT_PREVIEW_BYTES;
+    let truncated = byte_length > TEXT_PREVIEW_BYTES as u64 || bytes.len() > TEXT_PREVIEW_BYTES;
     bytes.truncate(TEXT_PREVIEW_BYTES);
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     if bytes.contains(&0) {
@@ -354,7 +354,7 @@ pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
     };
     Ok(Preview {
         text: text.to_owned(),
-        byte_length: metadata.len(),
+        byte_length,
         truncated,
     })
 }
@@ -567,15 +567,19 @@ impl ContentOptions {
     }
 }
 
-/// First local, read-only equivalent of content search. All file paths are
-/// reopened via the same anchored descriptor used for preview.
+/// Search the file itself, not the 1 MiB preview response. T3's workspace
+/// search is independent of its editable preview limit too.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn search_contents(
     root: &Path,
     index: &Index,
     pattern: &regex::Regex,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> ContentResults {
-    use std::sync::atomic::Ordering;
+    use std::{
+        io::{BufReader, Read},
+        sync::atomic::Ordering,
+    };
     const INPUT_BYTES: u64 = 64 * 1024 * 1024;
     const RESULTS: usize = 1000;
     const PER_FILE: usize = 100;
@@ -584,41 +588,133 @@ pub fn search_contents(
         incomplete: index.truncated,
     };
     let mut scanned = 0_u64;
+    let mut line = Vec::new();
     for path in &index.paths {
         if cancel.load(Ordering::Relaxed) || scanned >= INPUT_BYTES || result.rows.len() >= RESULTS
         {
             result.incomplete = true;
             break;
         }
-        let Ok(file) = read_text(root, path) else {
+        let Ok((file, byte_length)) = open_regular_file(root, path) else {
             continue;
         };
-        scanned += file.byte_length.min(TEXT_PREVIEW_BYTES as u64);
-        result.incomplete |= file.truncated;
-        let mut per_file = 0;
-        'lines: for (line, text) in file.text.lines().enumerate() {
+        let remaining = INPUT_BYTES - scanned;
+        let mut reader = BufReader::new(file.take(remaining));
+        let mut number = 0;
+        let mut seen = 0_u64;
+        let mut rows = Vec::new();
+        loop {
             if cancel.load(Ordering::Relaxed) {
                 result.incomplete = true;
                 return result;
             }
+            let read = match read_search_line(&mut reader, &mut line, cancel) {
+                Ok(read) => read,
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        result.incomplete = true;
+                    }
+                    rows.clear();
+                    break;
+                }
+            };
+            if read.bytes == 0 {
+                break;
+            }
+            seen += read.bytes;
+            number += 1;
+            if read.binary {
+                rows.clear();
+                break;
+            }
+            if read.overflow || (!read.terminated && seen == remaining && byte_length > seen) {
+                result.incomplete = true;
+                continue;
+            }
+            let text = if number == 1 {
+                line.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&line)
+            } else {
+                &line
+            };
+            let Ok(text) = std::str::from_utf8(text) else {
+                rows.clear();
+                break;
+            };
+            let text = text
+                .strip_suffix("\r\n")
+                .or_else(|| text.strip_suffix('\n'))
+                .unwrap_or(text);
             for hit in pattern.find_iter(text).filter(|hit| !hit.is_empty()) {
-                if per_file == PER_FILE || result.rows.len() >= RESULTS {
+                if rows.len() >= PER_FILE || result.rows.len() + rows.len() >= RESULTS {
                     result.incomplete = true;
-                    break 'lines;
+                    break;
                 }
                 let (excerpt, start, end) = clipped_excerpt(text, hit.start(), hit.end());
-                result.rows.push(LineMatch {
+                rows.push(LineMatch {
                     path: path.clone(),
-                    line: line + 1,
+                    line: number,
                     excerpt,
                     start,
                     end,
                 });
-                per_file += 1;
             }
         }
+        // Debit the bytes actually pulled, including read-ahead and rejected
+        // files, without charging the unread remainder of a large file.
+        let read_bytes = remaining - reader.get_ref().limit();
+        scanned += read_bytes;
+        result.incomplete |= read_bytes == remaining && byte_length > seen;
+        result.rows.extend(rows);
     }
     result
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Default)]
+struct SearchLine {
+    bytes: u64,
+    terminated: bool,
+    overflow: bool,
+    binary: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_search_line(
+    reader: &mut impl std::io::BufRead,
+    line: &mut Vec<u8>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<SearchLine> {
+    use std::sync::atomic::Ordering;
+    // Keep regex input bounded even for files with a multi-megabyte single
+    // line. Never match a partial line: anchors and boundaries would lie.
+    const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+    line.clear();
+    let mut read = SearchLine::default();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let pending = reader.fill_buf()?;
+        if pending.is_empty() {
+            return Ok(read);
+        }
+        let limit = pending.iter().position(|&byte| byte == b'\n');
+        let bytes = limit.map_or(pending.len(), |at| at + 1);
+        let chunk = &pending[..bytes];
+        read.binary |= chunk.contains(&0);
+        if !read.overflow && bytes <= MAX_LINE_BYTES - line.len() {
+            line.extend_from_slice(chunk);
+        } else {
+            read.overflow = true;
+            line.clear();
+        }
+        read.bytes += bytes as u64;
+        reader.consume(bytes);
+        if read.binary || limit.is_some() {
+            read.terminated = limit.is_some();
+            return Ok(read);
+        }
+    }
 }
 
 fn clipped_excerpt(text: &str, start: usize, end: usize) -> (String, usize, usize) {
@@ -708,6 +804,79 @@ not a result";
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(search_contents(&root, &index, &pattern, &cancel).incomplete);
         assert_eq!(fs::read_to_string(fixture).unwrap(), original);
+    }
+
+    #[test]
+    fn content_search_streams_past_preview_without_making_large_files_editable() {
+        use std::{io::Write, sync::atomic::AtomicBool};
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("butler-stream-search-{}", uuid::Uuid::new_v4())),
+        );
+        fs::create_dir_all(&fixture.0).unwrap();
+        let root = fixture.0.canonicalize().unwrap();
+        let entry = root.join("long.txt");
+        let old_line = format!("{}\n", "A".repeat(127));
+        let deep_text = "Obsidian needle beyond the preview boundary";
+        let mut file = fs::File::create(&entry).unwrap();
+        for _ in 0..8192 {
+            file.write_all(old_line.as_bytes()).unwrap();
+        }
+        file.write_all(format!("{deep_text}\r\n").as_bytes())
+            .unwrap();
+        drop(file);
+        let initial = fs::read(&entry).unwrap();
+        assert_eq!(
+            &initial[TEXT_PREVIEW_BYTES..],
+            format!("{deep_text}\r\n").as_bytes()
+        );
+        let preview = read_text(&root, Path::new("long.txt")).unwrap();
+        assert!(preview.truncated);
+        assert!(!preview.text.contains(deep_text));
+        assert!(crate::project_file_edit::open_edit(&root, Path::new("long.txt")).is_err());
+        fs::write(
+            root.join("binary.txt"),
+            b"Obsidian needle found before a NUL\n\0",
+        )
+        .unwrap();
+        let index = index_local(&root).unwrap();
+        let regex = regex::Regex::new("Obsidian needle").unwrap();
+        let result = search_contents(&root, &index, &regex, &AtomicBool::new(false));
+        assert!(!result.incomplete);
+        assert_eq!(result.rows.len(), 1);
+        let row = &result.rows[0];
+        assert_eq!(row.path, Path::new("long.txt"));
+        assert_eq!(row.line, 8193);
+        assert_eq!(row.excerpt, deep_text);
+        assert_eq!(&row.excerpt[row.start..row.end], "Obsidian needle");
+        assert_eq!(fs::read(entry).unwrap(), initial);
+    }
+
+    #[test]
+    fn content_search_skips_a_huge_line_without_turning_its_partial_prefix_into_a_match() {
+        use std::{io::Write, sync::atomic::AtomicBool};
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("butler-long-line-{}", uuid::Uuid::new_v4())),
+        );
+        fs::create_dir_all(&fixture.0).unwrap();
+        let root = fixture.0.canonicalize().unwrap();
+        let mut file = fs::File::create(root.join("long-line.txt")).unwrap();
+        let chunk = [b'x'; 8192];
+        for _ in 0..512 {
+            file.write_all(&chunk).unwrap();
+        }
+        file.write_all(b"\nnext complete line\n").unwrap();
+        drop(file);
+        let pattern = regex::Regex::new(r"^x+$|^next complete line$").unwrap();
+        let out = search_contents(
+            &root,
+            &index_local(&root).unwrap(),
+            &pattern,
+            &AtomicBool::new(false),
+        );
+        assert!(out.incomplete);
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].line, 2);
+        assert_eq!(out.rows[0].excerpt, "next complete line");
     }
 
     #[test]

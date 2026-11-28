@@ -1,0 +1,273 @@
+//! Read-only sparse paging for the pinned T3 large source preview.
+//! Full file bytes are never retained just to scroll to another page.
+use std::{
+    fs::{File, Metadata},
+    io::{self, Read},
+    os::unix::fs::{FileExt, MetadataExt},
+    path::Path,
+};
+
+pub const PAGE_ROWS: usize = 32;
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ROWS: usize = 5_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl From<&Metadata> for Stamp {
+    fn from(value: &Metadata) -> Self {
+        Self {
+            bytes: value.len(),
+            modified: (value.mtime(), value.mtime_nsec()),
+            changed: (value.ctime(), value.ctime_nsec()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct PageIndex {
+    file: File,
+    stamp: Stamp,
+    offsets: Vec<u64>,
+    rows: usize,
+}
+
+impl PageIndex {
+    pub fn open(root: &Path, relative: &Path) -> io::Result<Self> {
+        let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
+        let stamp = Stamp::from(&file.metadata()?);
+        if stamp.bytes > MAX_BYTES {
+            return Err(io::Error::other(
+                "File exceeds the 256 MiB full preview limit.",
+            ));
+        }
+        let mut read = (&file).take(stamp.bytes + 1);
+        let mut data = [0; 32 * 1024];
+        let mut prefix = [0; 4];
+        let mut held = 0;
+        let mut byte_position = 0;
+        let mut offsets = vec![0];
+        let mut ends_lf = false;
+        let mut rows = 0;
+        let mut pending_cr = false;
+        let mut finish_row = |at| -> io::Result<()> {
+            if rows >= MAX_ROWS {
+                return Err(io::Error::other(
+                    "File exceeds the five-million-row preview limit.",
+                ));
+            }
+            rows += 1;
+            if rows % PAGE_ROWS == 0 {
+                offsets.push(at);
+            }
+            Ok(())
+        };
+        loop {
+            let count = read.read(&mut data)?;
+            if count == 0 {
+                break;
+            }
+            let bytes = &data[..count];
+            if bytes.contains(&0) {
+                return Err(binary());
+            }
+            validate_utf8_chunk(bytes, &mut prefix, &mut held)?;
+            for &byte in bytes {
+                if pending_cr && byte != b'\n' {
+                    finish_row(byte_position)?;
+                }
+                pending_cr = byte == b'\r';
+                byte_position += 1;
+                ends_lf = byte == b'\n';
+                if ends_lf {
+                    finish_row(byte_position)?;
+                }
+            }
+        }
+        if held != 0 {
+            return Err(binary());
+        }
+        if byte_position != stamp.bytes || stamp != Stamp::from(&file.metadata()?) {
+            return Err(changed());
+        }
+        if byte_position > 0 && !ends_lf {
+            finish_row(byte_position)?;
+        }
+        if offsets.last().copied() != Some(byte_position) {
+            offsets.push(byte_position);
+        }
+        Ok(Self {
+            file,
+            stamp,
+            offsets,
+            rows,
+        })
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn page(&self, index: usize) -> io::Result<Vec<String>> {
+        let Some(end) = index.checked_add(1).filter(|&at| at < self.offsets.len()) else {
+            return Ok(Vec::new());
+        };
+        if self.stamp != Stamp::from(&self.file.metadata()?) {
+            return Err(changed());
+        }
+        let start = self.offsets[index];
+        let mut bytes = vec![0; (self.offsets[end] - start) as usize];
+        self.file.read_exact_at(&mut bytes, start)?;
+        if self.stamp != Stamp::from(&self.file.metadata()?) {
+            return Err(changed());
+        }
+        let bytes = if index == 0 {
+            bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)
+        } else {
+            &bytes
+        };
+        let text = std::str::from_utf8(bytes).map_err(|_| binary())?;
+        let mut lines = Vec::new();
+        let mut cursor = 0;
+        while let Some(line_break) = text[cursor..].find(['\n', '\r']) {
+            let at = cursor + line_break;
+            lines.push(text[cursor..at].to_owned());
+            cursor = at + 1;
+            if bytes[at] == b'\r' && bytes.get(cursor) == Some(&b'\n') {
+                cursor += 1;
+            }
+        }
+        if cursor < text.len() {
+            lines.push(text[cursor..].to_owned());
+        } else if lines.is_empty() && index == 0 && self.rows == 1 {
+            // A data file consisting only of a UTF-8 BOM is one empty row.
+            lines.push(String::new());
+        }
+        Ok(lines)
+    }
+}
+
+fn binary() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Binary files cannot be previewed as text.",
+    )
+}
+
+fn changed() -> io::Error {
+    io::Error::other("The file changed while its preview was open. Reopen it to refresh.")
+}
+
+fn validate_utf8_chunk(mut chunk: &[u8], prefix: &mut [u8; 4], held: &mut usize) -> io::Result<()> {
+    while *held > 0 {
+        let Some((&start, rest)) = chunk.split_first() else {
+            return Ok(());
+        };
+        prefix[*held] = start;
+        *held += 1;
+        chunk = rest;
+        match std::str::from_utf8(&prefix[..*held]) {
+            Ok(_) => *held = 0,
+            Err(error) if error.error_len().is_some() => return Err(binary()),
+            Err(_) => {}
+        }
+    }
+    if let Err(error) = std::str::from_utf8(chunk) {
+        if error.error_len().is_some() {
+            return Err(binary());
+        }
+        let tail = &chunk[error.valid_up_to()..];
+        prefix[..tail.len()].copy_from_slice(tail);
+        *held = tail.len();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn create() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("butler-large-text-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sparse_pages_expose_the_real_text_past_one_mib_in_read_only_order() {
+        let fixture = Fixture::create();
+        let relative = Path::new("preview.txt");
+        let target = fixture.0.join(relative);
+        let mut line = [b'a'; 128];
+        line[127] = b'\n';
+        let mut bytes = line.repeat(8192);
+        assert_eq!(bytes.len(), 1_048_576);
+        bytes.extend_from_slice(
+            "Obsidian needle past the initial limit\r\nSecond row\rThird row".as_bytes(),
+        );
+        fs::write(&target, &bytes).unwrap();
+        let paging = PageIndex::open(&fixture.0, relative).unwrap();
+        assert_eq!(paging.rows(), 8195);
+        assert_eq!(paging.page(255).unwrap().len(), PAGE_ROWS);
+        assert_eq!(
+            paging.page(256).unwrap(),
+            [
+                "Obsidian needle past the initial limit",
+                "Second row",
+                "Third row"
+            ]
+        );
+        assert!(paging.page(257).unwrap().is_empty());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        fs::write(&target, "new revision").unwrap();
+        assert!(
+            paging
+                .page(256)
+                .unwrap_err()
+                .to_string()
+                .contains("changed")
+        );
+    }
+
+    #[test]
+    fn bom_utf8_and_crlf_crossing_index_reads_do_not_create_extra_rows() {
+        let fixture = Fixture::create();
+        let relative = Path::new("text.txt");
+        let target = fixture.0.join(relative);
+        let mut bytes = [0xef, 0xbb, 0xbf].to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', 32764));
+        bytes.push(b'\r'); // end of the first reader chunk
+        bytes.push(b'\n');
+        bytes.extend(std::iter::repeat_n(b'y', 32766));
+        bytes.extend_from_slice("🙂\nend".as_bytes()); // four-byte scalar across a boundary
+        fs::write(&target, bytes).unwrap();
+        let paging = PageIndex::open(&fixture.0, relative).unwrap();
+        assert_eq!(paging.rows(), 3);
+        let page = paging.page(0).unwrap();
+        assert_eq!(page.len(), 3);
+        assert_eq!(page[0].len(), 32764);
+        assert!(page[1].ends_with("🙂"));
+        assert_eq!(page[2], "end");
+        fs::write(&target, b"early\n\0late").unwrap();
+        assert_eq!(
+            PageIndex::open(&fixture.0, relative).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}

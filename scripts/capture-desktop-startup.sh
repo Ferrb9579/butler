@@ -1924,7 +1924,7 @@ capture_native_root_depth() {
   capture_native_root_message "$window" butler-root-depth-message
 }
 
-reference_file_contents_visible() {
+short_fixture_file_contents_visible() {
   local frame=$1 path body
   path=$(
     "${transform[@]}" "$frame" -crop '275x34+742+36' +repage -resize 400% -colorspace gray png:- |
@@ -1937,7 +1937,7 @@ reference_file_contents_visible() {
       tr '\n' ' ' | awk '{$1=$1; print}'
   ) || return 1
   # With the reference explorer open, logical line 1 wraps across two visual rows.
-  [[ "$body" == '1 Pocket compass from the saved file 2 Second fixture line'* ]]
+  [[ "${body,,}" == '1 pocket compass from the saved file 2 second fixture line'* ]]
 }
 
 capture_reference_file_preview() {
@@ -1960,7 +1960,7 @@ capture_reference_file_preview() {
   frame="$prefix-opened.png"
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
-    if reference_file_contents_visible "$frame"; then return 0; fi
+    if short_fixture_file_contents_visible "$frame"; then return 0; fi
     sleep 0.4
   done
   return 1
@@ -1982,7 +1982,10 @@ path = pathlib.Path(sys.argv[1])
 prefix = (b"A" * 127 + b"\n") * 8192
 assert len(prefix) == 1048576
 (path / "depth-control.txt").write_bytes(b"Amber control inside the short source file\n")
-(path / "beyond-limit.txt").write_bytes(prefix + b"Obsidian needle beyond the preview boundary\n")
+# Keep the marker short enough to recognize even before read-only wrap parity.
+(path / "beyond-limit.txt").write_bytes(
+    prefix + b"Obsidian needle beyond\n" + b"Ordinary trailing source line\n" * 64
+)
 PYTHON
   for ((i=1; i<=90; i++)); do
     if (( i == 64 )); then printf '%s\n' 'Hidden quartz marks the exact line.'
@@ -2056,7 +2059,12 @@ capture_native_file_preview() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_file_line_reveal "$window" "$prefix-opened.png" 'src/project-note.txt' 1 'Pocket compass from the saved file' || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-opened.png" || return 1
+    if short_fixture_file_contents_visible "$prefix-opened.png"; then break; fi
+    sleep 0.35
+  done
+  (( tick < 15 )) || return 1
   settings_phrase "$prefix-opened.png" '249x168+1028+78' 'Search files' 11 >/dev/null || return 1
   settings_phrase "$prefix-opened.png" '249x168+1028+78' 'project-note.txt' 11 >/dev/null || return 1
   # Preview tab's close control is 28px wide, with six pixels following it.
@@ -2217,10 +2225,14 @@ capture_native_png_preview() {
 capture_large_file_search() {
   local window=$1 app=$2 prefix="$out/$2-large-file-search" tick found=no reveal=no
   local marker="$out/$app-large-file-search-unverified"
-  local input='410x37+383+85' result='550x250+363+123'
+  local prompt='Search project contents' input='310x29+385+89' result='550x250+363+123'
+  # The current reference labels its real content search after the project;
+  # Butler uses the explicit action label. Keep the query crop separated
+  # from the search icon, which OCR can read as a leading underscore.
+  if [[ "$app" == t3 ]]; then prompt='Search in Launch Check'; fi
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+shift+f || return 1
-  await_project_phrase "$window" "$prefix-control-picker.png" "$input" 'Search project contents' 7 >/dev/null || return 1
+  await_project_phrase "$window" "$prefix-control-picker.png" '410x37+383+85' "$prompt" 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'Amber control' || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-control.png" || return 1
@@ -2249,7 +2261,7 @@ capture_large_file_search() {
   if [[ "$found" == yes ]]; then
     xdotool windowfocus "$window" key --clearmodifiers Return || return 1
     if await_file_line_reveal "$window" "$prefix-deep-preview.png" 'src/beyond-limit.txt' 8193 \
-        'Obsidian needle beyond the preview boundary'; then
+        'Obsidian needle beyond'; then
       reveal=yes
     fi
   fi

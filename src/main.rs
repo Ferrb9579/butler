@@ -16,6 +16,8 @@ mod file_picker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_resize;
 mod folder_paste;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod large_file_pane;
 mod message_jump;
 mod message_search;
 mod project_favicon;
@@ -4472,6 +4474,152 @@ mod ui_tests {
             assert!(wait_for("Open matching line 1 in sample.txt"));
             assert!(sim.focus("Invalid regular expression.").is_err());
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn content_palette_exposes_a_real_match_past_the_editable_preview_limit() {
+        use std::{io::Write, thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let entry = root.join("src/beyond-limit.txt");
+        let mut file = fs::File::create(&entry).unwrap();
+        let prefix = format!("{}\n", "A".repeat(127));
+        for _ in 0..8192 {
+            file.write_all(prefix.as_bytes()).unwrap();
+        }
+        file.write_all(b"Obsidian needle beyond the preview boundary\n")
+            .unwrap();
+        for _ in 0..31 {
+            file.write_all(b"Ordinary trailing content\n").unwrap();
+        }
+        file.write_all(b"Lazily paged sentinel\n").unwrap();
+        for _ in 0..38 {
+            file.write_all(b"More trailing content\n").unwrap();
+        }
+        drop(file);
+        let initial = fs::read(&entry).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Boundary Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Search project contents…").unwrap();
+            sim.type_text("Obsidian needle").unwrap();
+            assert!((0..100).any(|_| {
+                if sim
+                    .focus("Open matching line 8193 in src/beyond-limit.txt")
+                    .is_ok()
+                {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                }
+            }));
+            sim.press(Code::Enter).unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Close file preview").is_ok() {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                }
+            }));
+            assert!(sim.focus("Edit file: src/beyond-limit.txt").is_err());
+        });
+        let font = TextStyle::new()
+            .font_family("Liberation Mono")
+            .font_size(13.0);
+        let shape = |text| -> Vec<u16> {
+            incular::text::TextEngine::with_shared(|engine| {
+                engine.layout(text, &font, None, TextAlign::Start).lines[0]
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+                    .collect()
+            })
+        };
+        let expected = shape("Obsidian needle");
+        let lazy_line = shape("Lazily paged sentinel");
+        use incular::rendering::{Brush, PaintCommand};
+        let window = app.primary_window();
+        let target_visible = |commands: &[PaintCommand]| {
+            let mut translations = vec![Offset::ZERO];
+            let mut highlighted = None;
+            let mut visible = false;
+            let mut lazy_visible = false;
+            for command in commands {
+                match command {
+                    PaintCommand::PushTransform { transform } => translations.push(
+                        *translations.last().unwrap() + transform.transform_point(Offset::ZERO),
+                    ),
+                    PaintCommand::PopTransform => {
+                        translations.pop();
+                    }
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } if *color == Color::rgba(254, 249, 195, 255) => {
+                        let at = rrect.rect.origin + *translations.last().unwrap();
+                        if at.y >= 100.0 && at.y + rrect.rect.size.height <= 900.0 {
+                            highlighted = Some((at.y, at.y + rrect.rect.size.height));
+                        }
+                    }
+                    PaintCommand::GlyphRun { run, .. } if run.font_size == 13.0 => {
+                        let at = run.origin + *translations.last().unwrap();
+                        let has_prefix = |prefix: &[u16]| {
+                            run.glyphs
+                                .iter()
+                                .map(|g| g.id)
+                                .take(prefix.len())
+                                .eq(prefix.iter().copied())
+                        };
+                        visible |= highlighted.is_some_and(|(top, end)| (top..end).contains(&at.y))
+                            && has_prefix(&expected);
+                        lazy_visible |= (100.0..895.0).contains(&at.y)
+                            && at.x > 740.0
+                            && has_prefix(&lazy_line);
+                    }
+                    _ => {}
+                }
+            }
+            visible && lazy_visible
+        };
+        assert!(
+            (0..100).any(|_| {
+                app.process_runtime_work();
+                let (paint, _) = app
+                    .run_window_frame_at(
+                        window,
+                        Constraints::tight(Size::new(1280.0, 900.0)),
+                        std::time::Instant::now(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let hit = target_visible(paint.commands());
+                if !hit {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                hit
+            }),
+            "both the highlighted target and a row from the following uncached page must paint in view"
+        );
+        assert_eq!(fs::read(&entry).unwrap(), initial);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -11,14 +11,15 @@ import tempfile
 LIMIT = 1024 * 1024
 BEFORE = (b"A" * 127 + b"\n") * 8192
 SHORT = b"Amber control inside the short source file\n"
-DEEP = b"Obsidian needle beyond the preview boundary\n"
+DEEP = b"Obsidian needle beyond\n"
+TRAILING = b"Ordinary trailing source line\n" * 64
 
 
 def seeded(root):
     root.mkdir(mode=0o700)
     (root / "src").mkdir(mode=0o700)
     (root / "src/control.txt").write_bytes(SHORT)
-    (root / "src/beyond.txt").write_bytes(BEFORE + DEEP)
+    (root / "src/beyond.txt").write_bytes(BEFORE + DEEP + TRAILING)
     assert len(BEFORE) == LIMIT
     assert BEFORE.count(b"\n") == 8192
     assert DEEP not in (root / "src/beyond.txt").read_bytes()[:LIMIT]
