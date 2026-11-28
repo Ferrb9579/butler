@@ -1641,7 +1641,7 @@ await_thread_find_count() {
     if [[ -n "$coords" ]]; then
       read -r unused y <<<"$coords"
       if (( y >= anchor_y-5 && y <= anchor_y+5 )) &&
-         project_literal "$file" "$input" "$query" 7 &&
+         palette_text "$file" "$input" "$query" &&
          thread_find_count_label "$file" "$count" "$y" &&
          thread_find_transcript "$app" "$file" find; then
         return 0

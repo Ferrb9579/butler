@@ -2060,39 +2060,44 @@ pub fn overlay(
                         }
                         _ => {}
                     }
-                    let content = row(
+                    let content = row_with_insets(
                         item_height,
+                        8.0,
+                        8.0,
                         Row::new(content)
                             .spacing(8.0)
                             .cross_axis_alignment(CrossAxisAlignment::Center),
                     );
+                    let surface = ActionSurface::with_child(
+                        Container::new()
+                            .decoration(
+                                BoxDecoration::new()
+                                    .color(if selected == Some(index) {
+                                        Color::rgba(244, 244, 245, 255)
+                                    } else {
+                                        Color::TRANSPARENT
+                                    })
+                                    .border_radius(BorderRadius::circular(4.0)),
+                            )
+                            .child(content),
+                    )
+                    .size(Size::new(558.0, item_height))
+                    .label(match group {
+                        1 if matches!(action, root_palette::Action::OpenMessage(_)) => {
+                            format!("Open matching message in {}", entry.title)
+                        }
+                        1 => format!("Open recent thread: {}", entry.title),
+                        2 => format!("Open project: {}", entry.title),
+                        3 => format!("Open setting: {}", entry.title),
+                        _ => entry.title.clone(),
+                    })
+                    .hover_color(Color::rgba(241, 241, 244, 255))
+                    .on_press(move || run(ProjectRequest::RootAction(action)));
                     options.push(
-                        ActionSurface::with_child(
-                            Container::new()
-                                .decoration(
-                                    BoxDecoration::new()
-                                        .color(if selected == Some(index) {
-                                            NEW_HIGHLIGHT
-                                        } else {
-                                            Color::TRANSPARENT
-                                        })
-                                        .border_radius(BorderRadius::circular(4.0)),
-                                )
-                                .child(content),
-                        )
-                        .size(Size::new(574.0, item_height))
-                        .label(match group {
-                            1 if matches!(action, root_palette::Action::OpenMessage(_)) => {
-                                format!("Open matching message in {}", entry.title)
-                            }
-                            1 => format!("Open recent thread: {}", entry.title),
-                            2 => format!("Open project: {}", entry.title),
-                            3 => format!("Open setting: {}", entry.title),
-                            _ => entry.title.clone(),
-                        })
-                        .hover_color(Color::rgba(241, 241, 244, 255))
-                        .on_press(move || run(ProjectRequest::RootAction(action)))
-                        .into(),
+                        Container::new()
+                            .padding(EdgeInsets::from_ltrb(8.0, 0.0, 8.0, 0.0))
+                            .child(surface)
+                            .into(),
                     );
                     list_height += item_height;
                 }
@@ -3004,9 +3009,13 @@ fn row(height: f32, child: impl Into<Widget>) -> Widget {
 }
 
 fn row_with_end_inset(height: f32, end: f32, child: impl Into<Widget>) -> Widget {
+    row_with_insets(height, 16.0, end, child)
+}
+
+fn row_with_insets(height: f32, start: f32, end: f32, child: impl Into<Widget>) -> Widget {
     Container::new()
         .height(height)
-        .padding(EdgeInsets::from_ltrb(16.0, 0.0, end, 0.0))
+        .padding(EdgeInsets::from_ltrb(start, 0.0, end, 0.0))
         .alignment(Alignment::CENTER_LEFT)
         .child(child)
         .into()
