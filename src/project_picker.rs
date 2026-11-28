@@ -1295,8 +1295,9 @@ pub fn overlay(
     } else {
         SizedBox::new().width(0.0).into()
     };
-    let mut rows = vec![row(
+    let mut rows = vec![row_with_end_inset(
         48.0,
+        if current == Picker::Local { 10.0 } else { 16.0 },
         Row::new(vec![
             Button::with_child("Back", icon("arrow-left", 16.0, MUTED))
                 .style(
@@ -2307,9 +2308,13 @@ fn shortcut_cap(child: Widget) -> Widget {
 }
 
 fn row(height: f32, child: impl Into<Widget>) -> Widget {
+    row_with_end_inset(height, 16.0, child)
+}
+
+fn row_with_end_inset(height: f32, end: f32, child: impl Into<Widget>) -> Widget {
     Container::new()
         .height(height)
-        .padding(EdgeInsets::symmetric(16.0, 0.0))
+        .padding(EdgeInsets::from_ltrb(16.0, 0.0, end, 0.0))
         .alignment(Alignment::CENTER_LEFT)
         .child(child)
         .into()

@@ -639,7 +639,8 @@ verify_butler_local_folder_filter() (
 
 capture_local_folder_match() {
   local window=$1 name=$2 tick frame="$out/$2.png"
-  local input='425x40+389+84' rows='430x116+362+157'
+  # Isolate the short query from the wider Create & Add accessory.
+  local input='84x28+390+91' rows='430x116+362+157' accessory='165x40+756+84'
   if [[ "$name" == t3-* ]]; then
     click_project_control "$window" "$out/$name-welcome.png" '240x42+270+601' 'Start without an agent' 7 || return 1
   fi
@@ -655,7 +656,8 @@ capture_local_folder_match() {
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
     if "${transform[@]}" "$frame" -crop "$input" +repage -resize 350% -colorspace gray png:- |
-       tesseract stdin stdout --psm 7 2>/dev/null | grep -qiE '~/[[:space:]]*alpi' &&
+       tesseract stdin stdout --psm 7 -c tessedit_char_whitelist='~/alpi' 2>/dev/null | grep -qFx '~/alpi' &&
+       settings_phrase "$frame" "$accessory" 'Create Add Enter' 7 >/dev/null &&
        settings_phrase "$frame" "$rows" 'Alpine' 11 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'Alpha' 11 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'Alpine File' 11 >/dev/null; then
@@ -718,8 +720,17 @@ capture_butler_relative_create() {
   xdotool type --clearmodifiers './New Base/Native Folder' || return 1
   # Send Enter only after both the real header action and the missing-folder
   # empty state are visible, and only in the disposable profile.
-  await_project_phrase "$window" "$prefix-missing.png" "$create" 'Create Add Enter' 7 >/dev/null || return 1
-  settings_phrase "$prefix-missing.png" '500x95+389+137' 'Press Enter to create this folder' 7 >/dev/null || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-missing.png" || return 1
+    if settings_phrase "$prefix-missing.png" "$create" 'Create Add Enter' 7 >/dev/null &&
+       settings_phrase "$prefix-missing.png" '500x95+389+137' 'Press Enter to create this folder' 7 >/dev/null &&
+       "${transform[@]}" "$prefix-missing.png" -crop '365x30+389+89' +repage -resize 350% -colorspace gray png:- |
+         tesseract stdin stdout --psm 7 2>/dev/null | grep -qiE 'New Base/Native Folder'; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
   [[ "$(cat -- "$registry")" == "$root" && ! -e "$requested" ]] || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
   for ((tick=0; tick<15; tick++)); do
