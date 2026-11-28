@@ -307,8 +307,8 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 /// Resolve an explicitly entered local destination without following symlinks
-/// or checking existence. Absolute paths, `~/...`, and `./...` are supported.
-/// Parent traversal and network/device paths are excluded from this first slice.
+/// or checking existence. Explicit `./` and `../` routes are lexical
+/// relative to the active project. Network/device paths are not accepted.
 pub fn resolve_destination(
     input: &str,
     home: Option<&Path>,
@@ -320,6 +320,47 @@ pub fn resolve_destination(
     }
     if input.chars().any(unsafe_character) || input.starts_with("//") || input.starts_with("\\\\") {
         return Err(invalid("Choose a local destination folder."));
+    }
+    // T3 accepts both separators inside explicit relative project input.
+    // Other routes retain the normal local-path safety checks.
+    if ["./", "../", ".\\", "..\\"]
+        .iter()
+        .any(|prefix| input.starts_with(prefix))
+    {
+        let mut output = active_project
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| invalid("Relative paths require an active project."))?
+            .to_owned();
+        if output
+            .to_str()
+            .is_none_or(|path| path.starts_with("//") || path.starts_with("\\\\"))
+        {
+            return Err(invalid("Choose a local destination folder."));
+        }
+        let mut saw_folder = false;
+        for part in input.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    output.pop();
+                }
+                folder if safe_component(folder) => {
+                    output.push(folder);
+                    saw_folder = true;
+                }
+                _ => {
+                    return Err(invalid(
+                        "The destination path contains an unsafe folder name.",
+                    ));
+                }
+            }
+        }
+        if !saw_folder || output.file_name().is_none() {
+            return Err(invalid(
+                "Choose a destination folder, not a filesystem root.",
+            ));
+        }
+        return Ok(output);
     }
     #[cfg(not(windows))]
     if input.contains('\\') {
@@ -334,20 +375,6 @@ pub fn resolve_destination(
         && let Some(rest) = input.strip_prefix("~\\")
     {
         Some((home, rest, "Home folder is unavailable."))
-    } else if let Some(rest) = input
-        .strip_prefix("./")
-        .or_else(|| cfg!(windows).then(|| input.strip_prefix(".\\")).flatten())
-    {
-        Some((
-            active_project,
-            rest,
-            "Relative paths require an active project.",
-        ))
-    } else if input == ".."
-        || input.starts_with("../")
-        || (cfg!(windows) && input.starts_with("..\\"))
-    {
-        return Err(invalid("Destination paths cannot contain '..'."));
     } else {
         None
     };
@@ -552,6 +579,18 @@ mod tests {
             resolve_destination("./workspace/Repo", Some(home), Some(&active)).unwrap(),
             active.join("workspace").join("Repo")
         );
+        assert_eq!(
+            resolve_destination("../Repo", Some(home), Some(&active)).unwrap(),
+            home.join("Repo")
+        );
+        assert_eq!(
+            resolve_destination("./nested/../Repo", Some(home), Some(&active)).unwrap(),
+            active.join("Repo")
+        );
+        assert_eq!(
+            resolve_destination(r"..\sibling\Repo", None, Some(&active)).unwrap(),
+            home.join("sibling").join("Repo")
+        );
         let absolute = home.join("SomeRepo");
         assert_eq!(
             resolve_destination(absolute.to_str().unwrap(), None, None).unwrap(),
@@ -569,9 +608,10 @@ mod tests {
             "~",
             "~/",
             "./",
-            "../Repo",
+            "../",
             "~/../Repo",
-            "./nested/../Repo",
+            "../CON",
+            "./nested/../.git",
             "~/CON",
             "~/.git",
             "////server/something",

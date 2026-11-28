@@ -1690,6 +1690,76 @@ mod ui_tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git_url_review_resolves_parent_relative_selection_against_the_active_project() {
+        fn checkout(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
+            fs::create_dir(workspace.path().join(".git"))?;
+            fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n")
+        }
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let root = tmp.0.join("workspace");
+        let active = root.join("Active");
+        let sibling = root.join("other");
+        for folder in [
+            &home,
+            &active,
+            &sibling.join("Relative Proof"),
+            &home.join("other").join("Home Proof"),
+        ] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let target = sibling.join("CaseRepo");
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let projects = LocalProjects::new(&profile);
+        projects.open(&active).unwrap();
+        let before = fs::read(profile.join("local-projects")).unwrap();
+        let registry = profile.join("local-projects");
+        let target_before = target.clone();
+        let mut app = application_with_transport(
+            Some(profile.clone()),
+            Some(home.clone()),
+            "Fixture".into(),
+            checkout,
+        )
+        .unwrap();
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Git URL").unwrap();
+            sim.type_into("Enter Git clone URL", "Fixture/CaseRepo")
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.type_text("../other/CaseRepo").unwrap();
+            sim.focus("Relative Proof").unwrap();
+            assert!(sim.focus("Home Proof").is_err());
+            assert_eq!(fs::read(registry).unwrap(), before);
+            assert!(!target_before.exists());
+            sim.click("Create & Clone").unwrap();
+            for _ in 0..100 {
+                if sim.focus("Open provider settings").is_ok() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("confirmed relative checkout did not activate");
+        });
+        let saved = projects.list().unwrap();
+        assert_eq!(saved[0].root, target.canonicalize().unwrap());
+        assert_eq!(saved[1].root, active.canonicalize().unwrap());
+        assert!(!home.join("other").join("CaseRepo").exists());
+    }
+
+    #[test]
     fn git_url_footer_hints_only_working_actions_and_keyboard_keeps_clone_explicit() {
         fn never_clone(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {
             panic!("the Git URL keyboard test must not reach the clone transport")

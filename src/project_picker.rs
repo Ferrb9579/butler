@@ -922,16 +922,14 @@ mod local_browse_tests {
         let flow = RemoteFlow::new();
         flow.candidate
             .set(Some(remote_projects::parse("Fixture/example").unwrap()));
+        flow.home.set(Some(root.clone()));
+        flow.set_destination("~/example".into());
         flow.navigate_to(&ordinary);
-        assert_eq!(
-            flow.destination.text(),
-            ordinary.join("example").to_string_lossy()
-        );
+        assert_eq!(flow.destination.text(), "~/Alpine/example");
+        flow.navigate_to(&root);
+        assert_eq!(flow.destination.text(), "~/example");
         flow.navigate_to(&same);
-        assert_eq!(
-            flow.destination.text(),
-            format!("{}{}", same.display(), std::path::MAIN_SEPARATOR)
-        );
+        assert_eq!(flow.destination.text(), "~/example/");
         assert!(!ordinary.join("example").exists());
         assert!(!same.join("example").exists());
         assert_eq!(std::fs::read_dir(&same).unwrap().count(), 0);
@@ -1153,6 +1151,45 @@ impl RemoteFlow {
         self.refresh_browse(&text);
     }
 
+    fn parent_for_review(&self, listing: &FolderListing) -> Option<PathBuf> {
+        let input = self.destination_text.get();
+        let prefix = split_folder_query(&input).0?.to_str()?;
+        if is_explicit_project_path(prefix) || is_home_path(prefix) {
+            let parent = explicit_browse_parent(prefix)?;
+            return resolve_local_picker_path(
+                Path::new(&parent),
+                self.home.get().as_deref(),
+                self.active_project.get().as_deref(),
+            );
+        }
+        listing.directory.parent().map(Path::to_owned)
+    }
+
+    fn display_review_directory(&self, path: &Path, listing: &FolderListing) -> Option<String> {
+        let input = self.destination_text.get();
+        let prefix = split_folder_query(&input).0?.to_str()?;
+        let separator = clone_query_separator(prefix);
+        if self.parent_for_review(listing).as_deref() == Some(path) {
+            if is_explicit_project_path(prefix) || is_home_path(prefix) {
+                return explicit_browse_parent(prefix);
+            }
+            let mut parent = path.to_str()?.to_owned();
+            if !parent.ends_with(std::path::is_separator) {
+                parent.push(separator);
+            }
+            return Some(parent);
+        }
+        if path.parent() == Some(listing.directory.as_path()) {
+            // Reuse what the person typed as the browse prefix. In particular,
+            // navigating inside ~/ and ./ does not force an absolute path.
+            return Some(format!(
+                "{prefix}{}{separator}",
+                path.file_name()?.to_str()?
+            ));
+        }
+        None
+    }
+
     fn navigate_to(&self, directory: &Path) {
         let Some(candidate) = self.candidate.get() else {
             return;
@@ -1161,14 +1198,23 @@ impl RemoteFlow {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| clone_names_match(name, &candidate.leaf));
-        let path = if already_named {
-            directory.to_owned()
-        } else {
-            directory.join(&candidate.leaf)
-        };
-        let mut query = path.to_string_lossy().into_owned();
-        if already_named && !query.ends_with(std::path::is_separator) {
-            query.push(std::path::MAIN_SEPARATOR);
+        let mut query = self
+            .browse
+            .get()
+            .and_then(|listing| self.display_review_directory(directory, &listing))
+            .unwrap_or_else(|| {
+                let mut query = directory.to_string_lossy().into_owned();
+                if !query.ends_with(std::path::is_separator) {
+                    query.push(std::path::MAIN_SEPARATOR);
+                }
+                query
+            });
+        let navigates_up = self
+            .browse
+            .get()
+            .is_some_and(|listing| self.parent_for_review(&listing).as_deref() == Some(directory));
+        if navigates_up || !already_named {
+            query.push_str(&candidate.leaf);
         }
         self.set_destination(query);
     }
@@ -1178,19 +1224,9 @@ impl RemoteFlow {
     }
 
     fn browse_rows(&self, listing: &FolderListing) -> Vec<(&'static str, String, PathBuf)> {
-        let home = self.home.get().and_then(|path| path.canonicalize().ok());
-        let at_home = is_home_path(&self.destination_text.get())
-            && home.as_deref() == Some(listing.directory.as_path());
-        let up = (!at_home)
-            .then(|| listing.directory.parent())
-            .flatten()
-            .map(|path| {
-                (
-                    "corner-left-up",
-                    "Parent directory".to_owned(),
-                    path.to_owned(),
-                )
-            });
+        let up = self
+            .parent_for_review(listing)
+            .map(|path| ("corner-left-up", "Parent directory".to_owned(), path));
         up.into_iter()
             .chain(
                 self.visible_browse(listing)
@@ -1346,6 +1382,10 @@ impl RemoteFlow {
         self.destination_text.set(value.clone());
         self.refresh_browse(&value);
     }
+}
+
+fn clone_query_separator(prefix: &str) -> char {
+    if prefix.ends_with('\\') { '\\' } else { '/' }
 }
 
 fn clone_names_match(left: &str, right: &str) -> bool {
