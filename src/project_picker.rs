@@ -32,6 +32,8 @@ const FOOTER_INK: Color = Color::rgba(24, 24, 27, 255);
 const NEW_EXISTING: &str = "Add existing project";
 const NEW_EXISTING_DESCRIPTION: &str = "Open a folder or clone a repository";
 const NEW_HIGHLIGHT: Color = Color::rgba(24, 24, 27, 23);
+const BROWSE_ROW_HEIGHT: f32 = 32.0;
+const BROWSE_LIST_MAX_HEIGHT: f32 = 224.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Picker {
@@ -200,6 +202,9 @@ pub struct LocalBrowse {
     listing: Signal<Option<FolderListing>>,
     leaf: Signal<String>,
     error: Signal<Option<String>>,
+    focus: FocusNode,
+    highlighted: Signal<Option<PathBuf>>,
+    scroll: ScrollController,
 }
 
 impl LocalBrowse {
@@ -209,10 +214,14 @@ impl LocalBrowse {
             listing: Signal::new(None),
             leaf: Signal::new(String::new()),
             error: Signal::new(None),
+            focus: FocusNode::new(),
+            highlighted: Signal::new(None),
+            scroll: ScrollController::default(),
         }
     }
 
     fn reset(&self, home: Option<&Path>) {
+        self.clear_highlight();
         self.leaf.set(String::new());
         self.requested.set(None);
         self.listing.set(None);
@@ -243,6 +252,7 @@ impl LocalBrowse {
     }
 
     fn edited(&self, text: &str, home: Option<&Path>) {
+        self.clear_highlight();
         let (directory, leaf) = split_folder_query(text);
         self.leaf.set(leaf.to_owned());
         let directory = directory.or(home);
@@ -254,12 +264,44 @@ impl LocalBrowse {
     fn browse_to(&self, directory: &Path, editor: &TextEditingController) {
         // A row is navigation only. It never opens or registers a project.
         if self.load(directory) {
+            self.clear_highlight();
             self.leaf.set(String::new());
             let mut text = directory.to_string_lossy().into_owned();
             if !text.ends_with(std::path::is_separator) {
                 text.push(std::path::MAIN_SEPARATOR);
             }
             editor.set_text(text);
+        }
+    }
+
+    fn clear_highlight(&self) {
+        self.highlighted.set(None);
+        self.scroll.jump_to(0.0);
+    }
+
+    fn browse_rows(&self, listing: &FolderListing) -> Vec<(&'static str, String, PathBuf)> {
+        let up = listing
+            .directory
+            .parent()
+            .map(|p| ("corner-left-up", "..".to_owned(), p.to_owned()));
+        up.into_iter()
+            .chain(
+                self.visible_children(listing)
+                    .into_iter()
+                    .map(|(name, path)| ("folder", name, path)),
+            )
+            .collect()
+    }
+
+    fn reveal_highlight(&self, index: usize, row_count: usize) {
+        let viewport = (row_count as f32 * BROWSE_ROW_HEIGHT).min(BROWSE_LIST_MAX_HEIGHT);
+        let origin = index as f32 * BROWSE_ROW_HEIGHT;
+        let bottom = origin + BROWSE_ROW_HEIGHT;
+        let offset = self.scroll.offset();
+        if origin < offset {
+            self.scroll.jump_to(origin);
+        } else if bottom > offset + viewport {
+            self.scroll.jump_to(bottom - viewport);
         }
     }
 
@@ -287,8 +329,8 @@ impl LocalBrowse {
             .collect()
     }
 
-    // T3 Code's unhighlighted browse Tab path. Highlighted-row navigation
-    // is a separate interaction; this never invokes Open or registers a project.
+    // Keep editing focus in the input and move the virtual row highlight.
+    // Plain Enter or Tab on a row browses only; it never registers a project.
     fn editor_key(
         &self,
         event: &KeyboardEvent,
@@ -297,7 +339,10 @@ impl LocalBrowse {
         home: Option<&Path>,
     ) -> bool {
         if step.get() != Picker::Local
-            || event.code != Code::Tab
+            || !matches!(
+                event.code,
+                Code::Tab | Code::ArrowUp | Code::ArrowDown | Code::Enter | Code::NumpadEnter
+            )
             || !event.state.is_down()
             || event.is_composing
             || editor.preedit().is_some()
@@ -310,8 +355,31 @@ impl LocalBrowse {
             return false;
         }
         let Some(listing) = self.listing.get() else {
-            return true;
+            return event.code == Code::Tab;
         };
+        let rows = self.browse_rows(&listing);
+        let selected = self.highlighted.get();
+        let current = rows
+            .iter()
+            .position(|(_, _, path)| selected.as_ref() == Some(path));
+        if matches!(event.code, Code::ArrowUp | Code::ArrowDown) {
+            let next = next_browse_highlight(current, rows.len(), event.code == Code::ArrowDown);
+            self.highlighted
+                .set(next.map(|index| rows[index].2.clone()));
+            if let Some(index) = next {
+                self.reveal_highlight(index, rows.len());
+            }
+            return !rows.is_empty();
+        }
+        if let Some(index) = current {
+            if !event.repeat {
+                self.browse_to(&rows[index].2, editor);
+            }
+            return true;
+        }
+        if event.code != Code::Tab {
+            return false;
+        }
         let children = self.visible_children(&listing);
         let text = editor.text();
         let (directory, leaf) = split_folder_query(&text);
@@ -329,6 +397,18 @@ impl LocalBrowse {
             None => {}
         }
         true
+    }
+}
+
+fn next_browse_highlight(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match (current, forward) {
+        (None, true) => Some(0),
+        (None, false) => Some(count - 1),
+        (Some(index), true) => (index + 1 < count).then_some(index + 1),
+        (Some(index), false) => index.checked_sub(1),
     }
 }
 
@@ -482,6 +562,16 @@ mod local_browse_tests {
             None
         );
         assert_eq!(folder_tab_completion(&entries(&["ΟΣα", "οσβ"]), "ο"), None);
+    }
+
+    #[test]
+    fn browse_arrows_include_an_unhighlighted_step_at_both_edges() {
+        assert_eq!(next_browse_highlight(None, 0, true), None);
+        assert_eq!(next_browse_highlight(None, 3, true), Some(0));
+        assert_eq!(next_browse_highlight(None, 3, false), Some(2));
+        assert_eq!(next_browse_highlight(Some(0), 3, false), None);
+        assert_eq!(next_browse_highlight(Some(1), 3, true), Some(2));
+        assert_eq!(next_browse_highlight(Some(2), 3, true), None);
     }
 }
 
@@ -851,6 +941,8 @@ pub fn overlay(
                 Expanded::new(
                     KeyboardListener::new(
                         EditableText::new(path.clone())
+                            .focus_node(local_browse.focus.clone())
+                            .autofocus(true)
                             .placeholder("Absolute folder path")
                             .placeholder_color(MUTED)
                             .style(
@@ -924,6 +1016,10 @@ pub fn overlay(
                         local_editor.clear();
                         local_browse.reset(home.as_deref());
                         step.set(Picker::Local);
+                        // The source picker swaps its input into an already
+                        // open modal. Request the incoming editor, rather than
+                        // competing with the source row's retained focus.
+                        local_browse.focus.request_focus();
                     }
                 })
                 .into(),
@@ -985,34 +1081,32 @@ pub fn overlay(
             ));
             if let Some(listing) = listing {
                 let mut dirs = Vec::new();
-                if let Some(parent) = listing.directory.parent().map(PathBuf::from) {
+                let selected = local_browse.highlighted.get();
+                for (glyph, name, target) in local_browse.browse_rows(&listing) {
+                    let highlighted = selected.as_ref() == Some(&target);
                     dirs.push(browse_action(
-                        "corner-left-up",
-                        "Parent directory",
-                        parent,
-                        local_browse.clone(),
-                        path.clone(),
-                    ));
-                }
-                for (name, target) in local_browse.visible_children(&listing) {
-                    dirs.push(browse_action(
-                        "folder",
+                        glyph,
                         &name,
                         target,
                         local_browse.clone(),
                         path.clone(),
+                        highlighted,
                     ));
                 }
                 if !dirs.is_empty() {
-                    let list_height = (dirs.len() as f32 * 32.0).min(224.0);
+                    let list_height =
+                        (dirs.len() as f32 * BROWSE_ROW_HEIGHT).min(BROWSE_LIST_MAX_HEIGHT);
                     rows.push(
                         Container::new()
                             .height(list_height)
-                            .child(SingleChildScrollView::new(
-                                Column::new(dirs)
-                                    .main_axis_size(MainAxisSize::Min)
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                            ))
+                            .child(
+                                SingleChildScrollView::new(
+                                    Column::new(dirs)
+                                        .main_axis_size(MainAxisSize::Min)
+                                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                                )
+                                .controller(local_browse.scroll.clone()),
+                            )
                             .into(),
                     );
                 }
@@ -1629,18 +1723,36 @@ fn browse_action(
     target: PathBuf,
     browse: LocalBrowse,
     path: TextEditingController,
+    highlighted: bool,
 ) -> Widget {
-    ActionSurface::with_child(row(
-        32.0,
+    let content = row(
+        BROWSE_ROW_HEIGHT,
         Row::new(vec![
             icon(glyph, 16.0, MUTED),
             label(name, 14.0, FontWeight::W400, INK),
         ])
         .spacing(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Center),
-    ))
-    .size(Size::new(574.0, 32.0))
-    .label(name)
+    );
+    ActionSurface::with_child(
+        Container::new()
+            .decoration(
+                BoxDecoration::new()
+                    .color(if highlighted {
+                        NEW_HIGHLIGHT
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border_radius(BorderRadius::circular(4.0)),
+            )
+            .child(content),
+    )
+    .size(Size::new(574.0, BROWSE_ROW_HEIGHT))
+    .label(if glyph == "corner-left-up" {
+        "Parent directory"
+    } else {
+        name
+    })
     .hover_color(Color::rgba(241, 241, 244, 255))
     .on_press(move || {
         browse.browse_to(&target, &path);

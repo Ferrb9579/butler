@@ -3257,7 +3257,7 @@ mod ui_tests {
         interact(&mut app, move |sim| {
             sim.click("Add project").unwrap();
             sim.click("Local folder").unwrap();
-            sim.focus("Absolute folder path").unwrap();
+            // The picker takes edit focus without clicking the field.
             sim.type_text(format!("{}{}a", home.display(), std::path::MAIN_SEPARATOR))
                 .unwrap();
             sim.press("Tab".parse().unwrap()).unwrap();
@@ -3268,6 +3268,47 @@ mod ui_tests {
             assert!(sim.focus("Alpha").is_err());
             sim.focus("Nested").unwrap();
             sim.focus("Open folder").unwrap();
+            sim.click("Close").unwrap();
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            // Reopening creates a new edit route. The old path must not
+            // survive and the first keystrokes still reach the new editor.
+            sim.type_text("alpha").unwrap();
+            assert!(sim.focus("Alpine").is_err());
+            sim.focus("Alpha").unwrap();
+        });
+        assert!(LocalProjects::new(profile).list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_folder_arrows_enter_and_tab_browse_without_registering() {
+        let tmp = Fixture::new();
+        let home = tmp.0.join("Home");
+        let profile = tmp.0.join("profile");
+        fs::create_dir_all(home.join("Alpha").join("Alpha child")).unwrap();
+        fs::create_dir_all(home.join("Alpine").join("Alpine child")).unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile.clone()), Some(home), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            // Down chooses Parent. Up clears at the first row;
+            // the next Up enters the list at its last row, Alpine.
+            sim.press(Code::ArrowDown).unwrap();
+            sim.press(Code::ArrowUp).unwrap();
+            sim.press(Code::ArrowUp).unwrap();
+            sim.press(Code::Enter).unwrap();
+            assert!(sim.focus("Alpha child").is_err());
+            sim.focus("Alpine child").unwrap();
+
+            // Restore the editor focus for this test because checking the
+            // accessible row above moved it. Select the parent with Tab.
+            sim.focus("Absolute folder path").unwrap();
+            sim.press(Code::ArrowDown).unwrap();
+            sim.press(Code::Tab).unwrap();
+            assert!(sim.focus("Alpine child").is_err());
+            sim.focus("Alpha").unwrap();
+            sim.focus("Alpine").unwrap();
         });
         assert!(LocalProjects::new(profile).list().unwrap().is_empty());
     }

@@ -539,7 +539,13 @@ capture_butler_local_folder_filter() {
   [[ ! -e "$state/local-projects" ]] || return 1
   click_project_control "$window" "$prefix-landing.png" '160x40+604+442' 'Add project' 7 || return 1
   click_project_control "$window" "$prefix-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
-  click_project_control "$window" "$prefix-empty.png" "$input" 'Absolute folder path' 7 || return 1
+  if [[ "$name" == butler-local-folder-tab ]]; then
+    # Do not click the input in the keyboard fixture: typing must work from
+    # the focus claimed when the palette switches from Sources to Local.
+    await_project_phrase "$window" "$prefix-empty.png" "$input" 'Absolute folder path' 7 >/dev/null || return 1
+  else
+    click_project_control "$window" "$prefix-empty.png" "$input" 'Absolute folder path' 7 || return 1
+  fi
   xdotool type --clearmodifiers "$home/" || return 1
   frame="$prefix-unfiltered.png"
   for ((tick=0; tick<15; tick++)); do
@@ -584,8 +590,16 @@ capture_butler_local_folder_filter() {
   fi
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-browsed.png" "$rows" 'Nested Child' 11 >/dev/null || return 1
-  settings_phrase "$prefix-browsed.png" '170x30+567+164' 'Open folder' 7 >/dev/null &&
-    [[ ! -e "$state/local-projects" ]]
+  settings_phrase "$prefix-browsed.png" '170x30+567+164' 'Open folder' 7 >/dev/null || return 1
+  [[ ! -e "$state/local-projects" ]] || return 1
+  if [[ "$name" == butler-local-folder-tab ]]; then
+    # Up from the unhighlighted input selects the only child, not Parent.
+    # A successful Return then reveals a name unique to that child listing.
+    xdotool windowfocus "$window" key --clearmodifiers Up Return || return 1
+    await_project_phrase "$window" "$prefix-entered.png" "$rows" 'Keyboard Proof' 11 >/dev/null || return 1
+    ! settings_phrase "$prefix-entered.png" "$rows" 'Nested Child' 11 >/dev/null || return 1
+    [[ ! -e "$state/local-projects" ]] || return 1
+  fi
 }
 
 verify_butler_local_folder_filter() (
@@ -594,6 +608,9 @@ verify_butler_local_folder_filter() (
   touch "$marker" || return 1
   printf 'Optional Butler-only %s using a disposable home; separate manual-import fixture retained.\n' "$name" >"$notes" || return 1
   mkdir -p "$runtime/home/Alpha" "$runtime/home/Alpine/Nested Child" "$runtime/home/.Hidden Fixture" "$runtime/state/butler" || return 1
+  if [[ "$name" == butler-local-folder-tab ]]; then
+    mkdir -p "$runtime/home/Alpine/Nested Child/Keyboard Proof" || return 1
+  fi
   touch "$runtime/home/Alpine File" || return 1
   printf '%s\n' 'butler-onboarding-complete-v1' >"$runtime/state/butler/onboarding" || return 1
   set +e
@@ -606,7 +623,7 @@ verify_butler_local_folder_filter() (
   fi
   rm -f -- "$marker" || return 1
   if [[ "$name" == butler-local-folder-tab ]]; then
-    echo 'Local folder keyboard verified: Tab extended a to Alp, typing i selected the Alpine result list, and a second Tab showed Nested Child without registration.' | tee -a "$notes"
+    echo 'Local folder keyboard verified without clicking the input: Tab extended a to Alp, typing i filtered to Alpine, Tab showed Nested Child, and Up then Return showed Keyboard Proof without registration.' | tee -a "$notes"
   else
     echo 'Local folder fixture verified: typed filter excluded Alpha, clicking Alpine showed Nested Child, and no project was registered.' | tee -a "$notes"
   fi
