@@ -2,6 +2,7 @@
 
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
+use icu_normalizer::ComposingNormalizer;
 use incular::{
     gestures::GestureCallbacks,
     prelude::*,
@@ -265,12 +266,18 @@ impl LocalBrowse {
     fn visible_children(&self, listing: &FolderListing) -> Vec<(String, PathBuf)> {
         let leaf = self.leaf.get();
         let query = leaf.to_lowercase();
+        let nfc = ComposingNormalizer::new_nfc();
+        let normalized_query = nfc.normalize(&leaf).to_lowercase();
         let mut matches = listing
             .children
             .iter()
             .filter(|(name, _)| leaf.starts_with('.') || !name.starts_with('.'))
             .filter_map(|entry| {
-                folder_match(&entry.0.to_lowercase(), &query).map(|score| (score, entry))
+                folder_match(&entry.0.to_lowercase(), &query)
+                    .or_else(|| {
+                        folder_match(&nfc.normalize(&entry.0).to_lowercase(), &normalized_query)
+                    })
+                    .map(|score| (score, entry))
             })
             .collect::<Vec<_>>();
         matches.sort_by_key(|(score, _)| *score);
@@ -279,6 +286,93 @@ impl LocalBrowse {
             .map(|(_, entry)| entry.clone())
             .collect()
     }
+
+    // T3 Code's unhighlighted browse Tab path. Highlighted-row navigation
+    // is a separate interaction; this never invokes Open or registers a project.
+    fn editor_key(
+        &self,
+        event: &KeyboardEvent,
+        step: &Signal<Picker>,
+        editor: &TextEditingController,
+        home: Option<&Path>,
+    ) -> bool {
+        if step.get() != Picker::Local
+            || event.code != Code::Tab
+            || !event.state.is_down()
+            || event.is_composing
+            || editor.preedit().is_some()
+            || editor.composing().is_some()
+            || event.modifiers.ctrl()
+            || event.modifiers.meta()
+            || event.modifiers.alt()
+            || event.modifiers.shift()
+        {
+            return false;
+        }
+        let Some(listing) = self.listing.get() else {
+            return true;
+        };
+        let children = self.visible_children(&listing);
+        let text = editor.text();
+        let (directory, leaf) = split_folder_query(&text);
+        match folder_tab_completion(&children, leaf) {
+            Some(FolderTab::Descend(target)) => self.browse_to(target, editor),
+            Some(FolderTab::Prefix(name)) => {
+                let prefix = directory.and_then(Path::to_str).unwrap_or("");
+                let next = format!("{prefix}{name}");
+                self.edited(&next, home);
+                let caret = next.len();
+                editor.set_value(
+                    TextEditingValue::new(next).with_selection(TextSelection::collapsed(caret)),
+                );
+            }
+            None => {}
+        }
+        true
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FolderTab<'a> {
+    Descend(&'a Path),
+    Prefix(String),
+}
+
+fn folder_tab_completion<'a>(
+    visible: &'a [(String, PathBuf)],
+    leaf: &str,
+) -> Option<FolderTab<'a>> {
+    let nfc = ComposingNormalizer::new_nfc();
+    let query = leaf.to_lowercase();
+    let normalized = nfc.normalize(leaf).to_lowercase();
+    let matches: Vec<_> = visible
+        .iter()
+        .filter(|(name, _)| {
+            name.to_lowercase().starts_with(&query)
+                || nfc.normalize(name).to_lowercase().starts_with(&normalized)
+        })
+        .collect();
+    let (first, rest) = matches.split_first()?;
+    if rest.is_empty() {
+        return Some(FolderTab::Descend(&first.1));
+    }
+    let mut prefix: Vec<char> = first.0.chars().collect();
+    for (name, _) in rest {
+        let shared = prefix
+            .iter()
+            .copied()
+            .zip(name.chars())
+            .take_while(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
+            .count();
+        prefix.truncate(shared);
+    }
+    let name: String = prefix.into_iter().collect();
+    let folded = name.to_lowercase();
+    (folded.encode_utf16().count() > query.encode_utf16().count()
+        && matches
+            .iter()
+            .all(|(name, _)| name.to_lowercase().starts_with(&folded)))
+    .then_some(FolderTab::Prefix(name))
 }
 
 fn split_folder_query(text: &str) -> (Option<&Path>, &str) {
@@ -354,6 +448,40 @@ mod local_browse_tests {
         assert_eq!(folder_match("topalpha", "alpha"), Some((3, 9)));
         assert_eq!(folder_match("t-a-l-p-h-a", "alpha"), Some((4, 26)));
         assert_eq!(folder_match("alpine", "alpha"), None);
+    }
+
+    #[test]
+    fn tab_only_completes_prefixes_and_never_splits_unicode_scalars() {
+        let entries = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (name.to_string(), PathBuf::from(name)))
+                .collect::<Vec<_>>()
+        };
+        let list = entries(&["Alpha", "Alpine", "top-alpha"]);
+        assert_eq!(
+            folder_tab_completion(&list, "a"),
+            Some(FolderTab::Prefix("Alp".into()))
+        );
+        assert_eq!(folder_tab_completion(&list, "alp"), None);
+        assert_eq!(
+            folder_tab_completion(&list, "alpi"),
+            Some(FolderTab::Descend(Path::new("Alpine")))
+        );
+        assert_eq!(
+            folder_tab_completion(&entries(&["top-alpha"]), "alpha"),
+            None
+        );
+        let accented = entries(&["Café"]);
+        assert_eq!(
+            folder_tab_completion(&accented, "Cafe\u{301}"),
+            Some(FolderTab::Descend(Path::new("Café")))
+        );
+        assert_eq!(
+            folder_tab_completion(&entries(&["😀one", "😁two"]), ""),
+            None
+        );
+        assert_eq!(folder_tab_completion(&entries(&["ΟΣα", "οσβ"]), "ο"), None);
     }
 }
 
@@ -714,19 +842,29 @@ pub fn overlay(
                 )
                 .into()
             } else if current == Picker::Local {
-                let local_browse = local_browse.clone();
+                let edit = local_browse.clone();
                 let local_home = home.clone();
+                let keys = local_browse.clone();
+                let key_home = home.clone();
+                let key_path = path.clone();
+                let key_step = step.clone();
                 Expanded::new(
-                    EditableText::new(path.clone())
-                        .placeholder("Absolute folder path")
-                        .placeholder_color(MUTED)
-                        .style(
-                            TextStyle::new()
-                                .font_family("Liberation Sans")
-                                .font_size(14.0)
-                                .color(INK),
-                        )
-                        .on_changed(move |value| local_browse.edited(value, local_home.as_deref())),
+                    KeyboardListener::new(
+                        EditableText::new(path.clone())
+                            .placeholder("Absolute folder path")
+                            .placeholder_color(MUTED)
+                            .style(
+                                TextStyle::new()
+                                    .font_family("Liberation Sans")
+                                    .font_size(14.0)
+                                    .color(INK),
+                            )
+                            .on_changed(move |value| edit.edited(value, local_home.as_deref())),
+                    )
+                    .include_semantics(false)
+                    .on_key(move |event| {
+                        keys.editor_key(&event, &key_step, &key_path, key_home.as_deref())
+                    }),
                 )
                 .into()
             } else {

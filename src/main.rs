@@ -2892,10 +2892,24 @@ mod ui_tests {
             sim.click("Close thread find").unwrap();
         });
         assert_eq!(geometry(&mut app, 1000.0), Some(Offset::new(708.0, 48.0)));
+        // Flutter-compatible raw tooltips get the first Escape when visible.
+        // Confirm that this closes only the tooltip, then dismiss the popover.
+        assert!(
+            app.transient_surfaces(window)
+                .iter()
+                .any(|surface| { surface.role == incular::widgets::TransientRole::Tooltip })
+        );
         interact(&mut app, |sim| {
             sim.focus(thread_details::TOGGLE).unwrap();
             sim.press(Code::Escape).unwrap();
         });
+        assert_eq!(geometry(&mut app, 1000.0), Some(Offset::new(708.0, 48.0)));
+        assert!(
+            !app.transient_surfaces(window)
+                .iter()
+                .any(|surface| { surface.role == incular::widgets::TransientRole::Tooltip })
+        );
+        interact(&mut app, |sim| sim.press(Code::Escape).unwrap());
         assert_eq!(geometry(&mut app, 1000.0), None);
         interact(&mut app, |sim| {
             sim.click(thread_details::TOGGLE).unwrap();
@@ -3228,6 +3242,34 @@ mod ui_tests {
         });
         assert!(LocalProjects::new(profile).list().unwrap().is_empty());
         assert!(nested.is_dir());
+    }
+
+    #[test]
+    fn local_folder_tab_extends_the_prefix_then_descends_without_opening() {
+        let tmp = Fixture::new();
+        let home = tmp.0.join("Home");
+        let profile = tmp.0.join("profile");
+        fs::create_dir_all(home.join("Alpha")).unwrap();
+        fs::create_dir_all(home.join("Alpine").join("Nested")).unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(home.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.focus("Absolute folder path").unwrap();
+            sim.type_text(format!("{}{}a", home.display(), std::path::MAIN_SEPARATOR))
+                .unwrap();
+            sim.press("Tab".parse().unwrap()).unwrap();
+            // Tab completes "a" to "Alp" and keeps the text input focused;
+            // otherwise this appended "i" could not select Alpine.
+            sim.type_text("i").unwrap();
+            sim.press("Tab".parse().unwrap()).unwrap();
+            assert!(sim.focus("Alpha").is_err());
+            sim.focus("Nested").unwrap();
+            sim.focus("Open folder").unwrap();
+        });
+        assert!(LocalProjects::new(profile).list().unwrap().is_empty());
     }
 
     #[test]

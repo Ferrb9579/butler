@@ -161,6 +161,8 @@ pub struct Visibility {
     popover: Signal<Option<Presentation>>,
     details_focus: FocusNode,
     content_focus: FocusNode,
+    path_menu_focus: FocusNode,
+    branch_menu_focus: FocusNode,
 }
 
 impl Default for Visibility {
@@ -173,6 +175,10 @@ impl Visibility {
     pub fn new(profile: Option<PathBuf>) -> Self {
         let content_focus = FocusNode::new();
         content_focus.set_skip_traversal(true);
+        let path_menu_focus = FocusNode::new();
+        path_menu_focus.set_skip_traversal(true);
+        let branch_menu_focus = FocusNode::new();
+        branch_menu_focus.set_skip_traversal(true);
         Self {
             profile,
             hydrated: Rc::new(RefCell::new(BTreeMap::new())),
@@ -182,6 +188,8 @@ impl Visibility {
             popover: Signal::new(None),
             details_focus: FocusNode::new(),
             content_focus,
+            path_menu_focus,
+            branch_menu_focus,
         }
     }
 
@@ -506,6 +514,12 @@ impl LocalDetails {
 
     fn copy_menu(&self, row: Widget, action: CopyAction, value: String) -> Widget {
         let menu = MenuController::new();
+        // Opening a raw context menu places focus in its own scope so Escape
+        // dismisses that menu rather than an unrelated surface in the window.
+        let focus = match action {
+            CopyAction::WorkspacePath => self.visibility.path_menu_focus.clone(),
+            CopyAction::BranchName => self.visibility.branch_menu_focus.clone(),
+        };
         let close = menu.clone();
         let clipboard = self.clipboard.clone();
         let popup = RawMenuAnchor::new(menu, move |_, layout| {
@@ -559,7 +573,8 @@ impl LocalDetails {
                 .on_tap_outside(move |_| dismiss.close());
             Stack::new([Positioned::new(panel).left(x).top(y).width(width)]).into()
         })
-        .child(row)
+        .child(Focus::new(row).node(focus.clone()))
+        .child_focus_node(focus)
         .builder(|_, menu, row| {
             let open = menu.clone();
             Listener::new(row.expect("workspace row"))

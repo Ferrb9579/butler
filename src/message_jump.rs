@@ -159,14 +159,16 @@ impl Jump {
         if self.target().is_none() || posted.replace(Some(self.key)) == Some(self.key) {
             return;
         }
-        let key = self.key.into();
+        // Carry the plain global identity through the dispatcher. Incular's
+        // generic Key also represents local, non-Send object keys.
+        let key = self.key;
 
         cx.dispatch(move |runtime| {
             let owner = runtime.dispatcher();
 
             add_post_frame_callback(move |_| {
                 owner.dispatch(move |runtime| {
-                    if let Some(element) = runtime.tree().element_with_key(&key)
+                    if let Some(element) = runtime.tree().element_with_key(&key.into())
                         && Scrollable::ensure_visible(
                             runtime.tree(),
                             element,

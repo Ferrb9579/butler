@@ -162,8 +162,8 @@ capture_one() (
     capture_reference_new_project_form "$window"
   elif [[ "$name" == butler-new-project-keys ]]; then
     capture_butler_new_project_keys "$window" "$runtime/state/butler"
-  elif [[ "$name" == butler-local-folder-filter ]]; then
-    capture_butler_local_folder_filter "$window" "$runtime/state/butler" "$runtime/home"
+  elif [[ "$name" == butler-local-folder-filter || "$name" == butler-local-folder-tab ]]; then
+    capture_butler_local_folder_filter "$window" "$runtime/state/butler" "$runtime/home" "$name"
   elif [[ "$name" == t3-git-url-review || "$name" == butler-git-url-review ]]; then
     capture_git_url_review "$window" "${name%-git-url-review}" "$runtime"
   elif [[ "$name" == butler-git-url-keys ]]; then
@@ -533,8 +533,8 @@ verify_butler_new_project_keys() (
 )
 
 capture_butler_local_folder_filter() {
-  local window=$1 state=$2 home=$3 tick coords x y frame
-  local prefix="$out/butler-local-folder-filter"
+  local window=$1 state=$2 home=$3 name=$4 tick coords x y frame
+  local prefix="$out/$name"
   local input='510x40+389+84' rows='430x143+362+199'
   [[ ! -e "$state/local-projects" ]] || return 1
   click_project_control "$window" "$prefix-landing.png" '160x40+604+442' 'Add project' 7 || return 1
@@ -553,7 +553,15 @@ capture_butler_local_folder_filter() {
     sleep 0.4
   done
   (( tick < 15 )) || return 1
-  xdotool type --clearmodifiers 'alpi' || return 1
+  if [[ "$name" == butler-local-folder-tab ]]; then
+    # With both results visible, Tab must expand "a" to "Alp" without
+    # leaving the input. Then typing "i" distinguishes it from a no-op.
+    xdotool type --clearmodifiers a || return 1
+    xdotool windowfocus "$window" key --clearmodifiers Tab || return 1
+    xdotool type --clearmodifiers i || return 1
+  else
+    xdotool type --clearmodifiers 'alpi' || return 1
+  fi
   frame="$prefix-filtered.png"
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
@@ -566,9 +574,14 @@ capture_butler_local_folder_filter() {
     sleep 0.4
   done
   (( tick < 15 )) || return 1
-  read -r x y <<<"$coords"
-  # The only result click is bound to real Alpine row pixels. Never use Open.
-  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  if [[ "$name" == butler-local-folder-tab ]]; then
+    # Send the second Tab only after the real filtered row is visible.
+    xdotool windowfocus "$window" key --clearmodifiers Tab || return 1
+  else
+    read -r x y <<<"$coords"
+    # The only result click is bound to real Alpine row pixels. Never use Open.
+    xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  fi
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-browsed.png" "$rows" 'Nested Child' 11 >/dev/null || return 1
   settings_phrase "$prefix-browsed.png" '170x30+567+164' 'Open folder' 7 >/dev/null &&
@@ -576,10 +589,10 @@ capture_butler_local_folder_filter() {
 }
 
 verify_butler_local_folder_filter() (
-  local name='butler-local-folder-filter' rc
+  local name=${1:-butler-local-folder-filter} rc
   local runtime="$tmp/$name" marker="$out/$name-unverified" notes="$out/$name-capture-notes.txt"
   touch "$marker" || return 1
-  echo 'Optional Butler-only Local folder typeahead using a disposable home; separate manual-import fixture retained.' >"$notes" || return 1
+  printf 'Optional Butler-only %s using a disposable home; separate manual-import fixture retained.\n' "$name" >"$notes" || return 1
   mkdir -p "$runtime/home/Alpha" "$runtime/home/Alpine/Nested Child" "$runtime/home/.Hidden Fixture" "$runtime/state/butler" || return 1
   touch "$runtime/home/Alpine File" || return 1
   printf '%s\n' 'butler-onboarding-complete-v1' >"$runtime/state/butler/onboarding" || return 1
@@ -592,7 +605,11 @@ verify_butler_local_folder_filter() (
     return 1
   fi
   rm -f -- "$marker" || return 1
-  echo 'Local folder fixture verified: typed filter excluded Alpha, clicking Alpine showed Nested Child, and no project was registered.' | tee -a "$notes"
+  if [[ "$name" == butler-local-folder-tab ]]; then
+    echo 'Local folder keyboard verified: Tab extended a to Alp, typing i selected the Alpine result list, and a second Tab showed Nested Child without registration.' | tee -a "$notes"
+  else
+    echo 'Local folder fixture verified: typed filter excluded Alpha, clicking Alpine showed Nested Child, and no project was registered.' | tee -a "$notes"
+  fi
 )
 
 verify_native_new_project() {
@@ -1940,6 +1957,13 @@ if [[ "${CAPTURE_BUTLER_LOCAL_FOLDER_FILTER:-0}" == 1 ]]; then
   set -e
   if (( local_folder_filter_rc != 0 )); then
     echo 'Optional native Butler Local folder typeahead did not complete; see unverified marker' >&2
+  fi
+  set +e
+  verify_butler_local_folder_filter butler-local-folder-tab
+  local_folder_tab_rc=$?
+  set -e
+  if (( local_folder_tab_rc != 0 )); then
+    echo 'Optional native Butler Local folder Tab check did not complete; see unverified marker' >&2
   fi
 fi
 if [[ "${CAPTURE_T3_NEW_PROJECT_FORM:-0}" == 1 ]]; then

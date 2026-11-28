@@ -145,6 +145,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -464,6 +473,12 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "bit-set"
@@ -1780,7 +1795,7 @@ dependencies = [
 [[package]]
 name = "incular"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-accessibility",
  "incular-animation",
@@ -1807,7 +1822,7 @@ dependencies = [
 [[package]]
 name = "incular-accessibility"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "accesskit",
  "incular-core",
@@ -1817,20 +1832,28 @@ dependencies = [
 [[package]]
 name = "incular-animation"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
+ "futures-core",
  "incular-core",
 ]
 
 [[package]]
 name = "incular-assets"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
+dependencies = [
+ "base64",
+ "flate2",
+ "futures-core",
+ "incular-core",
+ "serde_json",
+]
 
 [[package]]
 name = "incular-config"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "icu_datetime",
  "icu_decimal",
@@ -1838,15 +1861,19 @@ dependencies = [
  "icu_plurals",
  "icu_provider",
  "incular-core",
+ "js-sys",
  "thiserror 2.0.21",
+ "wasm-bindgen",
 ]
 
 [[package]]
 name = "incular-core"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "bitflags 2.13.2",
+ "futures-core",
+ "indexmap",
  "keyboard-types 0.8.3",
  "kurbo",
  "palette",
@@ -1860,7 +1887,7 @@ dependencies = [
 [[package]]
 name = "incular-desktop"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -1893,7 +1920,7 @@ dependencies = [
 [[package]]
 name = "incular-gestures"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-core",
  "thiserror 2.0.21",
@@ -1902,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "incular-host"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -1915,9 +1942,13 @@ dependencies = [
 [[package]]
 name = "incular-image"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
+ "futures-channel",
  "image",
+ "image-webp",
+ "incular-animation",
+ "incular-assets",
  "incular-config",
  "incular-core",
  "lru",
@@ -1928,7 +1959,7 @@ dependencies = [
 [[package]]
 name = "incular-layout"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-config",
  "incular-core",
@@ -1937,7 +1968,7 @@ dependencies = [
 [[package]]
 name = "incular-linux"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -1957,7 +1988,7 @@ dependencies = [
 [[package]]
 name = "incular-macos"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "block2 0.5.1",
  "incular-config",
@@ -1978,7 +2009,7 @@ dependencies = [
 [[package]]
 name = "incular-navigation"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-core",
  "incular-widgets",
@@ -1991,20 +2022,23 @@ dependencies = [
 [[package]]
 name = "incular-platform"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
- "bitflags 2.13.2",
  "directories",
  "incular-config",
  "incular-core",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "url",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
 name = "incular-rendering"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-assets",
  "incular-core",
@@ -2016,13 +2050,15 @@ dependencies = [
 [[package]]
 name = "incular-runtime"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "bitflags 2.13.2",
  "incular-accessibility",
  "incular-animation",
+ "incular-assets",
  "incular-config",
  "incular-core",
+ "incular-image",
  "incular-navigation",
  "incular-platform",
  "incular-rendering",
@@ -2044,7 +2080,7 @@ dependencies = [
 [[package]]
 name = "incular-scroll"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-animation",
  "incular-config",
@@ -2056,7 +2092,7 @@ dependencies = [
 [[package]]
 name = "incular-semantics"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "incular-core",
 ]
@@ -2064,7 +2100,7 @@ dependencies = [
 [[package]]
 name = "incular-text"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "bitflags 2.13.2",
  "icu_properties",
@@ -2072,6 +2108,7 @@ dependencies = [
  "incular-assets",
  "incular-config",
  "incular-core",
+ "incular-gestures",
  "incular-rendering",
  "lru",
  "parley",
@@ -2083,9 +2120,8 @@ dependencies = [
 [[package]]
 name = "incular-wgpu"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
- "ab_glyph",
  "ab_glyph_rasterizer",
  "bytemuck",
  "incular-assets",
@@ -2110,7 +2146,7 @@ dependencies = [
 [[package]]
 name = "incular-widgets"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "bitflags 2.13.2",
  "icu_segmenter",
@@ -2126,6 +2162,7 @@ dependencies = [
  "incular-scroll",
  "incular-semantics",
  "incular-text",
+ "regex",
  "serde_json",
  "smart-default",
  "stacker",
@@ -2136,7 +2173,7 @@ dependencies = [
 [[package]]
 name = "incular-windows"
 version = "0.1.5"
-source = "git+https://github.com/FabortLabs/incular.git?rev=71feef92286dfd6f8accd9c17c14f292da746490#71feef92286dfd6f8accd9c17c14f292da746490"
+source = "git+https://github.com/FabortLabs/incular.git?rev=b71eba8f6b60f3107a5aebc1fa62402660dabdf3#b71eba8f6b60f3107a5aebc1fa62402660dabdf3"
 dependencies = [
  "crash-handler",
  "incular-config",
@@ -3681,6 +3718,35 @@ dependencies = [
  "libredox",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "renderdoc-sys"

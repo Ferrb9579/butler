@@ -390,7 +390,7 @@ mod tests {
                         matrices
                             .last()
                             .unwrap()
-                            .transform_rect_bbox(path.bounds().unwrap()),
+                            .transform_rect_bbox(path.tight_bounds().unwrap()),
                     );
                 }
                 _ => {}
@@ -486,7 +486,7 @@ mod tests {
                     let rect = matrices
                         .last()
                         .unwrap()
-                        .transform_rect_bbox(path.bounds().unwrap());
+                        .transform_rect_bbox(path.tight_bounds().unwrap());
                     if rect.origin.y >= registry_top && rect.origin.y < registry_top + 36.0 {
                         acp = Some(rect);
                     }
