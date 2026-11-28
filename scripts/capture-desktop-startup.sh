@@ -203,8 +203,9 @@ capture_one() (
     await_text "$window" "$out/butler-add-project.png" 'Local[[:space:]]*folder' '260x24+365+214'
     xdotool windowfocus "$window" mousemove --window "$window" 438 230 click 1
     xdotool mousemove 1390 890
-    await_text "$window" "$out/butler-local-folder.png" 'Absolute[[:space:]]*folder[[:space:]]*path' '270x40+390+84'
+    await_project_phrase "$window" "$out/butler-local-folder.png" '430x112+362+127' 'Directories' 11 >/dev/null
     xdotool windowfocus "$window" mousemove --window "$window" 456 104 click 1
+    xdotool key --clearmodifiers ctrl+a
     xdotool type --clearmodifiers "$project_fixture"
     await_text "$window" "$out/butler-local-folder-typed.png" 'ParityFixture' '510x40+390+84'
     click_project_control "$window" "$out/butler-local-folder-add.png" '100x40+824+84' 'Add Enter' 7
@@ -541,13 +542,12 @@ capture_butler_local_folder_filter() {
   [[ ! -e "$state/local-projects" ]] || return 1
   click_project_control "$window" "$prefix-landing.png" '160x40+604+442' 'Add project' 7 || return 1
   click_project_control "$window" "$prefix-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
-  if [[ "$name" == butler-local-folder-tab ]]; then
-    # Do not click the input in the keyboard fixture: typing must work from
-    # the focus claimed when the palette switches from Sources to Local.
-    await_project_phrase "$window" "$prefix-empty.png" "$input" 'Absolute folder path' 7 >/dev/null || return 1
-  else
-    click_project_control "$window" "$prefix-empty.png" "$input" 'Absolute folder path' 7 || return 1
+  await_project_phrase "$window" "$prefix-empty.png" '430x112+362+127' 'Directories' 11 >/dev/null || return 1
+  if [[ "$name" != butler-local-folder-tab ]]; then
+    xdotool windowfocus "$window" mousemove --window "$window" 450 104 click 1 || return 1
   fi
+  # In the keyboard fixture the input must already have focus.
+  xdotool key --clearmodifiers ctrl+a || return 1
   xdotool type --clearmodifiers "$home/" || return 1
   frame="$prefix-unfiltered.png"
   for ((tick=0; tick<15; tick++)); do

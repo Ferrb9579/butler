@@ -3,6 +3,7 @@ mod assistant_markdown;
 mod branch_lookup;
 mod composer_drafts;
 mod empty_workspace;
+mod folder_paste;
 mod message_jump;
 mod message_search;
 mod project_favicon;
@@ -3390,6 +3391,31 @@ mod ui_tests {
         let projects = LocalProjects::new(profile).list().unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].root, root.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn local_folder_pasted_path_replaces_the_prefilled_home_query() {
+        let tmp = Fixture::new();
+        let home = tmp.0.join("Home");
+        let path = tmp.0.join("Pasted Folder");
+        let profile = tmp.0.join("profile");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&path).unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile.clone()), Some(home), "Fixture".into()).unwrap();
+        let quoted = format!("\"{}\"", path.display());
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            // Home should start at its logical root, without a parent result.
+            assert!(sim.focus("Parent directory").is_err());
+            sim.type_text(quoted).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Pasted Folder").unwrap();
+        });
+        let projects = LocalProjects::new(profile).list().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].root, path.canonicalize().unwrap());
     }
 
     #[test]

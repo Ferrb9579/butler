@@ -204,6 +204,7 @@ pub struct LocalBrowse {
     error: Signal<Option<String>>,
     home: Signal<Option<PathBuf>>,
     home_relative: Signal<bool>,
+    previous_query: Signal<String>,
     focus: FocusNode,
     highlighted: Signal<Option<PathBuf>>,
     scroll: ScrollController,
@@ -218,13 +219,14 @@ impl LocalBrowse {
             error: Signal::new(None),
             home: Signal::new(None),
             home_relative: Signal::new(false),
+            previous_query: Signal::new(String::new()),
             focus: FocusNode::new(),
             highlighted: Signal::new(None),
             scroll: ScrollController::default(),
         }
     }
 
-    fn reset(&self, home: Option<&Path>) {
+    fn reset(&self, home: Option<&Path>, editor: &TextEditingController) {
         self.clear_highlight();
         self.leaf.set(String::new());
         self.requested.set(None);
@@ -234,10 +236,9 @@ impl LocalBrowse {
             .filter(|p| p.is_absolute())
             .and_then(|p| p.canonicalize().ok());
         self.home.set(home.clone());
-        self.home_relative.set(false);
-        if let Some(home) = home.as_deref() {
-            self.load(home);
-        }
+        let initial = if home.is_some() { "~/" } else { "" };
+        self.edited(initial);
+        set_folder_query(editor, initial.to_owned());
     }
 
     fn load(&self, directory: &Path) -> bool {
@@ -262,6 +263,7 @@ impl LocalBrowse {
 
     fn edited(&self, text: &str) {
         self.clear_highlight();
+        self.previous_query.set(text.to_owned());
         let (directory, leaf) = split_folder_query(text);
         self.leaf.set(leaf.to_owned());
         self.home_relative.set(is_home_path(text));
@@ -276,6 +278,17 @@ impl LocalBrowse {
             self.requested.set(None);
             self.listing.set(None);
             self.error.set(None);
+        }
+    }
+
+    fn user_edited(&self, next: &str, editor: &TextEditingController, step: &Signal<Picker>) {
+        let previous = self.previous_query.get();
+        let resolved = crate::folder_paste::resolve_pasted_folder_query(&previous, next);
+        self.edited(&resolved);
+        if next.is_empty() && self.home.get().is_some() {
+            step.set(Picker::Sources);
+        } else if resolved != next {
+            set_folder_query(editor, resolved);
         }
     }
 
@@ -298,7 +311,8 @@ impl LocalBrowse {
             if !text.ends_with(std::path::is_separator) {
                 text.push(std::path::MAIN_SEPARATOR);
             }
-            editor.set_text(text);
+            self.previous_query.set(text.clone());
+            set_folder_query(editor, text);
         }
     }
 
@@ -453,15 +467,17 @@ impl LocalBrowse {
                 let prefix = directory.and_then(Path::to_str).unwrap_or("");
                 let next = format!("{prefix}{name}");
                 self.edited(&next);
-                let caret = next.len();
-                editor.set_value(
-                    TextEditingValue::new(next).with_selection(TextSelection::collapsed(caret)),
-                );
+                set_folder_query(editor, next);
             }
             None => {}
         }
         true
     }
+}
+
+fn set_folder_query(editor: &TextEditingController, text: String) {
+    let caret = text.len();
+    editor.set_value(TextEditingValue::new(text).with_selection(TextSelection::collapsed(caret)));
 }
 
 fn next_browse_highlight(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
@@ -1093,6 +1109,8 @@ pub fn overlay(
                 .into()
             } else if current == Picker::Local {
                 let edit = local_browse.clone();
+                let changed_path = path.clone();
+                let changed_step = step.clone();
                 let keys = local_browse.clone();
                 let key_path = path.clone();
                 let key_step = step.clone();
@@ -1110,7 +1128,9 @@ pub fn overlay(
                                     .font_size(14.0)
                                     .color(INK),
                             )
-                            .on_changed(move |value| edit.edited(value)),
+                            .on_changed(move |value| {
+                                edit.user_edited(value, &changed_path, &changed_step);
+                            }),
                     )
                     .include_semantics(false)
                     .on_key(move |event| {
@@ -1175,8 +1195,7 @@ pub fn overlay(
                     let local_editor = path.clone();
                     let step = step.clone();
                     move || {
-                        local_editor.clear();
-                        local_browse.reset(home.as_deref());
+                        local_browse.reset(home.as_deref(), &local_editor);
                         step.set(Picker::Local);
                         // The source picker swaps its input into an already
                         // open modal. Request the incoming editor, rather than
