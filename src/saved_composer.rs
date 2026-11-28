@@ -21,29 +21,32 @@ const RADIUS: f32 = 16.0;
 pub fn view(
     thread_title: &str,
     controller: TextEditingController,
+    focus: Option<FocusNode>,
     changed: impl Fn(&str) + 'static,
 ) -> Widget {
-    let editor = Widget::from(
-        EditableText::new(controller)
-            .on_changed(changed)
-            .input_formatter(DraftLength)
-            .placeholder(PLACEHOLDER)
-            .placeholder_color(MUTED)
-            .cursor_color(INK)
-            .input_type(TextInputTypeHint::Multiline)
-            .input_action(TextInputActionHint::Newline)
-            .min_lines(Some(2))
-            .max_lines(Some(9))
-            .style(
-                typography::interface()
-                    .font_size(14.0)
-                    .line_height_absolute(22.75)
-                    .font_weight(FontWeight::W400)
-                    .color(INK),
-            ),
-    )
-    .accessibility_label(format!("Message {thread_title}"))
-    .accessibility_description("Local draft. Sending is unavailable without a provider.");
+    let mut editor = EditableText::new(controller)
+        .on_changed(changed)
+        .input_formatter(DraftLength)
+        .placeholder(PLACEHOLDER)
+        .placeholder_color(MUTED)
+        .cursor_color(INK)
+        .input_type(TextInputTypeHint::Multiline)
+        .input_action(TextInputActionHint::Newline)
+        .min_lines(Some(2))
+        .max_lines(Some(9))
+        .style(
+            typography::interface()
+                .font_size(14.0)
+                .line_height_absolute(22.75)
+                .font_weight(FontWeight::W400)
+                .color(INK),
+        );
+    if let Some(focus) = focus {
+        editor = editor.focus_node(focus);
+    }
+    let editor = Widget::from(editor)
+        .accessibility_label(format!("Message {thread_title}"))
+        .accessibility_description("Local draft. Sending is unavailable without a provider.");
     let body = Container::new()
         .padding(EdgeInsets::from_ltrb(16.0, 16.0, 16.0, 8.0))
         // Tiptap's 208px scroll height has 4px negative margins top/bottom.
@@ -133,7 +136,7 @@ mod tests {
         Runtime::new(
             Directionality::new(
                 TextDirection::Ltr,
-                view("Release launch check", controller.clone(), |_| {}),
+                view("Release launch check", controller.clone(), None, |_| {}),
             )
             .into(),
         )

@@ -471,6 +471,55 @@ pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<Explo
     Ok(ExplorerChildren { entries, truncated })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct OpenExplorerTree {
+    pub folders: Vec<(std::path::PathBuf, ExplorerChildren)>,
+    pub truncated: bool,
+}
+
+/// Expand visible indexed descendant directories in one bounded worker.
+/// Git-ignored trees remain available through manual folder opens; they
+/// are not recursively traversed merely because the user expanded all.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn expand_explorer_tree(root: &Path) -> io::Result<OpenExplorerTree> {
+    let index = index_local(root)?;
+    Ok(expand_indexed_explorer_tree(root, &index))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn expand_indexed_explorer_tree(root: &Path, index: &Index) -> OpenExplorerTree {
+    let mut directories = std::collections::BTreeSet::new();
+    for path in &index.paths {
+        directories.extend(
+            path.ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_owned),
+        );
+    }
+    let mut remaining = INDEX_LIMIT;
+    let mut folders = Vec::new();
+    let mut truncated = index.truncated;
+    for path in directories {
+        if remaining == 0 || folders.len() >= INDEX_LIMIT {
+            truncated = true;
+            break;
+        }
+        // A removed or unreadable directory is not a successful reveal.
+        let Ok(mut children) = explorer_children(root, Some(&path)) else {
+            continue;
+        };
+        if children.entries.len() > remaining {
+            children.entries.truncate(remaining);
+            children.truncated = true;
+        }
+        truncated |= children.truncated;
+        remaining -= children.entries.len();
+        folders.push((path, children));
+    }
+    OpenExplorerTree { folders, truncated }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContentOptions {
     pub match_case: bool,
@@ -704,6 +753,23 @@ not a result";
         );
         assert_eq!(matching_files(&index, "rme"), [PathBuf::from("README.md")]);
         assert!(matching_files(&index, "not-existent").is_empty());
+        let all = expand_indexed_explorer_tree(&root, &index);
+        assert_eq!(
+            all.folders
+                .iter()
+                .map(|(path, _)| path.as_path())
+                .collect::<Vec<_>>(),
+            [Path::new("src")],
+            "bulk expansion never crawls the Git-ignored build tree"
+        );
+        assert_eq!(
+            explorer_children(&root, Some(Path::new("build")))
+                .unwrap()
+                .entries[0]
+                .path,
+            Path::new("build/noise.txt"),
+            "the same ignored folder remains reachable by explicit open"
+        );
     }
 
     #[test]

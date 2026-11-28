@@ -10,6 +10,8 @@ mod file_explorer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_media;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_mentions;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_picker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_resize;
@@ -169,7 +171,7 @@ fn application_with_services(
     let picker = Signal::new(Picker::Closed);
     let root_palette = root_palette::RootPalette::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let files = file_picker::Files::new(profile.clone());
+    let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -439,6 +441,7 @@ fn application_with_services(
                         current.as_ref().map(|turn| turn.id),
                         viewport.width,
                         show_sidebar,
+                        saved_input.clone(),
                     )
                 });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -4921,6 +4924,15 @@ mod ui_tests {
                 sim.focus("Open workspace file: src/deeper/needle.txt")
                     .is_err()
             );
+            sim.click("Expand all folders").unwrap();
+            assert!(waits("Open workspace file: src/deeper/needle.txt"));
+            sim.click("Collapse all folders").unwrap();
+            assert!(waits("Expand folder: src"));
+            assert!(
+                sim.focus("Open workspace file: src/deeper/needle.txt")
+                    .is_err()
+            );
+            sim.click("Expand folder: src").unwrap();
             sim.focus("Search Explorer Fixture files").unwrap();
             sim.type_text("needle").unwrap();
             assert!(waits("Open workspace file: src/deeper/needle.txt"));
@@ -4970,6 +4982,20 @@ mod ui_tests {
             }));
             assert!(sim.focus("Show file explorer").is_ok());
             assert!(sim.focus("Search Explorer Fixture files").is_err());
+            sim.click("Show file explorer").unwrap();
+            assert!(
+                (0..100).any(|_| {
+                    if sim
+                        .focus("Open workspace file: src/deeper/needle.txt")
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                }),
+                "a previously opened deep folder is restored independently of the active src/note.txt"
+            );
         });
         assert_eq!(
             fs::read_to_string(root.join("src/note.txt")).unwrap(),
@@ -4982,6 +5008,156 @@ mod ui_tests {
         assert_eq!(
             fs::read_to_string(root.join("root-decoy.txt")).unwrap(),
             "Should not match the filter"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn explorer_mention_actions_copy_or_append_only_when_explicitly_activated() {
+        use incular::{
+            core::{
+                InputEvent, PointerDeviceKind, PointerPhase, PointerSampleMetadata,
+                SECONDARY_POINTER_BUTTON,
+            },
+            platform::{PlatformEvent, TransferFormat, TransferReadRequest},
+        };
+        let fixture = Fixture::new();
+        let profile = fixture.0.join("profile");
+        let root = fixture.0.join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/__init__.py"),
+            "workspace bytes stay untouched",
+        )
+        .unwrap();
+        let project = LocalProjects::new(&profile)
+            .open_named(&root, "Mentions Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&profile);
+        let thread = Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(project.root),
+            prompt: "Mention fixture".into(),
+            reply: "A saved local reply.".into(),
+            follow_ups: Vec::new(),
+        };
+        store.save(&thread).unwrap();
+        let mut app = application(
+            Some(profile.clone()),
+            Some(fixture.0.clone()),
+            "Fixture".into(),
+        )
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(1280.0, 800.0));
+        let frame = |app: &mut Application| {
+            for _ in 0..3 {
+                app.process_runtime_work();
+                app.run_window_frame_at(window, bounds, std::time::Instant::now())
+                    .unwrap()
+                    .unwrap();
+            }
+        };
+        let copy = |app: &mut Application| {
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let transfer = runtime
+                    .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                    .unwrap();
+                send.send(transfer.plain_text_value().unwrap().unwrap().to_string())
+                    .unwrap();
+            });
+            app.process_runtime_work();
+            receive.try_recv().unwrap()
+        };
+        let menu = |app: &mut Application| {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                app.handle_window_event(WindowEvent::platform(
+                    window,
+                    PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                        pointer: 0,
+                        device: 1,
+                        kind: PointerDeviceKind::Mouse,
+                        buttons: if phase == PointerPhase::Down {
+                            SECONDARY_POINTER_BUTTON
+                        } else {
+                            0
+                        },
+                        button: Some(SECONDARY_POINTER_BUTTON),
+                        sample: PointerSampleMetadata::default(),
+                        phase,
+                        position: Offset::new(1074.0, 153.0),
+                    }),
+                ));
+            }
+            frame(app);
+            assert!(
+                app.transient_surfaces(window)
+                    .iter()
+                    .any(|surface| surface.role == TransientRole::Menu)
+            );
+        };
+        frame(&mut app);
+        app.dispatch(|runtime| runtime.set_clipboard_text("existing clipboard"));
+        interact(&mut app, |sim| {
+            sim.click("Open thread: Mention fixture").unwrap();
+            sim.focus("Message Mention fixture").unwrap();
+            sim.type_text("Please read").unwrap();
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("init").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open file: src/__init__.py").is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }));
+            sim.press(Code::Enter).unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open workspace file: src/__init__.py").is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }));
+        });
+        frame(&mut app);
+        menu(&mut app);
+        interact(&mut app, |sim| sim.press(Code::Escape).unwrap());
+        frame(&mut app);
+        assert_eq!(copy(&mut app), "existing clipboard");
+        let mention = r"[\_\_init\_\_.py](src/__init__.py)";
+        menu(&mut app);
+        interact(&mut app, |sim| sim.click("Copy mention").unwrap());
+        frame(&mut app);
+        assert_eq!(copy(&mut app), mention);
+        menu(&mut app);
+        interact(&mut app, |sim| {
+            sim.click("Add to chat").unwrap();
+            sim.type_text("and check the tests").unwrap();
+        });
+        let thread_id = thread.id;
+        drop(app);
+        let disk =
+            fs::read_to_string(profile.join(format!("unsent-thread-text-{thread_id}.draft")))
+                .unwrap();
+        assert_eq!(
+            disk,
+            format!("butler-unsent-thread-text-v1\nPlease read {mention} and check the tests")
+        );
+        assert_eq!(store.load(thread_id).unwrap(), Some(thread));
+        assert_eq!(
+            fs::read_to_string(root.join("src/__init__.py")).unwrap(),
+            "workspace bytes stay untouched"
         );
     }
 

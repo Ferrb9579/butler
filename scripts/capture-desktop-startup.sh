@@ -257,6 +257,12 @@ capture_one() (
         echo 'Optional native PNG preview did not verify' >&2
       fi
     fi
+    if ! capture_native_file_tree_bulk "$window"; then
+      echo 'Optional native file tree bulk expansion did not verify' >&2
+    fi
+    if ! capture_native_file_mention "$window"; then
+      echo 'Optional native file mention clipboard route did not verify' >&2
+    fi
     if ! capture_native_jpeg_webp "$window"; then
       echo 'Optional native JPEG/WebP did not verify' >&2
     fi
@@ -2157,6 +2163,71 @@ capture_native_png_preview() {
   rm -f -- "$marker"
 }
 
+capture_native_file_tree_bulk() {
+  local window=$1 prefix="$out/butler-file-tree-bulk" tick
+  local marker="$out/butler-file-tree-bulk-unverified" tree='246x320+1030+115'
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  await_project_phrase "$window" "$prefix-before.png" "$tree" examples 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-before.png" "$tree" deep-token.txt 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1260 98 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_project_phrase "$window" "$prefix-expanded.png" "$tree" deep-token.txt 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1260 98 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-collapsed.png" || return 1
+    if settings_phrase "$prefix-collapsed.png" "$tree" src 11 >/dev/null &&
+       ! settings_phrase "$prefix-collapsed.png" "$tree" deep-token.txt 11 >/dev/null &&
+       ! settings_phrase "$prefix-collapsed.png" "$tree" project-note.txt 11 >/dev/null; then break; fi
+    sleep 0.32
+  done
+  (( tick < 12 )) || return 1
+  # Restore the initially open source folder for the separate clipboard probe.
+  click_project_control "$window" "$prefix-reopen.png" "$tree" src 11 || return 1
+  await_project_phrase "$window" "$prefix-restored.png" "$tree" project-note.txt 11 >/dev/null || return 1
+  printf '%s\n' 'Verified real indexed descendant appears on Expand all, disappears on Collapse all, and the original folder can reopen.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_file_mention() {
+  local window=$1 prefix="$out/butler-file-mention" coords x y tick
+  local marker="$out/butler-file-mention-unverified"
+  local tree='249x300+1029+117' menu input='510x37+385+86'
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-tree.png" || return 1
+    if coords=$(settings_phrase "$prefix-tree.png" "$tree" project-note.txt 11); then break; fi
+    sleep 0.25
+  done
+  (( tick < 12 )) || return 1
+  read -r x y <<<"$coords"
+  (( y >= 117 && y <= 416 )) || return 1
+  menu="260x89+1010+$((y - 6))"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 3 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_project_phrase "$window" "$prefix-menu.png" "$menu" 'Copy mention' 11 >/dev/null || return 1
+  settings_phrase "$prefix-menu.png" "$menu" 'Add to chat' 11 >/dev/null || return 1
+  click_project_control "$window" "$prefix-copy.png" "$menu" 'Copy mention' 11 || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+v || return 1
+  # Paste in a throwaway picker, never a composer or editable project file.
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-pasted.png" || return 1
+    if palette_text "$prefix-pasted.png" "$input" '[project-note.txt](src/project-note.txt)'; then
+      xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+      printf '%s\n' 'Verified X11 right-click, explicit Copy mention, and paste of the exact relative file mention into the disposable picker.' >"$prefix-notes.txt" || return 1
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.3
+  done
+  xdotool windowfocus "$window" key --clearmodifiers Escape || true
+  return 1
+}
+
 capture_media_file() {
   local window=$1 file=$2 name=$3 prefix=$4 tick
   local input='488x40+386+84' rows='516x140+369+130'
@@ -2165,7 +2236,10 @@ capture_media_file() {
   xdotool type --clearmodifiers "$name" || return 1
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-filtered.png" || return 1
-    if palette_text "$prefix-filtered.png" "$input" "$name" &&
+    # Native OCR occasionally detects the visible hyphen as a word gap.
+    # The exact file leaf is still required independently from the full query.
+    if { palette_text "$prefix-filtered.png" "$input" "$name" ||
+         palette_text "$prefix-filtered.png" "$input" "${name//-/ }"; } &&
        settings_phrase "$prefix-filtered.png" "$rows" "$file" 11 >/dev/null; then break; fi
     sleep 0.35
   done
@@ -2322,7 +2396,8 @@ verify_native_file_preview() {
   touch "$marker" || return 1
   printf '%s
 ' 'Disposable local file picker fixture: Ctrl+P, exact path match, Enter to preview, close without writing.' >"$notes" || return 1
-  mkdir -p -m 700 "$profile" "$root/src" || return 1
+  mkdir -p -m 700 "$profile" "$root/src/examples" || return 1
+  printf '%s\n' 'Unchanged nested tree fixture' >"$root/src/examples/deep-token.txt" || return 1
   printf '%s
 ' 'butler-onboarding-complete-v1' >"$profile/onboarding" || return 1
   printf '%s
@@ -2352,12 +2427,12 @@ header = block(b"IHDR", struct.pack(">IIBBBBB", 160, 96, 8, 6, 0, 0, 0))
 pixels = (bytes((0,)) + bytes((181, 29, 89, 255)) * 160) * 96
 pathlib.Path(sys.argv[1]).write_bytes(bytes((137,80,78,71,13,10,26,10)) + header + block(b"IDAT",zlib.compress(pixels)) + block(b"IEND",b""))
 PYTHON
-  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
+  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/src/examples/deep-token.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
   set +e
   GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
   rc=$?
   set -e
-  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
+  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/src/examples/deep-token.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
   (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
   rm -f -- "$marker" || return 1
   echo 'Verified native file filtering, text preview and close with unchanged navigation fixture files.' | tee -a "$notes"

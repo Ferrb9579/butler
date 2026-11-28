@@ -115,6 +115,7 @@ pub struct Files {
     image_zoom: Signal<Vec<(FileKey, f32)>>,
     explorers: Rc<RefCell<std::collections::HashMap<PathBuf, crate::file_explorer::Explorer>>>,
     explorer_profile: Option<butler::profile::Profile>,
+    clipboard: crate::thread_details::ClipboardWriter,
     widths: Signal<butler::profile::FilePaneWidths>,
     panel_resize: Separator<PaneScope>,
     explorer_resize: Separator<()>,
@@ -131,7 +132,10 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new(explorer_profile: Option<butler::profile::Profile>) -> Self {
+    pub fn new(
+        explorer_profile: Option<butler::profile::Profile>,
+        clipboard: crate::thread_details::ClipboardWriter,
+    ) -> Self {
         let show_explorer = explorer_profile
             .as_ref()
             .and_then(|profile| profile.file_explorer_open().ok())
@@ -157,6 +161,7 @@ impl Files {
             image_zoom: Signal::new(Vec::new()),
             explorers: Default::default(),
             explorer_profile,
+            clipboard,
             widths: Signal::new(widths),
             panel_resize: Separator::new(),
             explorer_resize: Separator::new(),
@@ -479,7 +484,9 @@ impl Files {
             .explorers
             .borrow_mut()
             .entry(key.root.clone())
-            .or_insert_with(|| crate::file_explorer::Explorer::new(key.root.clone()))
+            .or_insert_with(|| {
+                crate::file_explorer::Explorer::new(key.root.clone(), self.explorer_profile.clone())
+            })
             .clone();
         explorer.reveal(&key.path);
         selected.retain(|previous| !previous.in_scope(&key.root, key.thread));
@@ -549,12 +556,13 @@ impl Files {
         thread: Option<uuid::Uuid>,
         viewport: f32,
         sidebar: bool,
+        draft: Option<crate::composer_drafts::Editor>,
     ) -> Option<Widget> {
         let scope = (root.to_owned(), thread);
         let bounds = Bounds::panel(viewport, sidebar);
         let ordinary = bounds.choose(self.widths.get().get_panel(root, thread));
         let width = self.panel_resize.width(&scope, ordinary, bounds);
-        let panel = self.panel(root, project, thread, width)?;
+        let panel = self.panel(root, project, thread, width, draft)?;
         let saved = self.clone();
         let handle = self.panel_resize.widget(
             scope,
@@ -591,6 +599,7 @@ impl Files {
         project: &str,
         thread: Option<uuid::Uuid>,
         width: f32,
+        draft: Option<crate::composer_drafts::Editor>,
     ) -> Option<Widget> {
         let selected = self
             .selected_files
@@ -887,7 +896,8 @@ impl Files {
                     saved.save_widths(sizes);
                 },
             );
-            let explorer_view = explorer.view(project, &active.key.path, move |path| {
+            let actions = crate::file_mentions::Actions::new(self.clipboard.clone(), draft);
+            let explorer_view = explorer.view(project, &active.key.path, actions, move |path| {
                 state.open_path(root.clone(), thread, path, None);
             });
             let columns = Widget::from(
@@ -1723,15 +1733,19 @@ mod tests {
 
     #[test]
     fn a_file_tab_is_not_shown_in_another_project_or_saved_thread() {
-        let state = Files::new(None);
+        let state = Files::new(None, Default::default());
         let root = PathBuf::from("/example/project");
         let id = uuid::Uuid::new_v4();
         state.open_path(root.clone(), Some(id), PathBuf::from("src/view.rs"), None);
-        assert!(state.panel(&root, "Project", Some(id), 540.0).is_some());
-        assert!(state.panel(&root, "Project", None, 540.0).is_none());
         assert!(
             state
-                .panel(&root, "Project", Some(uuid::Uuid::new_v4()), 540.0)
+                .panel(&root, "Project", Some(id), 540.0, None)
+                .is_some()
+        );
+        assert!(state.panel(&root, "Project", None, 540.0, None).is_none());
+        assert!(
+            state
+                .panel(&root, "Project", Some(uuid::Uuid::new_v4()), 540.0, None)
                 .is_none()
         );
         assert!(
@@ -1740,7 +1754,8 @@ mod tests {
                     Path::new("/other/project"),
                     "Other Project",
                     Some(id),
-                    540.0
+                    540.0,
+                    None
                 )
                 .is_none()
         );

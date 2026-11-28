@@ -6,7 +6,8 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::project_file_views::{
-    ExplorerChildren, ExplorerEntry, Index, explorer_children, index_local, matching_files,
+    ExplorerChildren, ExplorerEntry, Index, expand_explorer_tree, explorer_children, index_local,
+    matching_files,
 };
 use incular::prelude::*;
 use std::{
@@ -41,6 +42,7 @@ type Listings = BTreeMap<Option<PathBuf>, (u64, Listing)>;
 #[derive(Clone)]
 pub struct Explorer {
     root: PathBuf,
+    profile: Option<butler::profile::Profile>,
     expanded: Signal<BTreeSet<PathBuf>>,
     revision: Signal<u64>,
     listing_ids: Rc<Cell<u64>>,
@@ -53,13 +55,22 @@ pub struct Explorer {
     index: Rc<RefCell<SearchIndex>>,
     index_generation: Rc<Cell<u64>>,
     index_requested: Rc<Cell<bool>>,
+    bulk: Signal<bool>,
+    bulk_generation: Rc<Cell<u64>>,
+    bulk_requested: Rc<Cell<Option<u64>>>,
+    bulk_status: Signal<Option<String>>,
 }
 
 impl Explorer {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf, profile: Option<butler::profile::Profile>) -> Self {
+        let expanded = profile
+            .as_ref()
+            .and_then(|p| p.expanded_file_tree_folders(&root).ok())
+            .unwrap_or_default();
         let state = Self {
             root,
-            expanded: Signal::new(BTreeSet::new()),
+            profile,
+            expanded: Signal::new(expanded.iter().cloned().collect()),
             revision: Signal::new(0),
             listing_ids: Default::default(),
             listings: Default::default(),
@@ -71,8 +82,15 @@ impl Explorer {
             index: Rc::new(RefCell::new(SearchIndex::Empty)),
             index_generation: Default::default(),
             index_requested: Default::default(),
+            bulk: Signal::new(false),
+            bulk_generation: Default::default(),
+            bulk_requested: Default::default(),
+            bulk_status: Signal::new(None),
         };
         state.load(None);
+        for folder in expanded {
+            state.load(Some(folder));
+        }
         state
     }
 
@@ -94,6 +112,51 @@ impl Explorer {
 
     pub fn poll(&self, cx: &incular::runtime::BuildContext) {
         self.revision.get();
+        if let Some(generation) = self.bulk_requested.take() {
+            let state = self.clone();
+            let root = self.root.clone();
+            cx.spawn_blocking(
+                move || expand_explorer_tree(&root),
+                move |result, _| {
+                    if state.bulk_generation.get() != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(tree)) => {
+                            let mut lists = state.listings.borrow_mut();
+                            let mut open = state.expanded.get();
+                            for (folder, children) in tree.folders {
+                                let nonce = state.listing_ids.get().wrapping_add(1);
+                                state.listing_ids.set(nonce);
+                                lists.insert(
+                                    Some(folder.clone()),
+                                    (nonce, Listing::Ready(Rc::new(children))),
+                                );
+                                open.insert(folder);
+                            }
+                            drop(lists);
+                            state.set_expanded(open);
+                            state.bulk_status.set(tree.truncated.then(|| {
+                                "More files are available. Search to narrow the list.".into()
+                            }));
+                        }
+                        Ok(Err(error)) => {
+                            state.bulk.set(false);
+                            state
+                                .bulk_status
+                                .set(Some(format!("Could not expand folders: {error}")));
+                        }
+                        Err(_) => {
+                            state.bulk.set(false);
+                            state
+                                .bulk_status
+                                .set(Some("Could not expand folders.".into()));
+                        }
+                    }
+                    state.bump();
+                },
+            );
+        }
         if self.index_requested.replace(false) {
             let state = self.clone();
             let root = self.root.clone();
@@ -115,7 +178,13 @@ impl Explorer {
                 },
             );
         }
-        let pending = std::mem::take(&mut *self.requested.borrow_mut());
+        // A restored tree or a refresh can enqueue multiple actual folders.
+        // Keep at most one small batch per build; completions wake the next.
+        let pending = {
+            let mut queued = self.requested.borrow_mut();
+            let len = queued.len().min(16);
+            queued.drain(..len).collect::<Vec<_>>()
+        };
         for Request { folder, generation } in pending {
             let root = self.root.clone();
             let dir = folder.clone();
@@ -154,10 +223,11 @@ impl Explorer {
                 self.load(Some(folder));
             }
         }
-        self.expanded.set(expanded);
+        self.set_expanded(expanded);
     }
 
     pub fn toggle(&self, folder: PathBuf) {
+        self.stop_bulk();
         let mut expanded = self.expanded.get();
         if !expanded.remove(&folder) {
             expanded.insert(folder.clone());
@@ -165,10 +235,45 @@ impl Explorer {
                 self.load(Some(folder));
             }
         }
+        self.set_expanded(expanded);
+    }
+
+    fn set_expanded(&self, expanded: BTreeSet<PathBuf>) {
+        if self.expanded.get() == expanded {
+            return;
+        }
+        if let Some(profile) = &self.profile
+            && let Err(error) = profile
+                .save_expanded_file_tree_folders(&self.root, expanded.iter().cloned().collect())
+        {
+            eprintln!("Could not save file tree expansion: {error}");
+        }
         self.expanded.set(expanded);
     }
 
+    fn stop_bulk(&self) {
+        self.bulk_generation
+            .set(self.bulk_generation.get().wrapping_add(1));
+        self.bulk_requested.set(None);
+        self.bulk.set(false);
+        self.bulk_status.set(None);
+    }
+
+    fn toggle_all(&self, collapse: bool) {
+        self.stop_bulk();
+        if collapse {
+            self.set_expanded(BTreeSet::new());
+        } else {
+            let id = self.bulk_generation.get();
+            self.bulk_requested.set(Some(id));
+            self.bulk.set(true);
+            self.bulk_status.set(Some("Expanding folders…".into()));
+        }
+        self.bump();
+    }
+
     fn refresh(&self) {
+        self.stop_bulk();
         self.load(None);
         // Only refresh directories the user actually opened.
         for folder in self.expanded.get() {
@@ -210,7 +315,13 @@ impl Explorer {
         self.set_query("");
     }
 
-    pub fn view(&self, project: &str, selected: &Path, open: impl Fn(PathBuf) + 'static) -> Widget {
+    pub fn view(
+        &self,
+        project: &str,
+        selected: &Path,
+        actions: crate::file_mentions::Actions,
+        open: impl Fn(PathBuf) + 'static,
+    ) -> Widget {
         self.revision.get();
         let q = self.query.get();
         let searching = !q.trim().is_empty();
@@ -247,6 +358,47 @@ impl Explorer {
             }
         }
 
+        let known_directories: Vec<PathBuf> = rows
+            .iter()
+            .filter(|(entry, _)| entry.directory)
+            .map(|(entry, _)| entry.path.clone())
+            .collect();
+        let all_open = self.bulk.get()
+            || (!known_directories.is_empty()
+                && known_directories.iter().all(|path| expanded.contains(path)));
+        if !searching && let Some(status) = self.bulk_status.get() {
+            message = Some(status);
+        }
+        let all = self.clone();
+        let bulk_toggle: Widget = if !known_directories.is_empty() || self.bulk.get() {
+            Button::with_child(
+                if all_open {
+                    "Collapse all folders"
+                } else {
+                    "Expand all folders"
+                },
+                icon(
+                    if all_open {
+                        "chevrons-down-up"
+                    } else {
+                        "chevrons-up-down"
+                    },
+                    14.0,
+                    MUTED,
+                ),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(24.0, 24.0))
+                    .padding(EdgeInsets::ZERO),
+            )
+            .enabled(!searching)
+            .on_click(move || all.toggle_all(all_open))
+            .into()
+        } else {
+            SizedBox::shrink().into()
+        };
         let refresh = self.clone();
         let editor = self.clone();
         let escape = self.clone();
@@ -290,6 +442,7 @@ impl Explorer {
                         .on_click(move || refresh.refresh())
                         .into(),
                     Expanded::new(search).into(),
+                    bulk_toggle,
                 ]))
                 .spacing(4.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
@@ -342,7 +495,7 @@ impl Explorer {
             } else {
                 "Open workspace file"
             };
-            Widget::from(
+            let row = Widget::from(
                 Container::new()
                     .padding(EdgeInsets::only(8.0 + 12.0 * *depth as f32, 0.0, 8.0, 0.0))
                     .child(
@@ -371,7 +524,8 @@ impl Explorer {
                                 }
                             }),
                     ),
-            )
+            );
+            actions.row(row, &entry.path)
         })
         .item_extent(24.0)
         .controller(self.scroll.clone());

@@ -72,6 +72,25 @@ impl FilePaneWidths {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FileTreeExpansion {
+    root: PathBuf,
+    open: Vec<PathBuf>,
+}
+
+const FILE_TREE_PREFS: &str = "file-tree-expansion.json";
+const FILE_TREE_LIMIT: usize = 256 * 1024;
+const FILE_TREE_ROOT_LIMIT: usize = 64;
+const FILE_TREE_FOLDER_LIMIT: usize = 256;
+
+fn valid_tree_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path.to_str().is_some_and(|p| p.len() <= 4096)
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(name) if name != ".git"))
+}
+
 fn valid_base_directory(value: &str) -> bool {
     value.len() <= BASE_DIRECTORY_LIMIT && !value.contains(['\0', '\r', '\n'])
 }
@@ -281,6 +300,77 @@ impl Profile {
             ));
         }
         self.write_setting("file-pane-widths.json", &data)
+    }
+
+    fn file_tree_state(&self) -> io::Result<Vec<FileTreeExpansion>> {
+        let file = match File::open(self.directory.join(FILE_TREE_PREFS)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(FILE_TREE_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let state = if bytes.len() <= FILE_TREE_LIMIT {
+            serde_json::from_slice::<Vec<FileTreeExpansion>>(&bytes)
+                .ok()
+                .filter(|rows| {
+                    rows.len() <= FILE_TREE_ROOT_LIMIT
+                        && rows.iter().all(|row| {
+                            row.root.is_absolute()
+                                && row.open.len() <= FILE_TREE_FOLDER_LIMIT
+                                && row.open.iter().all(|path| valid_tree_relative(path))
+                        })
+                })
+        } else {
+            None
+        };
+        state.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Invalid saved file tree state.")
+        })
+    }
+
+    pub fn expanded_file_tree_folders(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(self
+            .file_tree_state()?
+            .into_iter()
+            .find(|row| row.root == root)
+            .map_or_else(Vec::new, |row| row.open))
+    }
+
+    pub fn save_expanded_file_tree_folders(
+        &self,
+        root: &Path,
+        mut open: Vec<PathBuf>,
+    ) -> io::Result<()> {
+        if !root.is_absolute() || open.iter().any(|p| !valid_tree_relative(p)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid file tree folder path.",
+            ));
+        }
+        open.sort();
+        open.dedup();
+        open.truncate(FILE_TREE_FOLDER_LIMIT);
+        let mut state = self.file_tree_state()?;
+        state.retain(|row| row.root != root);
+        if !open.is_empty() {
+            state.push(FileTreeExpansion {
+                root: root.to_owned(),
+                open,
+            });
+        }
+        if state.len() > FILE_TREE_ROOT_LIMIT {
+            state.drain(..state.len() - FILE_TREE_ROOT_LIMIT);
+        }
+        let data = serde_json::to_vec(&state)?;
+        if data.len() > FILE_TREE_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "File tree state exceeds its storage limit.",
+            ));
+        }
+        self.write_setting(FILE_TREE_PREFS, &data)
     }
 
     fn write_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {

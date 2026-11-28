@@ -361,6 +361,7 @@ pub fn draft(
                                     crate::saved_composer::view(
                                         title,
                                         input.controller.clone(),
+                                        Some(input.focus.clone()),
                                         move |text| input.changed(text),
                                     ),
                                     space(crate::saved_composer::BOTTOM_INSET),

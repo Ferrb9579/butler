@@ -68,7 +68,7 @@ impl ClipboardWriter {
         let _ = self.0.set(dispatcher);
     }
 
-    fn write(&self, text: String) {
+    pub(crate) fn write(&self, text: String) {
         let Some(dispatcher) = self.0.get() else {
             return;
         };

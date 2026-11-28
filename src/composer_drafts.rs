@@ -1,7 +1,7 @@
 //! Saved-thread unsent plain text. Persist only the reference's nonempty prompts,
 //! debounce edits by 300ms, and flush the last committed edits on clean shutdown.
 
-use incular::prelude::TextEditingController;
+use incular::prelude::{FocusNode, TextEditingController};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, btree_map::Entry},
@@ -27,13 +27,14 @@ pub struct Drafts(Rc<Inner>);
 
 struct Inner {
     store: Option<Store>,
-    editors: RefCell<BTreeMap<Uuid, TextEditingController>>,
+    editors: RefCell<BTreeMap<Uuid, (TextEditingController, FocusNode)>>,
     writer: RefCell<Option<Writer>>,
 }
 
 #[derive(Clone)]
 pub struct Editor {
     pub controller: TextEditingController,
+    pub focus: FocusNode,
     thread: Uuid,
     owner: Weak<Inner>,
 }
@@ -49,7 +50,7 @@ impl Drafts {
 
     pub fn editor(&self, thread: Uuid) -> Editor {
         let mut editors = self.0.editors.borrow_mut();
-        let controller = editors
+        let (controller, focus) = editors
             .entry(thread)
             .or_insert_with(|| {
                 let input = TextEditingController::new();
@@ -60,11 +61,12 @@ impl Drafts {
                         Err(_) => eprintln!("Butler: could not restore a saved-thread draft."),
                     }
                 }
-                input
+                (input, FocusNode::new())
             })
             .clone();
         Editor {
             controller,
+            focus,
             thread,
             owner: Rc::downgrade(&self.0),
         }
