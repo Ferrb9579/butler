@@ -100,7 +100,7 @@ capture_one() (
         "$name" == t3-local-folder-match || "$name" == t3-sidebar-toggle || "$name" == butler ]]; then
     await_text "$window" "$out/$name-startup.png" 'Start without an agent' '240x42+270+601'
   elif [[ "$name" == butler-project-reopened ]]; then
-    await_text "$window" "$out/$name-startup.png" 'ParityFixture'
+    await_text "$window" "$out/$name-startup.png" 'Parity[[:space:]]*Fixture'
   elif [[ "$name" == butler-relative-create ]]; then
     await_text "$window" "$out/$name-startup.png" 'Relative Root' '244x62+0+104'
   elif [[ "$name" == butler-created-project-reopened ]]; then
@@ -215,9 +215,11 @@ capture_one() (
     xdotool windowfocus "$window" mousemove --window "$window" 456 104 click 1
     xdotool key --clearmodifiers ctrl+a
     xdotool type --clearmodifiers "$project_fixture"
-    await_text "$window" "$out/butler-local-folder-typed.png" 'ParityFixture' '510x40+390+84'
+    # The input is left of the action. OCR may split a single fixture
+    # word visually, but the recognized leaf must still end the query.
+    await_text "$window" "$out/butler-local-folder-typed.png" '/Parity[[:space:]]*Fixture[[:space:]|]*$' '350x30+390+91'
     click_project_control "$window" "$out/butler-local-folder-add.png" '100x40+824+84' 'Add Enter' 7
-    await_text "$window" "$out/butler-imported.png" 'ParityFixture'
+    await_text "$window" "$out/butler-imported.png" 'Parity[[:space:]]*Fixture'
     grep -Fxq "$project_fixture" "$runtime/state/butler/local-projects"
     [[ "$(git -C "$project_fixture" rev-parse --show-toplevel)" == "$project_fixture" ]]
     [[ -z "$(git -C "$project_fixture" status --porcelain)" ]]
