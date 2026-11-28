@@ -27,13 +27,13 @@ SEND_PATH = "M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
 # Name is the library slug, not the text or tooltip of a particular screen.
 NAMES = set("""
 archive archive-restore arrow-down arrow-left arrow-right arrow-up bot calendar-clock
-chart-no-axes-column check chevron-down chevron-right chevron-up circle-alert
-circle-dot cloud corner-left-up external-link eye eye-off file-diff file-search flask-conical folder
+chart-no-axes-column check chevron-down chevron-right chevron-up chevrons-down-up chevrons-up-down circle-alert
+circle-dot cloud corner-left-up external-link eye eye-off file file-diff file-search flask-conical folder
 folder-git-2 folder-plus folder-tree git-branch git-pull-request-arrow globe
 info key-round keyboard link maximize minus list-filter lock lock-open log-in message-square message-square-dashed
 message-square-text messages-square mic monitor palette panel-left panel-left-close panels-top-left paperclip pencil plus
 refresh-cw scan search server settings settings-2 shield-check shield-off
-smartphone snap-shot square-menu square-pen terminal text-search trash-2 undo-2 wrench x
+smartphone snap-shot square-menu square-pen terminal text-search trash-2 undo-2 text-wrap wrench x
 """.split())
 ICONS = re.compile(r'\(`([a-z0-9][a-z0-9-]*)`,(\[\[`[a-z]+`,\{[^]]+\}\](?:,\[`[a-z]+`,\{[^]]+\}\])*)\]\)')
 NODE = re.compile(r'\[`([a-z]+)`,\{([^}]+)\}\]')

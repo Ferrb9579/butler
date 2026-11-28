@@ -392,6 +392,85 @@ pub(crate) fn anchored_target<'a>(
     Ok((directory, *leaf))
 }
 
+/// One direct child of a known workspace directory. Paths are relative to
+/// the registered root so explorer actions can reuse the safe file opener.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorerEntry {
+    pub path: std::path::PathBuf,
+    pub directory: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorerChildren {
+    pub entries: Vec<ExplorerEntry>,
+    pub truncated: bool,
+}
+
+/// Lists one level on demand. The File Explorer may show ignored entries
+/// even though the command palette excludes them from project search.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<ExplorerChildren> {
+    use rustix::fs::{self, AtFlags, FileType};
+    use std::os::unix::ffi::OsStrExt;
+    let root = root_descriptor(root)?;
+    let fd = if let Some(folder) = folder {
+        descend(root, normal_parts(folder)?)?
+    } else {
+        root
+    };
+    let mut entries = Vec::new();
+    let mut scanned = 0;
+    let mut truncated = false;
+    for entry in fs::Dir::read_from(&fd)? {
+        let entry = entry?;
+        let raw = entry.file_name().to_bytes();
+        if matches!(raw, b"." | b".." | b".git") {
+            continue;
+        }
+        if scanned == INDEX_LIMIT {
+            truncated = true;
+            break;
+        }
+        scanned += 1;
+        let name = std::ffi::OsStr::from_bytes(raw);
+        if name.to_str().is_none() {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => {
+                let Ok(stat) = fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
+                    continue;
+                };
+                FileType::from_raw_mode(stat.st_mode)
+            }
+            kind => kind,
+        };
+        if !matches!(kind, FileType::Directory | FileType::RegularFile) {
+            continue;
+        }
+        let path = folder.unwrap_or_else(|| Path::new("")).join(name);
+        entries.push(ExplorerEntry {
+            path,
+            directory: kind == FileType::Directory,
+        });
+    }
+    entries.sort_by_cached_key(|entry| {
+        (
+            !entry.directory,
+            entry
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase(),
+            entry.path.clone(),
+        )
+    });
+    Ok(ExplorerChildren { entries, truncated })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContentOptions {
     pub match_case: bool,
@@ -625,6 +704,55 @@ not a result";
         );
         assert_eq!(matching_files(&index, "rme"), [PathBuf::from("README.md")]);
         assert!(matching_files(&index, "not-existent").is_empty());
+    }
+
+    #[test]
+    fn explorer_reads_direct_children_in_order_without_following_links() {
+        let fixture =
+            Fixture(std::env::temp_dir().join(format!("butler-explorer-{}", uuid::Uuid::new_v4())));
+        fs::create_dir_all(fixture.0.join("root/src/deeper")).unwrap();
+        fs::create_dir_all(fixture.0.join("root/empty")).unwrap();
+        fs::create_dir_all(fixture.0.join("root/.git")).unwrap();
+        fs::write(fixture.0.join("root/readme.md"), "readme").unwrap();
+        fs::write(fixture.0.join("root/A.txt"), "first").unwrap();
+        fs::write(fixture.0.join("root/src/visible.rs"), "child").unwrap();
+        fs::write(fixture.0.join("outside.txt"), "outside").unwrap();
+        let root = fixture.0.join("root").canonicalize().unwrap();
+        symlink(&fixture.0, root.join("parent-link")).unwrap();
+        let roots = explorer_children(&root, None).unwrap();
+        let found = roots
+            .entries
+            .into_iter()
+            .map(|entry| (entry.path, entry.directory))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [
+                (PathBuf::from("empty"), true),
+                (PathBuf::from("src"), true),
+                (PathBuf::from("A.txt"), false),
+                (PathBuf::from("readme.md"), false),
+            ]
+        );
+        assert!(!roots.truncated);
+        assert!(
+            explorer_children(&root, Some(Path::new("empty")))
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        let nested = explorer_children(&root, Some(Path::new("src"))).unwrap();
+        assert_eq!(
+            nested
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_path())
+                .collect::<Vec<_>>(),
+            [Path::new("src/deeper"), Path::new("src/visible.rs")]
+        );
+        for path in ["../", ".git", "parent-link"] {
+            assert!(explorer_children(&root, Some(Path::new(path))).is_err());
+        }
     }
 
     #[test]

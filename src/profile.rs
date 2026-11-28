@@ -167,6 +167,28 @@ impl Profile {
         self.write_setting("workspace-sidebar-open", if open { b"1" } else { b"0" })
     }
 
+    pub fn file_explorer_open(&self) -> io::Result<bool> {
+        let file = match File::open(self.directory.join("file-explorer-open")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        let mut value = Vec::new();
+        file.take(2).read_to_end(&mut value)?;
+        match value.as_slice() {
+            b"0" => Ok(false),
+            b"1" => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid saved file explorer state.",
+            )),
+        }
+    }
+
+    pub fn save_file_explorer_open(&self, open: bool) -> io::Result<()> {
+        self.write_setting("file-explorer-open", if open { b"1" } else { b"0" })
+    }
+
     fn write_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.directory)?;
         let (path, mut file) = self.create_pending_file("setting")?;

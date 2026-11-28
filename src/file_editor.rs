@@ -159,35 +159,68 @@ impl Editor {
             .set(self.phase_revision.get().wrapping_add(1));
     }
 
-    pub fn view(&self, relative: &str, scroll: ScrollController, reveal: Option<usize>) -> Widget {
+    pub fn view(
+        &self,
+        relative: &str,
+        scroll: ScrollController,
+        reveal: Option<usize>,
+        wrap: bool,
+        reveal_positioned: Rc<Cell<bool>>,
+    ) -> Widget {
+        let editor = self.clone();
+        let relative = relative.to_owned();
+        LayoutBuilder::new(move |_, constraints| {
+            let text_width = (constraints.max_width() - GUTTER).max(1.0);
+            editor.layout(
+                &relative,
+                scroll.clone(),
+                reveal,
+                wrap,
+                &reveal_positioned,
+                text_width,
+            )
+        })
+        .into()
+    }
+
+    fn layout(
+        &self,
+        relative: &str,
+        scroll: ScrollController,
+        reveal: Option<usize>,
+        wrap: bool,
+        reveal_positioned: &Cell<bool>,
+        text_width: f32,
+    ) -> Widget {
         use crate::empty_workspace::{INK, MUTED, label};
         self.revision.get();
-        let line_count = self
-            .queue
-            .borrow()
-            .draft()
-            .bytes()
-            .filter(|&byte| byte == b'\n')
-            .count()
-            + 1;
-        use std::fmt::Write;
-        let mut gutter = String::with_capacity(line_count.saturating_mul(4));
-        for line in 1..line_count {
-            let _ = writeln!(&mut gutter, "{line}");
-        }
-        let _ = write!(&mut gutter, "{line_count}");
-        let monospace = |size| {
-            TextStyle::new()
-                .font_family("Liberation Mono")
-                .font_size(size)
-                .line_height_absolute(20.0)
+        let (geometry, flat_width) = {
+            let session = self.queue.borrow();
+            let draft = session.draft();
+            let geometry = gutter_geometry(draft, wrap.then_some(text_width));
+            let requested = if wrap {
+                text_width
+            } else {
+                unwrapped_width(draft, text_width)
+            };
+            (geometry, requested)
         };
+        if let Some((y, _)) = reveal.and_then(|line| geometry.range(line))
+            && !reveal_positioned.replace(true)
+        {
+            // Computed before the scroll viewport's first layout, so a long
+            // word-wrapped paragraph above the requested line does not shift the reveal.
+            let _ = scroll
+                .clone()
+                .with_initial_scroll_offset((y - 40.0).max(0.0));
+        }
+        let reveal_range = reveal.and_then(|line| geometry.range(line));
         let gutter = Container::new()
-            .width(54.0)
+            .width(GUTTER)
             .alignment(Alignment::TOP_RIGHT)
-            .padding(EdgeInsets::only(0.0, 0.0, 12.0, 0.0))
+            .padding(EdgeInsets::only(0.0, 0.0, 10.0, 0.0))
             .child(
-                Text::new(gutter)
+                Text::new(geometry.numbers)
                     .align(TextAlign::End)
                     .soft_wrap(false)
                     .style(monospace(12.0).color(MUTED)),
@@ -217,22 +250,30 @@ impl Editor {
             SingleActivator::new(KeyboardKey::Character("s".into()), primary).with_repeats(false),
             move || request.flush(),
         );
+        let text_field: Widget = if wrap {
+            field.into()
+        } else {
+            // Give the editor its measured finite intrinsic width. The
+            // scroll viewport can then reveal the remainder of each line.
+            SingleChildScrollView::new(SizedBox::new().width(flat_width).child(field))
+                .scroll_direction(Axis::Horizontal)
+                .into()
+        };
         let contents = Row::new(vec![
             Widget::from(gutter).exclude_semantics(),
-            Expanded::new(SingleChildScrollView::new(field).scroll_direction(Axis::Horizontal))
-                .into(),
+            Expanded::new(text_field).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Start);
-        let content: Widget = if let Some(line) = reveal.filter(|&line| line <= line_count) {
+        let content: Widget = if let Some((top, height)) = reveal_range {
             Stack::new(Vec::<Widget>::from([
                 Positioned::new(
                     Container::new()
-                        .height(20.0)
+                        .height(height)
                         .color(Color::rgba(254, 249, 195, 255)),
                 )
                 .left(0.0)
                 .right(0.0)
-                .top((line.saturating_sub(1) as f32) * 20.0)
+                .top(top)
                 .into(),
                 contents.into(),
             ]))
@@ -319,5 +360,103 @@ impl Editor {
         } else {
             view.into()
         }
+    }
+}
+
+const GUTTER: f32 = 40.0;
+
+fn monospace(size: f32) -> TextStyle {
+    TextStyle::new()
+        .font_family("Liberation Mono")
+        .font_size(size)
+        .line_height_absolute(20.0)
+}
+
+fn unwrapped_width(text: &str, viewport: f32) -> f32 {
+    // An additional caret width avoids wrapping the last glyph on a
+    // subpixel boundary. The editor, not the gutter, owns horizontal scroll.
+    incular::text::TextPainter::compute_max_intrinsic_width(
+        TextSpan::new(text).style(monospace(13.0)),
+        TextDirection::Ltr,
+        0.0,
+        f32::INFINITY,
+    )
+    .map_or(viewport, |width| viewport.max(width.ceil() + 2.0))
+}
+
+struct GutterGeometry {
+    numbers: String,
+    ranges: Vec<(f32, f32)>,
+}
+
+impl GutterGeometry {
+    fn range(&self, one_based: usize) -> Option<(f32, f32)> {
+        self.ranges.get(one_based.checked_sub(1)?).copied()
+    }
+}
+
+fn gutter_geometry(text: &str, wrap_width: Option<f32>) -> GutterGeometry {
+    use incular::text::TextPainter;
+    use std::fmt::Write;
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+        .collect();
+    let mut rows = Vec::new();
+    if let Some(width) = wrap_width {
+        let mut painter = TextPainter::with_span(
+            TextSpan::new(text).style(monospace(13.0)),
+            TextDirection::Ltr,
+        );
+        if painter.layout(0.0, width).is_ok()
+            && let Ok(metrics) = painter.line_metrics()
+        {
+            rows.extend(metrics.iter().map(|line| {
+                starts
+                    .partition_point(|&offset| offset <= line.start)
+                    .max(1)
+            }));
+        }
+    }
+    if rows.is_empty() {
+        rows.extend(1..=starts.len());
+    } else if rows.last().is_some_and(|line| *line < starts.len()) {
+        // An empty logical line after a terminal newline still has a caret row.
+        rows.push(starts.len());
+    }
+    let mut previous = 0;
+    let mut numbers = String::with_capacity(rows.len().saturating_mul(4));
+    let mut ranges = vec![(0.0, 20.0); starts.len()];
+    for (row, &line) in rows.iter().enumerate() {
+        if row > 0 {
+            numbers.push('\n');
+        }
+        if line != previous {
+            let _ = write!(&mut numbers, "{line}");
+            ranges[line - 1] = (row as f32 * 20.0, 20.0);
+            previous = line;
+        } else {
+            ranges[line - 1].1 += 20.0;
+        }
+    }
+    GutterGeometry { numbers, ranges }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_wrap_aligns_real_logical_lines_and_their_reveal_geometry() {
+        let text = "First line is quite long and must wrap\nSecond line\n";
+        let flat = gutter_geometry(text, None);
+        assert_eq!(flat.numbers, "1\n2\n3");
+        assert_eq!(flat.range(2), Some((20.0, 20.0)));
+        let wrapped = gutter_geometry(text, Some(116.0));
+        assert!(wrapped.numbers.starts_with("1\n\n"));
+        assert!(wrapped.numbers.ends_with("2\n3"));
+        assert!(wrapped.range(2).unwrap().0 > 20.0);
+        assert!(unwrapped_width(text, 116.0) > 280.0);
+        assert_eq!(unwrapped_width("short", 240.0), 240.0);
+        assert_eq!(wrapped.range(2).unwrap().0, wrapped.range(1).unwrap().1);
     }
 }

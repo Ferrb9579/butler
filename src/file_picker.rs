@@ -93,6 +93,12 @@ struct ContentScan {
     ready: bool,
 }
 
+#[derive(Clone, Default)]
+struct FileViewport {
+    scroll: ScrollController,
+    reveal_positioned: Rc<Cell<bool>>,
+}
+
 #[derive(Clone)]
 pub struct Files {
     edit: TextEditingController,
@@ -107,8 +113,12 @@ pub struct Files {
     file_generation: Rc<Cell<u64>>,
     opened: Signal<Vec<Rc<OpenedFile>>>,
     selected_files: Signal<Vec<FileKey>>,
-    preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, ScrollController>>>,
+    preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, FileViewport>>>,
     image_zoom: Signal<Vec<(FileKey, f32)>>,
+    explorers: Rc<RefCell<std::collections::HashMap<PathBuf, crate::file_explorer::Explorer>>>,
+    explorer_profile: Option<butler::profile::Profile>,
+    show_explorer: Signal<bool>,
+    wrap_overrides: Signal<Vec<(PathBuf, bool)>>,
     editors: Rc<RefCell<std::collections::HashMap<(PathBuf, PathBuf), crate::file_editor::Editor>>>,
     from_root: Rc<Cell<bool>>,
     mode: Rc<Cell<Mode>>,
@@ -120,7 +130,11 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new() -> Self {
+    pub fn new(explorer_profile: Option<butler::profile::Profile>) -> Self {
+        let show_explorer = explorer_profile
+            .as_ref()
+            .and_then(|profile| profile.file_explorer_open().ok())
+            .unwrap_or(true);
         Self {
             edit: TextEditingController::new(),
             focus: FocusNode::new(),
@@ -136,6 +150,10 @@ impl Files {
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
             image_zoom: Signal::new(Vec::new()),
+            explorers: Default::default(),
+            explorer_profile,
+            show_explorer: Signal::new(show_explorer),
+            wrap_overrides: Signal::new(Vec::new()),
             editors: Default::default(),
             from_root: Default::default(),
             mode: Rc::new(Cell::new(Mode::Names)),
@@ -179,6 +197,9 @@ impl Files {
     pub fn poll(&self, cx: &incular::runtime::BuildContext, open: bool) {
         self.poll_content(cx, open);
         let tabs = self.opened.get();
+        for explorer in self.explorers.borrow().values() {
+            explorer.poll(cx);
+        }
         self.editors.borrow_mut().retain(|(root, path), editor| {
             editor.poll(cx);
             tabs.iter()
@@ -409,7 +430,10 @@ impl Files {
         let offset = line.map_or(0.0, |line| line.saturating_sub(3) as f32 * 20.0);
         self.preview_scrolls.borrow_mut().insert(
             key.clone(),
-            ScrollController::new().with_initial_scroll_offset(offset),
+            FileViewport {
+                scroll: ScrollController::new().with_initial_scroll_offset(offset),
+                reveal_positioned: Default::default(),
+            },
         );
         let tab = Rc::new(OpenedFile {
             key: key.clone(),
@@ -440,6 +464,13 @@ impl Files {
         {
             editor.flush();
         }
+        let explorer = self
+            .explorers
+            .borrow_mut()
+            .entry(key.root.clone())
+            .or_insert_with(|| crate::file_explorer::Explorer::new(key.root.clone()))
+            .clone();
+        explorer.reveal(&key.path);
         selected.retain(|previous| !previous.in_scope(&key.root, key.thread));
         selected.push(key);
         self.selected_files.set(selected);
@@ -484,7 +515,13 @@ impl Files {
         self.selected_files.set(selected);
     }
 
-    pub fn panel(&self, root: &Path, thread: Option<uuid::Uuid>) -> Option<Widget> {
+    pub fn panel(
+        &self,
+        root: &Path,
+        project: &str,
+        thread: Option<uuid::Uuid>,
+        width: f32,
+    ) -> Option<Widget> {
         let selected = self
             .selected_files
             .get()
@@ -519,8 +556,8 @@ impl Files {
                 Button::with_child(
                     &semantic,
                     Row::new(vec![
-                        icon("file-diff", 14.0, MUTED),
-                        preview_label(&name, 13.0, if active { INK } else { MUTED }),
+                        icon("file", 14.0, MUTED),
+                        preview_label(&name, 12.0, if active { INK } else { MUTED }),
                     ])
                     .spacing(6.0)
                     .main_axis_size(MainAxisSize::Min)
@@ -558,15 +595,100 @@ impl Files {
                     .spacing(8.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
             );
+        let visible = self.show_explorer.get();
+        let toggle_explorer = self.show_explorer.clone();
+        let explorer_profile = self.explorer_profile.clone();
+        let breadcrumb_title = format!("{project}  ›  {}", location.replace('/', "  ›  "));
+        let wrap = self
+            .wrap_overrides
+            .get()
+            .iter()
+            .find_map(|(path, value)| (path == root).then_some(*value))
+            .unwrap_or(true);
+        let wrap_updates = self.wrap_overrides.clone();
+        let wrap_root = root.to_owned();
+        let has_text = self
+            .editors
+            .borrow()
+            .contains_key(&(active.key.root.clone(), active.key.path.clone()));
+        let wrap_button: Widget = if has_text {
+            Button::with_child(
+                if wrap {
+                    "Disable word wrap"
+                } else {
+                    "Enable word wrap"
+                },
+                icon("text-wrap", 14.0, MUTED),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO)
+                    .background(if wrap {
+                        Color::rgba(244, 244, 245, 255)
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .on_click(move || {
+                let mut settings = wrap_updates.get();
+                settings.retain(|(root, _)| root != &wrap_root);
+                settings.push((wrap_root.clone(), !wrap));
+                wrap_updates.set(settings);
+            })
+            .into()
+        } else {
+            SizedBox::new().width(0.0).height(0.0).into()
+        };
         let breadcrumb = Container::new()
-            .height(33.0)
+            .height(28.0)
             .padding(EdgeInsets::symmetric(12.0, 0.0))
-            .alignment(Alignment::CENTER_LEFT)
             .child(
-                Text::new(location)
-                    .max_lines(Some(1))
-                    .overflow(TextOverflow::Ellipsis)
-                    .style(crate::typography::interface().font_size(12.0).color(MUTED)),
+                Row::new(Vec::<Widget>::from([
+                    Expanded::new(
+                        Widget::from(
+                            Text::new(breadcrumb_title)
+                                .max_lines(Some(1))
+                                .overflow(TextOverflow::Ellipsis)
+                                .style(crate::typography::interface().font_size(12.0).color(MUTED)),
+                        )
+                        .accessibility_label(location),
+                    )
+                    .into(),
+                    wrap_button,
+                    Button::with_child(
+                        if visible {
+                            "Hide file explorer"
+                        } else {
+                            "Show file explorer"
+                        },
+                        icon("folder-tree", 14.0, MUTED),
+                    )
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(28.0, 28.0))
+                            .padding(EdgeInsets::ZERO)
+                            .background(if visible {
+                                Color::rgba(244, 244, 245, 255)
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    )
+                    .on_click(move || {
+                        let shown = !toggle_explorer.get();
+                        if let Some(profile) = explorer_profile.as_ref()
+                            && let Err(error) = profile.save_file_explorer_open(shown)
+                        {
+                            eprintln!("Could not save file explorer state: {error}");
+                        }
+                        toggle_explorer.set(shown);
+                    })
+                    .into(),
+                ]))
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
             );
         let body = match &active.body {
             Loading::Pending => center_message("Loading file…"),
@@ -591,7 +713,13 @@ impl Files {
                         .get(&active.key)
                         .cloned()
                         .unwrap_or_default();
-                    editor.view(&active.key.path.to_string_lossy(), scroll, active.line)
+                    editor.view(
+                        &active.key.path.to_string_lossy(),
+                        scroll.scroll,
+                        active.line,
+                        wrap,
+                        scroll.reveal_positioned,
+                    )
                 }
                 PaneContent::Text(preview) if preview.lines.is_empty() => {
                     center_message("This file is empty.")
@@ -650,7 +778,8 @@ impl Files {
                             .borrow()
                             .get(&active.key)
                             .cloned()
-                            .unwrap_or_default(),
+                            .unwrap_or_default()
+                            .scroll,
                     );
                     if preview.truncated {
                         Column::new(vec![
@@ -665,16 +794,40 @@ impl Files {
                 }
             },
         };
+        let contents = if visible && let Some(explorer) = self.explorers.borrow().get(root).cloned()
+        {
+            let state = self.clone();
+            let root = root.to_owned();
+            let explorer_width = (width - 256.0).clamp(160.0, 560.0).min(256.0);
+            let explorer_view = explorer.view(project, &active.key.path, move |path| {
+                state.open_path(root.clone(), thread, path, None);
+            });
+            Widget::from(
+                Row::new(vec![
+                    Widget::from(Expanded::new(body)),
+                    Container::new()
+                        .width(1.0)
+                        .color(Color::rgba(238, 238, 240, 255))
+                        .into(),
+                    Container::new()
+                        .width(explorer_width - 1.0)
+                        .child(explorer_view)
+                        .into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+        } else {
+            body
+        };
         Some(
             Container::new()
-                .color(Color::rgba(255, 255, 255, 255))
+                .color(PAGE)
                 .child(
                     Column::new(vec![
                         tab.into(),
-                        divider(),
                         breadcrumb.into(),
-                        divider(),
-                        Expanded::new(body).into(),
+                        space(12.0),
+                        Expanded::new(contents).into(),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 )
@@ -1460,19 +1613,40 @@ fn center_message(message: &str) -> Widget {
     Center::new(label(message, 14.0, FontWeight::W400, MUTED)).into()
 }
 
+/// T3's inline panel starts at 540px, reserving at least 360px for
+/// its sibling chat column and capped at 70% of the full viewport.
+pub fn inline_width(viewport: f32, sidebar: bool) -> f32 {
+    let available = (viewport - if sidebar { 255.0 } else { 0.0 }).max(1.0);
+    let cap = (viewport * 0.7).floor().min(available - 360.0).max(360.0);
+    540.0_f32.min(cap).min(available)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_file_tab_is_not_shown_in_another_project_or_saved_thread() {
-        let state = Files::new();
+        let state = Files::new(None);
         let root = PathBuf::from("/example/project");
         let id = uuid::Uuid::new_v4();
         state.open_path(root.clone(), Some(id), PathBuf::from("src/view.rs"), None);
-        assert!(state.panel(&root, Some(id)).is_some());
-        assert!(state.panel(&root, None).is_none());
-        assert!(state.panel(&root, Some(uuid::Uuid::new_v4())).is_none());
-        assert!(state.panel(Path::new("/other/project"), Some(id)).is_none());
+        assert!(state.panel(&root, "Project", Some(id), 540.0).is_some());
+        assert!(state.panel(&root, "Project", None, 540.0).is_none());
+        assert!(
+            state
+                .panel(&root, "Project", Some(uuid::Uuid::new_v4()), 540.0)
+                .is_none()
+        );
+        assert!(
+            state
+                .panel(
+                    Path::new("/other/project"),
+                    "Other Project",
+                    Some(id),
+                    540.0
+                )
+                .is_none()
+        );
     }
 }

@@ -6,6 +6,8 @@ mod empty_workspace;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_editor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_explorer;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_picker;
 mod folder_paste;
 mod message_jump;
@@ -163,7 +165,7 @@ fn application_with_services(
     let picker = Signal::new(Picker::Closed);
     let root_palette = root_palette::RootPalette::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let files = file_picker::Files::new();
+    let files = file_picker::Files::new(profile.clone());
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -426,15 +428,17 @@ fn application_with_services(
                     can_start_local.then(|| start_here.clone()),
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let file_panel = project
-                    .as_ref()
-                    .and_then(|row| files.panel(&row.root, current.as_ref().map(|turn| turn.id)))
-                    .map(|panel| {
-                        let width = (viewport.width * 0.35)
-                            .clamp(240.0, 520.0)
-                            .min((viewport.width - 300.0).max(0.0));
-                        Widget::from(Container::new().width(width).child(panel))
-                    });
+                let file_panel = project.as_ref().and_then(|row| {
+                    let width = file_picker::inline_width(viewport.width, show_sidebar);
+                    files
+                        .panel(
+                            &row.root,
+                            &row.title(),
+                            current.as_ref().map(|turn| turn.id),
+                            width,
+                        )
+                        .map(|panel| Widget::from(Container::new().width(width).child(panel)))
+                });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let file_panel = None;
                 let workspace = workspace::draft(
@@ -4536,15 +4540,45 @@ mod ui_tests {
             .unwrap();
         let yellow = Color::rgba(254, 249, 195, 255);
         use incular::rendering::{Brush, PaintCommand};
+        let highlighted = |commands: &[PaintCommand]| {
+            commands.windows(2).find_map(|pair| match pair {
+                [
+                    PaintCommand::PushTransform { transform },
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    },
+                ] if *color == yellow => {
+                    Some((transform.transform_point(Offset::ZERO), rrect.rect.size))
+                }
+                _ => None,
+            })
+        };
+        let (point, wrapped) = highlighted(paint.commands()).expect("highlight is painted");
         assert!(
-            paint.commands().windows(2).any(|pair| matches!(
-                pair,
-                [PaintCommand::PushTransform { transform }, PaintCommand::RRect { rrect, brush: Brush::Solid(color) }]
-                    if *color == yellow && rrect.rect.size.height == 20.0
-                        && (140.0..760.0).contains(&transform.transform_point(Offset::ZERO).y)
-            )),
-            "the highlighted match must actually be on the viewport"
+            (140.0..760.0).contains(&point.y),
+            "highlight {point:?} must be in view"
         );
+        assert_eq!(
+            wrapped,
+            Size::new(284.0, 40.0),
+            "source uses the 540px field pane with a 256px explorer"
+        );
+        interact(&mut app, |sim| {
+            sim.click("Disable word wrap").unwrap();
+            sim.focus("Enable word wrap").unwrap();
+        });
+        let (paint, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        let (point, unwrapped) = highlighted(paint.commands()).expect("unwrapped match is painted");
+        assert!((140.0..760.0).contains(&point.y));
+        assert_eq!(unwrapped, Size::new(284.0, 20.0));
         interact(&mut app, |sim| {
             sim.click("Close file preview").unwrap();
             assert!(sim.focus("Edit file: src/search-notes.txt").is_err());
@@ -4688,6 +4722,124 @@ mod ui_tests {
         });
         assert_eq!(fs::read_to_string(alpha).unwrap(), "Alpha preview body.");
         assert_eq!(fs::read_to_string(beta).unwrap(), "Beta preview body.");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_explorer_opens_real_children_filters_paths_and_remembers_a_closed_section() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src/deeper")).unwrap();
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::write(root.join("src/note.txt"), "Explorer note file").unwrap();
+        fs::write(root.join("src/deeper/needle.txt"), "Nested needle file").unwrap();
+        fs::write(root.join("root-decoy.txt"), "Should not match the filter").unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Explorer Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let waits = |label| {
+                (0..100).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("note").unwrap();
+            assert!(waits("Open file: src/note.txt"));
+            sim.press(Code::Enter).unwrap();
+            assert!(waits("Edit file: src/note.txt"));
+            assert!(waits("Collapse folder: src"));
+            assert!(waits("Expand folder: src/deeper"));
+            assert!(waits("Expand folder: empty"));
+            assert!(
+                sim.focus("Open workspace file: src/deeper/needle.txt")
+                    .is_err()
+            );
+            sim.click("Expand folder: src/deeper").unwrap();
+            assert!(waits("Open workspace file: src/deeper/needle.txt"));
+            sim.click("Collapse folder: src/deeper").unwrap();
+            assert!(
+                sim.focus("Open workspace file: src/deeper/needle.txt")
+                    .is_err()
+            );
+            sim.focus("Search Explorer Fixture files").unwrap();
+            sim.type_text("needle").unwrap();
+            assert!(waits("Open workspace file: src/deeper/needle.txt"));
+            assert!(sim.focus("Open workspace file: root-decoy.txt").is_err());
+            sim.click("Open workspace file: src/deeper/needle.txt")
+                .unwrap();
+            assert!(waits("Edit file: src/deeper/needle.txt"));
+            sim.click("Hide file explorer").unwrap();
+            assert!(sim.focus("Search Explorer Fixture files").is_err());
+            assert!(sim.focus("Edit file: src/deeper/needle.txt").is_ok());
+            sim.click("Show file explorer").unwrap();
+            assert!(waits("Open workspace file: src/deeper/needle.txt"));
+            sim.focus("Search Explorer Fixture files").unwrap();
+            sim.press(Code::Escape).unwrap();
+            assert!(waits("Open workspace file: root-decoy.txt"));
+            sim.click("Hide file explorer").unwrap();
+        });
+        assert!(!Profile::new(&profile).file_explorer_open().unwrap());
+        drop(app);
+        let mut reopened =
+            application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut reopened, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("note").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open file: src/note.txt").is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }));
+            sim.press(Code::Enter).unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Edit file: src/note.txt").is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }));
+            assert!(sim.focus("Show file explorer").is_ok());
+            assert!(sim.focus("Search Explorer Fixture files").is_err());
+        });
+        assert_eq!(
+            fs::read_to_string(root.join("src/note.txt")).unwrap(),
+            "Explorer note file"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/deeper/needle.txt")).unwrap(),
+            "Nested needle file"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("root-decoy.txt")).unwrap(),
+            "Should not match the filter"
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

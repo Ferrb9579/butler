@@ -243,20 +243,24 @@ capture_one() (
   elif [[ "$name" == t3-file-preview ]]; then
     capture_reference_file_preview "$window"
   elif [[ "$name" == butler-file-preview ]]; then
-    capture_native_file_preview "$window" || return 1
-    if capture_native_content_search "$window"; then
-      if ! capture_native_file_tabs "$window"; then
-        echo 'Optional native file tab switch did not verify' >&2
+    local preview_done=1
+    if capture_native_file_preview "$window"; then
+      preview_done=0
+      if capture_native_content_search "$window"; then
+        if ! capture_native_file_tabs "$window"; then
+          echo 'Optional native file tab switch did not verify' >&2
+        fi
+      else
+        echo 'Optional native content search did not verify' >&2
       fi
-    else
-      echo 'Optional native content search did not verify' >&2
-    fi
-    if ! capture_native_png_preview "$window"; then
-      echo 'Optional native PNG preview did not verify' >&2
+      if ! capture_native_png_preview "$window"; then
+        echo 'Optional native PNG preview did not verify' >&2
+      fi
     fi
     if ! capture_native_file_editor "$window" "$runtime"; then
       echo 'Optional native workspace editor did not verify' >&2
     fi
+    return "$preview_done"
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -1971,7 +1975,7 @@ verify_reference_file_preview() (
 
 capture_native_file_preview() {
   local window=$1 prefix="$out/butler-file-preview" frame tick
-  local input='488x40+386+84' results='516x132+369+133' right='390x180+857+45'
+  local input='488x40+386+84' results='516x132+369+133' right='282x122+742+80'
   xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
   await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'project-note' || return 1
@@ -1987,25 +1991,45 @@ capture_native_file_preview() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-opened.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null || return 1
-  settings_phrase "$prefix-opened.png" '430x33+842+37' 'src/project-note.txt' 11 >/dev/null || return 1
+  await_file_line_reveal "$window" "$prefix-opened.png" 'src/project-note.txt' 1 'Pocket compass from the saved file' || return 1
+  settings_phrase "$prefix-opened.png" '249x168+1028+78' 'Search files' 11 >/dev/null || return 1
+  settings_phrase "$prefix-opened.png" '249x168+1028+78' 'project-note.txt' 11 >/dev/null || return 1
   # Preview tab's close control is 28px wide, with six pixels following it.
   xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
   await_thread_draft "$window" "$prefix-closed.png" 'File Preview Fixture' || return 1
-  ! settings_phrase "$prefix-closed.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null
+  ! settings_phrase "$prefix-closed.png" "$right" 'Pocket compass' 11 >/dev/null
+}
+
+butler_file_breadcrumb() {
+  local frame=$1 path=$2 crop='450x33+742+37'
+  settings_phrase "$frame" "$crop" "${path##*/}" 11 >/dev/null || return 1
+  if [[ "$path" == */* ]]; then
+    local parent="${path%/*}"
+    settings_phrase "$frame" "$crop" "${parent##*/}" 11 >/dev/null || return 1
+  fi
 }
 
 file_line_revealed() {
-  local frame=$1 path=$2 line=$3 phrase=$4 coords x y first second
-  settings_phrase "$frame" '420x34+841+36' "$path" 11 >/dev/null || return 1
+  local frame=$1 path=$2 line=$3 phrase=$4 coords= x y first second actual band
+  butler_file_breadcrumb "$frame" "$path" || return 1
   read -r first second _ <<<"$phrase"
-  coords=$(settings_phrase "$frame" '402x690+878+76' "$first $second" 11) || return 1
+  # sparse OCR loses contrast on broad windows with few lines. Scan
+  # overlapping bands within the actual editor, not the explorer.
+  for band in '280x150+742+80' '280x241+742+184' '280x241+742+388' '280x207+742+573'; do
+    if coords=$(settings_phrase "$frame" "$band" "$first $second" 11); then break; fi
+  done
+  [[ -n "$coords" ]] || return 1
   read -r x y <<<"$coords"
   (( y >= 85 && y <= 760 )) || return 1
-  # Sparse OCR can split one code row into several groups. The prefix
-  # locates it; single-line OCR then requires the full excerpt and number.
-  settings_phrase "$frame" "425x22+846+$((y - 11))" "$line $phrase" 7 >/dev/null
+  # The explorer leaves 284px for text, so one logical line can use two
+  # visual rows. Require its number and words in order across both.
+  actual=$(
+    "${transform[@]}" "$frame" -crop "280x49+742+$((y - 10))" +repage -resize 400% -colorspace gray png:- |
+      tesseract stdin stdout --psm 6 2>/dev/null |
+      tr '\n' ' ' | awk '{$1=$1; print}'
+  ) || return 1
+  [[ "$actual" == "$line $phrase" || "$actual" == "$line $phrase "* || "$actual" == "$line $phrase." || "$actual" == "$line $phrase. "* ]]
 }
 
 await_file_line_reveal() {
@@ -2046,8 +2070,8 @@ capture_native_content_search() {
 
 capture_native_file_tabs() {
   local window=$1 prefix="$out/butler-file-tabs" frame tick
-  local input='488x40+386+84' results='516x132+369+133' panes='390x190+857+45'
-  local header='395x34+838+2' marker="$out/butler-file-tabs-unverified"
+  local input='488x40+386+84' results='516x132+369+133'
+  local header='510x34+742+2' marker="$out/butler-file-tabs-unverified"
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
   await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
@@ -2063,20 +2087,28 @@ capture_native_file_tabs() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-two.png" "$panes" 'Pocket compass from the saved file' 11 >/dev/null || return 1
+  await_file_line_reveal "$window" "$prefix-two.png" 'src/project-note.txt' 1 'Pocket compass from the saved file' || return 1
   settings_phrase "$prefix-two.png" "$header" 'project-note.txt' 11 >/dev/null || return 1
   click_project_control "$window" "$prefix-switch.png" "$header" 'search-notes.txt' 11 || return 1
   await_file_line_reveal "$window" "$prefix-restored-line.png" 'src/search-notes.txt' 64 'Hidden quartz marks the exact line' || return 1
   xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
-  await_project_phrase "$window" "$prefix-remaining.png" "$panes" 'Pocket compass from the saved file' 11 >/dev/null || return 1
+  await_file_line_reveal "$window" "$prefix-remaining.png" 'src/project-note.txt' 1 'Pocket compass from the saved file' || return 1
   ! settings_phrase "$prefix-remaining.png" "$header" 'search-notes.txt' 11 >/dev/null || return 1
   rm -f -- "$marker"
 }
 
+png_fixture_color_bounds() {
+  local frame=$1
+  # Bounding box of the fixture's exact solid interior, not the toolbar label.
+  "${transform[@]}" "$frame" -crop '500x480+740+220' +repage -alpha off \
+    -fill black +opaque '#B51D59' -fill white -opaque '#B51D59' \
+    -trim -format '%wx%h' info:
+}
+
 capture_native_png_preview() {
   local window=$1 prefix="$out/butler-png-preview" frame tick
-  local input='488x40+386+84' rows='516x140+369+130' toolbar='140x40+838+67'
+  local input='488x40+386+84' rows='516x140+369+130' toolbar='104x40+741+75'
   local marker="$out/butler-png-preview-unverified"
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
@@ -2098,18 +2130,22 @@ capture_native_png_preview() {
     "${capture[@]}" -window "$window" "$frame" || return 1
     if "${transform[@]}" "$frame" -crop "$toolbar" +repage -resize 400% -colorspace gray png:- |
          tesseract stdin stdout --psm 7 2>/dev/null | grep -qE '160[[:space:]]*[x×X][[:space:]]*96' &&
-       "${transform[@]}" "$frame" -crop '320x320+896+270' +repage -format %c histogram:info:- |
-         grep -qiE 'rgb\(181,29,89\)|#B51D59'; then
+       [[ "$(png_fixture_color_bounds "$frame")" == '160x96' ]]; then
       break
     fi
     sleep 0.4
   done
   (( tick < 15 )) || return 1
-  # Native 1280px fixture: 448px pane, 12px padding, 28+40+28px
-  # toolbar controls separated by 4px. The plus center is x=1190.
-  xdotool windowfocus "$window" mousemove --window "$window" 1190 94 click 1 || return 1
+  # Native 1280px fixture: 540px pane minus the 256px explorer;
+  # the plus and Fit centers are x=934 and 966.
+  xdotool windowfocus "$window" mousemove --window "$window" 934 99 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
-  await_text "$window" "$prefix-zoom.png" '125[[:space:]]*%' '63x33+1117+80' || return 1
+  await_text "$window" "$prefix-zoom.png" '125[[:space:]]*%' '63x33+861+85' || return 1
+  [[ "$(png_fixture_color_bounds "$prefix-zoom.png")" == '200x120' ]] || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 966 99 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_text "$window" "$prefix-fitted-again.png" '100[[:space:]]*%' '63x33+861+85' || return 1
+  [[ "$(png_fixture_color_bounds "$prefix-fitted-again.png")" == '160x96' ]] || return 1
   rm -f -- "$marker"
 }
 
@@ -2117,7 +2153,7 @@ capture_native_file_editor() {
   local window=$1 runtime=$2 prefix="$out/butler-file-editor" tick
   local marker="$out/butler-file-editor-unverified" notes="$out/butler-file-editor-notes.txt"
   local path="$runtime/project/src/editor-check.txt" input='488x40+386+84'
-  local rows='516x140+369+130' right='392x140+860+75'
+  local rows='516x140+369+130' right='274x140+746+80'
   local original='Original editing fixture' expected='Saved from Butler editor'
   touch "$marker" || return 1
   # Only a disposable file can receive typed edits. This target is outside
@@ -2131,7 +2167,7 @@ capture_native_file_editor() {
   palette_text "$prefix-filtered.png" "$input" editor-check || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
   await_project_phrase "$window" "$prefix-before.png" "$right" "$original" 11 >/dev/null || return 1
-  settings_phrase "$prefix-before.png" '420x34+841+36' 'src/editor-check.txt' 11 >/dev/null || return 1
+  butler_file_breadcrumb "$prefix-before.png" 'src/editor-check.txt'  || return 1
   cmp -s -- "$path" <(printf '%s' "$original") || return 1
   click_project_control "$window" "$prefix-focus.png" "$right" "$original" 11 || return 1
   xdotool key --clearmodifiers ctrl+a || return 1
@@ -2143,7 +2179,7 @@ capture_native_file_editor() {
   (( tick < 20 )) || return 1
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-saved.png" "$right" "$expected" 11 >/dev/null || return 1
-  settings_phrase "$prefix-saved.png" '420x34+841+36' 'src/editor-check.txt' 11 >/dev/null || return 1
+  butler_file_breadcrumb "$prefix-saved.png" 'src/editor-check.txt'  || return 1
   printf '%s\n' 'Verified real X11 keyboard typing and autosave to the named disposable file; the saved bytes exactly match the screenshot text.' >"$notes" || return 1
   rm -f -- "$marker"
 }

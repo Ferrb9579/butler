@@ -1,0 +1,449 @@
+//! File explorer state for T3 v0.1.11 FileBrowserPanel and FileExplorerPane.
+//! Listings are lazy: opening a folder reads only its direct children.
+use crate::{
+    empty_workspace::{INK, MUTED, PAGE, RULE, label},
+    settings_icons::icon,
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
+use butler::project_file_views::{
+    ExplorerChildren, ExplorerEntry, Index, explorer_children, index_local, matching_files,
+};
+use incular::prelude::*;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+#[derive(Clone)]
+enum Listing {
+    Pending,
+    Ready(Rc<ExplorerChildren>),
+    Failed(String),
+}
+
+struct Request {
+    folder: Option<PathBuf>,
+    generation: u64,
+}
+
+#[derive(Clone)]
+enum SearchIndex {
+    Empty,
+    Pending,
+    Ready(Rc<Index>),
+    Failed(String),
+}
+
+type Listings = BTreeMap<Option<PathBuf>, (u64, Listing)>;
+
+#[derive(Clone)]
+pub struct Explorer {
+    root: PathBuf,
+    expanded: Signal<BTreeSet<PathBuf>>,
+    revision: Signal<u64>,
+    listing_ids: Rc<Cell<u64>>,
+    listings: Rc<RefCell<Listings>>,
+    requested: Rc<RefCell<Vec<Request>>>,
+    scroll: ScrollController,
+    query: Signal<String>,
+    query_field: TextEditingController,
+    query_focus: FocusNode,
+    index: Rc<RefCell<SearchIndex>>,
+    index_generation: Rc<Cell<u64>>,
+    index_requested: Rc<Cell<bool>>,
+}
+
+impl Explorer {
+    pub fn new(root: PathBuf) -> Self {
+        let state = Self {
+            root,
+            expanded: Signal::new(BTreeSet::new()),
+            revision: Signal::new(0),
+            listing_ids: Default::default(),
+            listings: Default::default(),
+            requested: Default::default(),
+            scroll: ScrollController::new(),
+            query: Signal::new(String::new()),
+            query_field: TextEditingController::new(),
+            query_focus: FocusNode::new(),
+            index: Rc::new(RefCell::new(SearchIndex::Empty)),
+            index_generation: Default::default(),
+            index_requested: Default::default(),
+        };
+        state.load(None);
+        state
+    }
+
+    pub fn load(&self, folder: Option<PathBuf>) {
+        let generation = self.listing_ids.get().wrapping_add(1);
+        self.listing_ids.set(generation);
+        self.listings
+            .borrow_mut()
+            .insert(folder.clone(), (generation, Listing::Pending));
+        let mut requested = self.requested.borrow_mut();
+        requested.retain(|request| request.folder != folder);
+        requested.push(Request { folder, generation });
+        self.bump();
+    }
+
+    fn bump(&self) {
+        self.revision.set(self.revision.get().wrapping_add(1));
+    }
+
+    pub fn poll(&self, cx: &incular::runtime::BuildContext) {
+        self.revision.get();
+        if self.index_requested.replace(false) {
+            let state = self.clone();
+            let root = self.root.clone();
+            let generation = self.index_generation.get();
+            cx.spawn_blocking(
+                move || index_local(&root),
+                move |result, _| {
+                    if state.index_generation.get() != generation {
+                        return;
+                    }
+                    *state.index.borrow_mut() = match result {
+                        Ok(Ok(index)) => SearchIndex::Ready(Rc::new(index)),
+                        Ok(Err(error)) => {
+                            SearchIndex::Failed(format!("Could not search files: {error}"))
+                        }
+                        Err(_) => SearchIndex::Failed("Could not search files.".into()),
+                    };
+                    state.bump();
+                },
+            );
+        }
+        let pending = std::mem::take(&mut *self.requested.borrow_mut());
+        for Request { folder, generation } in pending {
+            let root = self.root.clone();
+            let dir = folder.clone();
+            let state = self.clone();
+            cx.spawn_blocking(
+                move || explorer_children(&root, dir.as_deref()),
+                move |result, _| {
+                    let mut listings = state.listings.borrow_mut();
+                    let Some((current, value)) = listings.get_mut(&folder) else {
+                        return;
+                    };
+                    if *current != generation {
+                        return;
+                    }
+                    *value = match result {
+                        Ok(Ok(children)) => Listing::Ready(Rc::new(children)),
+                        Ok(Err(error)) => Listing::Failed(format!("Could not list files: {error}")),
+                        Err(_) => Listing::Failed("Could not list files.".into()),
+                    };
+                    state.bump();
+                },
+            );
+        }
+    }
+
+    pub fn reveal(&self, path: &Path) {
+        let mut expanded = self.expanded.get();
+        for parent in path
+            .ancestors()
+            .skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            let folder = parent.to_owned();
+            expanded.insert(folder.clone());
+            if !self.listings.borrow().contains_key(&Some(folder.clone())) {
+                self.load(Some(folder));
+            }
+        }
+        self.expanded.set(expanded);
+    }
+
+    pub fn toggle(&self, folder: PathBuf) {
+        let mut expanded = self.expanded.get();
+        if !expanded.remove(&folder) {
+            expanded.insert(folder.clone());
+            if !self.listings.borrow().contains_key(&Some(folder.clone())) {
+                self.load(Some(folder));
+            }
+        }
+        self.expanded.set(expanded);
+    }
+
+    fn refresh(&self) {
+        self.load(None);
+        // Only refresh directories the user actually opened.
+        for folder in self.expanded.get() {
+            self.load(Some(folder));
+        }
+        self.index_generation
+            .set(self.index_generation.get().wrapping_add(1));
+        *self.index.borrow_mut() = SearchIndex::Empty;
+        self.index_requested.set(false);
+        if !self.query.get().trim().is_empty() {
+            self.request_index();
+        }
+        self.bump();
+    }
+
+    fn request_index(&self) {
+        if matches!(
+            *self.index.borrow(),
+            SearchIndex::Empty | SearchIndex::Failed(_)
+        ) {
+            self.index_generation
+                .set(self.index_generation.get().wrapping_add(1));
+            *self.index.borrow_mut() = SearchIndex::Pending;
+            self.index_requested.set(true);
+            self.bump();
+        }
+    }
+
+    fn set_query(&self, text: &str) {
+        self.query.set(text.chars().take(256).collect());
+        self.scroll.jump_to(0.0);
+        if !text.trim().is_empty() {
+            self.request_index();
+        }
+    }
+
+    fn clear_query(&self) {
+        self.query_field.clear();
+        self.set_query("");
+    }
+
+    pub fn view(&self, project: &str, selected: &Path, open: impl Fn(PathBuf) + 'static) -> Widget {
+        self.revision.get();
+        let q = self.query.get();
+        let searching = !q.trim().is_empty();
+        let expanded = self.expanded.get();
+        let mut rows = Vec::new();
+        let mut message = None;
+        if searching {
+            match &*self.index.borrow() {
+                SearchIndex::Empty | SearchIndex::Pending => {
+                    message = Some("Loading files…".into())
+                }
+                SearchIndex::Ready(index) => {
+                    let matches = matching_files(index, &q);
+                    if matches.is_empty() {
+                        message = Some("No matching files.".into());
+                    } else {
+                        rows = found_rows(matches);
+                    }
+                }
+                SearchIndex::Failed(error) => message = Some(error.clone()),
+            }
+        } else {
+            let listings = self.listings.borrow();
+            match listings.get(&None).map(|(_, listing)| listing) {
+                Some(Listing::Ready(children)) => {
+                    flatten(&listings, &expanded, None, 0, &mut rows);
+                    if children.truncated {
+                        message =
+                            Some("More files are available. Search to narrow the list.".into());
+                    }
+                }
+                Some(Listing::Failed(error)) => message = Some(error.clone()),
+                _ => message = Some("Loading files…".into()),
+            }
+        }
+
+        let refresh = self.clone();
+        let editor = self.clone();
+        let escape = self.clone();
+        let search = KeyboardListener::new(
+            Widget::from(
+                EditableText::new(self.query_field.clone())
+                    .focus_node(self.query_focus.clone())
+                    .placeholder("Search files")
+                    .placeholder_color(MUTED)
+                    .style(
+                        crate::typography::interface()
+                            .font_size(13.0)
+                            .line_height_absolute(20.0)
+                            .color(INK),
+                    )
+                    .on_changed(move |text| editor.set_query(text)),
+            )
+            .accessibility_label(format!("Search {project} files")),
+        )
+        .include_semantics(false)
+        .on_key(move |event| {
+            if event.state.is_down() && event.code == Code::Escape && !event.is_composing {
+                escape.clear_query();
+                true
+            } else {
+                false
+            }
+        });
+        let header = Container::new()
+            .height(36.0)
+            .padding(EdgeInsets::symmetric(8.0, 0.0))
+            .child(
+                Row::new(Vec::<Widget>::from([
+                    Button::with_child("Refresh workspace files", icon("refresh-cw", 14.0, MUTED))
+                        .style(
+                            ButtonStyle::new()
+                                .variant(ButtonVariant::Ghost)
+                                .fixed_size(Size::new(24.0, 24.0))
+                                .padding(EdgeInsets::ZERO),
+                        )
+                        .on_click(move || refresh.refresh())
+                        .into(),
+                    Expanded::new(search).into(),
+                ]))
+                .spacing(4.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            );
+
+        let state = self.clone();
+        let selected = selected.to_owned();
+        let on_open = Rc::new(open);
+        let list = ListView::builder(rows.len(), move |n| {
+            let (entry, depth) = &rows[n];
+            let is_selected = !entry.directory && entry.path == selected;
+            let is_expanded = searching || expanded.contains(&entry.path);
+            let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+            let glyph = if entry.directory {
+                if is_expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                }
+            } else {
+                "file"
+            };
+            let row = Row::new(vec![
+                icon(glyph, 14.0, MUTED),
+                Expanded::new(
+                    Text::new(name.as_ref())
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Ellipsis)
+                        .style(
+                            crate::typography::interface()
+                                .font_size(12.0)
+                                .line_height_absolute(20.0)
+                                .color(INK),
+                        ),
+                )
+                .into(),
+            ])
+            .spacing(4.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center);
+            let search_select = state.clone();
+            let open = on_open.clone();
+            let path = entry.path.clone();
+            let directory = entry.directory;
+            let action = if directory {
+                if is_expanded {
+                    "Collapse folder"
+                } else {
+                    "Expand folder"
+                }
+            } else {
+                "Open workspace file"
+            };
+            Widget::from(
+                Container::new()
+                    .padding(EdgeInsets::only(8.0 + 12.0 * *depth as f32, 0.0, 8.0, 0.0))
+                    .child(
+                        Button::with_child(format!("{action}: {}", path.display()), row.into())
+                            .style(
+                                ButtonStyle::new()
+                                    .variant(ButtonVariant::Ghost)
+                                    .height(24.0)
+                                    .padding(EdgeInsets::symmetric(7.0, 0.0))
+                                    .alignment(Alignment::CENTER_LEFT)
+                                    .background(if is_selected {
+                                        Color::rgba(224, 224, 224, 255)
+                                    } else {
+                                        Color::TRANSPARENT
+                                    }),
+                            )
+                            .on_click(move || {
+                                if directory {
+                                    if searching {
+                                        search_select.clear_query();
+                                        search_select.reveal(&path);
+                                    }
+                                    search_select.toggle(path.clone());
+                                } else {
+                                    open(path.clone());
+                                }
+                            }),
+                    ),
+            )
+        })
+        .item_extent(24.0)
+        .controller(self.scroll.clone());
+        let mut body = vec![
+            Widget::from(header),
+            Container::new().height(1.0).color(RULE).into(),
+        ];
+        if let Some(message) = message {
+            body.push(
+                Container::new()
+                    .padding(EdgeInsets::symmetric(12.0, 4.0))
+                    .child(label(&message, 12.0, FontWeight::W400, MUTED))
+                    .into(),
+            );
+        }
+        body.push(Expanded::new(list).into());
+        Container::new()
+            .color(PAGE)
+            .child(Column::new(body).cross_axis_alignment(CrossAxisAlignment::Stretch))
+            .into()
+    }
+}
+
+fn flatten(
+    listings: &Listings,
+    expanded: &BTreeSet<PathBuf>,
+    folder: Option<PathBuf>,
+    depth: usize,
+    rows: &mut Vec<(ExplorerEntry, usize)>,
+) {
+    // The editor's virtual row builder need not allocate beyond the index limit.
+    const ROW_LIMIT: usize = 25_000;
+    if depth >= 64 || rows.len() >= ROW_LIMIT {
+        return;
+    }
+    let Some((_, Listing::Ready(children))) = listings.get(&folder) else {
+        return;
+    };
+    for entry in &children.entries {
+        if rows.len() >= ROW_LIMIT {
+            break;
+        }
+        rows.push((entry.clone(), depth));
+        if entry.directory && expanded.contains(&entry.path) {
+            flatten(
+                listings,
+                expanded,
+                Some(entry.path.clone()),
+                depth + 1,
+                rows,
+            );
+        }
+    }
+}
+
+fn found_rows(paths: Vec<PathBuf>) -> Vec<(ExplorerEntry, usize)> {
+    let mut nodes = BTreeMap::<PathBuf, bool>::new();
+    for path in paths {
+        for parent in path
+            .ancestors()
+            .skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            nodes.insert(parent.to_owned(), true);
+        }
+        nodes.insert(path, false);
+    }
+    nodes
+        .into_iter()
+        .map(|(path, directory)| {
+            let depth = path.components().count().saturating_sub(1);
+            (ExplorerEntry { path, directory }, depth)
+        })
+        .collect()
+}
