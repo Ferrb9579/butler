@@ -6,10 +6,20 @@ use butler::threads::{Conversation, ThreadStore, Workspace};
 use icu_normalizer::{
     ComposingNormalizer, DecomposingNormalizer, properties::CanonicalCombiningClassMap,
 };
-use std::{borrow::Cow, collections::HashSet, io};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use uuid::Uuid;
 
-pub const MAX_CANDIDATES: usize = 50;
+const MAX_CANDIDATES: usize = 50;
+/// Match T3 ThreadSearch.ts fallback scan budget, not its unrelated hit limit.
+pub const PALETTE_MESSAGE_SCAN_LIMIT: usize = 20_000;
 const QUERY_UNITS: usize = 200;
 const SNIPPET_UNITS: usize = 240;
 const SNIPPET_LEAD: usize = 24;
@@ -41,26 +51,51 @@ pub fn qualifies(query: &str) -> bool {
 /// existing ThreadStore limits each individual file to 2 MiB. Slipstreamed
 /// failures/malformed records cannot disclose content from a different scope.
 /// The caller can suppress title hits and render the rest in returned order.
+#[cfg(test)]
 pub fn search(
     store: &ThreadStore,
     workspace: &Workspace,
     candidates: &[Uuid],
     query: &str,
 ) -> io::Result<Vec<MessageHit>> {
+    let candidates = candidates
+        .iter()
+        .take(MAX_CANDIDATES)
+        .map(|id| Candidate {
+            workspace: workspace.clone(),
+            id: *id,
+        })
+        .collect::<Vec<_>>();
+    search_candidates(store, &candidates, query, None, &AtomicBool::new(false))
+}
+
+fn search_candidates(
+    store: &ThreadStore,
+    candidates: &[Candidate],
+    query: &str,
+    message_limit: Option<usize>,
+    cancelled: &AtomicBool,
+) -> io::Result<Vec<MessageHit>> {
     let Some(query) = Query::new(query) else {
         return Ok(Vec::new());
     };
-    let mut seen = HashSet::with_capacity(candidates.len().min(MAX_CANDIDATES));
+    let mut seen = HashSet::with_capacity(candidates.len().min(256));
     let mut results = Vec::new();
-    for &id in candidates.iter().take(MAX_CANDIDATES) {
-        if id.is_nil() || !seen.insert(id) {
+    let mut remaining = message_limit.unwrap_or(usize::MAX);
+    for row in candidates {
+        if remaining == 0 || cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        if row.id.is_nil() || !seen.insert(row.id) {
             continue;
         }
-        match store.load(id) {
-            Ok(Some(thread)) if &thread.workspace == workspace => {
-                if let Some(hit) = best_message(&thread, &query) {
+        match store.load(row.id) {
+            Ok(Some(thread)) if thread.workspace == row.workspace => {
+                if let Some(hit) = best_message_budget(&thread, &query, remaining) {
                     results.push(hit);
                 }
+                let messages = thread.follow_ups.len().saturating_add(1).saturating_mul(2);
+                remaining = remaining.saturating_sub(messages);
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
@@ -114,7 +149,11 @@ impl Query {
     }
 }
 
-fn best_message(thread: &Conversation, query: &Query) -> Option<MessageHit> {
+fn best_message_budget(
+    thread: &Conversation,
+    query: &Query,
+    message_limit: usize,
+) -> Option<MessageHit> {
     let pairs = std::iter::once((&thread.prompt, &thread.reply)).chain(
         thread
             .follow_ups
@@ -122,11 +161,18 @@ fn best_message(thread: &Conversation, query: &Query) -> Option<MessageHit> {
             .map(|exchange| (&exchange.prompt, &exchange.reply)),
     );
     let mut best: Option<(u8, MessageHit)> = None;
-    for (exchange_index, (prompt, reply)) in pairs.enumerate() {
-        for (source, original) in [
+    for (exchange_index, (prompt, reply)) in pairs.take(message_limit.div_ceil(2)).enumerate() {
+        let first_index = exchange_index.saturating_mul(2);
+        for (ordinal, (source, original)) in [
             (MessageSource::User, prompt),
             (MessageSource::Assistant, reply),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if first_index.saturating_add(ordinal) >= message_limit {
+                break;
+            }
             let text = normalize_nfc(original);
             let Some((quality, match_offset)) = match_message(&text, query) else {
                 continue;
@@ -462,6 +508,51 @@ mod tests {
     }
 
     #[test]
+    fn a_large_palette_scan_remains_search_match_bounded_and_cancellable() {
+        use std::{env, fs};
+        let tmp = env::temp_dir().join(format!("butler-message-budget-{}", Uuid::new_v4()));
+        let store = ThreadStore::new(tmp.join("profile"));
+        let project = tmp.join("registered");
+        fs::create_dir_all(&project).unwrap();
+        let workspace = Workspace::Local(project);
+        let make = |reply: &str| {
+            let thread = Conversation {
+                id: Uuid::new_v4(),
+                workspace: workspace.clone(),
+                prompt: "ordinary prompt".into(),
+                reply: reply.into(),
+                follow_ups: Vec::new(),
+            };
+            store.save(&thread).unwrap();
+            Candidate {
+                workspace: workspace.clone(),
+                id: thread.id,
+            }
+        };
+        let first = make("ordinary response");
+        let last = make("The marble statue remains.");
+        let candidates = [first, last.clone()];
+        let cancel = AtomicBool::new(false);
+        assert!(
+            search_candidates(&store, &candidates, "marble statue", Some(3), &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            search_candidates(&store, &candidates, "marble statue", Some(4), &cancel).unwrap()[0]
+                .thread_id,
+            last.id
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            search_candidates(&store, &candidates, "marble statue", Some(4), &cancel)
+                .unwrap()
+                .is_empty()
+        );
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn qualification_and_boundary_rules() {
         assert!(!qualifies("  'ab' "));
         assert!(!qualifies("to or"));
@@ -554,7 +645,7 @@ mod tests {
                 "🦋 long words ".repeat(100)
             ),
         );
-        let hit = best_message(&thread, &Query::new("mode").unwrap()).unwrap();
+        let hit = best_message_budget(&thread, &Query::new("mode").unwrap(), usize::MAX).unwrap();
         assert_eq!(hit.source, MessageSource::Assistant);
         assert!(hit.snippet.starts_with('…'));
         assert!(hit.snippet.ends_with('…'));
@@ -602,14 +693,15 @@ pub enum Results {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scope {
+pub struct Candidate {
     pub workspace: Workspace,
-    pub candidates: Vec<Uuid>,
+    pub id: Uuid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
-    scopes: Vec<Scope>,
+    candidates: Vec<Candidate>,
+    message_limit: Option<usize>,
     query: String,
     history_revision: u64,
 }
@@ -621,6 +713,7 @@ struct LookupState {
     timer: Option<incular::runtime::TaskHandle>,
     ready: bool,
     running: bool,
+    running_cancel: Option<Arc<AtomicBool>>,
     results: Results,
 }
 
@@ -649,40 +742,49 @@ impl Lookup {
         query: String,
         history_revision: u64,
     ) -> Results {
-        self.poll_scopes(
-            cx,
-            store,
-            vec![Scope {
+        let candidates = history
+            .iter()
+            .take(MAX_CANDIDATES)
+            .map(|row| Candidate {
+                id: row.id,
                 workspace: workspace.clone(),
-                candidates: history
-                    .iter()
-                    .take(MAX_CANDIDATES)
-                    .map(|row| row.id)
-                    .collect(),
-            }],
-            query,
-            history_revision,
-        )
+            })
+            .collect();
+        self.poll_candidates(cx, store, candidates, query, history_revision, None)
     }
 
-    pub fn poll_scopes(
+    pub fn poll_palette(
         &self,
         cx: &incular::runtime::BuildContext,
         store: Option<&ThreadStore>,
-        mut scopes: Vec<Scope>,
+        candidates: Vec<Candidate>,
         query: String,
         history_revision: u64,
     ) -> Results {
+        self.poll_candidates(
+            cx,
+            store,
+            candidates,
+            query,
+            history_revision,
+            Some(PALETTE_MESSAGE_SCAN_LIMIT),
+        )
+    }
+
+    fn poll_candidates(
+        &self,
+        cx: &incular::runtime::BuildContext,
+        store: Option<&ThreadStore>,
+        candidates: Vec<Candidate>,
+        query: String,
+        history_revision: u64,
+        message_limit: Option<usize>,
+    ) -> Results {
         self.changed.get();
-        let mut remaining = MAX_CANDIDATES;
-        for scope in &mut scopes {
-            scope.candidates.truncate(remaining);
-            remaining -= scope.candidates.len();
-        }
-        scopes.retain(|scope| !scope.candidates.is_empty());
         let request =
-            (store.is_some() && !scopes.is_empty() && qualifies(&query)).then_some(Request {
-                scopes,
+            (store.is_some() && !candidates.is_empty() && qualifies(&query)).then_some(Request {
+                candidates,
+                message_limit,
                 query,
                 history_revision,
             });
@@ -690,6 +792,9 @@ impl Lookup {
         if state.request != request {
             if let Some(timer) = state.timer.take() {
                 timer.cancel();
+            }
+            if let Some(running) = &state.running_cancel {
+                running.store(true, Ordering::Relaxed);
             }
             state.generation = state.generation.wrapping_add(1);
             state.ready = false;
@@ -723,22 +828,22 @@ impl Lookup {
             state.running = true;
             let lookup = self.clone();
             let generation = state.generation;
+            let cancel = Arc::new(AtomicBool::new(false));
+            state.running_cancel = Some(cancel.clone());
             cx.spawn_blocking(
                 move || {
-                    let mut hits = Vec::new();
-                    for scope in &request.scopes {
-                        hits.extend(search(
-                            &store,
-                            &scope.workspace,
-                            &scope.candidates,
-                            &request.query,
-                        )?);
-                    }
-                    Ok::<_, std::io::Error>(hits)
+                    search_candidates(
+                        &store,
+                        &request.candidates,
+                        &request.query,
+                        request.message_limit,
+                        &cancel,
+                    )
                 },
                 move |result, _| {
                     let mut state = lookup.state.borrow_mut();
                     state.running = false;
+                    state.running_cancel = None;
                     if state.generation == generation {
                         state.results = match result {
                             Ok(Ok(hits)) => Results::Ready(hits),

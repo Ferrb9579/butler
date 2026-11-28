@@ -107,7 +107,7 @@ capture_one() (
     await_new_project_workspace "$window" "$out/$name-startup.png"
   elif [[ "$name" == butler-thread-chooser ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Project Beta'
-  elif [[ "$name" == butler-root-recent ]]; then
+  elif [[ "$name" == butler-root-recent || "$name" == butler-root-depth ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Other Project'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find ]]; then
@@ -233,9 +233,11 @@ capture_one() (
     capture_native_thread_chooser "$window" "$runtime"
   elif [[ "$name" == butler-root-recent ]]; then
     capture_native_root_recent "$window" || return 1
-    if ! capture_native_root_message "$window"; then
+    if ! capture_native_root_message "$window" butler-root-message; then
       echo 'Optional native palette message hit did not verify' >&2
     fi
+  elif [[ "$name" == butler-root-depth ]]; then
+    capture_native_root_depth "$window"
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -1783,8 +1785,8 @@ capture_native_root_recent() {
 }
 
 capture_native_root_message() {
-  local window=$1 prefix="$out/butler-root-message" frame tick
-  local marker="$out/butler-root-message-unverified" query='opens and shows'
+  local window=$1 name=$2 frame tick
+  local prefix="$out/$name" marker="$out/$name-unverified" query='opens and shows'
   local input='405x39+386+84' results='520x125+365+131'
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
@@ -1838,6 +1840,78 @@ title	"Launch Check"
   fi
   rm -f -- "$marker" || return 1
   echo 'Verified native search and cross-project thread routing with unchanged transcript and fixture files.' | tee -a "$notes"
+}
+
+capture_native_root_depth() {
+  local window=$1 prefix="$out/butler-root-depth" frame tick
+  local input='405x39+386+84' rows='520x125+365+131' query='ivory compass'
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  await_project_phrase "$window" "$prefix-control-open.png" "$input" 'Search commands projects and threads' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers "$query" || return 1
+  frame="$prefix-control-result.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" "$query" &&
+       settings_phrase "$frame" "$rows" 'Saved thread 50' 11 >/dev/null &&
+       settings_phrase "$frame" "$rows" "$query" 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  # Do not open the control; candidate recency ranks stay unchanged.
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  await_thread_draft "$window" "$prefix-before-older-search.png" 'Other Project' || return 1
+  capture_native_root_message "$window" butler-root-depth-message
+}
+
+verify_native_root_depth() {
+  local name='butler-root-depth' runtime profile other before after first rc
+  local marker="$out/$name-unverified" notes="$out/$name-notes.txt"
+  runtime=$(realpath -m "$tmp/$name") || return 1
+  profile="$runtime/state/butler"
+  other="$runtime/other"
+  touch "$marker" || return 1
+  printf '%s\n' 'The rank-50 control is not opened. Rank 51 stays older until its unique reply is opened with Find.' >"$notes"
+  seed_butler_thread_find "$runtime" || return 1
+  mkdir -p -m 700 "$other" || return 1
+  printf '%s\ntitle\t"Other Project"\n%s\ntitle\t"Launch Check"\n' "$other" "$runtime/project" >"$profile/local-projects" || return 1
+  printf '%s\n' 'other fixture must stay untouched' >"$other/fixture.txt" || return 1
+  python3 - "$profile" "$other" <<'PYTHON'
+import json
+import os
+import pathlib
+import sys
+import uuid
+
+threads = pathlib.Path(sys.argv[1]) / "threads"
+other = sys.argv[2]
+existing, = threads.glob("*.json")
+os.utime(existing, (9_999, 9_999))
+for row in range(1, 51):
+    thread = str(uuid.UUID(int=20_000 + row))
+    path = threads / f"{thread}.json"
+    reply = "The ivory compass points east." if row == 50 else "An ordinary disposable reply."
+    path.write_text(json.dumps([2, {
+        "id": thread, "workspace": {"Local": other},
+        "prompt": f"Saved thread {row}", "reply": reply, "follow_ups": [],
+    }]), encoding="utf-8")
+    stamp = 10_100 - row
+    os.utime(path, (stamp, stamp))
+ordered = sorted(threads.glob("*.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+assert len(ordered) == 51 and ordered[-1] == existing
+PYTHON
+  before=$(native_recent_snapshot "$runtime") || return 1
+  set +e
+  GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
+  rc=$?
+  set -e
+  after=$(native_recent_snapshot "$runtime") || return 1
+  read -r first <"$profile/local-projects" || return 1
+  (( rc == 0 )) || return 1
+  [[ "$before" == "$after" && "$first" == "$runtime/project" && ! -e "$profile/scratch" ]] || return 1
+  rm -f -- "$marker" || return 1
+  echo 'Verified rank-50 positive control and cross-project rank-51 Find hit.' | tee -a "$notes"
 }
 
 native_recent_snapshot() (
@@ -2594,6 +2668,9 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   verify_native_thread_chooser
   if ! verify_native_root_recent; then
     echo 'Optional native recent thread switch did not complete; see its unverified marker' >&2
+  fi
+  if ! verify_native_root_depth; then
+    echo 'Optional native older-message depth did not complete; see its unverified marker' >&2
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

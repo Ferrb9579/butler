@@ -876,36 +876,30 @@ fn application_with_services(
             let menu_sidebar_search = sidebar_search.clone();
             let menu_icon = project_icon_revision.clone();
             let menu_root = active_root.clone();
-            let mut palette_scopes: Vec<message_search::Scope> = Vec::new();
             let palette_query = if picker.get() == Picker::Root {
                 root_palette.query.get()
             } else {
                 String::new()
             };
-            if !palette_query.starts_with('>') && message_search::qualifies(&palette_query) {
-                for row in root_palette
-                    .recent
-                    .get()
-                    .into_iter()
-                    .take(message_search::MAX_CANDIDATES)
-                {
-                    if let Some(scope) = palette_scopes
-                        .iter_mut()
-                        .find(|scope| scope.workspace == row.workspace)
-                    {
-                        scope.candidates.push(row.id);
-                    } else {
-                        palette_scopes.push(message_search::Scope {
+            let candidates =
+                if !palette_query.starts_with('>') && message_search::qualifies(&palette_query) {
+                    root_palette
+                        .recent
+                        .get()
+                        .into_iter()
+                        .take(message_search::PALETTE_MESSAGE_SCAN_LIMIT)
+                        .map(|row| message_search::Candidate {
+                            id: row.id,
                             workspace: row.workspace,
-                            candidates: vec![row.id],
-                        });
-                    }
-                }
-            }
-            let palette_messages = palette_message_lookup.poll_scopes(
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let palette_messages = palette_message_lookup.poll_palette(
                 cx,
                 menu_history_store.as_ref(),
-                palette_scopes,
+                candidates,
                 palette_query.clone(),
                 message_history_revision.get(),
             );
@@ -4351,6 +4345,95 @@ mod ui_tests {
             "Configured Folder"
         );
         assert!(!profile.join("local-projects").exists());
+    }
+
+    #[test]
+    fn command_palette_finds_the_rank_51_message_across_two_projects() {
+        use std::{
+            thread,
+            time::{Duration, UNIX_EPOCH},
+        };
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let registry = LocalProjects::new(&profile);
+        let secondary = tmp.0.join("secondary");
+        let primary = tmp.0.join("primary");
+        fs::create_dir_all(&secondary).unwrap();
+        fs::create_dir_all(&primary).unwrap();
+        let secondary = registry.open_named(&secondary, "Archive Project").unwrap();
+        let primary = registry.open_named(&primary, "Current Project").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&profile);
+        let mut created = Vec::new();
+        for index in 0..51 {
+            let (project, reply) = match index {
+                49 => (&primary, "The ivory compass points east."),
+                50 => (&secondary, "The sandstone prism casts a shadow."),
+                _ => (&primary, "A routine response with no unique phrases."),
+            };
+            let saved = Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root.clone()),
+                prompt: format!("Saved thread {}", index + 1),
+                reply: reply.into(),
+                follow_ups: Vec::new(),
+            };
+            store.save(&saved).unwrap();
+            let record = profile.join("threads").join(format!("{}.json", saved.id));
+            fs::File::options()
+                .write(true)
+                .open(record)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(10_000 - index as u64))
+                .unwrap();
+            created.push(saved);
+        }
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let main = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let toggle = || {
+                sim.key_down(main).unwrap();
+                sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                    .unwrap();
+                sim.key_up(main).unwrap();
+            };
+            let wait_for = |label| {
+                (0..85).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            toggle();
+            sim.type_text("ivory compass").unwrap();
+            assert!(
+                wait_for("Open matching message in Saved thread 50"),
+                "rank-50 positive control"
+            );
+            toggle();
+            toggle();
+            sim.type_text("sandstone prism").unwrap();
+            assert!(
+                wait_for("Open matching message in Saved thread 51"),
+                "rank-51 saved message must not be lost merely due to recency"
+            );
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Archive Project").unwrap();
+            sim.focus("1/1").unwrap();
+        });
+        assert_eq!(
+            store.load(created[50].id).unwrap(),
+            Some(created[50].clone())
+        );
+        assert_eq!(fs::read_dir(primary.root).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(secondary.root).unwrap().count(), 0);
     }
 
     #[test]
