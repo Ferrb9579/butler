@@ -1282,10 +1282,10 @@ pub fn overlay(
                             .placeholder("Absolute folder path")
                             .placeholder_color(MUTED)
                             .style(
-                                TextStyle::new()
-                                    .font_family("Liberation Sans")
+                                crate::typography::interface()
                                     .font_size(14.0)
-                                    .color(INK),
+                                    .line_height_absolute(20.0)
+                                    .color(FOOTER_INK),
                             )
                             .on_changed(move |value| {
                                 edit.user_edited(value, &changed_path, &changed_step);
@@ -1416,9 +1416,18 @@ pub fn overlay(
         }
         Picker::Local => {
             let listing = local_browse.listing.get();
+            // LegendList applies 8 px to both ends; the group heading uses
+            // 6 px vertical padding around a 16 px text line.
+            rows.push(space(8.0));
             rows.push(row(
                 28.0,
-                label("Directories", 12.0, FontWeight::W500, MUTED),
+                Text::new("Directories").style(
+                    crate::typography::interface()
+                        .font_size(12.0)
+                        .line_height_absolute(16.0)
+                        .font_weight(FontWeight::W500)
+                        .color(MUTED),
+                ),
             ));
             if let Some(listing) = listing {
                 let mut dirs = Vec::new();
@@ -1452,6 +1461,7 @@ pub fn overlay(
                     );
                 }
             }
+            rows.push(space(8.0));
             for message in [local_browse.error.get(), error].into_iter().flatten() {
                 rows.push(row(
                     30.0,
@@ -1809,7 +1819,7 @@ pub fn overlay(
             }),
         )
     };
-    if !relative_without_project && !matches!(current, Picker::New | Picker::RemoteUrl) {
+    if !matches!(current, Picker::New | Picker::RemoteUrl | Picker::Local) {
         rows.push(space(16.0));
     }
     if !matches!(current, Picker::RemoteUrl | Picker::Local) {
@@ -2160,7 +2170,18 @@ fn browse_action(
         BROWSE_ROW_HEIGHT,
         Row::new(vec![
             icon(glyph, 16.0, MUTED),
-            label(name, 14.0, FontWeight::W400, INK),
+            Expanded::new(
+                Text::new(name)
+                    .style(
+                        crate::typography::interface()
+                            .font_size(14.0)
+                            .line_height_absolute(20.0)
+                            .color(FOOTER_INK),
+                    )
+                    .max_lines(Some(1))
+                    .overflow(TextOverflow::Ellipsis),
+            )
+            .into(),
         ])
         .spacing(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Center),
