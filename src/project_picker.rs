@@ -14,7 +14,7 @@ use incular::{
 
 use butler::{
     clone_runner, managed_projects,
-    projects::{FolderListing, LocalProject},
+    projects::{FolderListing, LocalProject, normalize_absolute_folder_path},
     remote_projects::{self, RemoteProject},
 };
 use std::{
@@ -47,7 +47,10 @@ pub enum Picker {
 }
 
 pub enum ProjectRequest {
-    Open(String),
+    Open {
+        input: PathBuf,
+        create_if_missing: bool,
+    },
     StartThread(PathBuf),
     Create(String),
     Clone {
@@ -430,21 +433,35 @@ impl LocalBrowse {
             .collect()
     }
 
-    fn open_target(&self, text: &str) -> Option<String> {
+    fn open_target(&self, text: &str) -> Option<(PathBuf, bool)> {
+        let text = text.trim();
+        if text.is_empty() || matches!(text, "." | "..") {
+            return None;
+        }
         let _ = self.leaf.get();
         let listing = self.listing.get();
-        let candidate = if text.trim().is_empty() {
-            listing?.directory
+        let candidate = if let Some(exact) = listing
+            .as_ref()
+            .filter(|_| self.previous_query.get() == text)
+            .and_then(|listing| {
+                let (directory, leaf) = split_folder_query(text);
+                directory?;
+                exact_browse_child(&listing.children, leaf)
+            }) {
+            exact.to_owned()
         } else {
             resolve_local_picker_path(
-                Path::new(text.trim()),
+                Path::new(text),
                 self.home.get().as_deref(),
                 self.project_root.get().as_deref(),
             )?
         };
-        (candidate.is_absolute() && candidate.is_dir())
-            .then(|| candidate.to_str().map(str::to_owned))
-            .flatten()
+        let candidate = normalize_absolute_folder_path(&candidate)?;
+        match std::fs::metadata(&candidate) {
+            Ok(meta) if meta.is_dir() => Some((candidate, false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((candidate, true)),
+            _ => None,
+        }
     }
 
     // Keep editing focus in the input and move the virtual row highlight.
@@ -484,9 +501,12 @@ impl LocalBrowse {
         }
         if enter && (primary || self.highlighted.get().is_none()) {
             if !event.repeat
-                && let Some(target) = self.open_target(&editor.text())
+                && let Some((input, create_if_missing)) = self.open_target(&editor.text())
             {
-                submit(ProjectRequest::Open(target));
+                submit(ProjectRequest::Open {
+                    input,
+                    create_if_missing,
+                });
             }
             return true;
         }
@@ -680,6 +700,24 @@ fn resolve_local_picker_path(
     home.map(|base| base.join(tail))
 }
 
+// T3 filesystem.ts:137–142 prefers the literal spelling, then exactly
+// one NFC-equivalent directory. A fuzzy prefix isn't the typed target.
+fn exact_browse_child<'a>(children: &'a [(String, PathBuf)], leaf: &str) -> Option<&'a Path> {
+    if leaf.is_empty() {
+        return None;
+    }
+    if let Some((_, path)) = children.iter().find(|(name, _)| name == leaf) {
+        return Some(path);
+    }
+    let normalizer = ComposingNormalizer::new_nfc();
+    let target = normalizer.normalize(leaf);
+    let mut equivalent = children
+        .iter()
+        .filter(|(name, _)| normalizer.normalize(name) == target);
+    let (_, path) = equivalent.next()?;
+    equivalent.next().is_none().then_some(path.as_path())
+}
+
 /// Rank typed directory names without re-reading the same parent on each edit.
 fn folder_match(value: &str, query: &str) -> Option<(u8, usize)> {
     let penalty = value
@@ -820,6 +858,24 @@ mod local_browse_tests {
         assert_eq!(folder_match("topalpha", "alpha"), Some((3, 9)));
         assert_eq!(folder_match("t-a-l-p-h-a", "alpha"), Some((4, 26)));
         assert_eq!(folder_match("alpine", "alpha"), None);
+    }
+
+    #[test]
+    fn add_targets_literal_spelling_or_a_unique_nfc_equivalent() {
+        let nfd = "Cafe\u{301}".to_owned();
+        let nfc = "Café".to_owned();
+        let children = vec![(nfd.clone(), PathBuf::from(&nfd))];
+        assert_eq!(exact_browse_child(&children, &nfc), Some(Path::new(&nfd)));
+        assert_eq!(exact_browse_child(&children, "Caf"), None);
+        assert_eq!(exact_browse_child(&children, "CAFÉ"), None);
+        let both = [children[0].clone(), (nfc.clone(), PathBuf::from(&nfc))];
+        assert_eq!(exact_browse_child(&both, &nfc), Some(Path::new(&nfc)));
+        assert_eq!(exact_browse_child(&both, &nfd), Some(Path::new(&nfd)));
+        let ambiguous = ["a\u{0323}\u{0301}", "a\u{0301}\u{0323}"]
+            .into_iter()
+            .map(|name| (name.to_owned(), PathBuf::from(name)))
+            .collect::<Vec<_>>();
+        assert_eq!(exact_browse_child(&ambiguous, "ạ\u{0301}"), None);
     }
 
     #[test]
@@ -995,6 +1051,18 @@ pub fn overlay(
 ) -> Widget {
     let current = step.get();
     let relative_without_project = current == Picker::Local && local_browse.needs_active_project();
+    let local_target = (current == Picker::Local)
+        .then(|| local_browse.open_target(&path.text()))
+        .flatten();
+    let local_creates_path = local_browse.highlighted.get().is_none()
+        && local_target.as_ref().is_some_and(|(_, create)| *create);
+    let local_creation_hint = local_creates_path
+        && project_data.is_some()
+        && error.is_none()
+        && local_browse
+            .listing
+            .get()
+            .is_none_or(|listing| local_browse.browse_rows(&listing).is_empty());
     if current == Picker::Closed {
         return workspace;
     }
@@ -1046,16 +1114,33 @@ pub fn overlay(
         } else {
             "Ctrl Enter"
         };
-        let enabled =
-            !creating && project_data.is_some() && local_browse.open_target(&path.text()).is_some();
+        let enabled = !creating && project_data.is_some() && local_target.is_some();
+        let action = if local_creates_path {
+            "Create & Add"
+        } else {
+            "Add"
+        };
+        let accessible = if local_creates_path {
+            "Create and add folder"
+        } else {
+            "Add folder"
+        };
         let add = local_browse.clone();
         let editor = path.clone();
         let route = step.clone();
         let submit = submit.clone();
         Button::with_child(
-            "Add folder",
+            accessible,
             Row::new(vec![
-                label("Add", 12.0, FontWeight::W500, INK),
+                Text::new(action)
+                    .style(
+                        crate::typography::interface()
+                            .font_size(12.0)
+                            .line_height_absolute(16.0)
+                            .font_weight(FontWeight::W500)
+                            .color(FOOTER_INK),
+                    )
+                    .into(),
                 shortcut_cap(label(key, 12.0, FontWeight::W500, MUTED)),
             ])
             .main_axis_size(MainAxisSize::Min)
@@ -1072,9 +1157,12 @@ pub fn overlay(
         .enabled(enabled)
         .on_click(move || {
             if route.get() == Picker::Local
-                && let Some(target) = add.open_target(&editor.text())
+                && let Some((input, create_if_missing)) = add.open_target(&editor.text())
             {
-                submit(ProjectRequest::Open(target));
+                submit(ProjectRequest::Open {
+                    input,
+                    create_if_missing,
+                });
             }
         })
         .into()
@@ -1396,15 +1484,20 @@ pub fn overlay(
                 source("◉", "GitHub repository", "Clone GitHub owner/repo", false),
             ));
         }
-        Picker::Local if relative_without_project => {
+        Picker::Local if relative_without_project || local_creation_hint => {
             // CommandPaletteResults.tsx uses py-10, centered text-sm and
-            // muted-foreground for this non-error empty state.
+            // muted-foreground for both non-error empty states.
+            let message = if relative_without_project {
+                "Relative paths require an active project."
+            } else {
+                "Press Enter to create this folder and add it as a project."
+            };
             rows.push(
                 Container::new()
                     .width(574.0)
                     .height(100.0)
                     .child(Center::new(
-                        Text::new("Relative paths require an active project.").style(
+                        Text::new(message).style(
                             crate::typography::interface()
                                 .font_size(14.0)
                                 .line_height_absolute(20.0)

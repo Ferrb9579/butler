@@ -101,6 +101,8 @@ capture_one() (
     await_text "$window" "$out/$name-startup.png" 'Start without an agent' '240x42+270+601'
   elif [[ "$name" == butler-project-reopened ]]; then
     await_text "$window" "$out/$name-startup.png" 'ParityFixture'
+  elif [[ "$name" == butler-relative-create ]]; then
+    await_text "$window" "$out/$name-startup.png" 'Relative Root' '244x62+0+104'
   elif [[ "$name" == butler-created-project-reopened ]]; then
     await_new_project_workspace "$window" "$out/$name-startup.png"
   elif [[ "$name" == butler-thread-chooser ]]; then
@@ -167,6 +169,8 @@ capture_one() (
     capture_butler_local_folder_filter "$window" "$runtime/state/butler" "$runtime/home" "$name"
   elif [[ "$name" == t3-local-folder-match || "$name" == butler-local-folder-match ]]; then
     capture_local_folder_match "$window" "$name"
+  elif [[ "$name" == butler-relative-create ]]; then
+    capture_butler_relative_create "$window" "$runtime/state/butler"
   elif [[ "$name" == t3-git-url-review || "$name" == butler-git-url-review ]]; then
     capture_git_url_review "$window" "${name%-git-url-review}" "$runtime"
   elif [[ "$name" == butler-git-url-keys ]]; then
@@ -538,7 +542,7 @@ verify_butler_new_project_keys() (
 capture_butler_local_folder_filter() {
   local window=$1 state=$2 home=$3 name=$4 tick coords x y frame
   local prefix="$out/$name"
-  local input='430x40+389+84' rows='430x188+362+155' add='100x40+824+84'
+  local input='430x40+389+84' rows='430x188+362+155' add='156x40+767+84'
   [[ ! -e "$state/local-projects" ]] || return 1
   click_project_control "$window" "$prefix-landing.png" '160x40+604+442' 'Add project' 7 || return 1
   click_project_control "$window" "$prefix-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
@@ -574,7 +578,7 @@ capture_butler_local_folder_filter() {
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
     if coords=$(settings_phrase "$frame" "$rows" 'Alpine' 11) &&
-       settings_phrase "$frame" "$add" 'Add Enter' 7 >/dev/null &&
+       settings_phrase "$frame" "$add" 'Create Add Enter' 7 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'Alpha' 11 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'Alpine File' 11 >/dev/null; then
       break
@@ -683,6 +687,70 @@ verify_local_folder_match() (
   compare_frames t3-local-folder-match butler-local-folder-match local-folder-match || return 1
   rm -f -- "$marker" || return 1
   printf '%s\n' 'Both native fixtures verified ~/alpi with only Alpine visible; no project added. Diff is not a parity verdict.' | tee -a "$notes"
+)
+
+capture_butler_relative_create() {
+  local window=$1 state=$2 prefix="$out/butler-relative-create"
+  local root="$tmp/butler-relative-create/repo/Relative Root" registry="$state/local-projects"
+  local boxes='430x188+362+155' create='156x40+767+84'
+  local requested="$root/New Base/Native Folder" tick
+  [[ "$(cat -- "$registry")" == "$root" && ! -e "$requested" ]] || return 1
+  # Confirm the disposable project's sidebar before clicking its folder-plus
+  # icon (the 28 px header action at x=208, y=64 at this fixed width).
+  await_project_phrase "$window" "$prefix-workspace.png" '244x62+0+104' 'Relative Root' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 208 64 click 1 || return 1
+  click_project_control "$window" "$prefix-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
+  await_project_phrase "$window" "$prefix-starting.png" '430x112+362+127' 'Directories' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers './src/' || return 1
+  await_project_phrase "$window" "$prefix-project.png" "$boxes" 'Project Only' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-project.png" "$boxes" 'Home Only' 11 >/dev/null || return 1
+
+  xdotool key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers '../other/' || return 1
+  await_project_phrase "$window" "$prefix-sibling.png" "$boxes" 'Sibling Only' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-sibling.png" "$boxes" 'Project Only' 11 >/dev/null || return 1
+  [[ "$(cat -- "$registry")" == "$root" && ! -e "$requested" ]] || return 1
+
+  xdotool key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers './New Base/Native Folder' || return 1
+  # Send Enter only after both the real header action and the missing-folder
+  # empty state are visible, and only in the disposable profile.
+  await_project_phrase "$window" "$prefix-missing.png" "$create" 'Create Add Enter' 7 >/dev/null || return 1
+  settings_phrase "$prefix-missing.png" '500x95+389+137' 'Press Enter to create this folder' 7 >/dev/null || return 1
+  [[ "$(cat -- "$registry")" == "$root" && ! -e "$requested" ]] || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  for ((tick=0; tick<15; tick++)); do
+    [[ -d "$requested" && "$(head -n1 -- "$registry")" == "$requested" ]] && break
+    sleep 0.4
+  done
+  [[ -d "$requested" && "$(cat -- "$registry")" == "$requested"$'
+'"$root" ]] || return 1
+  [[ -z "$(find "$requested" -mindepth 1 -print -quit)" ]] || return 1
+  await_project_phrase "$window" "$prefix-added.png" '244x62+0+104' 'Native Folder' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-added.png" "$create" 'Create Add Enter' 7 >/dev/null
+}
+
+verify_butler_relative_create() (
+  local name=butler-relative-create rc
+  local runtime="$tmp/$name" marker="$out/$name-unverified" notes="$out/$name-capture-notes.txt"
+  local root="$tmp/$name/repo/Relative Root" state="$tmp/$name/state/butler"
+  touch "$marker" || return 1
+  printf '%s
+' 'Optional X11 fixture: explicit relative lookup and confirmed folder creation in an isolated local profile.' >"$notes" || return 1
+  mkdir -p "$runtime/home/src/Home Only" "$root/src/Project Only" "$runtime/repo/other/Sibling Only" "$state" || return 1
+  printf '%s
+' 'butler-onboarding-complete-v1' >"$state/onboarding" || return 1
+  printf '%s
+' "$root" >"$state/local-projects" || return 1
+  set +e
+  HOME="$runtime/home" capture_one "$name" "$butler"
+  rc=$?
+  set -e
+  (( rc == 0 )) || { echo 'Relative folder fixture unverified; image files are diagnostic only.' >>"$notes"; return 1; }
+  rm -f -- "$marker" || return 1
+  printf '%s
+' 'Verified active-project relative navigation, parent-context navigation, and creating exactly the selected empty folder only after Enter.' >>"$notes"
 )
 
 verify_native_new_project() {
@@ -2044,6 +2112,13 @@ if [[ "${CAPTURE_BUTLER_LOCAL_FOLDER_FILTER:-0}" == 1 ]]; then
   set -e
   if (( local_folder_match_rc != 0 )); then
     echo 'Optional native Local folder pair did not complete; see unverified marker' >&2
+  fi
+  set +e
+  verify_butler_relative_create
+  relative_create_rc=$?
+  set -e
+  if (( relative_create_rc != 0 )); then
+    echo 'Optional native relative Create & Add check did not complete; see unverified marker' >&2
   fi
 fi
 if [[ "${CAPTURE_T3_NEW_PROJECT_FORM:-0}" == 1 ]]; then

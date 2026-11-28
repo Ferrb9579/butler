@@ -58,6 +58,7 @@ enum ProjectAction {
 }
 
 enum ProjectWork {
+    AddFolder(PathBuf),
     Create(String),
     Clone {
         remote: RemoteProject,
@@ -616,11 +617,19 @@ fn application_with_services(
                 let busy = project_busy.clone();
                 let finish = finish_project.clone();
                 let action = match &job {
+                    ProjectWork::AddFolder(_) => ProjectAction::Open,
                     ProjectWork::Create(_) => ProjectAction::Create,
                     ProjectWork::Clone { .. } => ProjectAction::Clone,
                 };
                 cx.spawn_blocking(
                     move || match job {
+                        ProjectWork::AddFolder(path) => store
+                            .as_ref()
+                            .ok_or_else(|| {
+                                std::io::Error::other("No local profile directory is available.")
+                            })
+                            .and_then(|store| store.add_folder(&path, true))
+                            .map(|project| (project, None)),
                         ProjectWork::Create(name) => {
                             register_managed_project(store.as_ref(), &name)
                         }
@@ -720,7 +729,16 @@ fn application_with_services(
                                 .map(|project| (project, None));
                             finish_project(result, ProjectAction::Open);
                         }
-                        ProjectRequest::Open(input) => {
+                        ProjectRequest::Open {
+                            input,
+                            create_if_missing,
+                        } => {
+                            if create_if_missing && projects.is_some() {
+                                clear_error.set(None);
+                                *work.borrow_mut() = Some(ProjectWork::AddFolder(input));
+                                pending.set(true);
+                                return;
+                            }
                             let result = projects
                                 .as_ref()
                                 .ok_or_else(|| {
@@ -728,7 +746,7 @@ fn application_with_services(
                                         "No local profile directory is available.",
                                     )
                                 })
-                                .and_then(|store| store.open(Path::new(&input)))
+                                .and_then(|store| store.open(&input))
                                 .map(|project| (project, None));
                             finish_project(result, ProjectAction::Open);
                         }
@@ -3408,6 +3426,43 @@ mod ui_tests {
     }
 
     #[test]
+    fn local_folder_create_add_is_explicit_and_reopens_the_exact_empty_folder() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let target = home.join("Parent").join("Typed Folder");
+        fs::create_dir_all(home.join("Sibling navigation")).unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile.clone()), Some(home), "Fixture".into()).unwrap();
+        let forbidden_during_browse = target.clone();
+        let registry = profile.join("local-projects");
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.type_text(forbidden_during_browse.to_str().unwrap())
+                .unwrap();
+            sim.focus("Create and add folder").unwrap();
+            assert!(!forbidden_during_browse.exists());
+            assert!(!registry.exists());
+            sim.click("Create and add folder").unwrap();
+            for _ in 0..100 {
+                if sim.focus("Open provider settings").is_ok() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("created folder did not activate");
+        });
+        let saved = LocalProjects::new(&profile).list().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].root, target.canonicalize().unwrap());
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        drop(app);
+        let mut reopened = application(Some(profile), None, "Fixture".into()).unwrap();
+        interact(&mut reopened, |sim| sim.focus("Typed Folder").unwrap());
+    }
+
+    #[test]
     fn local_folder_enter_adds_the_typed_existing_directory_with_the_right_modifier() {
         let tmp = Fixture::new();
         let home = tmp.0.join("Home");
@@ -3427,7 +3482,7 @@ mod ui_tests {
             // Backspace on an empty browse query goes back to Sources.
             sim.press(Code::Backspace).unwrap();
             sim.click("Local folder").unwrap();
-            sim.type_text(format!("{typed}-missing")).unwrap();
+            sim.type_text(format!("{typed}/keep.txt")).unwrap();
             sim.press(Code::Enter).unwrap();
             sim.focus("Absolute folder path").unwrap();
             let modifier = if cfg!(target_os = "macos") {

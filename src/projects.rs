@@ -29,6 +29,24 @@ impl LocalProject {
     }
 }
 
+pub fn normalize_absolute_folder_path(input: &Path) -> Option<PathBuf> {
+    if !input.is_absolute() || input.to_str()?.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut resolved = PathBuf::new();
+    for part in input.components() {
+        use std::path::Component;
+        match part {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            part => resolved.push(part.as_os_str()),
+        }
+    }
+    resolved.is_absolute().then_some(resolved)
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalProjects {
     state: PathBuf,
@@ -85,6 +103,47 @@ impl LocalProjects {
 
     pub fn open(&self, input: &Path) -> io::Result<LocalProject> {
         self.register(input, None)
+    }
+
+    /// Adds an explicit local folder path from the picker. A missing directory
+    /// is created only for a user-confirmed Create & Add request, never while
+    /// browsing. Existing directories and their contents are not changed.
+    pub fn add_folder(&self, input: &Path, allow_create: bool) -> io::Result<LocalProject> {
+        if !allow_create {
+            return self.open(input);
+        }
+        let resolved = normalize_absolute_folder_path(input).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Enter a valid absolute folder path.",
+            )
+        })?;
+        match fs::metadata(&resolved) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Select a folder, not a file.",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Never replace or create through a dangling link at the leaf.
+                match fs::symlink_metadata(&resolved) {
+                    Ok(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "The folder path already exists.",
+                        ));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        fs::create_dir_all(&resolved)?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        self.open(&resolved)
     }
 
     pub fn open_named(&self, input: &Path, title: &str) -> io::Result<LocalProject> {
@@ -205,6 +264,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn only_explicit_local_create_adds_missing_folders_and_preserves_existing_files() {
+        let tmp = Temp::new();
+        let store = LocalProjects::new(tmp.0.join("profile"));
+        let destination = tmp.0.join("Created").join("Nested");
+        assert!(store.add_folder(&destination, false).is_err());
+        assert!(!destination.exists());
+        assert!(store.list().unwrap().is_empty());
+
+        let lexical = tmp
+            .0
+            .join("Do not create")
+            .join("..")
+            .join("Created")
+            .join("Nested");
+        let project = store.add_folder(&lexical, true).unwrap();
+        assert_eq!(project.root, destination.canonicalize().unwrap());
+        assert!(!tmp.0.join("Do not create").exists());
+        assert_eq!(store.list().unwrap(), [project.clone()]);
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+
+        let sentinel = destination.join("keep.txt");
+        fs::write(&sentinel, b"original").unwrap();
+        assert!(store.add_folder(&sentinel, true).is_err());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"original");
+        assert_eq!(store.add_folder(&destination, true).unwrap(), project);
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicitly_adding_a_dangling_leaf_does_not_create_through_the_link() {
+        let tmp = Temp::new();
+        let profile = tmp.0.join("profile");
+        let leaf = tmp.0.join("dangling");
+        let target = tmp.0.join("not-created");
+        std::os::unix::fs::symlink(&target, &leaf).unwrap();
+        assert!(
+            LocalProjects::new(&profile)
+                .add_folder(&leaf, true)
+                .is_err()
+        );
+        assert!(!target.exists());
+        assert!(leaf.is_symlink());
+        assert!(!profile.exists());
     }
 
     #[test]
