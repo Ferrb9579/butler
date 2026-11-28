@@ -241,7 +241,10 @@ capture_one() (
   elif [[ "$name" == butler-root-depth ]]; then
     capture_native_root_depth "$window"
   elif [[ "$name" == butler-file-preview ]]; then
-    capture_native_file_preview "$window"
+    capture_native_file_preview "$window" || return 1
+    if ! capture_native_content_search "$window"; then
+      echo 'Optional native content search did not verify' >&2
+    fi
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -852,10 +855,26 @@ capture_native_palette_settings() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-routed.png" "$body" 'Clone into host folders' 11 >/dev/null || return 1
-  settings_phrase "$prefix-routed.png" "$body" 'Add project starts in' 11 >/dev/null || return 1
+  frame="$prefix-routed.png"
+  # The filtered palette row also contains "Clone into host folders".
+  # It must not satisfy the gate before the real Settings route appears.
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_settings_routed "$frame" "$body"; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
   [[ "$(cat -- "$state/add-project-base-directory")" == Sources && "$(cat -- "$state/clone-into-host-folders")" == 1 ]] || return 1
   rm -f -- "$marker"
+}
+
+palette_settings_routed() {
+  local frame=$1 body=$2
+  settings_phrase "$frame" '408x30+330+51' 'Threads' 11 >/dev/null &&
+    settings_phrase "$frame" "$body" 'Clone into host folders' 11 >/dev/null &&
+    settings_phrase "$frame" "$body" 'Add project starts in' 11 >/dev/null
 }
 
 verify_butler_project_base_settings() (
@@ -1896,8 +1915,34 @@ capture_native_file_preview() {
   ! settings_phrase "$prefix-closed.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null
 }
 
+capture_native_content_search() {
+  local window=$1 prefix="$out/butler-content-search" frame tick
+  local input='398x36+386+87' results='518x121+370+130' right='390x190+857+45'
+  local marker="$out/butler-content-search-unverified" wanted='hidden quartz'
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+shift+f || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input" 'Search project contents' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers "$wanted" || return 1
+  frame="$prefix-result.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" "$wanted" &&
+       settings_phrase "$frame" "$results" 'src/search-notes.txt' 11 >/dev/null &&
+       settings_phrase "$frame" "$results" "$wanted" 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-opened.png" "$right" 'Hidden quartz marks the exact line' 11 >/dev/null || return 1
+  settings_phrase "$prefix-opened.png" '420x34+841+36' 'src/search-notes.txt' 11 >/dev/null || return 1
+  settings_phrase "$prefix-opened.png" '50x150+843+80' 64 11 >/dev/null || return 1
+  rm -f -- "$marker"
+}
+
 verify_native_file_preview() {
-  local name='butler-file-preview' runtime profile root before after rc
+  local name='butler-file-preview' runtime profile root before after rc i
   local marker="$out/$name-unverified" notes="$out/$name-notes.txt"
   runtime=$(realpath -m "$tmp/$name") || return 1
   profile="$runtime/state/butler"
@@ -1915,12 +1960,16 @@ title	"File Preview Fixture"
 ' 'Pocket compass from the saved file' 'Second fixture line' >"$root/src/project-note.txt" || return 1
   printf '%s
 ' 'This is a decoy, not a match' >"$root/decoy.txt" || return 1
-  before=$(sha256sum -- "$root/src/project-note.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
+  for ((i=1; i<=90; i++)); do
+    if (( i == 64 )); then printf '%s\n' 'Hidden quartz marks the exact line.'
+    else printf 'Ordinary search fixture line %d\n' "$i"; fi
+  done >"$root/src/search-notes.txt"
+  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
   set +e
   GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
   rc=$?
   set -e
-  after=$(sha256sum -- "$root/src/project-note.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
+  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
   (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
   rm -f -- "$marker" || return 1
   echo 'Verified native file filtering, read-only text preview and close with unchanged fixture files.' | tee -a "$notes"

@@ -359,6 +359,129 @@ pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentOptions {
+    pub match_case: bool,
+    pub whole_word: bool,
+    pub regular_expression: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineMatch {
+    pub path: std::path::PathBuf,
+    pub line: usize,
+    pub excerpt: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentResults {
+    pub rows: Vec<LineMatch>,
+    pub incomplete: bool,
+}
+
+impl ContentOptions {
+    pub fn compile(self, query: &str) -> Result<Option<regex::Regex>, String> {
+        if query.trim().is_empty() {
+            return Ok(None);
+        }
+        if query.len() > 4096 {
+            return Err("The search query is too long.".into());
+        }
+        let mut source = if self.regular_expression {
+            query.to_owned()
+        } else {
+            regex::escape(query)
+        };
+        if self.whole_word {
+            source = format!(r"\b(?:{source})\b");
+        }
+        regex::RegexBuilder::new(&source)
+            .case_insensitive(!self.match_case)
+            .size_limit(1024 * 1024)
+            .build()
+            .map(Some)
+            .map_err(|error| format!("Invalid search pattern: {error}"))
+    }
+}
+
+/// First local, read-only equivalent of content search. All file paths are
+/// reopened via the same anchored descriptor used for preview.
+pub fn search_contents(
+    root: &Path,
+    index: &Index,
+    pattern: &regex::Regex,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> ContentResults {
+    use std::sync::atomic::Ordering;
+    const INPUT_BYTES: u64 = 64 * 1024 * 1024;
+    const RESULTS: usize = 1000;
+    const PER_FILE: usize = 100;
+    let mut result = ContentResults {
+        rows: Vec::new(),
+        incomplete: index.truncated,
+    };
+    let mut scanned = 0_u64;
+    for path in &index.paths {
+        if cancel.load(Ordering::Relaxed) || scanned >= INPUT_BYTES || result.rows.len() >= RESULTS
+        {
+            result.incomplete = true;
+            break;
+        }
+        let Ok(file) = read_text(root, path) else {
+            continue;
+        };
+        scanned += file.byte_length.min(TEXT_PREVIEW_BYTES as u64);
+        result.incomplete |= file.truncated;
+        let mut per_file = 0;
+        'lines: for (line, text) in file.text.lines().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                result.incomplete = true;
+                return result;
+            }
+            for hit in pattern.find_iter(text).filter(|hit| !hit.is_empty()) {
+                if per_file == PER_FILE || result.rows.len() >= RESULTS {
+                    result.incomplete = true;
+                    break 'lines;
+                }
+                let (excerpt, start, end) = clipped_excerpt(text, hit.start(), hit.end());
+                result.rows.push(LineMatch {
+                    path: path.clone(),
+                    line: line + 1,
+                    excerpt,
+                    start,
+                    end,
+                });
+                per_file += 1;
+            }
+        }
+    }
+    result
+}
+
+fn clipped_excerpt(text: &str, start: usize, end: usize) -> (String, usize, usize) {
+    const MAX: usize = 512;
+    if text.len() <= MAX {
+        return (text.to_owned(), start, end);
+    }
+    let mut left = start.saturating_sub(48);
+    while !text.is_char_boundary(left) {
+        left -= 1;
+    }
+    let mut right = (left + MAX).min(text.len());
+    while !text.is_char_boundary(right) {
+        right -= 1;
+    }
+    let prefix = if left > 0 { "…" } else { "" };
+    let suffix = if right < text.len() { "…" } else { "" };
+    (
+        format!("{prefix}{}{suffix}", &text[left..right]),
+        prefix.len() + start - left,
+        prefix.len() + end.min(right) - left,
+    )
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
@@ -368,6 +491,62 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn content_options_find_real_lines_with_exact_nonmutating_coordinates() {
+        let f = Fixture(
+            std::env::temp_dir().join(format!("butler-content-search-{}", uuid::Uuid::new_v4())),
+        );
+        let root = f.0.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let fixture = root.join("sample.txt");
+        let original = "Moss cave
+mossier ground
+moss patch
+not a result";
+        fs::write(&fixture, original).unwrap();
+        let root = root.canonicalize().unwrap();
+        let index = index_local(&root).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let options = ContentOptions {
+            whole_word: true,
+            ..ContentOptions::default()
+        };
+        let pattern = options.compile("moss").unwrap().unwrap();
+        let result = search_contents(&root, &index, &pattern, &cancel);
+        assert_eq!(
+            result.rows.iter().map(|row| row.line).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        assert_eq!(
+            &result.rows[0].excerpt[result.rows[0].start..result.rows[0].end],
+            "Moss"
+        );
+        let pattern = ContentOptions {
+            match_case: true,
+            ..options
+        }
+        .compile("moss")
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            search_contents(&root, &index, &pattern, &cancel).rows[0].line,
+            3
+        );
+        let options = ContentOptions {
+            regular_expression: true,
+            ..ContentOptions::default()
+        };
+        assert!(options.compile("[").is_err());
+        let pattern = options.compile(r"M.ss .*").unwrap().unwrap();
+        assert_eq!(
+            search_contents(&root, &index, &pattern, &cancel).rows.len(),
+            2
+        );
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(search_contents(&root, &index, &pattern, &cancel).incomplete);
+        assert_eq!(fs::read_to_string(fixture).unwrap(), original);
     }
 
     #[test]

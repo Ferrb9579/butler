@@ -2061,6 +2061,18 @@ pub fn overlay(
                                 MUTED,
                             ));
                         }
+                        root_palette::Action::SearchContents => {
+                            content.push(label(
+                                if cfg!(target_os = "macos") {
+                                    "⇧⌘F"
+                                } else {
+                                    "Ctrl+Shift+F"
+                                },
+                                12.0,
+                                FontWeight::W500,
+                                MUTED,
+                            ));
+                        }
                         root_palette::Action::Scratch => {
                             content.push(label(
                                 if cfg!(target_os = "macos") {

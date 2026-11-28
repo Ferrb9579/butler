@@ -218,7 +218,7 @@ fn application_with_services(
                     || (!command_busy.get()
                         && (code == Code::KeyK
                             || (picker == Picker::Files
-                                && matches!(code, Code::KeyP | Code::Escape)))))
+                                && matches!(code, Code::KeyP | Code::KeyF | Code::Escape)))))
         });
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
@@ -245,7 +245,7 @@ fn application_with_services(
             let project = active_project.get();
             let show_sidebar = sidebar_open.get();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            files.poll(cx);
+            files.poll(cx, picker.get() == Picker::Files);
             let workspace = if project.is_some() || scratch_open.get() {
                 let settings_open = settings_open.clone();
                 let settings_navigation = settings_navigation.clone();
@@ -686,8 +686,8 @@ fn application_with_services(
                 let picker = picker.clone();
                 let root = active_root.clone();
                 let controls = root_palette.clone();
-                move |from_root| {
-                    if picker.get() == Picker::Files {
+                move |from_root, mode| {
+                    if picker.get() == Picker::Files && state.mode() == mode {
                         if state.returns_to_root() {
                             controls.focus.request_focus();
                             picker.set(Picker::Root);
@@ -695,7 +695,7 @@ fn application_with_services(
                             picker.set(Picker::Closed);
                         }
                     } else {
-                        state.begin(root.clone(), from_root);
+                        state.begin(root.clone(), from_root, mode);
                         picker.set(Picker::Files);
                     }
                 }
@@ -703,7 +703,12 @@ fn application_with_services(
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             shell_keys.set_file_picker({
                 let begin_files = begin_files.clone();
-                move || begin_files(false)
+                move || begin_files(false, file_picker::Mode::Names)
+            });
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            shell_keys.set_content_search({
+                let begin_files = begin_files.clone();
+                move || begin_files(false, file_picker::Mode::Contents)
             });
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             shell_keys.set_file_back((picker.get() == Picker::Files).then({
@@ -714,7 +719,7 @@ fn application_with_services(
                         if !state.can_dismiss() {
                             return false;
                         }
-                        begin_files(false);
+                        begin_files(false, state.mode());
                         true
                     }
                 }
@@ -1030,7 +1035,11 @@ fn application_with_services(
                                 }
                                 root_palette::Action::GoToFile => {
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                                    begin_files(true);
+                                    begin_files(true, file_picker::Mode::Names);
+                                }
+                                root_palette::Action::SearchContents => {
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    begin_files(true, file_picker::Mode::Contents);
                                 }
                                 root_palette::Action::OpenSetting(target) => {
                                     menu_step.set(Picker::Closed);
@@ -1269,9 +1278,9 @@ fn application_with_services(
                             close_route.set(Picker::Closed);
                         }
                     },
-                    move |relative| {
+                    move |relative, line| {
                         if let Some(root) = &current {
-                            file_state.open_path(root.clone(), thread, relative);
+                            file_state.open_path(root.clone(), thread, relative, line);
                             selection.set(Picker::Closed);
                         }
                     },
@@ -4400,6 +4409,127 @@ mod ui_tests {
             fs::read(first.root.join("sample.txt")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn content_search_invalid_regex_recovers_to_a_current_match() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("sample.txt"), "The quartz lens is visible.").unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Content Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("grep").unwrap();
+            sim.focus("Search project contents").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.click("Use regular expression").unwrap();
+            sim.type_text("[").unwrap();
+            let wait_for = |label| {
+                (0..80).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait_for("Invalid regular expression."));
+            assert!(sim.focus("Open matching line 1 in sample.txt").is_err());
+            sim.focus("Search project contents…").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("quartz.*visible").unwrap();
+            assert!(wait_for("Open matching line 1 in sample.txt"));
+            assert!(sim.focus("Invalid regular expression.").is_err());
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn content_search_opens_the_exact_match_below_the_file_viewport() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let path = root.join("src/search-notes.txt");
+        let mut lines = (1..=90)
+            .map(|index| format!("Ordinary note {index}"))
+            .collect::<Vec<_>>();
+        lines[63] = "The Prism Needle is stored on this line.".into();
+        lines[67] = "A prism needlefish is not a whole-word hit.".into();
+        let original = lines.join("\n");
+        fs::write(&path, &original).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Content Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Search project contents…").unwrap();
+            sim.click("Match whole word").unwrap();
+            sim.type_text("prism needle").unwrap();
+            let wait_for = |label| {
+                (0..85).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(
+                wait_for("Open matching line 64 in src/search-notes.txt"),
+                "real matched line must be selectable"
+            );
+            assert!(
+                sim.focus("Open matching line 68 in src/search-notes.txt")
+                    .is_err()
+            );
+            sim.press(Code::Enter).unwrap();
+            assert!(
+                wait_for("The Prism Needle is stored on this line."),
+                "file pane must reveal the real line below the first viewport"
+            );
+            sim.focus("64").unwrap();
+            sim.click("Close file preview").unwrap();
+            assert!(
+                sim.focus("The Prism Needle is stored on this line.")
+                    .is_err()
+            );
+        });
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

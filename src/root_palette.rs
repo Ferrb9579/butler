@@ -15,6 +15,7 @@ pub enum Action {
     AddProject,
     FindCurrent,
     GoToFile,
+    SearchContents,
     OpenRecent(uuid::Uuid),
     OpenMessage(uuid::Uuid),
     OpenProject(usize),
@@ -85,6 +86,12 @@ pub fn entries(
             "Go to file",
             "file-search",
             "go to file open file file picker find file quick open",
+        ));
+        actions.push(entry(
+            Action::SearchContents,
+            "Search project contents",
+            "text-search",
+            "search project find in files grep content search text search",
         ));
     }
     if can_add {

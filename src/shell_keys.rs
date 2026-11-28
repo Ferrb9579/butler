@@ -13,6 +13,7 @@ struct Actions {
     settings: Option<Action>,
     scratch: Option<Action>,
     file_picker: Option<Action>,
+    content_search: Option<Action>,
     file_back: Option<Rc<dyn Fn() -> bool>>,
     palette: Option<Action>,
     new_thread: Option<Action>,
@@ -77,6 +78,7 @@ impl ShellKeys {
                         (Code::Comma, false, false) => actions.settings.clone(),
                         (Code::KeyK, false, false) => actions.palette.clone(),
                         (Code::KeyP, false, false) => actions.file_picker.clone(),
+                        (Code::KeyF, true, false) => actions.content_search.clone(),
                         (Code::KeyN, true, false) => actions.new_here.clone(),
                         (Code::KeyN, false, false) | (Code::KeyO, true, false) => {
                             actions.new_thread.clone()
@@ -130,6 +132,11 @@ impl ShellKeys {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_file_picker(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().file_picker = Some(Rc::new(action));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_content_search(&self, action: impl Fn() + 'static) {
+        self.actions.borrow_mut().content_search = Some(Rc::new(action));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
