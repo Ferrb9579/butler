@@ -522,21 +522,12 @@ fn application_with_services(
                         )
                     }),
                 );
-                if shortcut_thread.is_some() {
-                    let modifiers = if cfg!(target_os = "macos") {
-                        Modifiers::META
-                    } else {
-                        Modifiers::CONTROL
-                    };
-                    let mut shortcuts = CallbackShortcuts::new(workspace).shortcut(
-                        SingleActivator::new(KeyboardKey::Character("f".into()), modifiers)
-                            .with_repeats(false),
-                        move || open_find(),
-                    );
-                    if let Some(detail) = shortcut_details {
+                shell_keys.set_thread_view(
+                    shortcut_thread.map(|_| open_find),
+                    shortcut_details.map(|detail| {
                         let picker = picker.clone();
                         let selection = selected_thread.clone();
-                        let toggle = Rc::new(move || {
+                        let toggle: Rc<dyn Fn()> = Rc::new(move || {
                             if !panel_settings.get()
                                 && picker.get() == Picker::Closed
                                 && selection.get().is_some_and(|turn| turn.id == detail.thread)
@@ -544,22 +535,10 @@ fn application_with_services(
                                 detail.toggle();
                             }
                         });
-                        for character in ["b", "B"] {
-                            let toggle = toggle.clone();
-                            shortcuts = shortcuts.shortcut(
-                                SingleActivator::new(
-                                    KeyboardKey::Character(character.into()),
-                                    modifiers | Modifiers::SHIFT,
-                                )
-                                .with_repeats(false),
-                                move || toggle(),
-                            );
-                        }
-                    }
-                    shortcuts.into()
-                } else {
-                    workspace
-                }
+                        toggle
+                    }),
+                );
+                workspace
             } else {
                 shell_keys.clear_threads();
                 details_visibility.present(None);
@@ -2485,8 +2464,9 @@ mod ui_tests {
             };
             sim.click("Open thread: Needle first. needle twice.")
                 .unwrap();
-            sim.focus("Open thread: Needle first. needle twice.")
-                .unwrap();
+            // Native clicks and restored focus can land on the title bar,
+            // outside the workspace shortcut scope.
+            sim.focus("Toggle main sidebar").unwrap();
             assert!(sim.focus("Find in thread").is_err());
             sim.key_down(modifier).unwrap();
             sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)

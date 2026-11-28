@@ -1188,6 +1188,14 @@ await_git_url_key_frame() {
   return 1
 }
 
+git_clone_typeahead_frame() {
+  local frame=$1 input=$2 rows=$3
+  project_literal "$frame" "$input" '~/FixtureFolder/Review Alpi' 7 &&
+    settings_phrase "$frame" "$rows" 'Review Alpine' 11 >/dev/null &&
+    ! settings_phrase "$frame" "$rows" 'Review Alpha' 11 >/dev/null &&
+    ! settings_phrase "$frame" "$rows" 'Review Alpine File' 11 >/dev/null
+}
+
 capture_butler_git_url_keys() {
   local window=$1 prefix="$out/butler-git-url-keys"
   local query='ButlerFixture/CaseRepo' input='395x40+389+84' sources='574x380+353+81'
@@ -1220,10 +1228,20 @@ capture_butler_git_url_keys() {
   await_git_url_key_frame "$window" "$prefix-destination.png" destination || return 1
   xdotool windowfocus "$window" key --clearmodifiers ctrl+a || return 1
   xdotool type --clearmodifiers '~/FixtureFolder/Review Alpi' || return 1
-  local rows='445x155+362+217'
-  await_project_phrase "$window" "$prefix-destination-typeahead.png" "$rows" 'Review Alpine' 11 >/dev/null || return 1
-  ! settings_phrase "$prefix-destination-typeahead.png" "$rows" 'Review Alpha' 11 >/dev/null || return 1
-  ! settings_phrase "$prefix-destination-typeahead.png" "$rows" 'Review Alpine File' 11 >/dev/null || return 1
+  local rows='445x155+362+217' frame="$prefix-destination-typeahead.png" tick
+  # The matching row is already visible during "Alp", before the last
+  # key reaches the editor. Check exact input and both decoys in one frame.
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if git_clone_typeahead_frame "$frame" "$input" "$rows"; then
+      break
+    fi
+    sleep 0.4
+  done
+  if (( tick == 15 )); then
+    echo 'Git URL review did not settle on the full Review Alpi query and unique directory' >&2
+    return 1
+  fi
   # Tab is navigation only. The first Tab enters the sole row. Up selects
   # the only child in that new parent, and the next Tab enters it too.
   xdotool windowfocus "$window" key --clearmodifiers Tab || return 1

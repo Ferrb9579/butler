@@ -14,6 +14,8 @@ struct Actions {
     palette: Option<Action>,
     new_thread: Option<Action>,
     new_here: Option<Action>,
+    find_thread: Option<Action>,
+    thread_details: Option<Action>,
 }
 
 #[derive(Clone, Default)]
@@ -54,6 +56,8 @@ impl ShellKeys {
                     let actions = actions.borrow();
                     match (event.code, modifiers.shift()) {
                         (Code::KeyB, false) => actions.sidebar.clone(),
+                        (Code::KeyB, true) => actions.thread_details.clone(),
+                        (Code::KeyF, false) => actions.find_thread.clone(),
                         (Code::Comma, false) => actions.settings.clone(),
                         (Code::KeyK, false) => actions.palette.clone(),
                         (Code::KeyN, true) => actions.new_here.clone(),
@@ -97,9 +101,17 @@ impl ShellKeys {
         actions.new_here = here.map(|action| Rc::new(action) as Action);
     }
 
+    pub fn set_thread_view(&self, find: Option<Action>, details: Option<Action>) {
+        let mut actions = self.actions.borrow_mut();
+        actions.find_thread = find;
+        actions.thread_details = details;
+    }
+
     pub fn clear_threads(&self) {
         let mut actions = self.actions.borrow_mut();
         actions.new_thread = None;
         actions.new_here = None;
+        actions.find_thread = None;
+        actions.thread_details = None;
     }
 }
