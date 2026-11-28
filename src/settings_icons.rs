@@ -61,6 +61,8 @@ struct Layer {
     commands: &'static [Segment],
     path: OnceLock<Arc<Path>>,
     fade: Option<[f32; 4]>,
+    stroke: (f32, bool, bool),
+    fixed_rgb: Option<[[u8; 3]; 2]>,
 }
 
 impl Layer {
@@ -71,6 +73,8 @@ impl Layer {
             commands,
             path: OnceLock::new(),
             fade: None,
+            stroke: (0.0, false, false),
+            fixed_rgb: None,
         }
     }
 
@@ -81,6 +85,27 @@ impl Layer {
             commands,
             path: OnceLock::new(),
             fade: Some(points),
+            stroke: (0.0, false, false),
+            fixed_rgb: None,
+        }
+    }
+    const fn custom(
+        opacity: f32,
+        even_odd: bool,
+        width: f32,
+        round_cap: bool,
+        round_join: bool,
+        fixed_rgb: Option<[[u8; 3]; 2]>,
+        commands: &'static [Segment],
+    ) -> Self {
+        Self {
+            opacity,
+            even_odd,
+            commands,
+            path: OnceLock::new(),
+            fade: None,
+            stroke: (width, round_cap, round_join),
+            fixed_rgb,
         }
     }
 }
@@ -91,7 +116,7 @@ mod pierre_tree;
 fn paint_tree_icon(name: &str, size: f32, tint: Color, collapsed_chevron: bool) -> Widget {
     let layers = pierre_tree::layers(name).expect("known pinned file-tree identifier");
     let mut canvas = Canvas::default();
-    let scale = AffineTransform::scale(size / 16.0);
+    let scale = AffineTransform::scale(size / pierre_tree::intrinsic_size(name));
     let transform = if collapsed_chevron {
         scale
             .then(AffineTransform::translation(Offset::new(8.0, 8.0)))
@@ -105,7 +130,11 @@ fn paint_tree_icon(name: &str, size: f32, tint: Color, collapsed_chevron: bool) 
         let path = layer.path.get_or_init(|| make_path(layer.commands)).clone();
         let alpha = (f32::from(tint.alpha) * layer.opacity).round() as u8;
         use incular::rendering::{Brush, GradientStop, GradientStops, LinearGradient};
-        let color = Color::rgba(tint.red, tint.green, tint.blue, alpha);
+        // Butler currently uses the light application palette.
+        let [red, green, blue] = layer
+            .fixed_rgb
+            .map_or([tint.red, tint.green, tint.blue], |[light, _dark]| light);
+        let color = Color::rgba(red, green, blue, alpha);
         let brush = if let Some([x1, y1, x2, y2]) = layer.fade {
             Brush::LinearGradient(LinearGradient::new(
                 Offset::new(x1, y1),
@@ -114,22 +143,44 @@ fn paint_tree_icon(name: &str, size: f32, tint: Color, collapsed_chevron: bool) 
                     GradientStop { offset: 0.0, color },
                     GradientStop {
                         offset: 1.0,
-                        color: Color::rgba(tint.red, tint.green, tint.blue, 0),
+                        color: Color::rgba(red, green, blue, 0),
                     },
                 ]),
             ))
         } else {
             Brush::Solid(color)
         };
-        canvas.fill_path(
-            path,
-            brush,
-            if layer.even_odd {
-                FillRule::EvenOdd
-            } else {
-                FillRule::NonZero
-            },
-        );
+        let (width, round_cap, round_join) = layer.stroke;
+        if width > 0.0 {
+            canvas.stroke_path(
+                path,
+                brush,
+                Stroke {
+                    width,
+                    cap: if round_cap {
+                        LineCap::Round
+                    } else {
+                        LineCap::Butt
+                    },
+                    join: if round_join {
+                        LineJoin::Round
+                    } else {
+                        LineJoin::Miter
+                    },
+                    ..Stroke::default()
+                },
+            );
+        } else {
+            canvas.fill_path(
+                path,
+                brush,
+                if layer.even_odd {
+                    FillRule::EvenOdd
+                } else {
+                    FillRule::NonZero
+                },
+            );
+        }
     }
     canvas.restore();
     Widget::from(CustomPaint::new(Size::new(size, size), canvas.finish())).exclude_semantics()
@@ -731,6 +782,61 @@ mod pierre_tests {
         rendering::{Brush, PaintCommand},
         runtime::Runtime,
     };
+
+    #[test]
+    fn pinned_custom_icon_paints_both_branded_fills_and_lucide_strokes() {
+        let file = |name| file_tree_file(std::path::Path::new(name), 14.0, Color::BLACK);
+        assert_eq!(tree_kind(std::path::Path::new("Audit.java")), "t3-java");
+        assert_eq!(tree_kind(std::path::Path::new("Guide.pdf")), "t3-pdf");
+        assert_eq!(tree_kind(std::path::Path::new("Demo.mp4")), "t3-video");
+        for (name, extent) in [("t3-pdf", 24.0), ("t3-java", 24.0), ("t3-pnpm", 32.0)] {
+            assert_eq!(pierre_tree::intrinsic_size(name), extent);
+        }
+        let images = [file("Audit.java"), file("Guide.pdf"), file("Demo.mp4")];
+        let root = Directionality::new(TextDirection::Ltr, incular::prelude::Row::new(images));
+        let mut runtime = Runtime::new(root.into()).unwrap();
+        let (paint, _) = runtime
+            .run_frame(Constraints::tight(Size::new(42.0, 14.0)))
+            .unwrap();
+        let fills: Vec<_> = paint
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                PaintCommand::FillPath {
+                    brush: Brush::Solid(color),
+                    ..
+                } => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert!(fills.contains(&Color::rgba(212, 118, 40, 255)));
+        let pdf: Vec<_> = paint
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                PaintCommand::StrokePath {
+                    brush: Brush::Solid(color),
+                    stroke,
+                    ..
+                } if *color == Color::rgba(213, 44, 54, 255) => Some(*stroke),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pdf.len(), 5);
+        assert!(pdf.iter().all(|stroke| stroke.width == 2.0
+            && stroke.cap == LineCap::Round
+            && stroke.join == LineJoin::Round));
+        // The video artwork contains a radius-2 SVG rectangle normalized to cubic curve segments.
+        assert!(
+            pierre_tree::layers("t3-video")
+                .unwrap()
+                .iter()
+                .any(|layer| layer
+                    .commands
+                    .iter()
+                    .any(|segment| matches!(segment, C(..))))
+        );
+    }
 
     #[test]
     fn pinned_pierre_shapes_emit_actual_fill_opacity_and_semantic_light_colors() {

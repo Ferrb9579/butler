@@ -2289,7 +2289,7 @@ capture_native_file_tree_bulk() {
 capture_native_file_mention() {
   local window=$1 prefix="$out/butler-file-mention" coords x y tick
   local marker="$out/butler-file-mention-unverified"
-  local tree='249x300+1029+117' menu input='510x37+385+86'
+  local tree='249x300+1029+117' menu
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   for ((tick=0; tick<12; tick++)); do
@@ -2306,21 +2306,18 @@ capture_native_file_mention() {
   await_project_phrase "$window" "$prefix-menu.png" "$menu" 'Copy mention' 11 >/dev/null || return 1
   settings_phrase "$prefix-menu.png" "$menu" 'Add to chat' 11 >/dev/null || return 1
   click_project_control "$window" "$prefix-copy.png" "$menu" 'Copy mention' 11 || return 1
-  xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
-  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
-  xdotool windowfocus "$window" key --clearmodifiers ctrl+v || return 1
-  # Paste in a throwaway picker, never a composer or editable project file.
-  for ((tick=0; tick<15; tick++)); do
-    "${capture[@]}" -window "$window" "$prefix-pasted.png" || return 1
-    if palette_text "$prefix-pasted.png" "$input" '[project-note.txt](src/project-note.txt)'; then
-      xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
-      printf '%s\n' 'Verified X11 right-click, explicit Copy mention, and paste of the exact relative file mention into the disposable picker.' >"$prefix-notes.txt" || return 1
+  # Read only the isolated CI display's clipboard. Exact transfer bytes are
+  # stronger proof than OCR of a Markdown string pasted into a clipped textbox.
+  local expected='[project-note.txt](src/project-note.txt)'
+  for ((tick=0; tick<12; tick++)); do
+    if timeout 3s xclip -selection clipboard -out 2>/dev/null |
+       cmp -s - <(printf '%s' "$expected"); then
+      printf '%s\n' 'Verified X11 right-click, explicit Copy mention, and exact clipboard bytes for the anchored workspace-relative mention.' >"$prefix-notes.txt" || return 1
       rm -f -- "$marker"
       return 0
     fi
-    sleep 0.3
+    sleep 0.25
   done
-  xdotool windowfocus "$window" key --clearmodifiers Escape || true
   return 1
 }
 

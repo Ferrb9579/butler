@@ -31,6 +31,101 @@ NAMES = {
 }
 
 
+CUSTOMS = {
+    f"t3-{kind}": f"t3-file-icon-{kind}" for kind in """
+    video agents pnpm diff xml pdf word spreadsheet slides epub csharp dart elixir
+    haskell java kotlin lua php powershell r scala toml
+    """.split()
+}
+CUSTOMS["t3-loading"] = "t3-tree-icon-loading"
+NAMES.update(CUSTOMS)
+
+
+def custom_definition(js, symbol):
+    raw = re.findall(fr'<symbol id="{re.escape(symbol)}"[^>]*>.*?</symbol>', js, re.S)
+    if len(raw) != 1:
+        raise ValueError(f"expected one custom SVG {symbol}")
+    doc_colors = dict(re.findall(
+        r'"(t3-file-icon-[a-z]+)":\x60(light-dark\(#[0-9a-f]{6}, #[0-9a-f]{6}\))\x60', js
+    ))
+    def expand(match):
+        return doc_colors[match.group(1)]
+    authored = re.sub(
+        r"\$\{[A-Za-z]+\[\x60(t3-file-icon-[a-z]+)\x60\]\}", expand, raw[0]
+    )
+    result = ET.fromstring(authored)
+    size = result.attrib["viewBox"].split()
+    if size not in (["0","0","24","24"], ["0","0","32","32"]):
+        raise ValueError(f"unknown custom viewBox {symbol}: {size}")
+    if "${" in authored:
+        raise ValueError(f"unexpanded CSS token in {symbol}")
+    return result
+
+
+def custom_paints(element, inherited=None):
+    allowed = {"fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+               "style", "fill-rule", "clip-rule", "opacity"}
+    for child in element:
+        attributes = dict(inherited or {})
+        attributes.update({k:v for k,v in child.attrib.items() if k in allowed})
+        own = {k:v for k,v in child.attrib.items() if k not in allowed}
+        if style := attributes.pop("style", None):
+            key,value = (v.strip() for v in style.split(":",1))
+            if key not in ("fill", "stroke"):
+                raise ValueError(f"unexpected SVG style: {style}")
+            attributes[key] = value
+        if child.tag == "g" and not own:
+            yield from custom_paints(child, attributes)
+            continue
+        if child.tag == "path" and set(own) == {"d"}:
+            path = own["d"]
+        elif child.tag == "rect" and set(own) == {"x","y","width","height","rx"}:
+            x,y,w,h,r = (float(own[k]) for k in ("x","y","width","height","rx"))
+            arc = f"a{r} {r} 0 0 1"
+            path = f"M{x+r} {y}h{w-2*r}{arc} {r} {r}v{h-2*r}{arc} {-r} {r}h{2*r-w}{arc} {-r} {-r}v{2*r-h}{arc} {r} {-r}Z"
+        else:
+            raise ValueError(f"unexpected SVG element {child.tag}: {own}")
+        fill, stroke = attributes.get("fill","none"), attributes.get("stroke","none")
+        if (fill == "none") == (stroke == "none"):
+            raise ValueError("custom path must use exactly one paint")
+        paint = stroke if stroke != "none" else fill
+        if paint.startswith("var(--document-icon-stroke, ") and paint.endswith(")"):
+            paint = paint.removeprefix("var(--document-icon-stroke, ")[:-1]
+        if paint.lower() == "currentcolor":
+            tone = "None"
+        elif hex_color := re.fullmatch(r"#[0-9a-fA-F]{6}", paint):
+            tone = f"Some([{rgba_hex(hex_color[0])}, {rgba_hex(hex_color[0])}])"
+        elif pair := re.fullmatch(r"light-dark\((#[a-f0-9]{6}), (#[a-f0-9]{6})\)", paint):
+            tone = f"Some([{rgba_hex(pair[1])}, {rgba_hex(pair[2])}])"
+        else:
+            raise ValueError(f"unexpected SVG paint {paint}")
+        width = float(attributes["stroke-width"]) if stroke != "none" else 0.0
+        round_cap = str(attributes.get("stroke-linecap") == "round").lower()
+        round_join = str(attributes.get("stroke-linejoin") == "round").lower()
+        even = str(attributes.get("fill-rule") == "evenodd").lower()
+        alpha = float(attributes.get("opacity", "1"))
+        yield path, f"Layer::custom({alpha:.6f}, {even}, {width:.6f}, {round_cap}, {round_join}, {tone},"
+
+
+def rgba_hex(rgb):
+    return "["+", ".join(str(int(rgb[i:i+2],16)) for i in (1,3,5))+"]"
+
+
+def path_commands(data):
+    pen = RecordingPen()
+    parse_path(data, pen)
+    result = []
+    for operation, pts in pen.value:
+        if operation == "endPath":
+            continue
+        if operation == "closePath":
+            result.append("Z")
+            continue
+        short = {"moveTo": "M", "lineTo": "L", "curveTo": "C", "qCurveTo": "Q"}[operation]
+        result.append(short + "(" + ", ".join(f"{n:.6f}" for point in pts for n in point) + ")")
+    return result
+
+
 def bundle(asar):
     with asar.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != ASAR_SHA256:
@@ -170,26 +265,50 @@ def main():
         "pub(super) fn layers(name: &str) -> Option<&'static [Layer]> {",
         "    Some(match name {",
     ]
+    icon_sizes = {}
     for short, symbol in sorted(NAMES.items()):
-        node = select(js, symbol)
-        svg = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 16 16"})
+        custom = short in CUSTOMS
+        node = custom_definition(js, symbol) if custom else select(js, symbol)
+        svg = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg", "viewBox": node.attrib["viewBox"]})
         svg.extend(node)
         ET.indent(svg, space="  ")
+        source = "pinned T3 custom icon; see project notices" if custom else "@pierre/trees 1.0.0-beta.6"
+        icon_sizes[short] = int(node.attrib["viewBox"].split()[2])
         out[f"assets/icons/pierre/{short}.svg"] = (
-            f"<!-- {filename} :: {symbol}; @pierre/trees 1.0.0-beta.6. -->\n"
+            f"<!-- {filename} :: {symbol}; {source}. -->\n"
             + ET.tostring(svg, encoding="unicode") + "\n"
         ).encode()
-        layers = layers_to_rust(node)
+        layers = [
+            f"            {op} &[\n" +
+            "".join(f"                {c},\n" for c in path_commands(data)) + "            ]),"
+            for data, op in custom_paints(node)
+        ] if custom else layers_to_rust(node)
         rust += [f'        "{short}" => {{', f"            static LAYERS: [Layer; {len(layers)}] = ["]
         rust += layers + ["            ];", "            &LAYERS", "        }"]
     rust += ["        _ => return None,", "    })", "}", ""]
     file_names = fixed_table(resolver, "BUILT_IN_FILE_NAME_TOKENS")
-    file_names.update({"package.json": "npm", "tsconfig.json": "typescript", "agents.md": "default",
-                       "pnpm-lock.yaml": "default", "pnpm-workspace.yaml": "default"})
+    file_names.update({"package.json": "npm", "tsconfig.json": "typescript", "agents.md": "t3-agents",
+                       "pnpm-lock.yaml": "t3-pnpm", "pnpm-workspace.yaml": "t3-pnpm"})
     extensions = fixed_table(resolver, "BUILT_IN_FILE_EXTENSION_TOKENS")
     extensions.update(fixed_table(resolver, "COMPLETE_EXTENSION_OVERRIDES"))
-    extensions.update({k: "default" for k in "csv tsv rtf doc docx odt xls xlsx ods ppt pptx odp pdf epub cs csx dart diff patch ex exs hs lhs java kt kts lua luau php ps1 psm1 psd1 r scala toml xml xsd xsl xslt".split()})
+    custom_extensions = {
+        "video": "avi m4v mkv mov mp4 ogv webm", "pdf": "pdf",
+        "word": "doc docx odt rtf", "spreadsheet": "xls xlsx ods csv tsv",
+        "slides": "ppt pptx odp", "epub": "epub", "csharp": "cs csx",
+        "dart": "dart", "diff": "diff patch", "elixir": "ex exs",
+        "haskell": "hs lhs", "java": "java", "kotlin": "kt kts", "lua": "lua luau",
+        "php": "php", "powershell": "ps1 psm1 psd1", "r": "r",
+        "scala": "scala", "toml": "toml", "xml": "xml xsd xsl xslt",
+    }
+    for kind, suffixes in custom_extensions.items():
+        extensions.update({extension: f"t3-{kind}" for extension in suffixes.split()})
     extensions.update({"heic": "image", "heif": "image"})
+    rust.extend(["#[rustfmt::skip]", "pub(super) fn intrinsic_size(name: &str) -> f32 {",
+                 "    match name {"])
+    for extent in sorted(set(icon_sizes.values()) - {16}):
+        group = " | ".join(f'"{name}"' for name, size in icon_sizes.items() if size == extent)
+        rust.append(f"        {group} => {extent}.0,")
+    rust.extend(["        _ => 16.0,", "    }", "}", ""])
     rust += rust_token_map("filename", file_names)
     rust += rust_token_map("extension", extensions)
     rust += ["#[rustfmt::skip]", "pub(super) fn tone(name: &str) -> Option<([u8; 3], [u8; 3])> {",

@@ -1,0 +1,8 @@
+<!-- pierre-icons-DRiKMeUf.js :: t3-file-icon-slides; pinned T3 custom icon; see project notices. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" style="stroke: var(--document-icon-stroke, light-dark(#d47628, #ffa359))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 3h20" />
+    <path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3" />
+    <path d="m7 21 5-5 5 5" />
+  </g>
+</svg>

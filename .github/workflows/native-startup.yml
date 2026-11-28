@@ -30,7 +30,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth xdotool x11-utils imagemagick tesseract-ocr \
+          sudo apt-get install -y xvfb xauth xdotool xclip x11-utils imagemagick tesseract-ocr \
             libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev mesa-vulkan-drivers \
             libvulkan1 libasound2t64 libgtk-3-0t64 libnss3
