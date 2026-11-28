@@ -77,7 +77,12 @@ impl Actions {
         let actions = self.clone();
         RawMenuAnchor::new(menu, move |_, layout| {
             const WIDTH: f32 = 156.0;
-            const HEIGHT: f32 = 60.0;
+            const ROW_HEIGHT: f32 = 26.0;
+            const PADDING: f32 = 4.0;
+            const BORDER: f32 = 1.0;
+            // The decoration border participates in Incular's internal layout.
+            const INSET: f32 = PADDING + BORDER;
+            const HEIGHT: f32 = 2.0 * (ROW_HEIGHT + INSET);
             let point = layout
                 .position
                 .unwrap_or(Offset::new(0.0, layout.anchor_rect.size.height));
@@ -88,7 +93,7 @@ impl Actions {
             let styling = || {
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
-                    .fixed_size(Size::new(WIDTH - 8.0, 26.0))
+                    .fixed_size(Size::new(WIDTH - 2.0 * INSET, ROW_HEIGHT))
                     .padding(EdgeInsets::symmetric(8.0, 0.0))
                     .alignment(Alignment::CENTER_LEFT)
                     .border_radius(4.0)
@@ -140,11 +145,11 @@ impl Actions {
             let panel = Container::new()
                 .width(WIDTH)
                 .height(HEIGHT)
-                .padding(EdgeInsets::all(4.0))
+                .padding(EdgeInsets::all(PADDING))
                 .decoration(
                     BoxDecoration::new()
                         .color(PAGE)
-                        .border(Border::new(1.0, RULE))
+                        .border(Border::new(BORDER, RULE))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(

@@ -2,7 +2,7 @@
 //! Listings are lazy: opening a folder reads only its direct children.
 use crate::{
     empty_workspace::{INK, MUTED, PAGE, RULE, label},
-    settings_icons::icon,
+    settings_icons::{file_tree_chevron, file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::project_file_views::{
@@ -456,17 +456,13 @@ impl Explorer {
             let is_selected = !entry.directory && entry.path == selected;
             let is_expanded = searching || expanded.contains(&entry.path);
             let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-            let glyph = if entry.directory {
-                if is_expanded {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                }
+            let graphic = if entry.directory {
+                file_tree_chevron(is_expanded, 14.0, MUTED)
             } else {
-                "file"
+                file_tree_file(&entry.path, 14.0, MUTED)
             };
             let row = Row::new(vec![
-                icon(glyph, 14.0, MUTED),
+                graphic,
                 Expanded::new(
                     Text::new(name.as_ref())
                         .max_lines(Some(1))

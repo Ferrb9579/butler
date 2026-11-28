@@ -3,7 +3,7 @@
 use crate::{
     empty_workspace::{INK, MUTED, PAGE, RULE, label, space},
     file_resize::{Bounds, Separator},
-    settings_icons::icon,
+    settings_icons::{file_preview_tab_icon, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::project_file_views::{self, ContentOptions, ContentResults, Index};
@@ -635,7 +635,7 @@ impl Files {
                 Button::with_child(
                     &semantic,
                     Row::new(vec![
-                        icon("file", 14.0, MUTED),
+                        file_preview_tab_icon(&key.path, 14.0, MUTED),
                         preview_label(&name, 12.0, if active { INK } else { MUTED }),
                     ])
                     .spacing(6.0)

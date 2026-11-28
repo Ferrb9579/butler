@@ -110,7 +110,7 @@ capture_one() (
   elif [[ "$name" == butler-root-recent || "$name" == butler-root-depth ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Other Project'
   elif [[ "$name" == butler-file-preview ]]; then
-    await_thread_draft "$window" "$out/$name-startup.png" 'File Preview Fixture'
+    await_thread_draft "$window" "$out/$name-startup.png" 'Launch Check'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find || "$name" == t3-file-preview ]]; then
     local thread_title='Release launch check'
@@ -241,7 +241,10 @@ capture_one() (
   elif [[ "$name" == butler-root-depth ]]; then
     capture_native_root_depth "$window"
   elif [[ "$name" == t3-file-preview ]]; then
-    capture_reference_file_preview "$window"
+    capture_reference_file_preview "$window" || return 1
+    if ! capture_large_file_search "$window" t3; then
+      echo 'Optional reference large-file search did not verify its control' >&2
+    fi
   elif [[ "$name" == butler-file-preview ]]; then
     local preview_done=1
     if capture_native_file_preview "$window"; then
@@ -256,6 +259,9 @@ capture_one() (
       if ! capture_native_png_preview "$window"; then
         echo 'Optional native PNG preview did not verify' >&2
       fi
+    fi
+    if ! capture_large_file_search "$window" butler; then
+      echo 'Optional Butler large-file search did not verify its control' >&2
     fi
     if ! capture_native_file_tree_bulk "$window"; then
       echo 'Optional native file tree bulk expansion did not verify' >&2
@@ -1960,6 +1966,54 @@ capture_reference_file_preview() {
   return 1
 }
 
+seed_preview_workspace() {
+  local root=$1 i
+  # Both callers own a disposable root created by this capture runtime.
+  [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  [[ ! -e "$root/src" && ! -L "$root/src" ]] || return 1
+  mkdir -p -m 700 "$root/src/examples" || return 1
+  printf '%s\n' 'Pocket compass from the saved file' 'Second fixture line' >"$root/src/project-note.txt" || return 1
+  printf '%s\n' 'This is a decoy, not a match' >"$root/decoy.txt" || return 1
+  printf '%s\n' 'Unchanged nested tree fixture' >"$root/src/examples/deep-token.txt" || return 1
+  python3 - "$root/src" <<'PYTHON' || return 1
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+prefix = (b"A" * 127 + b"\n") * 8192
+assert len(prefix) == 1048576
+(path / "depth-control.txt").write_bytes(b"Amber control inside the short source file\n")
+(path / "beyond-limit.txt").write_bytes(prefix + b"Obsidian needle beyond the preview boundary\n")
+PYTHON
+  for ((i=1; i<=90; i++)); do
+    if (( i == 64 )); then printf '%s\n' 'Hidden quartz marks the exact line.'
+    else printf 'Ordinary search fixture line %d\n' "$i"; fi
+  done >"$root/src/search-notes.txt"
+  printf '%s' 'Original editing fixture' >"$root/src/editor-check.txt" || return 1
+  local fixtures
+  fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
+  cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
+  cp -- "$fixtures/fixture-native-motion.webp" "$root/preview-motion.webp" || return 1
+  python3 - "$root/letterbox.png" <<'PYTHON'
+import pathlib
+import struct
+import sys
+import zlib
+def block(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+header = block(b"IHDR", struct.pack(">IIBBBBB", 160, 96, 8, 6, 0, 0, 0))
+pixels = (bytes((0,)) + bytes((181, 29, 89, 255)) * 160) * 96
+pathlib.Path(sys.argv[1]).write_bytes(bytes((137,80,78,71,13,10,26,10)) + header + block(b"IDAT",zlib.compress(pixels)) + block(b"IEND",b""))
+PYTHON
+}
+
+preview_workspace_manifest() (
+  local root=$1 editable=$2
+  cd -- "$root" || return 1
+  sha256sum -- decoy.txt letterbox.png preview-motion.webp preview-still.jpg \
+    src/beyond-limit.txt src/depth-control.txt src/examples/deep-token.txt src/project-note.txt src/search-notes.txt || return 1
+  if [[ "$editable" == include ]]; then sha256sum -- src/editor-check.txt || return 1; fi
+)
+
 verify_reference_file_preview() (
   local name='t3-file-preview' marker="$out/t3-file-preview-unverified"
   local runtime="$tmp/t3-file-preview" known_root='/tmp/t3-launch-check-workspace'
@@ -1972,17 +2026,14 @@ verify_reference_file_preview() (
 ' 'e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'     "$runtime/t3-code/userdata/statev2.sqlite" | sha256sum --check --status || return 1
   mkdir -m 700 -- "$known_root" || return 1
   trap 'rm -rf -- /tmp/t3-launch-check-workspace' EXIT
-  mkdir -m 700 -- "$known_root/src" || return 1
-  printf '%s
-' 'Pocket compass from the saved file' 'Second fixture line' >"$known_root/src/project-note.txt" || return 1
-  printf '%s
-' 'This is a decoy, not a match' >"$known_root/decoy.txt" || return 1
-  before=$(sha256sum -- "$known_root/src/project-note.txt" "$known_root/decoy.txt") || return 1
+  seed_preview_workspace "$known_root" || return 1
+  before=$(preview_workspace_manifest "$known_root" include) || return 1
+  printf '%s\n' "$before" >"$out/t3-file-fixture.sha256" || return 1
   set +e
   HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false     T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0     CAPTURE_PROFILE="$name" capture_one "$name" "$t3/t3code"
   code=$?
   set -e
-  after=$(sha256sum -- "$known_root/src/project-note.txt" "$known_root/decoy.txt") || return 1
+  after=$(preview_workspace_manifest "$known_root" include) || return 1
   (( code == 0 )) && [[ "$before" == "$after" ]] || return 1
   rm -f -- "$marker"
 )
@@ -2011,7 +2062,7 @@ capture_native_file_preview() {
   # Preview tab's close control is 28px wide, with six pixels following it.
   xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
-  await_thread_draft "$window" "$prefix-closed.png" 'File Preview Fixture' || return 1
+  await_thread_draft "$window" "$prefix-closed.png" 'Launch Check' || return 1
   ! settings_phrase "$prefix-closed.png" "$right" 'Pocket compass' 11 >/dev/null
 }
 
@@ -2160,6 +2211,51 @@ capture_native_png_preview() {
   xdotool mousemove 1390 890 || return 1
   await_text "$window" "$prefix-fitted-again.png" '100[[:space:]]*%' '63x33+861+85' || return 1
   [[ "$(png_fixture_color_bounds "$prefix-fitted-again.png")" == '160x96' ]] || return 1
+  rm -f -- "$marker"
+}
+
+capture_large_file_search() {
+  local window=$1 app=$2 prefix="$out/$2-large-file-search" tick found=no reveal=no
+  local marker="$out/$app-large-file-search-unverified"
+  local input='410x37+383+85' result='550x250+363+123'
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+shift+f || return 1
+  await_project_phrase "$window" "$prefix-control-picker.png" "$input" 'Search project contents' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'Amber control' || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-control.png" || return 1
+    if palette_text "$prefix-control.png" "$input" 'Amber control' &&
+       settings_phrase "$prefix-control.png" "$result" 'Amber control inside' 11 >/dev/null; then break; fi
+    sleep 0.35
+  done
+  (( tick < 16 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers 'Obsidian needle' || return 1
+  local confirmed=no
+  for ((tick=0; tick<24; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-deep-result.png" || return 1
+    if palette_text "$prefix-deep-result.png" "$input" 'Obsidian needle'; then
+      confirmed=yes
+      if settings_phrase "$prefix-deep-result.png" "$result" 'Obsidian needle beyond' 11 >/dev/null &&
+         { settings_phrase "$prefix-deep-result.png" "$result" beyond-limit.txt 11 >/dev/null ||
+           settings_phrase "$prefix-deep-result.png" "$result" src/beyond-limit.txt 11 >/dev/null; }; then
+        found=yes
+        break
+      fi
+    fi
+    sleep 0.35
+  done
+  [[ "$confirmed" == yes ]] || return 1
+  if [[ "$found" == yes ]]; then
+    xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+    if await_file_line_reveal "$window" "$prefix-deep-preview.png" 'src/beyond-limit.txt' 8193 \
+        'Obsidian needle beyond the preview boundary'; then
+      reveal=yes
+    fi
+  fi
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  printf 'control=observed\nlong_file_marker_byte_offset=1048576\nlong_file_logical_line=8193\nsearch_hit_observed=%s\nexact_preview_reveal_observed=%s\n' \
+    "$found" "$reveal" >"$prefix-observations.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -2396,43 +2492,17 @@ verify_native_file_preview() {
   touch "$marker" || return 1
   printf '%s
 ' 'Disposable local file picker fixture: Ctrl+P, exact path match, Enter to preview, close without writing.' >"$notes" || return 1
-  mkdir -p -m 700 "$profile" "$root/src/examples" || return 1
-  printf '%s\n' 'Unchanged nested tree fixture' >"$root/src/examples/deep-token.txt" || return 1
-  printf '%s
-' 'butler-onboarding-complete-v1' >"$profile/onboarding" || return 1
-  printf '%s
-title	"File Preview Fixture"
-' "$root" >"$profile/local-projects" || return 1
-  printf '%s
-' 'Pocket compass from the saved file' 'Second fixture line' >"$root/src/project-note.txt" || return 1
-  printf '%s
-' 'This is a decoy, not a match' >"$root/decoy.txt" || return 1
-  for ((i=1; i<=90; i++)); do
-    if (( i == 64 )); then printf '%s\n' 'Hidden quartz marks the exact line.'
-    else printf 'Ordinary search fixture line %d\n' "$i"; fi
-  done >"$root/src/search-notes.txt"
-  printf '%s' 'Original editing fixture' >"$root/src/editor-check.txt" || return 1
-  local fixtures
-  fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
-  cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
-  cp -- "$fixtures/fixture-native-motion.webp" "$root/preview-motion.webp" || return 1
-  python3 - "$root/letterbox.png" <<'PYTHON'
-import pathlib
-import struct
-import sys
-import zlib
-def block(tag, data):
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
-header = block(b"IHDR", struct.pack(">IIBBBBB", 160, 96, 8, 6, 0, 0, 0))
-pixels = (bytes((0,)) + bytes((181, 29, 89, 255)) * 160) * 96
-pathlib.Path(sys.argv[1]).write_bytes(bytes((137,80,78,71,13,10,26,10)) + header + block(b"IDAT",zlib.compress(pixels)) + block(b"IEND",b""))
-PYTHON
-  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/src/examples/deep-token.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
+  mkdir -p -m 700 "$profile" || return 1
+  seed_preview_workspace "$root" || return 1
+  printf '%s\n' 'butler-onboarding-complete-v1' >"$profile/onboarding" || return 1
+  printf '%s\ntitle\t"Launch Check"\n' "$root" >"$profile/local-projects" || return 1
+  preview_workspace_manifest "$root" include >"$out/butler-file-fixture.sha256" || return 1
+  before=$(preview_workspace_manifest "$root" exclude && sha256sum -- "$profile/local-projects") || return 1
   set +e
   GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
   rc=$?
   set -e
-  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/src/examples/deep-token.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
+  after=$(preview_workspace_manifest "$root" exclude && sha256sum -- "$profile/local-projects") || return 1
   (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
   rm -f -- "$marker" || return 1
   echo 'Verified native file filtering, text preview and close with unchanged navigation fixture files.' | tee -a "$notes"
@@ -3258,6 +3328,7 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   if verify_reference_file_preview; then
     touch "$out/file-preview-pair-unverified"
     if [[ ! -e "$out/butler-file-preview-unverified" && -f "$out/butler-file-preview-opened.png" ]] &&
+       cmp -s -- "$out/t3-file-fixture.sha256" "$out/butler-file-fixture.sha256" &&
        compare_frames t3-file-preview-opened butler-file-preview-opened file-preview-opened '540x800+740+0'; then
       rm -f -- "$out/file-preview-pair-unverified"
     fi

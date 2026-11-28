@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 enum Segment {
     M(f32, f32),
     L(f32, f32),
+    Q(f32, f32, f32, f32),
     C(f32, f32, f32, f32, f32, f32),
     Z,
 }
@@ -39,6 +40,7 @@ fn make_path(commands: &[Segment]) -> Arc<Path> {
         match command {
             M(x, y) => path.move_to(Offset::new(x, y)),
             L(x, y) => path.line_to(Offset::new(x, y)),
+            Q(x, y, u, v) => path.quadratic_to(Offset::new(x, y), Offset::new(u, v)),
             C(x, y, a, b, u, v) => {
                 path.cubic_to(Offset::new(x, y), Offset::new(a, b), Offset::new(u, v))
             }
@@ -48,10 +50,155 @@ fn make_path(commands: &[Segment]) -> Arc<Path> {
     Arc::new(path.build())
 }
 
-use Segment::{C, L, M, Z};
+use Segment::{C, L, M, Q, Z};
 
 #[path = "acp_registry_mark_generated.rs"]
 mod acp_registry_mark_generated;
+
+struct Layer {
+    opacity: f32,
+    even_odd: bool,
+    commands: &'static [Segment],
+    path: OnceLock<Arc<Path>>,
+    fade: Option<[f32; 4]>,
+}
+
+impl Layer {
+    const fn new(opacity: f32, even_odd: bool, commands: &'static [Segment]) -> Self {
+        Self {
+            opacity,
+            even_odd,
+            commands,
+            path: OnceLock::new(),
+            fade: None,
+        }
+    }
+
+    const fn linear_fade(points: [f32; 4], commands: &'static [Segment]) -> Self {
+        Self {
+            opacity: 1.0,
+            even_odd: false,
+            commands,
+            path: OnceLock::new(),
+            fade: Some(points),
+        }
+    }
+}
+
+#[path = "pierre_tree_icons_generated.rs"]
+mod pierre_tree;
+
+fn paint_tree_icon(name: &str, size: f32, tint: Color, collapsed_chevron: bool) -> Widget {
+    let layers = pierre_tree::layers(name).expect("known pinned file-tree identifier");
+    let mut canvas = Canvas::default();
+    let scale = AffineTransform::scale(size / 16.0);
+    let transform = if collapsed_chevron {
+        scale
+            .then(AffineTransform::translation(Offset::new(8.0, 8.0)))
+            .then(AffineTransform::rotation(-std::f32::consts::FRAC_PI_2))
+            .then(AffineTransform::translation(Offset::new(-8.0, -8.0)))
+    } else {
+        scale
+    };
+    canvas.save_transform(transform);
+    for layer in layers {
+        let path = layer.path.get_or_init(|| make_path(layer.commands)).clone();
+        let alpha = (f32::from(tint.alpha) * layer.opacity).round() as u8;
+        use incular::rendering::{Brush, GradientStop, GradientStops, LinearGradient};
+        let color = Color::rgba(tint.red, tint.green, tint.blue, alpha);
+        let brush = if let Some([x1, y1, x2, y2]) = layer.fade {
+            Brush::LinearGradient(LinearGradient::new(
+                Offset::new(x1, y1),
+                Offset::new(x2, y2),
+                GradientStops::new(vec![
+                    GradientStop { offset: 0.0, color },
+                    GradientStop {
+                        offset: 1.0,
+                        color: Color::rgba(tint.red, tint.green, tint.blue, 0),
+                    },
+                ]),
+            ))
+        } else {
+            Brush::Solid(color)
+        };
+        canvas.fill_path(
+            path,
+            brush,
+            if layer.even_odd {
+                FillRule::EvenOdd
+            } else {
+                FillRule::NonZero
+            },
+        );
+    }
+    canvas.restore();
+    Widget::from(CustomPaint::new(Size::new(size, size), canvas.finish())).exclude_semantics()
+}
+
+pub fn file_tree_chevron(expanded: bool, size: f32, tint: Color) -> Widget {
+    paint_tree_icon("chevron", size, tint, !expanded)
+}
+
+fn tree_kind(file: &std::path::Path) -> &'static str {
+    let filename = file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if let Some(kind) = pierre_tree::filename(&filename) {
+        return kind;
+    }
+    filename
+        .match_indices('.')
+        .find_map(|(at, _)| pierre_tree::extension(&filename[at + 1..]))
+        .unwrap_or("default")
+}
+
+fn resolved_file_icon(
+    file: &std::path::Path,
+    tint: Color,
+    preview_tab: bool,
+) -> (&'static str, Color) {
+    let kind = tree_kind(file);
+    let filename = file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let named_remap = matches!(filename.as_str(), "package.json" | "tsconfig.json");
+    let image_remap = matches!(
+        file.extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("heic" | "heif")
+    );
+    // The pinned tree resolver's explicit remaps omit a semantic token.
+    // The standalone tab renderer uses default gray for that case, and
+    // specifically restores the image token for HEIC/HEIF.
+    let token = if named_remap {
+        preview_tab.then_some("default")
+    } else if image_remap && !preview_tab {
+        None
+    } else {
+        Some(kind)
+    };
+    let palette = token.and_then(pierre_tree::tone).or_else(|| {
+        preview_tab.then(|| pierre_tree::tone("default").expect("reference default color"))
+    });
+    let color = palette.map_or(tint, |([r, g, b], _)| Color::rgba(r, g, b, tint.alpha));
+    (kind, color)
+}
+
+pub fn file_tree_file(file: &std::path::Path, size: f32, tint: Color) -> Widget {
+    let (kind, color) = resolved_file_icon(file, tint, false);
+    paint_tree_icon(kind, size, color, false)
+}
+
+pub fn file_preview_tab_icon(file: &std::path::Path, size: f32, tint: Color) -> Widget {
+    let (kind, color) = resolved_file_icon(file, tint, true);
+    paint_tree_icon(kind, size, color, false)
+}
 
 struct Brand {
     view_box: Rect,
@@ -575,3 +722,113 @@ const CURSOR_PATH: &[Segment] = &[
     L(444.05, 152.0),
     Z,
 ];
+
+#[cfg(test)]
+mod pierre_tests {
+    use super::*;
+    use incular::{
+        prelude::{Constraints, Directionality, TextDirection},
+        rendering::{Brush, PaintCommand},
+        runtime::Runtime,
+    };
+
+    #[test]
+    fn pinned_pierre_shapes_emit_actual_fill_opacity_and_semantic_light_colors() {
+        let images = [
+            file_tree_file(std::path::Path::new("src/notes.txt"), 14.0, Color::BLACK),
+            file_tree_file(std::path::Path::new("letterbox.PNG"), 14.0, Color::BLACK),
+            file_tree_file(std::path::Path::new("src/main.rs"), 14.0, Color::BLACK),
+        ];
+        let root = Directionality::new(TextDirection::Ltr, incular::prelude::Row::new(images));
+        let mut runtime = Runtime::new(root.into()).unwrap();
+        let (paint, _) = runtime
+            .run_frame(Constraints::tight(Size::new(42.0, 14.0)))
+            .unwrap();
+        let mut actual = paint.commands().iter().filter_map(|command| match command {
+            PaintCommand::FillPath {
+                brush: Brush::Solid(color),
+                fill_rule,
+                ..
+            } => Some((*color, *fill_rule)),
+            _ => None,
+        });
+        assert_eq!(
+            actual.next(),
+            Some((Color::rgba(132, 132, 138, 102), FillRule::EvenOdd))
+        );
+        assert_eq!(
+            actual.next(),
+            Some((Color::rgba(132, 132, 138, 255), FillRule::NonZero))
+        );
+        assert_eq!(
+            actual.next(),
+            Some((Color::rgba(211, 42, 97, 77), FillRule::NonZero))
+        );
+        assert_eq!(
+            actual.next(),
+            Some((Color::rgba(211, 42, 97, 255), FillRule::NonZero))
+        );
+        assert_eq!(
+            actual.next(),
+            Some((Color::rgba(212, 118, 40, 255), FillRule::EvenOdd))
+        );
+        assert_eq!(actual.next(), None);
+        assert_eq!(
+            tree_kind(std::path::Path::new("src/tsconfig.json")),
+            "typescript"
+        );
+        assert_eq!(tree_kind(std::path::Path::new("package.json")), "npm");
+        assert_eq!(
+            tree_kind(std::path::Path::new("reader.mdx.tsx")),
+            "markdown"
+        );
+        assert_eq!(tree_kind(std::path::Path::new("photo.heic")), "image");
+        assert_eq!(
+            resolved_file_icon(std::path::Path::new("package.json"), Color::BLACK, true),
+            ("npm", Color::rgba(132, 132, 138, 255))
+        );
+        assert_eq!(
+            resolved_file_icon(std::path::Path::new("photo.heic"), Color::BLACK, false),
+            ("image", Color::BLACK)
+        );
+        assert_eq!(
+            resolved_file_icon(std::path::Path::new("photo.heic"), Color::BLACK, true),
+            ("image", Color::rgba(211, 42, 97, 255))
+        );
+        assert_eq!(tree_kind(std::path::Path::new("widget.tsx")), "react");
+        assert_eq!(tree_kind(std::path::Path::new("script.sh")), "bash");
+        assert_eq!(tree_kind(std::path::Path::new("Dockerfile")), "docker");
+        assert_eq!(tree_kind(std::path::Path::new("next.config.js")), "nextjs");
+        let next =
+            file_preview_tab_icon(std::path::Path::new("next.config.js"), 14.0, Color::BLACK);
+        let mut runtime = Runtime::new(next).unwrap();
+        let (frame, _) = runtime
+            .run_frame(Constraints::tight(Size::new(14.0, 14.0)))
+            .unwrap();
+        assert!(
+            frame.commands().iter().any(|command| match command {
+                PaintCommand::FillPath {
+                    brush: Brush::LinearGradient(fade),
+                    ..
+                } => {
+                    fade.start == Offset::new(4.522, 3.943)
+                        && fade.end == Offset::new(14.0, 16.0)
+                        && fade.stops.as_slice()[0].color == Color::rgba(132, 132, 138, 255)
+                        && fade.stops.as_slice()[1].color == Color::rgba(132, 132, 138, 0)
+                }
+                _ => false,
+            }),
+            "the pinned Next.js SVG fade must reach the actual renderer"
+        );
+        assert!(
+            pierre_tree::layers("nextjs")
+                .unwrap()
+                .iter()
+                .any(|layer| layer.fade == Some([4.522, 3.943, 14.0, 16.0]))
+        );
+        assert_eq!(
+            tree_kind(std::path::Path::new("extension.unknown")),
+            "default"
+        );
+    }
+}

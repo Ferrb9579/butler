@@ -5097,6 +5097,17 @@ mod ui_tests {
                     .iter()
                     .any(|surface| surface.role == TransientRole::Menu)
             );
+            use incular::rendering::{Brush, PaintCommand, TileMode};
+            let (display, _) = app
+                .run_window_frame_at(window, bounds, std::time::Instant::now())
+                .unwrap()
+                .unwrap();
+            assert!(
+                !display.commands().iter().any(|command| matches!(command,
+                    PaintCommand::RRect { brush: Brush::LinearGradient(gradient), .. }
+                        if gradient.tile_mode == TileMode::Repeated)),
+                "file context menu must not paint a yellow/black overflow stripe"
+            );
         };
         frame(&mut app);
         app.dispatch(|runtime| runtime.set_clipboard_text("existing clipboard"));
