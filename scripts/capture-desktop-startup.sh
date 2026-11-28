@@ -97,7 +97,7 @@ capture_one() (
   xdotool mousemove 1390 890
   sleep 3
   if [[ "$name" == t3 || "$name" == t3-new-project-form || "$name" == t3-git-url-review ||
-        "$name" == t3-local-folder-match || "$name" == butler ]]; then
+        "$name" == t3-local-folder-match || "$name" == t3-sidebar-toggle || "$name" == butler ]]; then
     await_text "$window" "$out/$name-startup.png" 'Start without an agent' '240x42+270+601'
   elif [[ "$name" == butler-project-reopened ]]; then
     await_text "$window" "$out/$name-startup.png" 'ParityFixture'
@@ -173,6 +173,8 @@ capture_one() (
     capture_butler_relative_create "$window" "$runtime/state/butler"
   elif [[ "$name" == butler-project-base-settings ]]; then
     capture_butler_project_base_settings "$window" "$runtime/state/butler"
+  elif [[ "$name" == t3-sidebar-toggle || "$name" == butler-sidebar-toggle ]]; then
+    capture_sidebar_toggle "$window" "$name"
   elif [[ "$name" == t3-git-url-review || "$name" == butler-git-url-review ]]; then
     capture_git_url_review "$window" "${name%-git-url-review}" "$runtime"
   elif [[ "$name" == butler-git-url-keys ]]; then
@@ -833,6 +835,58 @@ verify_butler_project_base_settings() (
 ' 'Verified local Threads controls, configured Local folder listing, and configured host-layout review without checkout.' >>"$notes"
 )
 
+capture_sidebar_toggle() {
+  local window=$1 name=$2 prefix="$out/$2" tick
+  local nav='210x100+10+41' hero='580x111+351+345'
+  if [[ "$name" == t3-* ]]; then
+    click_project_control "$window" "$prefix-welcome.png" '240x42+270+601' 'Start without an agent' 7 || return 1
+  fi
+  await_project_phrase "$window" "$prefix-expanded.png" "$nav" 'No projects yet' 11 >/dev/null || return 1
+  settings_phrase "$prefix-expanded.png" "$nav" 'Search' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 27 20 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-collapsed.png" || return 1
+    if settings_phrase "$prefix-collapsed.png" "$hero" 'What should we work on' 11 >/dev/null &&
+       ! settings_phrase "$prefix-collapsed.png" "$nav" 'Search' 11 >/dev/null &&
+       ! settings_phrase "$prefix-collapsed.png" "$nav" 'No projects yet' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 27 20 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_project_phrase "$window" "$prefix-restored.png" "$nav" 'No projects yet' 11 >/dev/null || return 1
+  settings_phrase "$prefix-restored.png" "$nav" 'Search' 11 >/dev/null
+}
+
+verify_sidebar_toggle_pair() (
+  local notes="$out/sidebar-toggle-capture-notes.txt" marker="$out/sidebar-toggle-pair-unverified"
+  local t3_rc butler_rc home="$tmp/sidebar-toggle-home" state="$tmp/butler-sidebar-toggle/state/butler"
+  touch "$marker" || return 1
+  printf '%s
+' 'Optional native sidebar toggle pair. Same disposable landing state, two independent profiles, no project actions.' >"$notes" || return 1
+  mkdir -p "$home" "$state" || return 1
+  printf '%s
+' 'butler-onboarding-complete-v1' >"$state/onboarding" || return 1
+  set +e
+  HOME="$home" T3CODE_HOME="$tmp/t3-sidebar-toggle/t3-code" T3CODE_TELEMETRY_ENABLED=false \
+    T3CODE_DISABLE_AUTO_UPDATE=true capture_one t3-sidebar-toggle "$t3/AppRun"
+  t3_rc=$?
+  HOME="$home" capture_one butler-sidebar-toggle "$butler"
+  butler_rc=$?
+  set -e
+  if (( t3_rc != 0 || butler_rc != 0 )) || [[ -e "$state/local-projects" ]]; then
+    printf 'Sidebar toggle pair unverified (T3=%s, Butler=%s); raw images are diagnostic only.\n' "$t3_rc" "$butler_rc" >>"$notes"
+    return 1
+  fi
+  compare_frames t3-sidebar-toggle-collapsed butler-sidebar-toggle-collapsed sidebar-toggle-collapsed || return 1
+  rm -f -- "$marker" || return 1
+  printf '%s
+' 'Both apps concealed the sidebar, kept the landing content, and exposed the same visible control to restore it.' >>"$notes"
+)
+
 verify_native_new_project() {
   local profile='butler-new-project' location rc
   location="$tmp/$profile/state/butler"
@@ -954,22 +1008,21 @@ project_literal() {
 
 git_destination_frame() {
   local app=$1 frame=$2 destination=$3 remote=$4
-  # Measured on both native destination frames, most recently run 45374623866. The
-  # wide palette crop confused single-line OCR with borders, and its left
-  # edge clipped the Repository heading. Read each row on its own instead.
-  local remote_crop='345x22+390+177' browse_crop='180x21+363+204' action='Create&Clone'
-  if [[ "$app" == t3 ]]; then
-    remote_crop='345x22+390+189'
-    browse_crop='180x21+363+224'
-    # Both apps show Create & Clone for the vacant fixture. At this step
-    # pinned T3 also shows an Enter shortcut badge; Butler does not.
-    action='Create&CloneEnter'
-  fi
-  project_literal "$frame" '132x26+390+92' "$destination" 7 &&
-    project_literal "$frame" '153x33+768+89' "$action" 7 &&
-    project_literal "$frame" '120x30+363+131' 'Repository' 7 &&
-    project_literal "$frame" "$remote_crop" "$remote" 7 &&
-    project_literal "$frame" "$browse_crop" 'Selectwheretoclone' 7
+  local query action_crop='174x34+744+87'
+  [[ "$app" == t3 || "$app" == butler ]] || return 1
+  # Read only the destination, separately from the Enter accessory.
+  # A focused raw frame can show a caret, but no other query difference passes.
+  query=$(
+    "${transform[@]}" "$frame" -crop '132x26+390+92' +repage -resize 400% -colorspace gray png:- |
+      tesseract stdin stdout --psm 7 2>/dev/null | tr -d '[:space:]'
+  ) || return 1
+  [[ "$query" == "$destination" || "$query" == "$destination|" ]] || return 1
+  project_literal "$frame" "$action_crop" 'Create&CloneEnter' 7 &&
+    project_literal "$frame" '120x32+363+127' 'Repository' 7 &&
+    { project_literal "$frame" '345x22+390+189' "$remote" 7 ||
+      project_literal "$frame" '345x22+390+177' "$remote" 7; } &&
+    { project_literal "$frame" '205x24+363+222' 'Selectwheretoclone' 7 ||
+      project_literal "$frame" '180x21+363+204' 'Selectwheretoclone' 7; }
 }
 
 capture_git_url_review() {
@@ -2228,6 +2281,13 @@ if [[ "${CAPTURE_BUTLER_LOCAL_FOLDER_FILTER:-0}" == 1 ]]; then
   set -e
   if (( project_base_settings_rc != 0 )); then
     echo 'Optional native local Thread settings and Git URL review did not complete; see unverified marker' >&2
+  fi
+  set +e
+  verify_sidebar_toggle_pair
+  sidebar_toggle_rc=$?
+  set -e
+  if (( sidebar_toggle_rc != 0 )); then
+    echo 'Optional native sidebar collapse pair did not complete; see unverified marker' >&2
   fi
 fi
 if [[ "${CAPTURE_T3_NEW_PROJECT_FORM:-0}" == 1 ]]; then

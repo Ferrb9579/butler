@@ -106,6 +106,12 @@ fn application_with_services(
     #[cfg(test)]
     let fixture = offline_fixture::Fixture::new(state.clone());
     let profile = state.as_ref().map(Profile::new);
+    let sidebar_open = Signal::new(
+        profile
+            .as_ref()
+            .and_then(|p| p.sidebar_open().ok())
+            .unwrap_or(true),
+    );
     let provider_names = provider_settings::Names::new(profile.clone());
     let project_base = thread_settings::ProjectBase::new(profile.clone());
     let history_store = state.as_ref().map(ThreadStore::new);
@@ -214,6 +220,7 @@ fn application_with_services(
             })
         } else {
             let project = active_project.get();
+            let show_sidebar = sidebar_open.get();
             let workspace = if project.is_some() || scratch_open.get() {
                 let settings_open = settings_open.clone();
                 let settings_navigation = settings_navigation.clone();
@@ -258,7 +265,12 @@ fn application_with_services(
                     Some((turn.id, path))
                 });
                 let details_mode = thread_details::mode_for_canvas(
-                    viewport.width - workspace::SIDEBAR_AND_RULE_WIDTH,
+                    viewport.width
+                        - if show_sidebar {
+                            workspace::SIDEBAR_AND_RULE_WIDTH
+                        } else {
+                            0.0
+                        },
                     (viewport.height - workspace::HEADER_HEIGHT).max(0.0),
                     jump.is_some(),
                 );
@@ -357,6 +369,7 @@ fn application_with_services(
                 let menu_find = open_find.clone();
                 let panel_settings = settings_open.clone();
                 let workspace = workspace::draft(
+                    show_sidebar,
                     title,
                     project_icon,
                     history,
@@ -538,6 +551,7 @@ fn application_with_services(
                         let settings_open = settings_open.clone();
                         let settings_navigation = settings_navigation.clone();
                         empty_workspace::view(
+                            show_sidebar,
                             can_start_without_project,
                             move || {
                                 scratch_open.set(true);
@@ -555,6 +569,71 @@ fn application_with_services(
                     _ => unreachable!("no projects are loaded in the current local workspace"),
                 }
             };
+            // The control belongs to the shell, so it remains available when
+            // the sidebar itself is collapsed (AppSidebarLayout.tsx).
+            let toggle = {
+                let profile = profile.clone();
+                let sidebar_open = sidebar_open.clone();
+                let modal = settings_open.clone();
+                let picker = picker.clone();
+                move || {
+                    if modal.get() || picker.get() != Picker::Closed {
+                        return;
+                    }
+                    let next = !sidebar_open.get();
+                    sidebar_open.set(next);
+                    if let Some(profile) = &profile {
+                        let _ = profile.save_sidebar_open(next);
+                    }
+                }
+            };
+            let button = ui::Button::with_child(
+                "Toggle main sidebar",
+                settings_icons::icon(
+                    if show_sidebar {
+                        "panel-left-close"
+                    } else {
+                        "panel-left"
+                    },
+                    16.0,
+                    empty_workspace::MUTED,
+                ),
+            )
+            .style(
+                ui::ButtonStyle::new()
+                    .variant(ui::ButtonVariant::Ghost)
+                    .background(Color::TRANSPARENT)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO),
+            )
+            .on_click(toggle.clone());
+            let button = Widget::from(button).semantics(
+                incular::widgets::internal::ExplicitSemantics::new(SemanticRole::Button)
+                    .label("Toggle main sidebar")
+                    .state(SemanticState {
+                        enabled: true,
+                        focusable: true,
+                        expanded: Some(show_sidebar),
+                        ..SemanticState::default()
+                    })
+                    .actions([SemanticActionKind::Focus, SemanticActionKind::Activate]),
+            );
+            let workspace = Stack::new(vec![
+                workspace,
+                Positioned::new(button).left(13.0).top(6.0).into(),
+            ]);
+            let modifier = if cfg!(target_os = "macos") {
+                Modifiers::META
+            } else {
+                Modifiers::CONTROL
+            };
+            let workspace = CallbackShortcuts::new(workspace)
+                .shortcut(
+                    SingleActivator::new(KeyboardKey::Character("b".into()), modifier)
+                        .with_repeats(false),
+                    toggle,
+                )
+                .into();
             let active_root = active_project.get().map(|project| project.root.clone());
             let active_project = active_project.clone();
             let step = picker.clone();
@@ -3610,6 +3689,41 @@ mod ui_tests {
             ""
         );
         assert!(!profile.join("local-projects").exists());
+    }
+
+    #[test]
+    fn sidebar_toggle_hides_only_the_navigation_and_survives_restart() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let prefs = Profile::new(&profile);
+        prefs.complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            sim.focus("Settings").unwrap();
+            sim.focus("Toggle main sidebar").unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            assert!(sim.focus("Settings").is_err());
+            sim.focus("Add project").unwrap();
+        });
+        assert!(!prefs.sidebar_open().unwrap());
+        drop(app);
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            assert!(sim.focus("Settings").is_err());
+            sim.click("Toggle main sidebar").unwrap();
+            sim.focus("Settings").unwrap();
+            sim.focus("Add project").unwrap();
+        });
+        assert!(prefs.sidebar_open().unwrap());
     }
 
     #[test]

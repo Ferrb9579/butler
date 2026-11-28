@@ -16,6 +16,7 @@ pub const SIDEBAR_AND_RULE_WIDTH: f32 = 256.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
 
 pub fn draft(
+    sidebar_open: bool,
     project: Option<String>,
     project_icon: Option<incular::image::ImageHandle>,
     history: Vec<ThreadSummary>,
@@ -241,7 +242,12 @@ pub fn draft(
     });
     let header = Container::new()
         .height(HEADER_HEIGHT)
-        .padding(EdgeInsets::from_ltrb(20.0, 0.0, 12.0, 0.0))
+        .padding(EdgeInsets::from_ltrb(
+            if sidebar_open { 20.0 } else { 52.0 },
+            0.0,
+            12.0,
+            0.0,
+        ))
         .alignment(Alignment::CENTER_LEFT)
         .child(LayoutBuilder::new(move |_, constraints| {
             // Leave room for both gaps, a 40px title, and the optional toggle.
@@ -277,8 +283,15 @@ pub fn draft(
         None => header.into(),
     };
     let workspace = Row::new(vec![
-        sidebar,
-        Container::new().width(1.0).color(RULE).into(),
+        if sidebar_open {
+            sidebar
+        } else {
+            SizedBox::new().width(0.0).into()
+        },
+        Container::new()
+            .width(if sidebar_open { 1.0 } else { 0.0 })
+            .color(RULE)
+            .into(),
         Expanded::new(
             Container::new().color(PAGE).child(
                 Column::new(vec![

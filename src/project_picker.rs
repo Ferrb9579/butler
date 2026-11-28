@@ -912,6 +912,33 @@ mod local_browse_tests {
     }
 
     #[test]
+    fn clone_browsing_keeps_a_same_named_folder_instead_of_appending_the_leaf_twice() {
+        let root =
+            std::env::temp_dir().join(format!("butler-pinned-clone-{}", uuid::Uuid::new_v4()));
+        let ordinary = root.join("Alpine");
+        let same = root.join("example");
+        std::fs::create_dir_all(&ordinary).unwrap();
+        std::fs::create_dir(&same).unwrap();
+        let flow = RemoteFlow::new();
+        flow.candidate
+            .set(Some(remote_projects::parse("Fixture/example").unwrap()));
+        flow.navigate_to(&ordinary);
+        assert_eq!(
+            flow.destination.text(),
+            ordinary.join("example").to_string_lossy()
+        );
+        flow.navigate_to(&same);
+        assert_eq!(
+            flow.destination.text(),
+            format!("{}{}", same.display(), std::path::MAIN_SEPARATOR)
+        );
+        assert!(!ordinary.join("example").exists());
+        assert!(!same.join("example").exists());
+        assert_eq!(std::fs::read_dir(&same).unwrap().count(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn add_targets_literal_spelling_or_a_unique_nfc_equivalent() {
         let nfd = "Cafe\u{301}".to_owned();
         let nfc = "Café".to_owned();

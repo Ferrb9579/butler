@@ -21,6 +21,7 @@ const BLUE: Color = Color::rgba(27, 78, 216, 255);
 pub(crate) const WHITE: Color = Color::rgba(255, 255, 255, 255);
 
 pub fn view(
+    sidebar_open: bool,
     scratch_available: bool,
     open_scratch: impl Fn() + 'static,
     open_project: impl Fn() + Clone + 'static,
@@ -71,7 +72,7 @@ pub fn view(
             .into(),
     ])
     .main_axis_size(MainAxisSize::Min);
-    Row::new(vec![
+    let sidebar = if sidebar_open {
         sidebar(
             None,
             None,
@@ -80,8 +81,16 @@ pub fn view(
             open_settings,
             None,
             Vec::new(),
-        ),
-        Container::new().width(1.0).color(RULE).into(),
+        )
+    } else {
+        SizedBox::new().width(0.0).into()
+    };
+    Row::new(vec![
+        sidebar,
+        Container::new()
+            .width(if sidebar_open { 1.0 } else { 0.0 })
+            .color(RULE)
+            .into(),
         Expanded::new(
             Container::new().color(PAGE).child(
                 Column::new(vec![
@@ -196,6 +205,7 @@ pub(crate) fn sidebar(
         .child(Column::new(vec![
             line(
                 Row::new(vec![
+                    SizedBox::new().width(36.0).into(),
                     label("Butler", 14.0, FontWeight::W500, INK),
                     SizedBox::new().width(8.0).into(),
                     toolbar_glyph("arrow-left", 14.0, FAINT),
