@@ -1949,11 +1949,13 @@ markdown_fixture_body() {
   case "$app" in
     t3)
       user_crop='220x41+753+64'
-      if [[ "$phase" == find ]]; then channel=red; fi
       ;;
     butler) user_crop='220x42+753+60' ;;
     *) return 1 ;;
   esac
+  # Both apps paint a warm highlight. Use its red channel for the exact
+  # words without changing the query/count tests or the raw screenshots.
+  if [[ "$phase" == find ]]; then channel=red; fi
   settings_phrase "$file" "$user_crop" 'Does the release open' 7 "$channel" >/dev/null || return 1
   first=$(settings_phrase "$file" "$assistant_crop" 'Lead line continues here' 6 "$channel") || return 1
   second=$(settings_phrase "$file" "$assistant_crop" 'Second paragraph stands apart' 6 "$channel") || return 1
@@ -1989,7 +1991,7 @@ markdown_fixture_query_literal() {
 
 await_markdown_fixture_frame() {
   local window=$1 app=$2 title=$3 file=$4 query=${5:-} count=${6:-} anchor_y=${7:-0}
-  local tick coords y phase=transcript
+  local tick phase=transcript
   local input="135x29+995+$((anchor_y - 14))"
   if [[ -n "$query" ]]; then phase=find; fi
   for ((tick=0; tick<16; tick++)); do
@@ -1998,12 +2000,12 @@ await_markdown_fixture_frame() {
        settings_phrase "$file" '228x29+406+5' "$title" 7 >/dev/null &&
        markdown_fixture_body "$app" "$file" "$phase"; then
       if [[ "$phase" == transcript ]]; then return 0; fi
-      coords=$(settings_phrase "$file" "$input" "${query//./}" 7) || coords=
-      if [[ -n "$coords" ]]; then
-        y=${coords##* }
-        if (( y >= anchor_y - 5 && y <= anchor_y + 5 )) &&
-           markdown_fixture_query_literal "$app" "$file" "$input" "$query" &&
-           markdown_fixture_count_label "$file" "$count" "$y"; then return 0; fi
+      # The open Find control fixes this row's y anchor. The full literal
+      # check preserves punctuation without depending on a
+      # second OCR pass independently splitting the label into word tokens.
+      if markdown_fixture_query_literal "$app" "$file" "$input" "$query" &&
+         markdown_fixture_count_label "$file" "$count" "$anchor_y"; then
+        return 0
       fi
     fi
     sleep 0.25
