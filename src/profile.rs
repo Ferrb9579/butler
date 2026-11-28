@@ -8,6 +8,7 @@ use std::{
 
 const COMPLETED_V1: &[u8] = b"butler-onboarding-complete-v1\n";
 const ADD_PROJECT_BASE_FILE: &str = "add-project-base-directory";
+const CLONE_HOST_LAYOUT_FILE: &str = "clone-into-host-folders";
 const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -120,6 +121,28 @@ impl Profile {
         }
         self.write_setting(ADD_PROJECT_BASE_FILE, value.as_bytes())?;
         Ok(value.to_owned())
+    }
+
+    pub fn clone_into_host_folders(&self) -> io::Result<bool> {
+        let file = match File::open(self.directory.join(CLONE_HOST_LAYOUT_FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let mut value = Vec::new();
+        file.take(2).read_to_end(&mut value)?;
+        match value.as_slice() {
+            b"0" => Ok(false),
+            b"1" => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid stored clone layout.",
+            )),
+        }
+    }
+
+    pub fn save_clone_into_host_folders(&self, enabled: bool) -> io::Result<()> {
+        self.write_setting(CLONE_HOST_LAYOUT_FILE, if enabled { b"1" } else { b"0" })
     }
 
     fn write_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {

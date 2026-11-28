@@ -17,7 +17,7 @@ use std::{
 pub struct CloneDestination {
     path: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    binding: local::Binding,
+    binding: local::PreparedParent,
 }
 
 /// The private, empty workspace offered only to the confirmed operation.
@@ -50,13 +50,33 @@ impl CloneDestination {
             let binding = local::Binding::new(parent, name, active_profile)?;
             Ok(Self {
                 path: parent.join(name),
-                binding,
+                binding: local::PreparedParent::Existing(binding),
             })
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (parent, name, active_profile);
             Err(unsupported())
+        }
+    }
+
+    /// Confirms the exact target and binds the nearest real ancestor without
+    /// writing. Missing parent directories are created only by commit().
+    pub fn confirmable_creating_parents(
+        parent: &Path,
+        name: &OsStr,
+        active_profile: &Path,
+    ) -> io::Result<Self> {
+        match Self::confirmable(parent, name, active_profile) {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let plan = local::CreateParents::new(parent, name, active_profile)?;
+                Ok(Self {
+                    path: parent.join(name),
+                    binding: local::PreparedParent::Missing(plan),
+                })
+            }
+            result => result,
         }
     }
 
@@ -74,7 +94,10 @@ impl CloneDestination {
     ) -> io::Result<PathBuf> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            self.binding.commit(clone)?;
+            match self.binding {
+                local::PreparedParent::Existing(binding) => binding.commit(clone)?,
+                local::PreparedParent::Missing(plan) => plan.realize()?.commit(clone)?,
+            }
             Ok(self.path)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -107,6 +130,104 @@ mod local {
     const STAGE_PREFIX: &str = ".butler-clone-";
     const MAX_CLEANUP_DEPTH: usize = 256;
 
+    pub(super) enum PreparedParent {
+        Existing(Binding),
+        Missing(CreateParents),
+    }
+
+    pub(super) struct CreateParents {
+        target: PathBuf,
+        name: OsString,
+        profile_input: PathBuf,
+        profile_path: PathBuf,
+        profile: File,
+        ancestor_path: PathBuf,
+        ancestor: File,
+        missing: Vec<OsString>,
+    }
+
+    impl CreateParents {
+        pub(super) fn new(parent: &Path, name: &OsStr, active_profile: &Path) -> io::Result<Self> {
+            validate_leaf(name)?;
+            if !parent.is_absolute() || !active_profile.is_absolute() {
+                return Err(invalid("Choose a real absolute clone parent and profile."));
+            }
+            let profile_path = active_profile.canonicalize()?;
+            let profile = walk(&profile_path, None)?;
+            let protected = fs::fstat(&profile)?;
+            let mut path = parent;
+            let mut missing = Vec::new();
+            let ancestor = loop {
+                match walk(path, Some(&protected)) {
+                    Ok(dir) => break dir,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        let name = path
+                            .file_name()
+                            .ok_or_else(|| invalid("Choose a directory."))?;
+                        validate_leaf(name)?;
+                        missing.push(name.to_owned());
+                        path = path
+                            .parent()
+                            .ok_or_else(|| invalid("Choose an absolute folder."))?;
+                    }
+                    Err(error) => return Err(error),
+                }
+                if missing.len() > 64 {
+                    return Err(invalid(
+                        "Choose a clone destination with fewer missing parents.",
+                    ));
+                }
+            };
+            verify_parent_permissions(&ancestor)?;
+            missing.reverse();
+            Ok(Self {
+                target: parent.to_owned(),
+                name: name.to_owned(),
+                profile_input: active_profile.to_owned(),
+                profile_path,
+                profile,
+                ancestor_path: path.to_owned(),
+                ancestor,
+                missing,
+            })
+        }
+
+        pub(super) fn realize(self) -> io::Result<Binding> {
+            let protected = fs::fstat(&self.profile)?;
+            if self.profile_input.canonicalize()? != self.profile_path
+                || !same(&fs::fstat(walk(&self.profile_path, None)?)?, &protected)
+            {
+                return Err(moved("The active Butler profile moved."));
+            }
+            let actual = walk(&self.ancestor_path, Some(&protected))?;
+            if !same(&fs::fstat(&actual)?, &fs::fstat(&self.ancestor)?) {
+                return Err(moved("The confirmed clone ancestor moved or was replaced."));
+            }
+            let mut parent = self.ancestor;
+            let mut path = self.ancestor_path;
+            for name in self.missing {
+                verify_parent_permissions(&parent)?;
+                // Do not adopt a folder placed here after confirmation, even
+                // when it is empty. Parents created by this request are never
+                // recursively removed on failure.
+                fs::mkdirat(&parent, &name, Mode::RWXU)?;
+                let child = directory(&parent, &name)?;
+                verify_parent_permissions(&child)?;
+                path.push(&name);
+                let visible = walk(&path, Some(&protected))?;
+                if !same(&fs::fstat(&visible)?, &fs::fstat(&child)?) {
+                    return Err(moved("A newly created clone parent moved or was replaced."));
+                }
+                parent = child;
+            }
+            let bound = Binding::new(&self.target, &self.name, &self.profile_input)?;
+            if !same(&fs::fstat(&bound.parent)?, &fs::fstat(&parent)?) {
+                return Err(moved("The confirmed clone parent moved or was replaced."));
+            }
+            Ok(bound)
+        }
+    }
+
     pub(super) struct Binding {
         parent_path: PathBuf,
         parent: File,
@@ -122,12 +243,7 @@ mod local {
             name: &OsStr,
             profile_input: &Path,
         ) -> io::Result<Self> {
-            if Path::new(name).file_name() != Some(name)
-                || name == ".git"
-                || name.as_encoded_bytes().starts_with(STAGE_PREFIX.as_bytes())
-            {
-                return Err(invalid("Choose a single, ordinary clone folder name."));
-            }
+            validate_leaf(name)?;
             if !parent_path.is_absolute() || parent_path.canonicalize()? != parent_path {
                 return Err(invalid(
                     "Choose the existing clone parent by its real path.",
@@ -307,6 +423,16 @@ mod local {
             // risking a competitor or deleting an uncertain path identity.
             let _ = self.cleanup();
         }
+    }
+
+    fn validate_leaf(name: &OsStr) -> io::Result<()> {
+        if Path::new(name).file_name() != Some(name)
+            || name == ".git"
+            || name.as_encoded_bytes().starts_with(STAGE_PREFIX.as_bytes())
+        {
+            return Err(invalid("Choose a single, ordinary clone folder name."));
+        }
+        Ok(())
     }
 
     fn flags() -> OFlags {
@@ -510,6 +636,86 @@ mod tests {
             b"ref: refs/heads/main\n",
         )?;
         fs::write(workspace.path().join("README.md"), b"fake checkout\n")
+    }
+
+    #[test]
+    fn missing_clone_parents_are_written_only_after_confirmation() {
+        let s = Sandbox::new();
+        let host = s.parent.join("github.com");
+        let owner = host.join("owner");
+        let plan =
+            CloneDestination::confirmable_creating_parents(&owner, OsStr::new("repo"), &s.profile)
+                .unwrap();
+        assert_eq!(plan.path(), owner.join("repo"));
+        assert!(!host.exists(), "confirmation is still read-only");
+        let checkout = plan.commit(fake).unwrap();
+        assert_eq!(checkout, owner.join("repo"));
+        assert_eq!(
+            fs::read(checkout.join("README.md")).unwrap(),
+            b"fake checkout\n"
+        );
+        assert_eq!(fs::read_dir(owner).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_transport_removes_its_staging_but_leaves_created_parent_directories_empty() {
+        let s = Sandbox::new();
+        let parent = s.parent.join("host").join("owner");
+        let plan =
+            CloneDestination::confirmable_creating_parents(&parent, OsStr::new("repo"), &s.profile)
+                .unwrap();
+        assert!(
+            plan.commit(|workspace| {
+                fake(workspace)?;
+                Err(io::Error::other("clone fixture failed"))
+            })
+            .is_err()
+        );
+        assert!(parent.is_dir());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+        assert!(!parent.join("repo").exists());
+    }
+
+    #[test]
+    fn missing_clone_parents_do_not_adopt_competitors_or_enter_profile() {
+        let s = Sandbox::new();
+        let host = s.parent.join("github.com");
+        let owner = host.join("owner");
+        let plan =
+            CloneDestination::confirmable_creating_parents(&owner, OsStr::new("repo"), &s.profile)
+                .unwrap();
+        fs::create_dir(&host).unwrap();
+        fs::write(host.join("keep"), b"original").unwrap();
+        assert!(plan.commit(|_| panic!("transport must not run")).is_err());
+        assert_eq!(fs::read(host.join("keep")).unwrap(), b"original");
+        assert!(!owner.exists());
+        assert!(
+            CloneDestination::confirmable_creating_parents(
+                &s.profile.join("nested"),
+                OsStr::new("repo"),
+                &s.profile,
+            )
+            .is_err()
+        );
+        assert!(!s.profile.join("nested").exists());
+    }
+
+    #[test]
+    fn missing_clone_parents_reject_replaced_ancestor_and_no_follow_symlinks() {
+        let s = Sandbox::new();
+        let owner = s.parent.join("host").join("owner");
+        let plan =
+            CloneDestination::confirmable_creating_parents(&owner, OsStr::new("repo"), &s.profile)
+                .unwrap();
+        let old = s.root.join("old-parent");
+        fs::rename(&s.parent, &old).unwrap();
+        symlink(&old, &s.parent).unwrap();
+        assert!(plan.commit(|_| panic!("transport must not run")).is_err());
+        assert!(!old.join("host").exists());
+        assert!(
+            CloneDestination::confirmable_creating_parents(&owner, OsStr::new("repo"), &s.profile)
+                .is_err()
+        );
     }
 
     #[test]

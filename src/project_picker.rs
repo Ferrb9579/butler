@@ -1008,19 +1008,32 @@ impl RemoteFlow {
         self.browse_error.set(None);
     }
 
-    fn continue_to_destination(&self, input: &str, step: &Signal<Picker>, home: Option<&Path>) {
+    fn continue_to_destination(
+        &self,
+        input: &str,
+        step: &Signal<Picker>,
+        home: Option<&Path>,
+        configured_start: &str,
+        host_layout: bool,
+        active_project: Option<&Path>,
+    ) {
         let result = remote_projects::parse(input).and_then(|candidate| {
             clone_runner::validate_url(&candidate.url)?;
             Ok(candidate)
         });
         match result {
             Ok(candidate) => {
-                let suggestion = candidate.suggested_destination();
+                let initial = initial_project_folder_query(configured_start, home.is_some());
+                let suggestion = candidate.suggested_destination_for_layout(&initial, host_layout);
                 self.set_destination(suggestion);
                 self.candidate.set(Some(candidate));
                 self.error.set(None);
-                if let Some(home) = home {
-                    self.load_parent(home, false);
+                self.browse.set(None);
+                self.browse_error.set(None);
+                if let Some(base) =
+                    resolve_local_picker_path(Path::new(&initial), home, active_project)
+                {
+                    self.load_parent(&base, false);
                 }
                 step.set(Picker::CloneDestination);
             }
@@ -1094,6 +1107,7 @@ pub fn overlay(
     creating: bool,
     home: Option<PathBuf>,
     configured_start: String,
+    host_layout: bool,
     local_browse: LocalBrowse,
     error: Option<String>,
     submit: impl Fn(ProjectRequest) + Clone + 'static,
@@ -1127,8 +1141,17 @@ pub fn overlay(
         let remote = remote.clone();
         let section = step.clone();
         let browse_home = home.clone();
+        let browse_base = configured_start.clone();
+        let active = current_project.map(Path::to_owned);
         palette_submit("Continue", "Continue (Enter)", true, enabled, move || {
-            remote.continue_to_destination(&remote.url.text(), &section, browse_home.as_deref());
+            remote.continue_to_destination(
+                &remote.url.text(),
+                &section,
+                browse_home.as_deref(),
+                &browse_base,
+                host_layout,
+                active.as_deref(),
+            );
         })
     } else if current == Picker::CloneDestination {
         let pending = remote.candidate.get();
@@ -1327,6 +1350,8 @@ pub fn overlay(
                 let review = remote.clone();
                 let step = step.clone();
                 let browse_home = home.clone();
+                let browse_base = configured_start.clone();
+                let active = current_project.map(Path::to_owned);
                 Expanded::new(
                     EditableText::new(remote.url.clone())
                         .placeholder("Enter Git clone URL")
@@ -1342,6 +1367,9 @@ pub fn overlay(
                                     &value,
                                     &step,
                                     browse_home.as_deref(),
+                                    &browse_base,
+                                    host_layout,
+                                    active.as_deref(),
                                 );
                             }
                         }),

@@ -22,6 +22,7 @@ const PAGE: Color = Color::rgba(252, 252, 252, 255);
 pub struct ProjectBase {
     profile: Option<Profile>,
     value: Signal<String>,
+    use_host_folders: Signal<bool>,
     field: TextEditingController,
     draft: Rc<RefCell<String>>,
     at_focus: Rc<RefCell<Option<String>>>,
@@ -34,7 +35,7 @@ impl ProjectBase {
             .as_ref()
             .map(Profile::add_project_base_directory)
             .transpose();
-        let (value, error) = match loaded {
+        let (value, mut error) = match loaded {
             Ok(value) => (value.unwrap_or_default(), None),
             Err(error) => (
                 String::new(),
@@ -43,11 +44,23 @@ impl ProjectBase {
                 )),
             ),
         };
+        let use_host_folders = match profile
+            .as_ref()
+            .map(Profile::clone_into_host_folders)
+            .transpose()
+        {
+            Ok(value) => value.unwrap_or(false),
+            Err(problem) => {
+                error = Some(format!("Could not read the clone layout: {problem}"));
+                false
+            }
+        };
         let field = TextEditingController::new();
         field.set_text(value.clone());
         Self {
             profile,
             value: Signal::new(value.clone()),
+            use_host_folders: Signal::new(use_host_folders),
             field,
             draft: Rc::new(RefCell::new(value)),
             at_focus: Rc::default(),
@@ -57,6 +70,28 @@ impl ProjectBase {
 
     pub fn value(&self) -> String {
         self.value.get()
+    }
+
+    pub fn use_host_folders(&self) -> bool {
+        self.use_host_folders.get()
+    }
+
+    fn set_host_folders(&self, enabled: bool) {
+        match self
+            .profile
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("No local profile."))
+            .and_then(|profile| profile.save_clone_into_host_folders(enabled))
+        {
+            Ok(()) => {
+                self.use_host_folders.set(enabled);
+                self.error.set(None);
+            }
+            Err(error) => {
+                self.error
+                    .set(Some(format!("Could not save the clone layout: {error}")));
+            }
+        }
     }
 
     fn update_field(&self, value: &str) {
@@ -111,6 +146,7 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
         .alignment(Alignment::CENTER_LEFT)
         .child(text("New projects", 16.0, 24.0, FontWeight::W600, INK));
     let error = settings.error.get();
+    let clone_layout = clone_layout_row(settings.clone(), compact);
     let content = LayoutBuilder::new(move |_, constraints| {
         let field_width = if constraints.max_width() >= 512.0 {
             Some(288.0)
@@ -225,15 +261,31 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
                 .into()
         }
     });
+    let inset = |child: Widget| -> Widget {
+        Container::new()
+            .padding(EdgeInsets::symmetric(horizontal_inset, 12.0))
+            .child(child)
+            .into()
+    };
     let group = Container::new()
-        .padding(EdgeInsets::symmetric(horizontal_inset, 12.0))
         .decoration(
             BoxDecoration::new()
                 .color(Color::rgba(253, 253, 253, 255))
                 .border(Border::new(1.0, Color::rgba(228, 228, 231, 153)))
                 .border_radius(BorderRadius::circular(12.0)),
         )
-        .child(content);
+        .child(
+            Column::new(vec![
+                inset(content.into()),
+                Container::new()
+                    .height(1.0)
+                    .color(Color::rgba(228, 228, 231, 128))
+                    .into(),
+                inset(clone_layout),
+            ])
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        );
     let mut widgets = vec![title.into(), group.into()];
     if let Some(error) = error {
         widgets.push(text(
@@ -249,6 +301,76 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
         .main_axis_size(MainAxisSize::Min)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
+}
+
+fn clone_layout_row(base: ProjectBase, compact: bool) -> Widget {
+    let checked = base.use_host_folders();
+    let mut header = vec![text(
+        "Clone into host folders",
+        14.0,
+        20.0,
+        FontWeight::W500,
+        INK,
+    )];
+    if checked && base.profile.is_some() {
+        let reset = base.clone();
+        header.push(
+            Button::with_child(
+                "Reset clone into host folders to default",
+                icon("undo-2", 12.0, MUTED),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(20.0, 20.0))
+                    .padding(EdgeInsets::ZERO),
+            )
+            .on_click(move || reset.set_host_folders(false))
+            .into(),
+        );
+    }
+    let copy = Column::new(vec![
+        Row::new(header)
+            .spacing(6.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        text(
+            "Clones go to github.com/owner/repo under the folder above, like ghq.",
+            12.0,
+            18.0,
+            FontWeight::W400,
+            MUTED,
+        ),
+    ])
+    .spacing(4.0)
+    .main_axis_size(MainAxisSize::Min)
+    .cross_axis_alignment(CrossAxisAlignment::Start);
+    let can_use = base.profile.is_some();
+    let toggle = crate::provider_settings::settings_switch(
+        "Clone into host folders".to_owned(),
+        checked,
+        compact,
+        can_use,
+        move || base.set_host_folders(!checked),
+    );
+    LayoutBuilder::new(move |_, constraints| {
+        if constraints.max_width() >= 512.0 {
+            Row::new(vec![
+                Widget::from(Expanded::new(copy.clone())),
+                toggle.clone(),
+            ])
+            .spacing(32.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into()
+        } else {
+            Column::new(vec![Widget::from(copy.clone()), toggle.clone()])
+                .spacing(12.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .into()
+        }
+    })
+    .into()
 }
 
 fn text(value: &str, size: f32, height: f32, weight: FontWeight, color: Color) -> Widget {

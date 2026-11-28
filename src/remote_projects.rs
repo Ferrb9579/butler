@@ -34,7 +34,60 @@ impl fmt::Debug for RemoteProject {
 
 impl RemoteProject {
     pub fn suggested_destination(&self) -> String {
-        format!("~/{}", self.leaf)
+        self.suggested_destination_in("~/")
+    }
+
+    /// T3's ghq-style directory pieces for the supported HTTPS transport.
+    /// An unsupported host representation (such as an IPv6 literal) falls
+    /// back to the ordinary leaf in the UI, rather than becoming a path.
+    pub fn host_folder_path(&self) -> Option<PathBuf> {
+        let url = Url::parse(&self.url).ok()?;
+        let host = url.host_str().filter(|part| safe_component(part))?;
+        let mut segments = url
+            .path_segments()?
+            .filter(|part| !part.is_empty())
+            .map(decode_url_segment)
+            .collect::<io::Result<Vec<_>>>()
+            .ok()?;
+        let leaf = segments.last_mut()?;
+        let stripped = leaf.strip_suffix(".git").unwrap_or(leaf).to_owned();
+        if !safe_component(&stripped) {
+            return None;
+        }
+        *leaf = stripped;
+        let mut relative = PathBuf::from(host);
+        relative.extend(segments);
+        Some(relative)
+    }
+
+    /// Joins the validated repository leaf onto the normalized picker base.
+    /// Preview is a string operation; nothing is created or contacted.
+    pub fn suggested_destination_in(&self, initial_directory_query: &str) -> String {
+        self.suggested_destination_for_layout(initial_directory_query, false)
+    }
+
+    pub fn suggested_destination_for_layout(
+        &self,
+        initial_directory_query: &str,
+        host_layout: bool,
+    ) -> String {
+        let base = if initial_directory_query.is_empty() {
+            "~/"
+        } else {
+            initial_directory_query
+        };
+        debug_assert!(base.ends_with(['/', '\\']));
+        let host_path = host_layout.then(|| self.host_folder_path()).flatten();
+        let Some(host_path) = host_path else {
+            return format!("{base}{}", self.leaf);
+        };
+        let separator = if base.ends_with('\\') { "\\" } else { "/" };
+        let nested = host_path
+            .iter()
+            .filter_map(|part| part.to_str())
+            .collect::<Vec<_>>()
+            .join(separator);
+        format!("{base}{nested}")
     }
 }
 
@@ -357,6 +410,23 @@ fn validate_components(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_layout_keeps_nested_names_and_omits_the_transport_port() {
+        let repo = parse("https://gitlab.example:9443/group/subgroup/CaseRepo.git").unwrap();
+        assert_eq!(
+            repo.host_folder_path(),
+            Some(
+                PathBuf::from("gitlab.example")
+                    .join("group")
+                    .join("subgroup")
+                    .join("CaseRepo")
+            )
+        );
+        let literal = parse("https://[2001:db8::1]/org/project.git").unwrap();
+        assert_eq!(literal.host_folder_path(), None);
+        assert_eq!(literal.suggested_destination(), "~/project");
+    }
 
     #[test]
     fn accepts_pasted_https_clone_and_repository_shorthand() {

@@ -171,6 +171,8 @@ capture_one() (
     capture_local_folder_match "$window" "$name"
   elif [[ "$name" == butler-relative-create ]]; then
     capture_butler_relative_create "$window" "$runtime/state/butler"
+  elif [[ "$name" == butler-project-base-settings ]]; then
+    capture_butler_project_base_settings "$window" "$runtime/state/butler"
   elif [[ "$name" == t3-git-url-review || "$name" == butler-git-url-review ]]; then
     capture_git_url_review "$window" "${name%-git-url-review}" "$runtime"
   elif [[ "$name" == butler-git-url-keys ]]; then
@@ -751,6 +753,66 @@ verify_butler_relative_create() (
   rm -f -- "$marker" || return 1
   printf '%s
 ' 'Verified active-project relative navigation, parent-context navigation, and creating exactly the selected empty folder only after Enter.' >>"$notes"
+)
+
+capture_butler_project_base_settings() {
+  local window=$1 state=$2 prefix="$out/butler-project-base-settings" tick
+  local sidebar='205x66+46+392' body='845x270+335+99'
+  local editor='420x40+389+84' rows='430x180+362+152'
+  [[ ! -e "$state/local-projects" ]] || return 1
+  await_project_phrase "$window" "$prefix-workspace.png" '465x103+535+355' 'What should we work on' 11 >/dev/null || return 1
+  # The fixed-width empty workspace footer shows the gear icon at this point.
+  xdotool windowfocus "$window" mousemove --window "$window" 36 776 click 1 || return 1
+  click_project_control "$window" "$prefix-provider.png" "$sidebar" 'Threads' 11 || return 1
+  await_project_phrase "$window" "$prefix-threads.png" "$body" 'Add project starts in' 11 >/dev/null || return 1
+  settings_phrase "$prefix-threads.png" "$body" 'Clone into host folders' 11 >/dev/null || return 1
+  settings_phrase "$prefix-threads.png" "$body" 'Sources' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1218 66 click 1 || return 1
+
+  click_project_control "$window" "$prefix-after.png" '160x40+604+442' 'Add project' 7 || return 1
+  click_project_control "$window" "$prefix-local-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
+  await_project_phrase "$window" "$prefix-local.png" "$rows" 'Configured Folder' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-local.png" "$rows" 'Home Decoy' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+
+  click_project_control "$window" "$prefix-before-git.png" '160x40+604+442' 'Add project' 7 || return 1
+  click_project_control "$window" "$prefix-git-sources.png" '574x320+353+120' 'Git URL' 11 || return 1
+  click_project_control "$window" "$prefix-git-url.png" "$editor" 'Enter Git clone URL' 7 || return 1
+  xdotool type --clearmodifiers 'Fixture/ReviewClone' || return 1
+  # Continue opens a local preview only. Never send Enter or click Clone after it.
+  click_project_control "$window" "$prefix-continue.png" '128x40+789+84' 'Continue Enter' 7 || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-git-review.png" || return 1
+    if "${transform[@]}" "$prefix-git-review.png" -crop "$editor" +repage -resize 350% -colorspace gray png:- |
+        tesseract stdin stdout --psm 7 2>/dev/null | grep -qiE 'Sources/github[.]com/Fixture/ReviewClone'; then
+      [[ ! -e "$state/local-projects" && ! -e "$tmp/butler-project-base-settings/home/Sources/github.com" ]]
+      return
+    fi
+    sleep 0.4
+  done
+  return 1
+}
+
+verify_butler_project_base_settings() (
+  local name=butler-project-base-settings rc
+  local runtime="$tmp/$name" marker="$out/$name-unverified" notes="$out/$name-capture-notes.txt"
+  local state="$tmp/$name/state/butler"
+  touch "$marker" || return 1
+  printf '%s
+' 'Optional X11 fixture: local Threads settings plus their effects on Local and Git URL review. No checkout or external network request.' >"$notes" || return 1
+  mkdir -p "$runtime/home/Sources/Configured Folder" "$runtime/home/Home Decoy" "$state" || return 1
+  printf '%s
+' 'butler-onboarding-complete-v1' >"$state/onboarding" || return 1
+  printf %s 'Sources' >"$state/add-project-base-directory" || return 1
+  printf %s 1 >"$state/clone-into-host-folders" || return 1
+  set +e
+  HOME="$runtime/home" capture_one "$name" "$butler"
+  rc=$?
+  set -e
+  (( rc == 0 )) || { echo 'Settings fixture unverified; images are diagnostic only.' >>"$notes"; return 1; }
+  rm -f -- "$marker" || return 1
+  printf '%s
+' 'Verified local Threads controls, configured Local folder listing, and configured host-layout review without checkout.' >>"$notes"
 )
 
 verify_native_new_project() {
@@ -2119,6 +2181,13 @@ if [[ "${CAPTURE_BUTLER_LOCAL_FOLDER_FILTER:-0}" == 1 ]]; then
   set -e
   if (( relative_create_rc != 0 )); then
     echo 'Optional native relative Create & Add check did not complete; see unverified marker' >&2
+  fi
+  set +e
+  verify_butler_project_base_settings
+  project_base_settings_rc=$?
+  set -e
+  if (( project_base_settings_rc != 0 )); then
+    echo 'Optional native local Thread settings and Git URL review did not complete; see unverified marker' >&2
   fi
 fi
 if [[ "${CAPTURE_T3_NEW_PROJECT_FORM:-0}" == 1 ]]; then

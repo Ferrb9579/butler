@@ -674,6 +674,7 @@ fn application_with_services(
                 creating,
                 home.clone(),
                 project_base.value(),
+                project_base.use_host_folders(),
                 local_browse.clone(),
                 picker_error.get(),
                 move |request| {
@@ -817,7 +818,7 @@ fn confirm_clone_destination(
     let name = target
         .file_name()
         .ok_or_else(|| std::io::Error::other("Choose a project folder name."))?;
-    CloneDestination::confirmable(parent, name, store.data_dir())
+    CloneDestination::confirmable_creating_parents(parent, name, store.data_dir())
 }
 
 fn register_cloned_project(
@@ -1318,6 +1319,126 @@ mod ui_tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git_url_reviews_and_clones_under_the_configured_local_base() {
+        fn checkout(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
+            fs::create_dir(workspace.path().join(".git"))?;
+            fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n")
+        }
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let base = home.join("Sources");
+        let repo = base.join("ReviewClone");
+        fs::create_dir_all(base.join("Configured proof")).unwrap();
+        fs::create_dir_all(home.join("Home decoy")).unwrap();
+        let preferences = Profile::new(&profile);
+        preferences.complete_onboarding().unwrap();
+        preferences
+            .save_add_project_base_directory("Sources")
+            .unwrap();
+        let mut app = application_with_transport(
+            Some(profile.clone()),
+            Some(home.clone()),
+            "Fixture".into(),
+            checkout,
+        )
+        .unwrap();
+        let expected_before = repo.clone();
+        let registry = profile.join("local-projects");
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Git URL").unwrap();
+            sim.type_into("Enter Git clone URL", "Fixture/ReviewClone")
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Configured proof").unwrap();
+            assert!(sim.focus("Home decoy").is_err());
+            assert!(!expected_before.exists() && !registry.exists());
+            sim.click("Create & Clone").unwrap();
+            for _ in 0..100 {
+                if sim.focus("Open provider settings").is_ok() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("configured checkout did not activate");
+        });
+        let projects = LocalProjects::new(profile).list().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].root, repo.canonicalize().unwrap());
+        assert!(!home.join("ReviewClone").exists());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git_url_host_folders_setting_creates_only_confirmed_nested_destination_and_can_reset() {
+        fn checkout(url: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
+            assert_eq!(url, "https://github.com/Fixture/HostLayout.git");
+            fs::create_dir(workspace.path().join(".git"))?;
+            fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n")
+        }
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let base = home.join("Sources");
+        let host = base.join("github.com");
+        let target = host.join("Fixture").join("HostLayout");
+        fs::create_dir_all(&base).unwrap();
+        let preferences = Profile::new(&profile);
+        preferences.complete_onboarding().unwrap();
+        preferences
+            .save_add_project_base_directory("Sources")
+            .unwrap();
+        let mut app = application_with_transport(
+            Some(profile.clone()),
+            Some(home.clone()),
+            "Fixture".into(),
+            checkout,
+        )
+        .unwrap();
+        let prefs = preferences.clone();
+        let host_before = host.clone();
+        let registry = profile.join("local-projects");
+        interact(&mut app, move |sim| {
+            sim.click("Settings").unwrap();
+            sim.click("Threads").unwrap();
+            assert!(!prefs.clone_into_host_folders().unwrap());
+            sim.click("Clone into host folders").unwrap();
+            assert!(prefs.clone_into_host_folders().unwrap());
+            sim.click("Back to workspace").unwrap();
+            sim.click("Add project").unwrap();
+            sim.click("Git URL").unwrap();
+            sim.type_into("Enter Git clone URL", "Fixture/HostLayout")
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            assert!(!host_before.exists() && !registry.exists());
+            sim.click("Create & Clone").unwrap();
+            for _ in 0..100 {
+                if sim.focus("Open provider settings").is_ok() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("nested checkout did not activate");
+        });
+        let projects = LocalProjects::new(&profile).list().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].root, target.canonicalize().unwrap());
+        assert!(!base.join("HostLayout").exists());
+        drop(app);
+        let mut reopened = application(Some(profile), Some(home), "Fixture".into()).unwrap();
+        interact(&mut reopened, move |sim| {
+            sim.click("Open provider settings").unwrap();
+            sim.click("Threads").unwrap();
+            sim.click("Reset clone into host folders to default")
+                .unwrap();
+            assert!(!preferences.clone_into_host_folders().unwrap());
+        });
+    }
+
     #[test]
     fn git_url_footer_hints_only_working_actions_and_keyboard_keeps_clone_explicit() {
         fn never_clone(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {

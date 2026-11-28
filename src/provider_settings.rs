@@ -1041,6 +1041,16 @@ fn provider_switch(
     compact: bool,
     click: impl Fn() + 'static,
 ) -> Widget {
+    settings_switch(label, checked, compact, true, click)
+}
+
+pub(crate) fn settings_switch(
+    label: String,
+    checked: bool,
+    compact: bool,
+    enabled: bool,
+    click: impl Fn() + 'static,
+) -> Widget {
     let unit = if compact { 20.0 } else { 16.0 };
     let size = Size::new(unit * 2.0 - 2.0, unit + 2.0);
     let thumb = unit - 2.0;
@@ -1069,6 +1079,7 @@ fn provider_switch(
         ActionSurface::with_child(surface)
             .label(label.clone())
             .size(size)
+            .enabled(enabled)
             .mouse_cursor(incular::widgets::MouseCursor::Click)
             .on_press(click),
     )
@@ -1076,8 +1087,8 @@ fn provider_switch(
         ExplicitSemantics::new(SemanticRole::Switch)
             .label(label)
             .state(SemanticState {
-                enabled: true,
-                focusable: true,
+                enabled,
+                focusable: enabled,
                 checked: Some(checked.into()),
                 ..SemanticState::default()
             })
