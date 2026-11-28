@@ -1415,6 +1415,7 @@ pub fn overlay(
     root: RootPalette,
     device: &str,
     current_name: Option<&str>,
+    viewport_height: f32,
     can_scratch: bool,
     current_project: Option<&Path>,
     project_data: Option<PathBuf>,
@@ -1444,8 +1445,14 @@ pub fn overlay(
         root.remember_root(false);
         return workspace;
     }
-    let actions = root_palette::entries(current_name, project_data.is_some(), can_scratch);
+    let mut actions = root_palette::entries(current_name, project_data.is_some(), can_scratch);
     let root_matches = if current == Picker::Root {
+        actions.extend(
+            root.recent
+                .get()
+                .iter()
+                .map(root_palette::RecentChoice::entry),
+        );
         root_palette::filtered(&actions, &root.query.get())
     } else {
         Vec::new()
@@ -1716,11 +1723,15 @@ pub fn overlay(
                             .filter(|&index| index < choices.len());
                         match event.code {
                             Code::ArrowUp | Code::ArrowDown => {
-                                key_root.selected.set(next_browse_highlight(
+                                let selection = next_browse_highlight(
                                     current,
                                     choices.len(),
                                     event.code == Code::ArrowDown,
-                                ));
+                                );
+                                key_root.selected.set(selection);
+                                if let Some(index) = selection {
+                                    key_root.reveal(index, &choices, viewport_height);
+                                }
                                 true
                             }
                             Code::Enter | Code::NumpadEnter => {
@@ -1908,29 +1919,84 @@ pub fn overlay(
                         .into(),
                 );
             } else {
-                rows.push(space(8.0));
-                rows.push(folder_group_heading("Actions"));
                 let selected = root.selected.get();
+                let mut options = vec![space(8.0)];
+                let mut list_height = 16.0;
+                let mut section = None;
                 for (index, entry) in root_matches.iter().enumerate() {
+                    let is_recent = entry.subtitle.is_some();
+                    if section != Some(is_recent) {
+                        if section.is_some() {
+                            options.push(space(6.0));
+                            list_height += 6.0;
+                        }
+                        options.push(folder_group_heading(if is_recent {
+                            "Recent Threads"
+                        } else {
+                            "Actions"
+                        }));
+                        list_height += 28.0;
+                        section = Some(is_recent);
+                    }
                     let run = submit.clone();
                     let action = entry.action;
-                    let content = row(
-                        32.0,
-                        Row::new(vec![
-                            icon(entry.icon, 16.0, MUTED),
-                            Text::new(entry.title.clone())
+                    let item_height = if is_recent { 48.0 } else { 32.0 };
+                    let title = Text::new(entry.title.clone())
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Ellipsis)
+                        .style(
+                            crate::typography::interface()
+                                .font_size(14.0)
+                                .line_height_absolute(20.0)
+                                .color(FOOTER_INK),
+                        );
+                    let text: Widget = if let Some(subtitle) = &entry.subtitle {
+                        Column::new(vec![
+                            Widget::from(title),
+                            Text::new(subtitle.clone())
+                                .max_lines(Some(1))
+                                .overflow(TextOverflow::Ellipsis)
                                 .style(
                                     crate::typography::interface()
-                                        .font_size(14.0)
-                                        .line_height_absolute(20.0)
-                                        .color(FOOTER_INK),
+                                        .font_size(12.0)
+                                        .line_height_absolute(16.0)
+                                        .color(MUTED),
                                 )
                                 .into(),
                         ])
-                        .spacing(8.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .into()
+                    } else {
+                        title.into()
+                    };
+                    let mut content =
+                        vec![icon(entry.icon, 16.0, MUTED), Expanded::new(text).into()];
+                    match action {
+                        root_palette::Action::ChooseThread => {
+                            content.push(icon("chevron-right", 16.0, MUTED));
+                        }
+                        root_palette::Action::ThreadHere => {
+                            content.push(label(
+                                if cfg!(target_os = "macos") {
+                                    "⇧⌘N"
+                                } else {
+                                    "Ctrl+Shift+N"
+                                },
+                                12.0,
+                                FontWeight::W500,
+                                MUTED,
+                            ));
+                        }
+                        _ => {}
+                    }
+                    let content = row(
+                        item_height,
+                        Row::new(content)
+                            .spacing(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center),
                     );
-                    rows.push(
+                    options.push(
                         ActionSurface::with_child(
                             Container::new()
                                 .decoration(
@@ -1944,14 +2010,44 @@ pub fn overlay(
                                 )
                                 .child(content),
                         )
-                        .size(Size::new(574.0, 32.0))
-                        .label(entry.title.clone())
+                        .size(Size::new(574.0, item_height))
+                        .label(if is_recent {
+                            format!("Open recent thread: {}", entry.title)
+                        } else {
+                            entry.title.clone()
+                        })
                         .hover_color(Color::rgba(241, 241, 244, 255))
                         .on_press(move || run(ProjectRequest::RootAction(action)))
                         .into(),
                     );
+                    list_height += item_height;
                 }
-                rows.push(space(8.0));
+                options.push(space(8.0));
+                let max_height = root_palette::list_height(viewport_height);
+                rows.push(
+                    Container::new()
+                        .height(list_height.min(max_height))
+                        .child(
+                            SingleChildScrollView::new(
+                                Column::new(options)
+                                    .main_axis_size(MainAxisSize::Min)
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                            )
+                            .controller(root.scroll.clone()),
+                        )
+                        .into(),
+                );
+            }
+            if let Some(message) = error {
+                rows.push(row(
+                    30.0,
+                    label(
+                        &message,
+                        13.0,
+                        FontWeight::W400,
+                        Color::rgba(161, 38, 38, 255),
+                    ),
+                ));
             }
         }
         Picker::Sources => {

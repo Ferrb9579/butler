@@ -6,6 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -70,6 +71,13 @@ pub struct Exchange {
 pub struct ThreadSummary {
     pub id: Uuid,
     pub title: String,
+}
+
+/// A persisted thread and its stable workspace binding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecentThread {
+    pub summary: ThreadSummary,
+    pub workspace: Workspace,
 }
 
 #[derive(Clone, Debug)]
@@ -243,7 +251,7 @@ impl ThreadStore {
         Ok(Some(stored))
     }
 
-    pub fn history(&self, workspace: &Workspace) -> io::Result<Vec<ThreadSummary>> {
+    fn listed_records(&self) -> io::Result<Vec<(SystemTime, Uuid)>> {
         let records = match fs::read_dir(self.folder()) {
             Ok(records) => records,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -265,6 +273,11 @@ impl ThreadStore {
             let modified = entry.metadata()?.modified()?;
             files.push((modified, id));
         }
+        Ok(files)
+    }
+
+    pub fn history(&self, workspace: &Workspace) -> io::Result<Vec<ThreadSummary>> {
+        let mut files = self.listed_records()?;
         files.sort_unstable_by(|a, b| b.cmp(a));
         let mut list = Vec::new();
         for (_, id) in files {
@@ -282,6 +295,67 @@ impl ThreadStore {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
                 Err(e) => return Err(e),
+            }
+        }
+        Ok(list)
+    }
+
+    fn opened_marker(&self, id: Uuid) -> PathBuf {
+        self.state.join("thread-recent-use").join(id.to_string())
+    }
+
+    /// Opening a saved thread updates recency without rewriting its transcript.
+    pub fn mark_opened(&self, id: Uuid) -> io::Result<()> {
+        let path = self.opened_marker(id);
+        fs::create_dir_all(self.state.join("thread-recent-use"))?;
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?
+            .set_modified(SystemTime::now())
+    }
+
+    /// T3's "recent" means the latest of writing and opening, across the
+    /// available workspaces, excluding the thread already open.
+    pub fn recent(
+        &self,
+        workspaces: &[Workspace],
+        current: Option<Uuid>,
+        limit: usize,
+    ) -> io::Result<Vec<RecentThread>> {
+        if limit == 0 || workspaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut files = self.listed_records()?;
+        files.retain(|(_, id)| Some(*id) != current);
+        for (written, id) in &mut files {
+            if let Ok(opened) =
+                fs::metadata(self.opened_marker(*id)).and_then(|data| data.modified())
+            {
+                *written = (*written).max(opened);
+            }
+        }
+        files.sort_unstable_by(|a, b| b.cmp(a));
+        let mut list = Vec::new();
+        for (_, id) in files {
+            match self.load_record(id) {
+                Ok(Some(stored)) if workspaces.contains(&stored.conversation.workspace) => {
+                    let summary = ThreadSummary {
+                        id,
+                        title: stored.display_title(),
+                    };
+                    list.push(RecentThread {
+                        summary,
+                        workspace: stored.conversation.workspace,
+                    });
+                    if list.len() == limit {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(list)
@@ -359,6 +433,59 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn recent_threads_honor_opening_and_writing_then_exclude_hidden_workspaces() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let tmp = std::env::temp_dir().join(format!("butler-recent-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let alpha = tmp.join("alpha");
+        let beta = tmp.join("beta");
+        let hidden = tmp.join("hidden");
+        for folder in [&alpha, &beta, &hidden] {
+            fs::create_dir(folder).unwrap();
+        }
+        let store = ThreadStore::new(tmp.join("profile"));
+        let make = |title: &str, folder: PathBuf, time| {
+            let id = Uuid::new_v4();
+            store
+                .save(&Conversation {
+                    id,
+                    workspace: Workspace::Local(folder),
+                    prompt: title.into(),
+                    reply: "Fixture reply".into(),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+            File::options()
+                .write(true)
+                .open(store.record(id))
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(time))
+                .unwrap();
+            id
+        };
+        let old = make("Older saved thread", alpha.clone(), 1_000);
+        let newer = make("Newer written thread", beta.clone(), 2_000);
+        let hidden_id = make("Unregistered", hidden, 3_000);
+        let workspace_filter = [Workspace::Local(alpha), Workspace::Local(beta)];
+        store.mark_opened(old).unwrap();
+        store.mark_opened(hidden_id).unwrap();
+        let list = store.recent(&workspace_filter, None, 12).unwrap();
+        assert_eq!(
+            list.iter().map(|row| row.summary.id).collect::<Vec<_>>(),
+            [old, newer]
+        );
+        assert_eq!(
+            store.recent(&workspace_filter, Some(old), 1).unwrap()[0]
+                .summary
+                .id,
+            newer
+        );
+        assert_eq!(store.load(old).unwrap().unwrap().reply, "Fixture reply");
+        assert!(store.recent(&workspace_filter, None, 0).unwrap().is_empty());
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

@@ -9,12 +9,14 @@ pub enum Action {
     Scratch,
     NewProject,
     AddProject,
+    OpenRecent(uuid::Uuid),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub action: Action,
     pub title: String,
+    pub subtitle: Option<String>,
     pub icon: &'static str,
     search: &'static str,
 }
@@ -23,6 +25,7 @@ fn entry(action: Action, title: &str, icon: &'static str, search: &'static str) 
     Entry {
         action,
         title: title.to_owned(),
+        subtitle: None,
         icon,
         search,
     }
@@ -69,6 +72,25 @@ pub fn entries(project: Option<&str>, can_add: bool, can_scratch: bool) -> Vec<E
     actions
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentChoice {
+    pub id: uuid::Uuid,
+    pub title: String,
+    pub subtitle: String,
+}
+
+impl RecentChoice {
+    pub fn entry(&self) -> Entry {
+        Entry {
+            action: Action::OpenRecent(self.id),
+            title: self.title.clone(),
+            subtitle: Some(self.subtitle.clone()),
+            icon: "message-square",
+            search: "recent thread chat",
+        }
+    }
+}
+
 pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -79,7 +101,11 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
         .iter()
         .filter_map(|entry| {
             let title = entry.title.to_lowercase();
-            let phrases = format!("{title} {}", entry.search);
+            let phrases = format!(
+                "{title} {} {}",
+                entry.search,
+                entry.subtitle.as_deref().unwrap_or_default().to_lowercase()
+            );
             if !words.iter().all(|word| phrases.contains(word)) {
                 return None;
             }
@@ -95,7 +121,7 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
             Some((rank, entry.clone()))
         })
         .collect::<Vec<_>>();
-    matching.sort_by_key(|(rank, _)| *rank);
+    matching.sort_by_key(|(rank, item)| (item.subtitle.is_some(), *rank));
     matching.into_iter().map(|(_, entry)| entry).collect()
 }
 
@@ -105,6 +131,10 @@ pub struct RootPalette {
     pub focus: FocusNode,
     pub query: Signal<String>,
     pub selected: Signal<Option<usize>>,
+    pub recent: Signal<Vec<RecentChoice>>,
+    pub scroll: ScrollController,
+    generation: Rc<Cell<u64>>,
+    load_pending: Rc<Cell<bool>>,
     submenu: Rc<Cell<bool>>,
 }
 
@@ -115,19 +145,62 @@ impl RootPalette {
             focus: FocusNode::new(),
             query: Signal::new(String::new()),
             selected: Signal::new(Some(0)),
+            recent: Signal::new(Vec::new()),
+            scroll: ScrollController::new(),
+            generation: Rc::new(Cell::new(0)),
+            load_pending: Rc::new(Cell::new(false)),
             submenu: Rc::new(Cell::new(false)),
         }
     }
 
     pub fn open(&self) {
         self.edit.clear();
+        self.recent.set(Vec::new());
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.load_pending.set(true);
         self.changed("");
         self.submenu.set(false);
         self.focus.request_focus();
     }
 
+    pub fn take_recent_request(&self) -> Option<u64> {
+        self.load_pending
+            .replace(false)
+            .then(|| self.generation.get())
+    }
+
+    pub fn show_recent(&self, generation: u64, recent: Vec<RecentChoice>) {
+        if generation == self.generation.get() {
+            self.recent.set(recent);
+        }
+    }
+
+    pub fn reveal(&self, target: usize, entries: &[Entry], viewport: f32) {
+        let mut previous = None;
+        let mut top = 8.0;
+        for (index, entry) in entries.iter().enumerate() {
+            let recent = entry.subtitle.is_some();
+            if previous != Some(recent) {
+                top += if previous.is_some() { 34.0 } else { 28.0 };
+                previous = Some(recent);
+            }
+            let bottom = top + if recent { 48.0 } else { 32.0 };
+            if index == target {
+                let scroll = self.scroll.offset();
+                if top < scroll {
+                    self.scroll.jump_to(top);
+                } else if bottom > scroll + list_height(viewport) {
+                    self.scroll.jump_to(bottom - list_height(viewport));
+                }
+                break;
+            }
+            top = bottom;
+        }
+    }
+
     pub fn changed(&self, text: &str) {
         self.query.set(text.to_owned());
+        self.scroll.jump_to(0.0);
         self.selected.set(Some(0));
     }
 
@@ -138,6 +211,10 @@ impl RootPalette {
     pub fn returns_to_root(&self) -> bool {
         self.submenu.get()
     }
+}
+
+pub fn list_height(viewport: f32) -> f32 {
+    (viewport * 0.7).min(448.0).min((viewport - 172.0).max(1.0))
 }
 
 #[cfg(test)]

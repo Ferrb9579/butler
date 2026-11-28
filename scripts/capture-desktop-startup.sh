@@ -107,6 +107,8 @@ capture_one() (
     await_new_project_workspace "$window" "$out/$name-startup.png"
   elif [[ "$name" == butler-thread-chooser ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Project Beta'
+  elif [[ "$name" == butler-root-recent ]]; then
+    await_thread_draft "$window" "$out/$name-startup.png" 'Other Project'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find ]]; then
     local thread_title='Release launch check'
@@ -229,6 +231,8 @@ capture_one() (
     assert_new_project_files "$runtime/state/butler"
   elif [[ "$name" == butler-thread-chooser ]]; then
     capture_native_thread_chooser "$window" "$runtime"
+  elif [[ "$name" == butler-root-recent ]]; then
+    capture_native_root_recent "$window"
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -1633,6 +1637,78 @@ pathlib.Path(output).write_text(json.dumps([2, {
 PY
 }
 
+capture_native_root_recent() {
+  local window=$1 prefix="$out/butler-root-recent" frame tick
+  local input='405x39+386+84' results='520x125+365+131'
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input" 'Search commands, projects, and threads' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'release open' || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if project_literal "$frame" "$input" 'release open' 7 &&
+       settings_phrase "$frame" "$results" 'Recent Threads' 11 >/dev/null &&
+       settings_phrase "$frame" "$results" 'Does the release open' 11 >/dev/null &&
+       settings_phrase "$frame" "$results" 'Launch Check' 11 >/dev/null &&
+       ! settings_phrase "$frame" "$results" 'Add project' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  frame="$prefix-selected.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if thread_find_transcript butler "$frame" &&
+       settings_phrase "$frame" '188x38+266+2' 'Launch Check' 11 >/dev/null; then
+      return 0
+    fi
+    sleep 0.4
+  done
+  return 1
+}
+
+verify_native_root_recent() {
+  local name='butler-root-recent' runtime profile other before after first rc
+  local marker="$out/$name-unverified" notes="$out/$name-notes.txt"
+  runtime=$(realpath -m "$tmp/$name") || return 1
+  profile="$runtime/state/butler"
+  other="$runtime/other"
+  touch "$marker" || return 1
+  printf '%s
+' 'Native Ctrl+K switches from the registered Other Project to a saved thread in Launch Check.'     'Find the single Recent Threads result by its title, press Enter, verify both original messages.'     'Registry may change active order; fixture roots and persisted transcript must remain untouched.' >"$notes"
+  seed_butler_thread_find "$runtime" || return 1
+  mkdir -p -m 700 "$other" || return 1
+  printf '%s
+title	"Other Project"
+%s
+title	"Launch Check"
+' "$other" "$runtime/project"     >"$profile/local-projects" || return 1
+  printf '%s
+' 'other fixture must stay untouched' >"$other/fixture.txt" || return 1
+  before=$(native_recent_snapshot "$runtime") || return 1
+  set +e
+  GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
+  rc=$?
+  set -e
+  after=$(native_recent_snapshot "$runtime") || return 1
+  read -r first <"$profile/local-projects" || return 1
+  if (( rc != 0 )) || [[ "$after" != "$before" || "$first" != "$runtime/project" || -e "$profile/scratch" ]]; then
+    echo 'Native recent thread switch did not verify' >&2
+    return 1
+  fi
+  rm -f -- "$marker" || return 1
+  echo 'Verified native search and cross-project thread routing with unchanged transcript and fixture files.' | tee -a "$notes"
+}
+
+native_recent_snapshot() (
+  cd -- "$1" || return 1
+  sha256sum -- state/butler/threads/*.json other/fixture.txt || return 1
+  find project other state/butler/threads -printf '%p	%y	%m	%s	%T@	%C@
+' | LC_ALL=C sort
+)
+
 butler_thread_find_snapshot() (
   cd -- "$1" || return 1
   sha256sum -- state/butler/local-projects state/butler/threads/*.json || return 1
@@ -2378,6 +2454,9 @@ if [[ "${CAPTURE_BUTLER_GIT_URL_KEYS:-0}" == 1 ]]; then
 fi
 if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   verify_native_thread_chooser
+  if ! verify_native_root_recent; then
+    echo 'Optional native recent thread switch did not complete; see its unverified marker' >&2
+  fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then
   # Keep the main smoke verdict. capture_one has its own errexit, so do

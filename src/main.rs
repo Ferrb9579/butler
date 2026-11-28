@@ -204,11 +204,12 @@ fn application_with_services(
         let command_route = route.clone();
         let command_settings = settings_open.clone();
         let command_picker = picker.clone();
+        let command_busy = project_busy.clone();
         shell_keys.install(cx, move |code| {
             let picker = command_picker.get();
             command_route.get() != Route::Welcome
                 && !command_settings.get()
-                && (picker == Picker::Closed || (picker == Picker::Root && code == Code::KeyK))
+                && (picker == Picker::Closed || (code == Code::KeyK && !command_busy.get()))
         });
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
@@ -483,6 +484,11 @@ fn application_with_services(
                                 {
                                     jump_on_open.set(None);
                                 }
+                                if selected.get().is_none_or(|current| current.id != turn.id)
+                                    && let Some(store) = &store
+                                {
+                                    let _ = store.mark_opened(turn.id);
+                                }
                                 selected.set(Some(turn));
                             }
                             Err(error) => {
@@ -593,7 +599,7 @@ fn application_with_services(
                 let picker = picker.clone();
                 let palette = root_palette.clone();
                 move || {
-                    if picker.get() == Picker::Root {
+                    if picker.get() != Picker::Closed {
                         picker.set(Picker::Closed);
                     } else {
                         picker.set(Picker::Root);
@@ -649,6 +655,11 @@ fn application_with_services(
             let active_name = active_project.get().map(|project| project.title());
             let active_root = active_project.get().map(|project| project.root.clone());
             let active_project = active_project.clone();
+            let menu_active_project = active_project.clone();
+            let menu_selection = selected_thread.clone();
+            let menu_thread_history = thread_history.clone();
+            let menu_history_store = history_store.clone();
+            let menu_history_error = history_error.clone();
             let step = picker.clone();
             let error = picker_error.clone();
             let projects = projects.clone();
@@ -760,6 +771,66 @@ fn application_with_services(
             let menu_new = new_project.clone();
             let menu_shell = shell_keys.clone();
             let menu_can_scratch = active_root.is_none() && projects.is_some();
+            if picker.get() == Picker::Root
+                && let Some(generation) = root_palette.take_recent_request()
+                && let Some(thread_store) = menu_history_store.clone()
+            {
+                let registry = projects.clone();
+                let current = menu_selection.get().map(|turn| turn.id);
+                let palette = root_palette.clone();
+                let visible = picker.clone();
+                cx.spawn_blocking(
+                    move || {
+                        let registered = registry
+                            .as_ref()
+                            .and_then(|registry| registry.list().ok())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|row| row.root.is_dir())
+                            .collect::<Vec<_>>();
+                        let mut workspaces = vec![Workspace::Scratch];
+                        workspaces.extend(
+                            registered
+                                .iter()
+                                .map(|row| Workspace::Local(row.root.clone())),
+                        );
+                        thread_store.recent(&workspaces, current, 12).map(|rows| {
+                            rows.into_iter()
+                                .filter_map(|row| {
+                                    let subtitle = match &row.workspace {
+                                        Workspace::Scratch => "No project".into(),
+                                        Workspace::Local(path) => registered
+                                            .iter()
+                                            .find(|project| &project.root == path)?
+                                            .title(),
+                                    };
+                                    Some(root_palette::RecentChoice {
+                                        id: row.summary.id,
+                                        title: row.summary.title,
+                                        subtitle,
+                                    })
+                                })
+                                .collect()
+                        })
+                    },
+                    move |result, _runtime| {
+                        if visible.get() != Picker::Closed
+                            && let Ok(Ok(rows)) = result
+                        {
+                            palette.show_recent(generation, rows);
+                        }
+                    },
+                );
+            }
+            let menu_store = menu_history_store.clone();
+            let menu_project = menu_active_project.clone();
+            let menu_history = menu_thread_history.clone();
+            let menu_error = menu_history_error.clone();
+            let menu_jump = message_jump.clone();
+            let menu_rename = thread_title_editor.clone();
+            let menu_sidebar_search = sidebar_search.clone();
+            let menu_icon = project_icon_revision.clone();
+            let menu_root = active_root.clone();
             let desktop = project_picker::overlay(
                 workspace,
                 picker.clone(),
@@ -770,6 +841,7 @@ fn application_with_services(
                 root_palette.clone(),
                 &device,
                 active_name.as_deref(),
+                cx.viewport().height,
                 menu_can_scratch,
                 active_root.as_deref(),
                 projects.as_ref().map(|store| store.data_dir().to_owned()),
@@ -819,6 +891,67 @@ fn application_with_services(
                                 root_palette::Action::AddProject if projects.is_some() => {
                                     menu.remember_root(true);
                                     menu_step.set(Picker::Sources);
+                                }
+                                root_palette::Action::OpenRecent(id) => {
+                                    let opened = (|| {
+                                        let store = menu_store.as_ref().ok_or_else(|| {
+                                            std::io::Error::other("No local profile.")
+                                        })?;
+                                        let turn = store.load(id)?.ok_or_else(|| {
+                                            std::io::Error::other("Thread is no longer available.")
+                                        })?;
+                                        store.workspace_directory(&turn)?;
+                                        let history = store.history(&turn.workspace)?;
+                                        let project = match &turn.workspace {
+                                            Workspace::Scratch => None,
+                                            Workspace::Local(path) => {
+                                                let registry =
+                                                    projects.as_ref().ok_or_else(|| {
+                                                        std::io::Error::other("No local projects.")
+                                                    })?;
+                                                if !registry
+                                                    .list()?
+                                                    .iter()
+                                                    .any(|row| &row.root == path)
+                                                {
+                                                    return Err(std::io::Error::other(
+                                                        "This thread's project is no longer registered.",
+                                                    ));
+                                                }
+                                                if menu_root.as_ref() == Some(path) {
+                                                    menu_project.get()
+                                                } else {
+                                                    Some(registry.open(path)?)
+                                                }
+                                            }
+                                        };
+                                        let _ = store.mark_opened(id);
+                                        Ok::<_, std::io::Error>((turn, project, history))
+                                    })();
+                                    match opened {
+                                        Ok((turn, project, history)) => {
+                                            if menu_root.as_ref()
+                                                != project.as_ref().map(|row| &row.root)
+                                            {
+                                                menu_sidebar_search.reset();
+                                                menu_icon.set(menu_icon.get().wrapping_add(1));
+                                            }
+                                            menu_jump.set(None);
+                                            menu_rename.clear();
+                                            menu_error.set(None);
+                                            menu_history.set(history);
+                                            menu_scratch
+                                                .set(matches!(turn.workspace, Workspace::Scratch));
+                                            menu_project.set(project);
+                                            menu_selection.set(Some(turn));
+                                            menu_step.set(Picker::Closed);
+                                        }
+                                        Err(error) => {
+                                            clear_error.set(Some(format!(
+                                                "Could not open thread: {error}"
+                                            )));
+                                        }
+                                    }
                                 }
                                 _ => {}
                             }
@@ -3947,6 +4080,81 @@ mod ui_tests {
         });
         assert!(!profile.join("local-projects").exists());
         assert!(!profile.join("projects").exists());
+    }
+
+    #[test]
+    fn command_palette_recent_thread_opens_its_actual_project_and_keeps_transcript() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let registry = LocalProjects::new(&profile);
+        let other = tmp.0.join("secondary");
+        let first = tmp.0.join("primary");
+        fs::create_dir_all(&other).unwrap();
+        fs::create_dir_all(&first).unwrap();
+        let other = registry.open_named(&other, "Secondary Project").unwrap();
+        let first = registry.open_named(&first, "Primary Project").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&profile);
+        let saved = Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(other.root.clone()),
+            prompt: "Secondary integration notes".into(),
+            reply: "Original secondary transcript.".into(),
+            follow_ups: Vec::new(),
+        };
+        store.save(&saved).unwrap();
+        fs::write(first.root.join("sample.txt"), b"untouched").unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            assert!(sim.focus("Original secondary transcript.").is_err());
+            let main = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let open = || {
+                sim.key_down(main).unwrap();
+                sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                    .unwrap();
+                sim.key_up(main).unwrap();
+            };
+            open();
+            sim.type_text("secondary integration").unwrap();
+            let found = (0..50).any(|_| {
+                if sim
+                    .focus("Open recent thread: Secondary integration notes")
+                    .is_ok()
+                {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            });
+            assert!(
+                found,
+                "Recent thread search must include another registered project"
+            );
+            sim.click("Open recent thread: Secondary integration notes")
+                .unwrap();
+            sim.focus("Original secondary transcript.").unwrap();
+            sim.focus("Secondary Project").unwrap();
+            open();
+            sim.type_text("secondary integration").unwrap();
+            sim.focus("No matching commands, projects, or threads.")
+                .unwrap();
+            assert!(
+                sim.focus("Open recent thread: Secondary integration notes")
+                    .is_err()
+            );
+        });
+        assert_eq!(registry.list().unwrap()[0].root, other.root);
+        assert_eq!(store.load(saved.id).unwrap().unwrap(), saved);
+        assert_eq!(
+            fs::read(first.root.join("sample.txt")).unwrap(),
+            b"untouched"
+        );
     }
 
     #[test]
