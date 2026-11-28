@@ -208,6 +208,7 @@ impl Names {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Providers,
+    Threads,
     About,
     Licenses,
 }
@@ -216,6 +217,7 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Providers => "Providers",
+            Self::Threads => "Threads",
             Self::About => "About",
             Self::Licenses => "Open source licenses",
         }
@@ -267,6 +269,7 @@ pub fn overlay(
     navigation: Navigation,
     provider_selection: Signal<usize>,
     names: Names,
+    project_base: crate::thread_settings::ProjectBase,
     go_back: impl Fn() + Clone + 'static,
     #[cfg(test)] fixture_enabled: Signal<bool>,
 ) -> Widget {
@@ -308,6 +311,7 @@ pub fn overlay(
                 #[cfg(test)]
                 fixture_enabled.clone(),
             ),
+            Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
             Section::About => {
                 let nav = navigation.clone();
                 about_settings::about(compact, move || nav.navigate(Section::Licenses))
@@ -437,6 +441,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
             }
             let destination = match *item {
                 "Providers" => Some(Section::Providers),
+                "Threads" => Some(Section::Threads),
                 "About" => Some(Section::About),
                 _ => None,
             };

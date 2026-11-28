@@ -17,6 +17,7 @@ mod sidebar_search;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
+mod thread_settings;
 mod thread_title;
 mod typography;
 mod ui;
@@ -106,6 +107,7 @@ fn application_with_services(
     let fixture = offline_fixture::Fixture::new(state.clone());
     let profile = state.as_ref().map(Profile::new);
     let provider_names = provider_settings::Names::new(profile.clone());
+    let project_base = thread_settings::ProjectBase::new(profile.clone());
     let history_store = state.as_ref().map(ThreadStore::new);
     let details_profile = state.clone();
     let details_clipboard = thread_details::ClipboardWriter::default();
@@ -671,6 +673,7 @@ fn application_with_services(
                 projects.as_ref().map(|store| store.data_dir().to_owned()),
                 creating,
                 home.clone(),
+                project_base.value(),
                 local_browse.clone(),
                 picker_error.get(),
                 move |request| {
@@ -761,6 +764,7 @@ fn application_with_services(
                     settings_navigation.clone(),
                     settings_provider.clone(),
                     provider_names.clone(),
+                    project_base.clone(),
                     move || {
                         settings_open.set(false);
                     },
@@ -3265,6 +3269,85 @@ mod ui_tests {
             );
         });
     }
+    #[test]
+    fn threads_setting_saves_the_local_start_directory_and_restores_the_default() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        fs::create_dir_all(home.join("Desktop").join("dev").join("Configured project")).unwrap();
+        fs::create_dir_all(home.join("Home project")).unwrap();
+        let audit = Profile::new(&profile);
+        audit.complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(home.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, move |sim| {
+            sim.click("Settings").unwrap();
+            sim.click("Threads").unwrap();
+            sim.type_into("Add project base directory", " Desktop/dev ")
+                .unwrap();
+            assert_eq!(audit.add_project_base_directory().unwrap(), "");
+            sim.press(Code::Enter).unwrap();
+            assert_eq!(audit.add_project_base_directory().unwrap(), "Desktop/dev");
+            sim.click("Back to workspace").unwrap();
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.focus("Configured project").unwrap();
+            assert!(sim.focus("Home project").is_err());
+        });
+        assert!(!profile.join("local-projects").exists());
+        drop(app);
+        let mut reopened =
+            application(Some(profile.clone()), Some(home), "Fixture".into()).unwrap();
+        interact(&mut reopened, |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.focus("Configured project").unwrap();
+            sim.press(Code::Escape).unwrap();
+            sim.click("Settings").unwrap();
+            sim.click("Threads").unwrap();
+            sim.click("Reset add project base directory to default")
+                .unwrap();
+            sim.click("Back to workspace").unwrap();
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.focus("Home project").unwrap();
+            assert!(sim.focus("Configured project").is_err());
+        });
+        assert_eq!(
+            Profile::new(&profile).add_project_base_directory().unwrap(),
+            ""
+        );
+        assert!(!profile.join("local-projects").exists());
+    }
+
+    #[test]
+    fn empty_workspace_does_not_clip_its_sidebar_add_project_label() {
+        use incular::rendering::{Brush, PaintCommand, TileMode};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let window = app.primary_window();
+        let (display, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            !display.commands().iter().any(|command| matches!(command,
+                PaintCommand::RRect { brush: Brush::LinearGradient(gradient), .. }
+                  if gradient.tile_mode == TileMode::Repeated)),
+            "empty workspace paints Incular's repeating yellow/black overflow stripe"
+        );
+        interact(&mut app, |sim| {
+            sim.click_at(Offset::new(127.0, 148.0)).unwrap();
+            sim.focus("Local folder").unwrap();
+        });
+    }
+
     #[test]
     fn opens_settings_from_the_empty_workspace_footer() {
         let tmp = Fixture::new();

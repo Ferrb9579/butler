@@ -7,11 +7,17 @@ use std::{
 };
 
 const COMPLETED_V1: &[u8] = b"butler-onboarding-complete-v1\n";
+const ADD_PROJECT_BASE_FILE: &str = "add-project-base-directory";
+const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct Profile {
     directory: PathBuf,
+}
+
+fn valid_base_directory(value: &str) -> bool {
+    value.len() <= BASE_DIRECTORY_LIMIT && !value.contains(['\0', '\r', '\n'])
 }
 
 impl Profile {
@@ -55,7 +61,7 @@ impl Profile {
         } else {
             name
         };
-        self.write_provider_setting(provider.filename(), name.as_bytes())?;
+        self.write_setting(provider.filename(), name.as_bytes())?;
         Ok(name.into())
     }
 
@@ -80,15 +86,45 @@ impl Profile {
     }
 
     pub fn save_provider_enabled(&self, provider: Provider, enabled: bool) -> io::Result<()> {
-        self.write_provider_setting(
+        self.write_setting(
             provider.enabled_filename(),
             if enabled { b"1" } else { b"0" },
         )
     }
 
-    fn write_provider_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {
+    pub fn add_project_base_directory(&self) -> io::Result<String> {
+        let file = match File::open(self.directory.join(ADD_PROJECT_BASE_FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(error) => return Err(error),
+        };
+        let mut value = String::new();
+        file.take(BASE_DIRECTORY_LIMIT as u64 + 1)
+            .read_to_string(&mut value)?;
+        if !valid_base_directory(&value) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid stored project base directory.",
+            ));
+        }
+        Ok(value)
+    }
+
+    pub fn save_add_project_base_directory(&self, value: &str) -> io::Result<String> {
+        let value = value.trim();
+        if !valid_base_directory(value) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Enter a single directory path.",
+            ));
+        }
+        self.write_setting(ADD_PROJECT_BASE_FILE, value.as_bytes())?;
+        Ok(value.to_owned())
+    }
+
+    fn write_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.directory)?;
-        let (path, mut file) = self.create_pending_file("provider")?;
+        let (path, mut file) = self.create_pending_file("setting")?;
         let result = (|| {
             file.write_all(bytes)?;
             file.sync_all()?;
@@ -232,6 +268,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn add_project_directory_is_profile_local_and_rejects_multiline_replacement() {
+        let root = TestRoot::create();
+        let first = Profile::new(root.0.join("one"));
+        let second = Profile::new(root.0.join("two"));
+        assert_eq!(first.add_project_base_directory().unwrap(), "");
+        assert_eq!(
+            first
+                .save_add_project_base_directory("  Desktop/dev  ")
+                .unwrap(),
+            "Desktop/dev"
+        );
+        assert!(first.save_add_project_base_directory("bad\nvalue").is_err());
+        assert_eq!(first.add_project_base_directory().unwrap(), "Desktop/dev");
+        assert_eq!(second.add_project_base_directory().unwrap(), "");
+        first.save_add_project_base_directory("").unwrap();
+        assert_eq!(first.add_project_base_directory().unwrap(), "");
     }
 
     #[test]

@@ -2,7 +2,14 @@
 
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
-use incular::prelude::*;
+use incular::{
+    prelude::*,
+    widgets::{
+        MouseCursor,
+        internal::{ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface},
+    },
+};
+use std::time::Duration;
 
 pub(crate) const PAGE: Color = Color::rgba(252, 252, 252, 255);
 const SIDEBAR: Color = Color::rgba(249, 249, 249, 255);
@@ -149,17 +156,7 @@ pub(crate) fn sidebar(
                     .into(),
             ),
         ),
-        Some(callback) => (
-            Some(project_button(
-                "Add project",
-                96.0,
-                26.0,
-                SIDEBAR,
-                MUTED,
-                callback,
-            )),
-            None,
-        ),
+        Some(callback) => (Some(sidebar_project_button(callback)), None),
         None => (None, None),
     };
     let search_field = if let Some(field) = search_input {
@@ -279,6 +276,65 @@ fn project_button(
     )
     .on_click(click)
     .into()
+}
+
+// Sidebar.tsx:3336–3349: this is an intrinsically sized button, not
+// the fixed-width Add project action in the main workspace.
+fn sidebar_project_button(click: impl Fn() + 'static) -> Widget {
+    let state = ActionInteractionController::new();
+    let observed = state.clone();
+    let presentation = Widget::stateful_builder(state.revision(), move |_| {
+        let appearance = observed.state();
+        let _ = observed.take_ink_events();
+        let foreground = if appearance.hovered {
+            Color::rgba(24, 24, 27, 255)
+        } else {
+            MUTED
+        };
+        Container::new()
+            // The source's -2 px lateral icon margins reduce left padding
+            // (10→8) and the gap to the caption (6→4).
+            .padding(EdgeInsets::from_ltrb(8.0, 4.0, 10.0, 4.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(if appearance.hovered {
+                        PAGE
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(Border::new(1.0, RULE))
+                    .border_radius(BorderRadius::circular(6.0)),
+            )
+            .child(
+                Row::new(vec![
+                    icon("plus", 12.0, foreground),
+                    Text::new("Add project")
+                        .style(
+                            crate::typography::interface()
+                                .font_size(11.0)
+                                .line_height_absolute(16.0)
+                                .font_weight(FontWeight::W500)
+                                .color(foreground),
+                        )
+                        .into(),
+                ])
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            )
+            .into()
+    });
+    ActionSurface::with_child(presentation)
+        .label("Add project")
+        .mouse_cursor(MouseCursor::Click)
+        .interaction_controller(state)
+        .policy(ActionPolicy {
+            feedback_enabled: false,
+            splash: ActionSplashPolicy::None,
+            transition_duration: Duration::ZERO,
+        })
+        .on_press(click)
+        .into()
 }
 
 fn toolbar_glyph(name: &str, size: f32, color: Color) -> Widget {

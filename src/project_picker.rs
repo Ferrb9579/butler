@@ -235,6 +235,7 @@ impl LocalBrowse {
         &self,
         home: Option<&Path>,
         project_root: Option<&Path>,
+        configured_start: &str,
         editor: &TextEditingController,
     ) {
         self.project_root.set(
@@ -251,9 +252,9 @@ impl LocalBrowse {
             .filter(|p| p.is_absolute())
             .and_then(|p| p.canonicalize().ok());
         self.home.set(home.clone());
-        let initial = if home.is_some() { "~/" } else { "" };
-        self.edited(initial);
-        set_folder_query(editor, initial.to_owned());
+        let initial = initial_project_folder_query(configured_start, home.is_some());
+        self.edited(&initial);
+        set_folder_query(editor, initial);
     }
 
     fn load(&self, directory: &Path) -> bool {
@@ -634,6 +635,34 @@ fn is_home_path(text: &str) -> bool {
         .is_some_and(std::path::is_separator)
 }
 
+fn initial_project_folder_query(configured: &str, has_home: bool) -> String {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        return if has_home { "~/" } else { "" }.to_owned();
+    }
+    let windows = matches!(trimmed.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        || trimmed.starts_with("\\\\");
+    let unix = !windows && trimmed.starts_with('/');
+    let anchored = windows
+        || unix
+        || trimmed == "~"
+        || trimmed.starts_with("~/")
+        || is_explicit_project_path(trimmed);
+    let mut result = if anchored {
+        trimmed.to_owned()
+    } else {
+        format!("~/{trimmed}")
+    };
+    if !(result.ends_with('/') || !unix && result.ends_with('\\')) {
+        result.push(if windows || !unix && result.contains('\\') {
+            '\\'
+        } else {
+            '/'
+        });
+    }
+    result
+}
+
 fn is_explicit_project_path(text: &str) -> bool {
     matches!(text, "." | "..")
         || ["./", "../", ".\\", "..\\"]
@@ -797,6 +826,25 @@ mod local_browse_tests {
             resolve_local_picker_path(Path::new("$HOME/some"), Some(home), None),
             None
         );
+    }
+
+    #[test]
+    fn configured_folder_queries_follow_reference_anchoring_and_separators() {
+        for (configured, home, expected) in [
+            ("", true, "~/"),
+            ("    ", true, "~/"),
+            ("", false, ""),
+            (" Desktop/dev ", true, "~/Desktop/dev/"),
+            ("~/Workspace", true, "~/Workspace/"),
+            ("~", true, "~/"),
+            ("/var/source", false, "/var/source/"),
+            ("./src", true, "./src/"),
+            ("../other/", true, "../other/"),
+            (r"C:\Users\Example", true, r"C:\Users\Example\"),
+            (r"..\apps", true, r"..\apps\"),
+        ] {
+            assert_eq!(initial_project_folder_query(configured, home), expected);
+        }
     }
 
     #[test]
@@ -1045,6 +1093,7 @@ pub fn overlay(
     project_data: Option<PathBuf>,
     creating: bool,
     home: Option<PathBuf>,
+    configured_start: String,
     local_browse: LocalBrowse,
     error: Option<String>,
     submit: impl Fn(ProjectRequest) + Clone + 'static,
@@ -1443,7 +1492,12 @@ pub fn overlay(
                     let step = step.clone();
                     let project_root = current_project.map(Path::to_owned);
                     move || {
-                        local_browse.reset(home.as_deref(), project_root.as_deref(), &local_editor);
+                        local_browse.reset(
+                            home.as_deref(),
+                            project_root.as_deref(),
+                            &configured_start,
+                            &local_editor,
+                        );
                         step.set(Picker::Local);
                         // The source picker swaps its input into an already
                         // open modal. Request the incoming editor, rather than
