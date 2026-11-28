@@ -12,6 +12,8 @@ struct Actions {
     sidebar: Option<Action>,
     settings: Option<Action>,
     scratch: Option<Action>,
+    file_picker: Option<Action>,
+    file_back: Option<Rc<dyn Fn() -> bool>>,
     palette: Option<Action>,
     new_thread: Option<Action>,
     new_here: Option<Action>,
@@ -47,9 +49,23 @@ impl ShellKeys {
                 if !event.state.is_down()
                     || event.repeat
                     || event.is_composing
-                    || !primary
                     || !allowed(event.code)
                 {
+                    return false;
+                }
+                if event.code == Code::Escape
+                    && !modifiers.meta()
+                    && !modifiers.ctrl()
+                    && !modifiers.alt()
+                    && !modifiers.shift()
+                {
+                    let back = actions.borrow().file_back.clone();
+                    if let Some(back) = back {
+                        return back();
+                    }
+                    return false;
+                }
+                if !primary {
                     return false;
                 }
                 let action = {
@@ -60,6 +76,7 @@ impl ShellKeys {
                         (Code::KeyF, false, false) => actions.find_thread.clone(),
                         (Code::Comma, false, false) => actions.settings.clone(),
                         (Code::KeyK, false, false) => actions.palette.clone(),
+                        (Code::KeyP, false, false) => actions.file_picker.clone(),
                         (Code::KeyN, true, false) => actions.new_here.clone(),
                         (Code::KeyN, false, false) | (Code::KeyO, true, false) => {
                             actions.new_thread.clone()
@@ -108,6 +125,17 @@ impl ShellKeys {
         let mut actions = self.actions.borrow_mut();
         actions.find_thread = find;
         actions.thread_details = details;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_file_picker(&self, action: impl Fn() + 'static) {
+        self.actions.borrow_mut().file_picker = Some(Rc::new(action));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_file_back(&self, action: Option<impl Fn() -> bool + 'static>) {
+        self.actions.borrow_mut().file_back =
+            action.map(|action| Rc::new(action) as Rc<dyn Fn() -> bool>);
     }
 
     pub fn set_scratch(&self, scratch: Option<Action>) {

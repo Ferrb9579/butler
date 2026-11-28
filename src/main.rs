@@ -3,6 +3,8 @@ mod assistant_markdown;
 mod branch_lookup;
 mod composer_drafts;
 mod empty_workspace;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_picker;
 mod folder_paste;
 mod message_jump;
 mod message_search;
@@ -158,6 +160,8 @@ fn application_with_services(
     );
     let picker = Signal::new(Picker::Closed);
     let root_palette = root_palette::RootPalette::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let files = file_picker::Files::new();
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -210,7 +214,11 @@ fn application_with_services(
             let picker = command_picker.get();
             command_route.get() != Route::Welcome
                 && !command_settings.get()
-                && (picker == Picker::Closed || (code == Code::KeyK && !command_busy.get()))
+                && (picker == Picker::Closed
+                    || (!command_busy.get()
+                        && (code == Code::KeyK
+                            || (picker == Picker::Files
+                                && matches!(code, Code::KeyP | Code::Escape)))))
         });
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
@@ -236,6 +244,8 @@ fn application_with_services(
         } else {
             let project = active_project.get();
             let show_sidebar = sidebar_open.get();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            files.poll(cx);
             let workspace = if project.is_some() || scratch_open.get() {
                 let settings_open = settings_open.clone();
                 let settings_navigation = settings_navigation.clone();
@@ -413,6 +423,18 @@ fn application_with_services(
                     choose_new.clone(),
                     can_start_local.then(|| start_here.clone()),
                 );
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel = project
+                    .as_ref()
+                    .and_then(|row| files.panel(&row.root, current.as_ref().map(|turn| turn.id)))
+                    .map(|panel| {
+                        let width = (viewport.width * 0.35)
+                            .clamp(240.0, 520.0)
+                            .min((viewport.width - 300.0).max(0.0));
+                        Widget::from(Container::new().width(width).child(panel))
+                    });
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let file_panel = None;
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -425,6 +447,7 @@ fn application_with_services(
                     thread_find_input.clone(),
                     thread_title_editor.clone(),
                     details,
+                    file_panel,
                     saved_input,
                     move |id, title| {
                         let active_scope = rename_project
@@ -655,6 +678,47 @@ fn application_with_services(
             let workspace: Widget = workspace.into();
             let active_name = active_project.get().map(|project| project.title());
             let active_root = active_project.get().map(|project| project.root.clone());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let file_thread = selected_thread.get().map(|turn| turn.id);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let begin_files = {
+                let state = files.clone();
+                let picker = picker.clone();
+                let root = active_root.clone();
+                let controls = root_palette.clone();
+                move |from_root| {
+                    if picker.get() == Picker::Files {
+                        if state.returns_to_root() {
+                            controls.focus.request_focus();
+                            picker.set(Picker::Root);
+                        } else {
+                            picker.set(Picker::Closed);
+                        }
+                    } else {
+                        state.begin(root.clone(), from_root);
+                        picker.set(Picker::Files);
+                    }
+                }
+            };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            shell_keys.set_file_picker({
+                let begin_files = begin_files.clone();
+                move || begin_files(false)
+            });
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            shell_keys.set_file_back((picker.get() == Picker::Files).then({
+                let begin_files = begin_files.clone();
+                let state = files.clone();
+                move || {
+                    move || {
+                        if !state.can_dismiss() {
+                            return false;
+                        }
+                        begin_files(false);
+                        true
+                    }
+                }
+            }));
             let active_project = active_project.clone();
             let menu_active_project = active_project.clone();
             let menu_selection = selected_thread.clone();
@@ -964,6 +1028,10 @@ fn application_with_services(
                                     menu_step.set(Picker::Closed);
                                     start_scratch();
                                 }
+                                root_palette::Action::GoToFile => {
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    begin_files(true);
+                                }
                                 root_palette::Action::OpenSetting(target) => {
                                     menu_step.set(Picker::Closed);
                                     menu_settings_route.open_from_palette(target);
@@ -1179,6 +1247,38 @@ fn application_with_services(
                     }
                 },
             );
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let desktop = if picker.get() == Picker::Files {
+                let current = active_root.clone();
+                let thread = file_thread;
+                let file_state = files.clone();
+                let selection = picker.clone();
+                let close_route = picker.clone();
+                let restore = root_palette.clone();
+                let return_to_root = files.returns_to_root();
+                let viewport = cx.viewport();
+                files.overlay(
+                    desktop,
+                    active_name.as_deref(),
+                    Size::new(viewport.width, viewport.height),
+                    move || {
+                        if return_to_root {
+                            restore.focus.request_focus();
+                            close_route.set(Picker::Root);
+                        } else {
+                            close_route.set(Picker::Closed);
+                        }
+                    },
+                    move |relative| {
+                        if let Some(root) = &current {
+                            file_state.open_path(root.clone(), thread, relative);
+                            selection.set(Picker::Closed);
+                        }
+                    },
+                )
+            } else {
+                desktop
+            };
             if settings_open.get() {
                 let settings_open = settings_open.clone();
                 provider_settings::overlay(
@@ -4300,6 +4400,92 @@ mod ui_tests {
             fs::read(first.root.join("sample.txt")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_picker_opens_real_read_only_project_text_and_closes_without_writing() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let sample = root.join("src/fixture.rs");
+        let original = "// File preview fixture
+let preview_anchor = 73;
+";
+        fs::write(&sample, original).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Preview Project")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.focus("Toggle main sidebar").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("srcf").unwrap();
+            let wait_for = |label| {
+                (0..75).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(
+                wait_for("Open file: src/fixture.rs"),
+                "real relative path result"
+            );
+            sim.press(Code::Enter).unwrap();
+            assert!(
+                wait_for("let preview_anchor = 73;"),
+                "real file contents preview"
+            );
+            sim.focus("src/fixture.rs").unwrap();
+            sim.click("Close file preview").unwrap();
+            assert!(sim.focus("let preview_anchor = 73;").is_err());
+            sim.focus("Preview Project").unwrap();
+        });
+        assert_eq!(fs::read_to_string(sample).unwrap(), original);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn go_to_file_on_empty_landing_can_return_to_the_same_palette_query() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("quick open").unwrap();
+            sim.focus("Go to file").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Open a project to search its files.").unwrap();
+            sim.press(Code::Escape).unwrap();
+            sim.focus("Go to file").unwrap();
+            assert!(sim.focus("New project").is_err());
+        });
+        assert!(!profile.join("local-projects").exists());
     }
 
     #[test]

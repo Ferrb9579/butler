@@ -109,6 +109,8 @@ capture_one() (
     await_thread_draft "$window" "$out/$name-startup.png" 'Project Beta'
   elif [[ "$name" == butler-root-recent || "$name" == butler-root-depth ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Other Project'
+  elif [[ "$name" == butler-file-preview ]]; then
+    await_thread_draft "$window" "$out/$name-startup.png" 'File Preview Fixture'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find ]]; then
     local thread_title='Release launch check'
@@ -238,6 +240,8 @@ capture_one() (
     fi
   elif [[ "$name" == butler-root-depth ]]; then
     capture_native_root_depth "$window"
+  elif [[ "$name" == butler-file-preview ]]; then
+    capture_native_file_preview "$window"
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -1865,6 +1869,63 @@ capture_native_root_depth() {
   capture_native_root_message "$window" butler-root-depth-message
 }
 
+capture_native_file_preview() {
+  local window=$1 prefix="$out/butler-file-preview" frame tick
+  local input='488x40+386+84' results='516x132+369+133' right='390x180+857+45'
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'project-note' || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" 'project-note' &&
+       settings_phrase "$frame" "$results" 'project-note.txt' 11 >/dev/null &&
+       ! settings_phrase "$frame" "$results" 'decoy.txt' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-opened.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null || return 1
+  settings_phrase "$prefix-opened.png" '430x33+842+37' 'src/project-note.txt' 11 >/dev/null || return 1
+  # Preview tab's close control is 28px wide, with six pixels following it.
+  xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_thread_draft "$window" "$prefix-closed.png" 'File Preview Fixture' || return 1
+  ! settings_phrase "$prefix-closed.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null
+}
+
+verify_native_file_preview() {
+  local name='butler-file-preview' runtime profile root before after rc
+  local marker="$out/$name-unverified" notes="$out/$name-notes.txt"
+  runtime=$(realpath -m "$tmp/$name") || return 1
+  profile="$runtime/state/butler"
+  root="$runtime/project"
+  touch "$marker" || return 1
+  printf '%s
+' 'Disposable local file picker fixture: Ctrl+P, exact path match, Enter to preview, close without writing.' >"$notes" || return 1
+  mkdir -p -m 700 "$profile" "$root/src" || return 1
+  printf '%s
+' 'butler-onboarding-complete-v1' >"$profile/onboarding" || return 1
+  printf '%s
+title	"File Preview Fixture"
+' "$root" >"$profile/local-projects" || return 1
+  printf '%s
+' 'Pocket compass from the saved file' 'Second fixture line' >"$root/src/project-note.txt" || return 1
+  printf '%s
+' 'This is a decoy, not a match' >"$root/decoy.txt" || return 1
+  before=$(sha256sum -- "$root/src/project-note.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
+  set +e
+  GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
+  rc=$?
+  set -e
+  after=$(sha256sum -- "$root/src/project-note.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
+  (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
+  rm -f -- "$marker" || return 1
+  echo 'Verified native file filtering, read-only text preview and close with unchanged fixture files.' | tee -a "$notes"
+}
+
 verify_native_root_depth() {
   local name='butler-root-depth' runtime profile other before after first rc
   local marker="$out/$name-unverified" notes="$out/$name-notes.txt"
@@ -2671,6 +2732,9 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   fi
   if ! verify_native_root_depth; then
     echo 'Optional native older-message depth did not complete; see its unverified marker' >&2
+  fi
+  if ! verify_native_file_preview; then
+    echo 'Optional native file preview did not complete; see its unverified marker' >&2
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

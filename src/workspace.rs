@@ -27,6 +27,7 @@ pub fn draft(
     find_input: TextEditingController,
     title_editor: crate::thread_title::Editor,
     details: Option<crate::thread_details::LocalDetails>,
+    file_panel: Option<Widget>,
     saved_input: Option<crate::composer_drafts::Editor>,
     rename: impl Fn(uuid::Uuid, &str) + 'static,
     open_find: impl Fn() + 'static,
@@ -282,7 +283,7 @@ pub fn draft(
         Some(detail) => detail.header(header.into(), find_open),
         None => header.into(),
     };
-    let workspace = Row::new(vec![
+    let mut panes = vec![
         if sidebar_open {
             sidebar
         } else {
@@ -428,8 +429,12 @@ pub fn draft(
             ),
         )
         .into(),
-    ])
-    .cross_axis_alignment(CrossAxisAlignment::Stretch);
+    ];
+    if let Some(panel) = file_panel {
+        panes.push(Container::new().width(1.0).color(RULE).into());
+        panes.push(panel);
+    }
+    let workspace = Row::new(panes).cross_axis_alignment(CrossAxisAlignment::Stretch);
     incular::widgets::TapRegionSurface::new(workspace).into()
 }
 

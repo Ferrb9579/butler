@@ -14,6 +14,7 @@ pub enum Action {
     NewProject,
     AddProject,
     FindCurrent,
+    GoToFile,
     OpenRecent(uuid::Uuid),
     OpenMessage(uuid::Uuid),
     OpenProject(usize),
@@ -76,6 +77,14 @@ pub fn entries(
             "Find in current thread",
             "text-search",
             "find search messages plans",
+        ));
+    }
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        actions.push(entry(
+            Action::GoToFile,
+            "Go to file",
+            "file-search",
+            "go to file open file file picker find file quick open",
         ));
     }
     if can_add {

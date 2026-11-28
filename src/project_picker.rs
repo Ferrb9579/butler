@@ -40,6 +40,7 @@ const BROWSE_LIST_MAX_HEIGHT: f32 = 224.0;
 pub enum Picker {
     Closed,
     Root,
+    Files,
     Sources,
     Local,
     New,
@@ -1445,6 +1446,8 @@ pub fn overlay(
             .is_none_or(|listing| local_browse.browse_rows(&listing).is_empty());
     if current == Picker::Closed {
         root.remember_root(false);
+    }
+    if matches!(current, Picker::Closed | Picker::Files) {
         return workspace;
     }
     let mut actions =
@@ -2046,6 +2049,18 @@ pub fn overlay(
                                 MUTED,
                             ));
                         }
+                        root_palette::Action::GoToFile => {
+                            content.push(label(
+                                if cfg!(target_os = "macos") {
+                                    "⌘P"
+                                } else {
+                                    "Ctrl+P"
+                                },
+                                12.0,
+                                FontWeight::W500,
+                                MUTED,
+                            ));
+                        }
                         root_palette::Action::Scratch => {
                             content.push(label(
                                 if cfg!(target_os = "macos") {
@@ -2551,7 +2566,7 @@ pub fn overlay(
                 ));
             }
         }
-        Picker::Closed => unreachable!(),
+        Picker::Closed | Picker::Files => unreachable!(),
     }
     let footer = if current == Picker::Root {
         local_folder_footer(
