@@ -204,8 +204,7 @@ capture_one() (
     xdotool windowfocus "$window" mousemove --window "$window" 456 104 click 1
     xdotool type --clearmodifiers "$project_fixture"
     await_text "$window" "$out/butler-local-folder-typed.png" 'ParityFixture' '510x40+390+84'
-    xdotool windowfocus "$window" mousemove --window "$window" 419 178 click 1
-    xdotool mousemove 1390 890
+    click_project_control "$window" "$out/butler-local-folder-add.png" '100x40+824+84' 'Add Enter' 7
     await_text "$window" "$out/butler-imported.png" 'ParityFixture'
     grep -Fxq "$project_fixture" "$runtime/state/butler/local-projects"
     [[ "$(git -C "$project_fixture" rev-parse --show-toplevel)" == "$project_fixture" ]]
@@ -535,7 +534,7 @@ verify_butler_new_project_keys() (
 capture_butler_local_folder_filter() {
   local window=$1 state=$2 home=$3 name=$4 tick coords x y frame
   local prefix="$out/$name"
-  local input='510x40+389+84' rows='430x143+362+199'
+  local input='430x40+389+84' rows='430x188+362+155' add='100x40+824+84'
   [[ ! -e "$state/local-projects" ]] || return 1
   click_project_control "$window" "$prefix-landing.png" '160x40+604+442' 'Add project' 7 || return 1
   click_project_control "$window" "$prefix-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
@@ -572,7 +571,7 @@ capture_butler_local_folder_filter() {
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
     if coords=$(settings_phrase "$frame" "$rows" 'Alpine' 11) &&
-       settings_phrase "$frame" '170x30+567+164' 'Open folder' 7 >/dev/null &&
+       settings_phrase "$frame" "$add" 'Add Enter' 7 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'Alpha' 11 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'Alpine File' 11 >/dev/null; then
       break
@@ -590,7 +589,7 @@ capture_butler_local_folder_filter() {
   fi
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-browsed.png" "$rows" 'Nested Child' 11 >/dev/null || return 1
-  settings_phrase "$prefix-browsed.png" '170x30+567+164' 'Open folder' 7 >/dev/null || return 1
+  settings_phrase "$prefix-browsed.png" "$add" 'Add Enter' 7 >/dev/null || return 1
   [[ ! -e "$state/local-projects" ]] || return 1
   if [[ "$name" == butler-local-folder-tab ]]; then
     # Up from the unhighlighted input selects the only child, not Parent.

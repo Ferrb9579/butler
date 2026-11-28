@@ -329,14 +329,29 @@ impl LocalBrowse {
             .collect()
     }
 
+    fn open_target(&self, text: &str) -> Option<String> {
+        let _ = self.leaf.get();
+        let listing = self.listing.get();
+        let candidate = if text.trim().is_empty() {
+            listing?.directory
+        } else {
+            PathBuf::from(text.trim())
+        };
+        (candidate.is_absolute() && candidate.is_dir())
+            .then(|| candidate.to_str().map(str::to_owned))
+            .flatten()
+    }
+
     // Keep editing focus in the input and move the virtual row highlight.
-    // Plain Enter or Tab on a row browses only; it never registers a project.
+    // Ordinary Enter on a highlighted row browses; a primary modifier
+    // explicitly adds the typed existing directory instead.
     fn editor_key(
         &self,
         event: &KeyboardEvent,
         step: &Signal<Picker>,
         editor: &TextEditingController,
         home: Option<&Path>,
+        submit: &impl Fn(ProjectRequest),
     ) -> bool {
         if step.get() != Picker::Local
             || !matches!(
@@ -347,12 +362,29 @@ impl LocalBrowse {
             || event.is_composing
             || editor.preedit().is_some()
             || editor.composing().is_some()
-            || event.modifiers.ctrl()
-            || event.modifiers.meta()
-            || event.modifiers.alt()
-            || event.modifiers.shift()
         {
             return false;
+        }
+        let enter = matches!(event.code, Code::Enter | Code::NumpadEnter);
+        let mods = event.modifiers;
+        let plain = !mods.ctrl() && !mods.meta() && !mods.alt() && !mods.shift();
+        let primary = !mods.alt()
+            && !mods.shift()
+            && if cfg!(target_os = "macos") {
+                mods.meta() && !mods.ctrl()
+            } else {
+                mods.ctrl() && !mods.meta()
+            };
+        if !plain && !(enter && primary) {
+            return false;
+        }
+        if enter && (primary || self.highlighted.get().is_none()) {
+            if !event.repeat
+                && let Some(target) = self.open_target(&editor.text())
+            {
+                submit(ProjectRequest::Open(target));
+            }
+            return true;
         }
         let Some(listing) = self.listing.get() else {
             return event.code == Code::Tab;
@@ -710,6 +742,7 @@ pub fn overlay(
     let shortcut_step = step.clone();
     let shortcut_edit = new_project.clone();
     let shortcut_url = remote.url.clone();
+    let shortcut_local = path.clone();
     let new_existing_selected = current == Picker::New && new_project.existing_selected.get();
     let header_create: Widget = if current == Picker::RemoteUrl {
         let enabled = !remote.url_text.get().trim().is_empty();
@@ -743,6 +776,47 @@ pub fn overlay(
                 }
             },
         )
+    } else if current == Picker::Local {
+        let highlight = local_browse.highlighted.get().is_some();
+        let key = if !highlight {
+            "Enter"
+        } else if cfg!(target_os = "macos") {
+            "⌘ Enter"
+        } else {
+            "Ctrl Enter"
+        };
+        let enabled =
+            !creating && project_data.is_some() && local_browse.open_target(&path.text()).is_some();
+        let add = local_browse.clone();
+        let editor = path.clone();
+        let route = step.clone();
+        let submit = submit.clone();
+        Button::with_child(
+            "Add folder",
+            Row::new(vec![
+                label("Add", 12.0, FontWeight::W500, INK),
+                shortcut_cap(label(key, 12.0, FontWeight::W500, MUTED)),
+            ])
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .spacing(4.0)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Outline)
+                .height(24.0)
+                .padding(EdgeInsets::symmetric(7.0, 0.0)),
+        )
+        .enabled(enabled)
+        .on_click(move || {
+            if route.get() == Picker::Local
+                && let Some(target) = add.open_target(&editor.text())
+            {
+                submit(ProjectRequest::Open(target));
+            }
+        })
+        .into()
     } else if current == Picker::New {
         let label_key = if new_existing_selected {
             if cfg!(target_os = "macos") {
@@ -938,6 +1012,7 @@ pub fn overlay(
                 let key_home = home.clone();
                 let key_path = path.clone();
                 let key_step = step.clone();
+                let key_submit = submit.clone();
                 Expanded::new(
                     KeyboardListener::new(
                         EditableText::new(path.clone())
@@ -955,7 +1030,16 @@ pub fn overlay(
                     )
                     .include_semantics(false)
                     .on_key(move |event| {
-                        keys.editor_key(&event, &key_step, &key_path, key_home.as_deref())
+                        if creating {
+                            return false;
+                        }
+                        keys.editor_key(
+                            &event,
+                            &key_step,
+                            &key_path,
+                            key_home.as_deref(),
+                            &key_submit,
+                        )
                     }),
                 )
                 .into()
@@ -1057,27 +1141,9 @@ pub fn overlay(
         }
         Picker::Local => {
             let listing = local_browse.listing.get();
-            let current = listing.as_ref().map(|value| value.directory.clone());
             rows.push(row(
                 28.0,
                 label("Directories", 12.0, FontWeight::W500, MUTED),
-            ));
-            rows.push(row(
-                44.0,
-                short_action("Open folder", {
-                    let path = path.clone();
-                    let current = current.clone();
-                    move || {
-                        let text = path.text();
-                        if text.is_empty() {
-                            if let Some(dir) = current.as_ref().and_then(|d| d.to_str()) {
-                                submit(ProjectRequest::Open(dir.to_owned()));
-                                return;
-                            }
-                        }
-                        submit(ProjectRequest::Open(text));
-                    }
-                }),
             ));
             if let Some(listing) = listing {
                 let mut dirs = Vec::new();
@@ -1395,6 +1461,11 @@ pub fn overlay(
         remote_url_footer(move || {
             close.set(Picker::Closed);
         })
+    } else if current == Picker::Local {
+        let show_select = local_browse.highlighted.get().is_some();
+        local_folder_footer(show_select, move || {
+            close.set(Picker::Closed);
+        })
     } else if current == Picker::New {
         let hint = |key, sentence| {
             Widget::from(
@@ -1466,7 +1537,7 @@ pub fn overlay(
     if !matches!(current, Picker::New | Picker::RemoteUrl) {
         rows.push(space(16.0));
     }
-    if current != Picker::RemoteUrl {
+    if !matches!(current, Picker::RemoteUrl | Picker::Local) {
         rows.push(Container::new().height(1.0).color(RULE).into());
     }
     rows.push(footer);
@@ -1504,6 +1575,7 @@ pub fn overlay(
                     let active_editor = match current {
                         Picker::New => Some(&shortcut_edit.editor),
                         Picker::RemoteUrl => Some(&shortcut_url),
+                        Picker::Local => Some(&shortcut_local),
                         _ => None,
                     };
                     if creating
@@ -1521,6 +1593,7 @@ pub fn overlay(
                         && match current {
                             Picker::New => shortcut_edit.editor.text().is_empty(),
                             Picker::RemoteUrl => shortcut_url.text().is_empty(),
+                            Picker::Local => shortcut_local.text().is_empty(),
                             _ => false,
                         }
                     {
@@ -1536,6 +1609,89 @@ pub fn overlay(
     ])
     .alignment(Alignment::TOP_CENTER)
     .into()
+}
+
+fn local_folder_footer(show_select: bool, close: impl Fn() + 'static) -> Widget {
+    let text = |value| {
+        Text::new(value)
+            .style(
+                crate::typography::interface()
+                    .font_size(14.0)
+                    .line_height_absolute(20.0)
+                    .font_weight(FontWeight::W500)
+                    .color(MUTED),
+            )
+            .into()
+    };
+    let group = |children: Vec<Widget>| {
+        Row::new(children)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .spacing(4.0)
+    };
+    let key = |content: Widget| {
+        Container::new()
+            .height(20.0)
+            .constraints(Constraints::new(20.0, f32::INFINITY, 20.0, 20.0))
+            .padding(EdgeInsets::symmetric(4.0, 0.0))
+            .alignment(Alignment::CENTER)
+            .decoration(
+                BoxDecoration::new()
+                    .color(FOOTER_KEY)
+                    .border_radius(BorderRadius::circular(4.0)),
+            )
+            .child(content)
+            .into()
+    };
+    let key_text = |value| {
+        key(Text::new(value)
+            .style(
+                crate::typography::interface()
+                    .font_size(12.0)
+                    .font_weight(FontWeight::W500)
+                    .color(FOOTER_INK),
+            )
+            .into())
+    };
+    let mut hints: Vec<Widget> = vec![
+        group(vec![
+            key(icon("arrow-up", 12.0, FOOTER_INK)),
+            key(icon("arrow-down", 12.0, FOOTER_INK)),
+            text("Navigate"),
+        ])
+        .into(),
+    ];
+    if show_select {
+        hints.push(group(vec![key_text("Enter"), text("Select")]).into());
+    }
+    hints.push(group(vec![key_text("Backspace"), text("Back")]).into());
+    hints.push(
+        ActionSurface::with_child(group(vec![key_text("Esc"), text("Close")]))
+            .label("Close")
+            .on_press(close)
+            .into(),
+    );
+    Container::new()
+        .decoration(
+            BoxDecoration::new()
+                .color(FOOTER_FILL)
+                .border_radius(BorderRadius::vertical(Radius::ZERO, Radius::circular(15.0))),
+        )
+        .child(
+            Column::new(vec![
+                Container::new().height(1.0).color(FOOTER_RULE).into(),
+                row(
+                    40.0,
+                    Row::new(hints)
+                        .main_axis_size(MainAxisSize::Min)
+                        .spacing(12.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                ),
+            ])
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+        .into()
 }
 
 /// CommandPaletteContent.tsx, ui/command.tsx and ui/kbd.tsx.

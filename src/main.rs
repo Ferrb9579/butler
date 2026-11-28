@@ -3106,7 +3106,7 @@ mod ui_tests {
             sim.click("Local folder").unwrap();
             sim.focus("Absolute folder path").unwrap();
             sim.type_text(second_path).unwrap();
-            sim.click("Open folder").unwrap();
+            sim.click("Add folder").unwrap();
             sim.focus("Add project").unwrap();
         });
         let list = LocalProjects::new(root).list().unwrap();
@@ -3135,7 +3135,7 @@ mod ui_tests {
                 .expect("choose existing local folder");
             sim.type_into("Absolute folder path", path)
                 .expect("enter real folder path");
-            sim.click("Open folder").expect("submit local folder");
+            sim.click("Add folder").expect("submit local folder");
         });
         let saved = LocalProjects::new(&profile).list().unwrap();
         assert_eq!(saved.len(), 1);
@@ -3182,7 +3182,7 @@ mod ui_tests {
             sim.click("Local folder").unwrap();
             sim.click("Category").unwrap();
             sim.click("Browsable project").unwrap();
-            sim.click("Open folder").unwrap();
+            sim.click("Add folder").unwrap();
         });
         let projects = LocalProjects::new(profile).list().unwrap();
         assert_eq!(projects.len(), 1);
@@ -3238,7 +3238,7 @@ mod ui_tests {
             sim.click("Alpha").unwrap();
             sim.focus("Nested").unwrap();
             assert!(sim.focus("Alpine").is_err());
-            sim.focus("Open folder").unwrap();
+            sim.focus("Add folder").unwrap();
         });
         assert!(LocalProjects::new(profile).list().unwrap().is_empty());
         assert!(nested.is_dir());
@@ -3267,7 +3267,7 @@ mod ui_tests {
             sim.press("Tab".parse().unwrap()).unwrap();
             assert!(sim.focus("Alpha").is_err());
             sim.focus("Nested").unwrap();
-            sim.focus("Open folder").unwrap();
+            sim.focus("Add folder").unwrap();
             sim.click("Close").unwrap();
             sim.click("Add project").unwrap();
             sim.click("Local folder").unwrap();
@@ -3311,6 +3311,60 @@ mod ui_tests {
             sim.focus("Alpine").unwrap();
         });
         assert!(LocalProjects::new(profile).list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_folder_enter_adds_the_typed_existing_directory_with_the_right_modifier() {
+        let tmp = Fixture::new();
+        let home = tmp.0.join("Home");
+        let root = home.join("Import me");
+        let other = tmp.0.join("Other");
+        let profile = tmp.0.join("profile");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(root.join("keep.txt"), b"unchanged").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile.clone()), Some(home), "Fixture".into()).unwrap();
+        let typed = root.to_string_lossy().into_owned();
+        let other_path = other.to_string_lossy().into_owned();
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            // Backspace on an empty browse query goes back to Sources.
+            sim.press(Code::Backspace).unwrap();
+            sim.click("Local folder").unwrap();
+            sim.type_text(format!("{typed}-missing")).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Absolute folder path").unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.type_text(typed).unwrap();
+            sim.press(Code::ArrowDown).unwrap(); // Highlights parent, not the typed target.
+            sim.key_down(modifier).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.focus("Import me").unwrap();
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.type_text(other_path).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Other").unwrap();
+        });
+        let projects = LocalProjects::new(profile).list().unwrap();
+        let roots: Vec<_> = projects.into_iter().map(|project| project.root).collect();
+        assert_eq!(
+            roots,
+            [other.canonicalize().unwrap(), root.canonicalize().unwrap()]
+        );
+        assert!(!root.with_file_name("Import me-missing").exists());
+        assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"unchanged");
     }
 
     #[test]
