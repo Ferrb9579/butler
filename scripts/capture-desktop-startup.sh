@@ -96,7 +96,8 @@ capture_one() (
   fi
   xdotool mousemove 1390 890
   sleep 3
-  if [[ "$name" == t3 || "$name" == t3-new-project-form || "$name" == t3-git-url-review || "$name" == butler ]]; then
+  if [[ "$name" == t3 || "$name" == t3-new-project-form || "$name" == t3-git-url-review ||
+        "$name" == t3-local-folder-match || "$name" == butler ]]; then
     await_text "$window" "$out/$name-startup.png" 'Start without an agent' '240x42+270+601'
   elif [[ "$name" == butler-project-reopened ]]; then
     await_text "$window" "$out/$name-startup.png" 'ParityFixture'
@@ -164,6 +165,8 @@ capture_one() (
     capture_butler_new_project_keys "$window" "$runtime/state/butler"
   elif [[ "$name" == butler-local-folder-filter || "$name" == butler-local-folder-tab ]]; then
     capture_butler_local_folder_filter "$window" "$runtime/state/butler" "$runtime/home" "$name"
+  elif [[ "$name" == t3-local-folder-match || "$name" == butler-local-folder-match ]]; then
+    capture_local_folder_match "$window" "$name"
   elif [[ "$name" == t3-git-url-review || "$name" == butler-git-url-review ]]; then
     capture_git_url_review "$window" "${name%-git-url-review}" "$runtime"
   elif [[ "$name" == butler-git-url-keys ]]; then
@@ -626,6 +629,60 @@ verify_butler_local_folder_filter() (
   else
     echo 'Local folder fixture verified: typed filter excluded Alpha, clicking Alpine showed Nested Child, and no project was registered.' | tee -a "$notes"
   fi
+)
+
+capture_local_folder_match() {
+  local window=$1 name=$2 tick frame="$out/$2.png"
+  local input='425x40+389+84' rows='430x116+362+157'
+  if [[ "$name" == t3-* ]]; then
+    click_project_control "$window" "$out/$name-welcome.png" '240x42+270+601' 'Start without an agent' 7 || return 1
+  fi
+  click_project_control "$window" "$out/$name-landing.png" '160x40+604+442' 'Add project' 7 || return 1
+  click_project_control "$window" "$out/$name-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
+  # Both native apps receive the same path into the same disposable home.
+  # Click the already visible input area (not Add) and do not press Enter.
+  await_project_phrase "$window" "$out/$name-initial.png" '430x112+362+127' 'Directories' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 450 104 click 1 || return 1
+  xdotool key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers '~/alpi' || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if "${transform[@]}" "$frame" -crop "$input" +repage -resize 350% -colorspace gray png:- |
+       tesseract stdin stdout --psm 7 2>/dev/null | grep -qiE '~/[[:space:]]*alpi' &&
+       settings_phrase "$frame" "$rows" 'Alpine' 11 >/dev/null &&
+       ! settings_phrase "$frame" "$rows" 'Alpha' 11 >/dev/null &&
+       ! settings_phrase "$frame" "$rows" 'Alpine File' 11 >/dev/null; then
+      return 0
+    fi
+    sleep 0.4
+  done
+  return 1
+}
+
+verify_local_folder_match() (
+  local home="$tmp/local-folder-matched-home" state="$tmp/butler-local-folder-match/state/butler"
+  local marker="$out/local-folder-match-unverified" notes="$out/local-folder-match-capture-notes.txt"
+  local t3_rc butler_rc
+  touch "$marker" || return 1
+  printf '%s\n' 'Optional matched X11 fixture: two disposable profiles, same home containing Alpha, Alpine and Alpine File, type ~/alpi and do not add.' >"$notes" || return 1
+  mkdir -p "$home/Alpha" "$home/Alpine" "$state" || return 1
+  touch "$home/Alpine File" || return 1
+  printf '%s\n' 'butler-onboarding-complete-v1' >"$state/onboarding" || return 1
+  set +e
+  HOME="$home" T3CODE_HOME="$tmp/t3-local-folder-match/t3-code" T3CODE_TELEMETRY_ENABLED=false \
+    T3CODE_DISABLE_AUTO_UPDATE=true capture_one t3-local-folder-match "$t3/AppRun"
+  t3_rc=$?
+  HOME="$home" capture_one butler-local-folder-match "$butler"
+  butler_rc=$?
+  set -e
+  if (( t3_rc != 0 || butler_rc != 0 )) || [[ -e "$state/local-projects" ]]; then
+    printf 'Local folder match unverified (T3=%d, Butler=%d); images diagnostic only.\n' "$t3_rc" "$butler_rc" | tee -a "$notes" >&2
+    return 1
+  fi
+  compare_frames t3-local-folder-match butler-local-folder-match local-folder-match || return 1
+  rm -f -- "$marker" || return 1
+  printf '%s\n' 'Both native fixtures verified ~/alpi with only Alpine visible; no project added. Diff is not a parity verdict.' | tee -a "$notes"
 )
 
 verify_native_new_project() {
@@ -1980,6 +2037,13 @@ if [[ "${CAPTURE_BUTLER_LOCAL_FOLDER_FILTER:-0}" == 1 ]]; then
   set -e
   if (( local_folder_tab_rc != 0 )); then
     echo 'Optional native Butler Local folder Tab check did not complete; see unverified marker' >&2
+  fi
+  set +e
+  verify_local_folder_match
+  local_folder_match_rc=$?
+  set -e
+  if (( local_folder_match_rc != 0 )); then
+    echo 'Optional native Local folder pair did not complete; see unverified marker' >&2
   fi
 fi
 if [[ "${CAPTURE_T3_NEW_PROJECT_FORM:-0}" == 1 ]]; then

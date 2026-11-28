@@ -3368,6 +3368,31 @@ mod ui_tests {
     }
 
     #[test]
+    fn local_folder_accepts_home_paths_and_uses_the_real_directory_name() {
+        let tmp = Fixture::new();
+        let home = tmp.0.join("Home");
+        let root = home.join("Alpha");
+        let profile = tmp.0.join("profile");
+        fs::create_dir_all(root.join("Nested")).unwrap();
+        fs::create_dir(home.join("Beta")).unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile.clone()), Some(home), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.type_text("~/al").unwrap();
+            assert!(sim.focus("Beta").is_err());
+            assert!(sim.focus("Parent directory").is_err());
+            sim.press(Code::Tab).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Alpha").unwrap();
+        });
+        let projects = LocalProjects::new(profile).list().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].root, root.canonicalize().unwrap());
+    }
+
+    #[test]
     fn saves_provider_display_name_locally_and_reopens_it() {
         use butler::profile::Provider;
         let tmp = Fixture::new();

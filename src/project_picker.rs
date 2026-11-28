@@ -202,6 +202,8 @@ pub struct LocalBrowse {
     listing: Signal<Option<FolderListing>>,
     leaf: Signal<String>,
     error: Signal<Option<String>>,
+    home: Signal<Option<PathBuf>>,
+    home_relative: Signal<bool>,
     focus: FocusNode,
     highlighted: Signal<Option<PathBuf>>,
     scroll: ScrollController,
@@ -214,6 +216,8 @@ impl LocalBrowse {
             listing: Signal::new(None),
             leaf: Signal::new(String::new()),
             error: Signal::new(None),
+            home: Signal::new(None),
+            home_relative: Signal::new(false),
             focus: FocusNode::new(),
             highlighted: Signal::new(None),
             scroll: ScrollController::default(),
@@ -226,7 +230,12 @@ impl LocalBrowse {
         self.requested.set(None);
         self.listing.set(None);
         self.error.set(None);
-        if let Some(home) = home {
+        let home = home
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.canonicalize().ok());
+        self.home.set(home.clone());
+        self.home_relative.set(false);
+        if let Some(home) = home.as_deref() {
             self.load(home);
         }
     }
@@ -251,13 +260,22 @@ impl LocalBrowse {
         }
     }
 
-    fn edited(&self, text: &str, home: Option<&Path>) {
+    fn edited(&self, text: &str) {
         self.clear_highlight();
         let (directory, leaf) = split_folder_query(text);
         self.leaf.set(leaf.to_owned());
-        let directory = directory.or(home);
-        if let Some(directory) = directory {
-            self.load(directory);
+        self.home_relative.set(is_home_path(text));
+        let home = self.home.get();
+        let target = match directory {
+            Some(p) => resolve_local_picker_path(p, home.as_deref()),
+            None => home,
+        };
+        if let Some(directory) = target {
+            self.load(&directory);
+        } else {
+            self.requested.set(None);
+            self.listing.set(None);
+            self.error.set(None);
         }
     }
 
@@ -266,7 +284,17 @@ impl LocalBrowse {
         if self.load(directory) {
             self.clear_highlight();
             self.leaf.set(String::new());
-            let mut text = directory.to_string_lossy().into_owned();
+            let home = self.home.get();
+            let mut text = if self.home_relative.get()
+                && let Some(tail) = home
+                    .as_ref()
+                    .and_then(|root| directory.strip_prefix(root).ok())
+            {
+                format!("~{}{}", std::path::MAIN_SEPARATOR, tail.display())
+            } else {
+                self.home_relative.set(false);
+                directory.to_string_lossy().into_owned()
+            };
             if !text.ends_with(std::path::is_separator) {
                 text.push(std::path::MAIN_SEPARATOR);
             }
@@ -280,9 +308,11 @@ impl LocalBrowse {
     }
 
     fn browse_rows(&self, listing: &FolderListing) -> Vec<(&'static str, String, PathBuf)> {
-        let up = listing
-            .directory
-            .parent()
+        let has_parent = !self.home_relative.get()
+            || self.home.get().as_deref() != Some(listing.directory.as_path());
+        let up = has_parent
+            .then(|| listing.directory.parent())
+            .flatten()
             .map(|p| ("corner-left-up", "..".to_owned(), p.to_owned()));
         up.into_iter()
             .chain(
@@ -315,11 +345,14 @@ impl LocalBrowse {
             .iter()
             .filter(|(name, _)| leaf.starts_with('.') || !name.starts_with('.'))
             .filter_map(|entry| {
-                folder_match(&entry.0.to_lowercase(), &query)
-                    .or_else(|| {
-                        folder_match(&nfc.normalize(&entry.0).to_lowercase(), &normalized_query)
-                    })
-                    .map(|score| (score, entry))
+                [
+                    folder_match(&entry.0.to_lowercase(), &query),
+                    folder_match(&nfc.normalize(&entry.0).to_lowercase(), &normalized_query),
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+                .map(|score| (score, entry))
             })
             .collect::<Vec<_>>();
         matches.sort_by_key(|(score, _)| *score);
@@ -335,7 +368,7 @@ impl LocalBrowse {
         let candidate = if text.trim().is_empty() {
             listing?.directory
         } else {
-            PathBuf::from(text.trim())
+            resolve_local_picker_path(Path::new(text.trim()), self.home.get().as_deref())?
         };
         (candidate.is_absolute() && candidate.is_dir())
             .then(|| candidate.to_str().map(str::to_owned))
@@ -350,7 +383,6 @@ impl LocalBrowse {
         event: &KeyboardEvent,
         step: &Signal<Picker>,
         editor: &TextEditingController,
-        home: Option<&Path>,
         submit: &impl Fn(ProjectRequest),
     ) -> bool {
         if step.get() != Picker::Local
@@ -420,7 +452,7 @@ impl LocalBrowse {
             Some(FolderTab::Prefix(name)) => {
                 let prefix = directory.and_then(Path::to_str).unwrap_or("");
                 let next = format!("{prefix}{name}");
-                self.edited(&next, home);
+                self.edited(&next);
                 let caret = next.len();
                 editor.set_value(
                     TextEditingValue::new(next).with_selection(TextSelection::collapsed(caret)),
@@ -488,13 +520,41 @@ fn folder_tab_completion<'a>(
 }
 
 fn split_folder_query(text: &str) -> (Option<&Path>, &str) {
-    if Path::new(text).is_absolute() {
+    if Path::new(text).is_absolute() || is_home_path(text) {
         if let Some(separator) = text.rfind(std::path::is_separator) {
             let end = separator + 1;
             return (Some(Path::new(&text[..end])), &text[end..]);
         }
     }
     (None, text)
+}
+
+fn is_home_path(text: &str) -> bool {
+    text.strip_prefix('~')
+        .and_then(|tail| tail.chars().next())
+        .is_some_and(std::path::is_separator)
+}
+
+fn resolve_local_picker_path(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return Some(path.to_owned());
+    }
+    let text = path.to_str()?;
+    if !is_home_path(text) {
+        return None;
+    }
+    // Strip a literal home prefix, not shell variables. Removing extra
+    // separators keeps the remainder relative to the recorded home.
+    let tail = Path::new(text[1..].trim_start_matches(std::path::is_separator));
+    if tail.has_root()
+        || matches!(
+            tail.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
+    {
+        return None;
+    }
+    home.map(|base| base.join(tail))
 }
 
 /// Rank typed directory names without re-reading the same parent on each edit.
@@ -550,6 +610,32 @@ mod local_browse_tests {
             (Some(Path::new(absolute)), "")
         );
         assert_eq!(split_folder_query("alpha"), (None, "alpha"));
+    }
+
+    #[test]
+    fn literal_home_paths_keep_the_browse_prefix_and_do_not_expand_shell_names() {
+        let home = Path::new(if cfg!(windows) { "C:\\Home" } else { "/Home" });
+        assert_eq!(
+            split_folder_query("~/some/AL"),
+            (Some(Path::new("~/some/")), "AL")
+        );
+        assert_eq!(
+            resolve_local_picker_path(Path::new("~//some"), Some(home)),
+            Some(home.join("some"))
+        );
+        assert_eq!(
+            resolve_local_picker_path(Path::new("~/"), Some(home)),
+            Some(home.to_owned())
+        );
+        assert_eq!(resolve_local_picker_path(Path::new("~/"), None), None);
+        assert_eq!(
+            resolve_local_picker_path(Path::new("~other/some"), Some(home)),
+            None
+        );
+        assert_eq!(
+            resolve_local_picker_path(Path::new("$HOME/some"), Some(home)),
+            None
+        );
     }
 
     #[test]
@@ -1007,9 +1093,7 @@ pub fn overlay(
                 .into()
             } else if current == Picker::Local {
                 let edit = local_browse.clone();
-                let local_home = home.clone();
                 let keys = local_browse.clone();
-                let key_home = home.clone();
                 let key_path = path.clone();
                 let key_step = step.clone();
                 let key_submit = submit.clone();
@@ -1026,20 +1110,14 @@ pub fn overlay(
                                     .font_size(14.0)
                                     .color(INK),
                             )
-                            .on_changed(move |value| edit.edited(value, local_home.as_deref())),
+                            .on_changed(move |value| edit.edited(value)),
                     )
                     .include_semantics(false)
                     .on_key(move |event| {
                         if creating {
                             return false;
                         }
-                        keys.editor_key(
-                            &event,
-                            &key_step,
-                            &key_path,
-                            key_home.as_deref(),
-                            &key_submit,
-                        )
+                        keys.editor_key(&event, &key_step, &key_path, &key_submit)
                     }),
                 )
                 .into()
