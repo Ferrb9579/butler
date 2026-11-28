@@ -11,6 +11,7 @@ type Action = Rc<dyn Fn()>;
 struct Actions {
     sidebar: Option<Action>,
     settings: Option<Action>,
+    palette: Option<Action>,
     new_thread: Option<Action>,
     new_here: Option<Action>,
 }
@@ -23,7 +24,7 @@ pub struct ShellKeys {
 }
 
 impl ShellKeys {
-    pub fn install(&self, cx: &BuildContext, allowed: impl Fn() -> bool + 'static) {
+    pub fn install(&self, cx: &BuildContext, allowed: impl Fn(Code) -> bool + 'static) {
         if self.installed.replace(true) {
             return;
         }
@@ -45,7 +46,7 @@ impl ShellKeys {
                     || event.is_composing
                     || !primary
                     || modifiers.alt()
-                    || !allowed()
+                    || !allowed(event.code)
                 {
                     return false;
                 }
@@ -54,6 +55,7 @@ impl ShellKeys {
                     match (event.code, modifiers.shift()) {
                         (Code::KeyB, false) => actions.sidebar.clone(),
                         (Code::Comma, false) => actions.settings.clone(),
+                        (Code::KeyK, false) => actions.palette.clone(),
                         (Code::KeyN, true) => actions.new_here.clone(),
                         (Code::KeyN, false) | (Code::KeyO, true) => actions.new_thread.clone(),
                         _ => None,
@@ -72,6 +74,17 @@ impl ShellKeys {
 
     pub fn set_sidebar(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().sidebar = Some(Rc::new(action));
+    }
+
+    pub fn set_palette(&self, action: impl Fn() + 'static) {
+        self.actions.borrow_mut().palette = Some(Rc::new(action));
+    }
+
+    pub fn run_current_project_draft(&self) {
+        let action = self.actions.borrow().new_here.clone();
+        if let Some(action) = action {
+            action();
+        }
     }
 
     pub fn set_settings(&self, action: impl Fn() + 'static) {

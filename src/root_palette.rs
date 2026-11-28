@@ -1,0 +1,162 @@
+//! The source actions that Butler actually implements in the local command palette.
+use incular::prelude::*;
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    ThreadHere,
+    ChooseThread,
+    Scratch,
+    NewProject,
+    AddProject,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub action: Action,
+    pub title: String,
+    pub icon: &'static str,
+    search: &'static str,
+}
+
+fn entry(action: Action, title: &str, icon: &'static str, search: &'static str) -> Entry {
+    Entry {
+        action,
+        title: title.to_owned(),
+        icon,
+        search,
+    }
+}
+
+pub fn entries(project: Option<&str>, can_add: bool, can_scratch: bool) -> Vec<Entry> {
+    let mut actions = Vec::new();
+    if let Some(project) = project {
+        actions.push(entry(
+            Action::ThreadHere,
+            &format!("New thread in {project}"),
+            "square-pen",
+            "new thread chat create draft",
+        ));
+        actions.push(entry(
+            Action::ChooseThread,
+            "New thread in...",
+            "square-pen",
+            "new thread project pick choose select",
+        ));
+    }
+    if can_scratch {
+        actions.push(entry(
+            Action::Scratch,
+            "New thread without a project",
+            "message-square-dashed",
+            "new thread no project without project none chat",
+        ));
+    }
+    if can_add {
+        actions.push(entry(
+            Action::NewProject,
+            "New project",
+            "folder-git-2",
+            "create project empty repository repo git init",
+        ));
+        actions.push(entry(
+            Action::AddProject,
+            "Add project",
+            "palette-folder-plus",
+            "folder directory browse clone remote repository repo git url environment",
+        ));
+    }
+    actions
+}
+
+pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return actions.to_vec();
+    }
+    let words = query.split_whitespace().collect::<Vec<_>>();
+    let mut matching = actions
+        .iter()
+        .filter_map(|entry| {
+            let title = entry.title.to_lowercase();
+            let phrases = format!("{title} {}", entry.search);
+            if !words.iter().all(|word| phrases.contains(word)) {
+                return None;
+            }
+            let rank = if title == query {
+                0
+            } else if title.starts_with(&query) {
+                1
+            } else if title.contains(&query) {
+                2
+            } else {
+                3
+            };
+            Some((rank, entry.clone()))
+        })
+        .collect::<Vec<_>>();
+    matching.sort_by_key(|(rank, _)| *rank);
+    matching.into_iter().map(|(_, entry)| entry).collect()
+}
+
+#[derive(Clone)]
+pub struct RootPalette {
+    pub edit: TextEditingController,
+    pub focus: FocusNode,
+    pub query: Signal<String>,
+    pub selected: Signal<Option<usize>>,
+    submenu: Rc<Cell<bool>>,
+}
+
+impl RootPalette {
+    pub fn new() -> Self {
+        Self {
+            edit: TextEditingController::new(),
+            focus: FocusNode::new(),
+            query: Signal::new(String::new()),
+            selected: Signal::new(Some(0)),
+            submenu: Rc::new(Cell::new(false)),
+        }
+    }
+
+    pub fn open(&self) {
+        self.edit.clear();
+        self.changed("");
+        self.submenu.set(false);
+        self.focus.request_focus();
+    }
+
+    pub fn changed(&self, text: &str) {
+        self.query.set(text.to_owned());
+        self.selected.set(Some(0));
+    }
+
+    pub fn remember_root(&self, from_root: bool) {
+        self.submenu.set(from_root);
+    }
+
+    pub fn returns_to_root(&self) -> bool {
+        self.submenu.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_palette_only_offers_supported_actions_and_ranks_title_matches_first() {
+        let actions = entries(Some("Alpha"), true, false);
+        assert_eq!(
+            filtered(&actions, "new project")[0].action,
+            Action::NewProject
+        );
+        assert_eq!(filtered(&actions, "CLONE")[0].action, Action::AddProject);
+        assert_eq!(
+            filtered(&actions, "thread alpha")[0].action,
+            Action::ThreadHere
+        );
+        assert!(filtered(&actions, "agent restart").is_empty());
+        assert!(!actions.iter().any(|entry| entry.action == Action::Scratch));
+    }
+}

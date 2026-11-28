@@ -1374,6 +1374,14 @@ capture_native_thread_chooser() {
   if capture_native_thread_chooser_shortcut "$window" "$prefix" "$input_crop" "$rows_crop" "$alpha" "$beta"; then
     rm -f -- "$keys_marker" || return 1
   fi
+  local palette_marker="$out/butler-root-palette-unverified"
+  touch "$palette_marker" || return 1
+  if capture_native_root_palette "$window" "$out/butler-root-palette" "$alpha"; then
+    rm -f -- "$palette_marker" || return 1
+  else
+    # Never leave an unsuccessful optional dialog in front of later checks.
+    xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  fi
   [[ "$(cat -- "$profile/local-projects")" == "$(thread_chooser_registry "$runtime" Alpha Beta)" ]] &&
     [[ ! -e "$profile/threads" && ! -e "$profile/scratch" ]] || {
       echo 'Draft rendered, but saved projects (order/titles) or no-send state did not match' >&2
@@ -1396,6 +1404,27 @@ capture_native_thread_chooser_shortcut() {
   await_thread_draft "$window" "$prefix-shortcut-cancelled.png" "$alpha" || return 1
 }
 
+capture_native_root_palette() {
+  local window=$1 prefix=$2 current=$3 input_crop='404x40+386+83' row_crop='498x130+376+134'
+  # Opens with the same nonempty profile as the project chooser. Typing
+  # goes straight to the palette, and opening Sources must not alter files.
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input_crop" 'Search commands, projects, and threads' 7 >/dev/null || return 1
+  settings_phrase "$prefix-open.png" "$row_crop" 'New project' 11 >/dev/null || return 1
+  xdotool type --clearmodifiers 'clone remote' || return 1
+  await_project_phrase "$window" "$prefix-filtered.png" "$row_crop" 'Add project' 11 >/dev/null || return 1
+  project_literal "$prefix-filtered.png" "$input_crop" 'clone remote' 7 || return 1
+  ! settings_phrase "$prefix-filtered.png" "$row_crop" 'New project' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-sources.png" "$row_crop" 'Local folder' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 376 106 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_project_phrase "$window" "$prefix-back.png" "$row_crop" 'Add project' 11 >/dev/null || return 1
+  project_literal "$prefix-back.png" "$input_crop" 'clone remote' 7 || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  await_thread_draft "$window" "$prefix-closed.png" "$current" || return 1
+}
+
 verify_native_thread_chooser() {
   local name='butler-thread-chooser' runtime profile before after rc
   local notes="$out/butler-thread-chooser-notes.txt" marker="$out/butler-thread-chooser-unverified"
@@ -1407,6 +1436,7 @@ verify_native_thread_chooser() {
     'Starts on Project Beta; both named rows must render; ALPHA must filter to Project Alpha without switching until clicked.' \
     'The selected project must open an unsent draft with its provider gate, become most recent, and preserve both display titles.' \
     'Ctrl+N must reopen the chooser, focus typing a different filter, and Escape must preserve the selected project.' \
+    'Ctrl+K must open the root palette, filter by an action alias, navigate to Sources and return with the same query.' \
     'No provider, message or remote project action is used. If the unverified marker exists, all frames are diagnostic only.' \
     >"$notes"
   mkdir -p -m 700 "$profile" "$runtime/fixtures"/{draft-alpha-fixture,draft-beta-fixture}

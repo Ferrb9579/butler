@@ -11,6 +11,7 @@ mod project_icon_view;
 mod project_identity;
 mod project_picker;
 mod provider_settings;
+mod root_palette;
 mod saved_composer;
 mod settings_icons;
 mod shell_keys;
@@ -156,6 +157,7 @@ fn application_with_services(
             .map(|e| format!("Could not load saved projects: {e}")),
     );
     let picker = Signal::new(Picker::Closed);
+    let root_palette = root_palette::RootPalette::new();
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -202,10 +204,11 @@ fn application_with_services(
         let command_route = route.clone();
         let command_settings = settings_open.clone();
         let command_picker = picker.clone();
-        shell_keys.install(cx, move || {
+        shell_keys.install(cx, move |code| {
+            let picker = command_picker.get();
             command_route.get() != Route::Welcome
                 && !command_settings.get()
-                && command_picker.get() == Picker::Closed
+                && (picker == Picker::Closed || (picker == Picker::Root && code == Code::KeyK))
         });
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
@@ -607,6 +610,18 @@ fn application_with_services(
                     }
                 }
             };
+            shell_keys.set_palette({
+                let picker = picker.clone();
+                let palette = root_palette.clone();
+                move || {
+                    if picker.get() == Picker::Root {
+                        picker.set(Picker::Closed);
+                    } else {
+                        picker.set(Picker::Root);
+                        palette.open();
+                    }
+                }
+            });
             shell_keys.set_sidebar(toggle.clone());
             shell_keys.set_settings({
                 let route = settings_navigation.clone();
@@ -652,6 +667,7 @@ fn application_with_services(
                 Positioned::new(button).left(13.0).top(6.0).into(),
             ]);
             let workspace: Widget = workspace.into();
+            let active_name = active_project.get().map(|project| project.title());
             let active_root = active_project.get().map(|project| project.root.clone());
             let active_project = active_project.clone();
             let step = picker.clone();
@@ -758,6 +774,13 @@ fn application_with_services(
             let clear_error = picker_error.clone();
             let home_for_clone = home.clone();
             let active_for_clone = active_root.clone();
+            let menu = root_palette.clone();
+            let menu_step = picker.clone();
+            let menu_threads = thread_projects.clone();
+            let menu_scratch = scratch_open.clone();
+            let menu_new = new_project.clone();
+            let menu_shell = shell_keys.clone();
+            let menu_can_scratch = active_root.is_none() && projects.is_some();
             let desktop = project_picker::overlay(
                 workspace,
                 picker.clone(),
@@ -765,7 +788,10 @@ fn application_with_services(
                 new_project.clone(),
                 remote_flow.clone(),
                 thread_projects.clone(),
+                root_palette.clone(),
                 &device,
+                active_name.as_deref(),
+                menu_can_scratch,
                 active_root.as_deref(),
                 projects.as_ref().map(|store| store.data_dir().to_owned()),
                 creating,
@@ -779,6 +805,45 @@ fn application_with_services(
                         return;
                     }
                     match request {
+                        ProjectRequest::RootAction(action) => {
+                            if menu_step.get() != Picker::Root {
+                                return;
+                            }
+                            clear_error.set(None);
+                            match action {
+                                root_palette::Action::ThreadHere => {
+                                    menu_step.set(Picker::Closed);
+                                    menu_shell.run_current_project_draft();
+                                }
+                                root_palette::Action::ChooseThread => {
+                                    let choices = projects
+                                        .as_ref()
+                                        .and_then(|store| store.list().ok())
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter(|row| row.root.is_dir())
+                                        .collect();
+                                    menu_threads.begin(choices);
+                                    menu.remember_root(true);
+                                    menu_step.set(Picker::ThreadProjects);
+                                    menu_threads.request_focus();
+                                }
+                                root_palette::Action::Scratch if menu_can_scratch => {
+                                    menu_scratch.set(true);
+                                    menu_step.set(Picker::Closed);
+                                }
+                                root_palette::Action::NewProject if projects.is_some() => {
+                                    menu_new.reset();
+                                    menu.remember_root(true);
+                                    menu_step.set(Picker::New);
+                                }
+                                root_palette::Action::AddProject if projects.is_some() => {
+                                    menu.remember_root(true);
+                                    menu_step.set(Picker::Sources);
+                                }
+                                _ => {}
+                            }
+                        }
                         ProjectRequest::Create(name) => {
                             clear_error.set(None);
                             *work.borrow_mut() = Some(ProjectWork::Create(name));
@@ -3864,6 +3929,44 @@ mod ui_tests {
             sim.click_at(Offset::new(127.0, 148.0)).unwrap();
             sim.focus("Local folder").unwrap();
         });
+    }
+
+    #[test]
+    fn command_palette_shortcut_focuses_search_and_returns_from_a_real_submenu() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let toggle = || {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            toggle();
+            sim.type_text("clone remote").unwrap();
+            assert!(sim.focus("New thread without a project").is_err());
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Local folder").unwrap();
+            sim.click("Back").unwrap();
+            sim.focus("Search commands, projects, and threads...")
+                .unwrap();
+            assert!(sim.focus("New thread without a project").is_err());
+            toggle();
+            assert!(
+                sim.focus("Search commands, projects, and threads...")
+                    .is_err()
+            );
+        });
+        assert!(!profile.join("local-projects").exists());
+        assert!(!profile.join("projects").exists());
     }
 
     #[test]

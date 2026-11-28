@@ -1,5 +1,6 @@
 //! Local-project source palette and path field. Visual reference: T3 v0.1.11 desktop.
 
+use crate::root_palette::{self, RootPalette};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use icu_normalizer::ComposingNormalizer;
@@ -38,6 +39,7 @@ const BROWSE_LIST_MAX_HEIGHT: f32 = 224.0;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Picker {
     Closed,
+    Root,
     Sources,
     Local,
     New,
@@ -47,6 +49,7 @@ pub enum Picker {
 }
 
 pub enum ProjectRequest {
+    RootAction(root_palette::Action),
     Open {
         input: PathBuf,
         create_if_missing: bool,
@@ -75,7 +78,7 @@ impl NewProject {
         }
     }
 
-    fn reset(&self) {
+    pub fn reset(&self) {
         self.editor.clear();
         self.preview.set(String::new());
         self.existing_selected.set(false);
@@ -1409,7 +1412,10 @@ pub fn overlay(
     new_project: NewProject,
     remote: RemoteFlow,
     thread_projects: ThreadProjects,
+    root: RootPalette,
     device: &str,
+    current_name: Option<&str>,
+    can_scratch: bool,
     current_project: Option<&Path>,
     project_data: Option<PathBuf>,
     creating: bool,
@@ -1435,13 +1441,25 @@ pub fn overlay(
             .get()
             .is_none_or(|listing| local_browse.browse_rows(&listing).is_empty());
     if current == Picker::Closed {
+        root.remember_root(false);
         return workspace;
     }
+    let actions = root_palette::entries(current_name, project_data.is_some(), can_scratch);
+    let root_matches = if current == Picker::Root {
+        root_palette::filtered(&actions, &root.query.get())
+    } else {
+        Vec::new()
+    };
+    let return_to_root = root.returns_to_root();
+    let back_root = root.clone();
     let back = step.clone();
     let close = step.clone();
     let shortcut_step = step.clone();
     let shortcut_edit = new_project.clone();
     let shortcut_url = remote.url.clone();
+    let shortcut_root = root.edit.clone();
+    let shortcut_thread_picker = thread_projects.query.clone();
+    let shortcut_root_focus = root.focus.clone();
     let shortcut_local = path.clone();
     let shortcut_clone = remote.destination.clone();
     let new_existing_selected = current == Picker::New && new_project.existing_selected.get();
@@ -1619,35 +1637,106 @@ pub fn overlay(
             16.0
         },
         Row::new(vec![
-            Button::with_child("Back", icon("arrow-left", 16.0, MUTED))
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .fixed_size(Size::new(16.0, 24.0))
-                        .padding(EdgeInsets::ZERO),
-                )
-                .enabled(!creating)
-                .on_click(move || {
-                    if creating {
-                        return;
-                    }
-                    back.set(
-                        if matches!(
-                            current,
-                            Picker::Local
-                                | Picker::New
-                                | Picker::RemoteUrl
-                                | Picker::CloneDestination
-                        ) {
-                            Picker::Sources
-                        } else {
-                            Picker::Closed
-                        },
-                    );
-                })
-                .into(),
+            if current == Picker::Root {
+                icon("search", 16.0, MUTED)
+            } else {
+                Button::with_child("Back", icon("arrow-left", 16.0, MUTED))
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(16.0, 24.0))
+                            .padding(EdgeInsets::ZERO),
+                    )
+                    .enabled(!creating)
+                    .on_click(move || {
+                        if creating {
+                            return;
+                        }
+                        back.set(
+                            if return_to_root
+                                && matches!(
+                                    current,
+                                    Picker::Sources | Picker::New | Picker::ThreadProjects
+                                )
+                            {
+                                back_root.focus.request_focus();
+                                Picker::Root
+                            } else if matches!(
+                                current,
+                                Picker::Local
+                                    | Picker::New
+                                    | Picker::RemoteUrl
+                                    | Picker::CloneDestination
+                            ) {
+                                Picker::Sources
+                            } else {
+                                Picker::Closed
+                            },
+                        );
+                    })
+                    .into()
+            },
             Widget::from(SizedBox::new().width(8.0)),
-            if current == Picker::ThreadProjects {
+            if current == Picker::Root {
+                let changed = root.clone();
+                let key_root = root.clone();
+                let run = submit.clone();
+                Expanded::new(
+                    KeyboardListener::new(
+                        EditableText::new(root.edit.clone())
+                            .focus_node(root.focus.clone())
+                            .autofocus(true)
+                            .placeholder("Search commands, projects, and threads...")
+                            .placeholder_color(MUTED)
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(14.0)
+                                    .line_height_absolute(20.0)
+                                    .color(FOOTER_INK),
+                            )
+                            .on_changed(move |value| changed.changed(value)),
+                    )
+                    .include_semantics(false)
+                    .on_key(move |event| {
+                        if !event.state.is_down()
+                            || event.is_composing
+                            || key_root.edit.preedit().is_some()
+                            || key_root.edit.composing().is_some()
+                            || event.modifiers.ctrl()
+                            || event.modifiers.meta()
+                            || event.modifiers.alt()
+                            || event.modifiers.shift()
+                        {
+                            return false;
+                        }
+                        let choices = root_palette::filtered(&actions, &key_root.query.get());
+                        let current = key_root
+                            .selected
+                            .get()
+                            .filter(|&index| index < choices.len());
+                        match event.code {
+                            Code::ArrowUp | Code::ArrowDown => {
+                                key_root.selected.set(next_browse_highlight(
+                                    current,
+                                    choices.len(),
+                                    event.code == Code::ArrowDown,
+                                ));
+                                true
+                            }
+                            Code::Enter | Code::NumpadEnter => {
+                                if !event.repeat
+                                    && let Some(choice) = current.and_then(|i| choices.get(i))
+                                {
+                                    run(ProjectRequest::RootAction(choice.action));
+                                }
+                                true
+                            }
+                            _ => false,
+                        }
+                    }),
+                )
+                .into()
+            } else if current == Picker::ThreadProjects {
                 let edit = thread_projects.clone();
                 let search = thread_projects.clone();
                 let submit = submit.clone();
@@ -1803,6 +1892,68 @@ pub fn overlay(
         .cross_axis_alignment(CrossAxisAlignment::Center),
     )];
     match current {
+        Picker::Root => {
+            if root_matches.is_empty() {
+                rows.push(
+                    Container::new()
+                        .height(100.0)
+                        .child(Center::new(
+                            Text::new("No matching commands, projects, or threads.").style(
+                                crate::typography::interface()
+                                    .font_size(14.0)
+                                    .line_height_absolute(20.0)
+                                    .color(MUTED),
+                            ),
+                        ))
+                        .into(),
+                );
+            } else {
+                rows.push(space(8.0));
+                rows.push(folder_group_heading("Actions"));
+                let selected = root.selected.get();
+                for (index, entry) in root_matches.iter().enumerate() {
+                    let run = submit.clone();
+                    let action = entry.action;
+                    let content = row(
+                        32.0,
+                        Row::new(vec![
+                            icon(entry.icon, 16.0, MUTED),
+                            Text::new(entry.title.clone())
+                                .style(
+                                    crate::typography::interface()
+                                        .font_size(14.0)
+                                        .line_height_absolute(20.0)
+                                        .color(FOOTER_INK),
+                                )
+                                .into(),
+                        ])
+                        .spacing(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                    );
+                    rows.push(
+                        ActionSurface::with_child(
+                            Container::new()
+                                .decoration(
+                                    BoxDecoration::new()
+                                        .color(if selected == Some(index) {
+                                            NEW_HIGHLIGHT
+                                        } else {
+                                            Color::TRANSPARENT
+                                        })
+                                        .border_radius(BorderRadius::circular(4.0)),
+                                )
+                                .child(content),
+                        )
+                        .size(Size::new(574.0, 32.0))
+                        .label(entry.title.clone())
+                        .hover_color(Color::rgba(241, 241, 244, 255))
+                        .on_press(move || run(ProjectRequest::RootAction(action)))
+                        .into(),
+                    );
+                }
+                rows.push(space(8.0));
+            }
+        }
         Picker::Sources => {
             rows.push(row(28.0, label("Sources", 12.0, FontWeight::W500, MUTED)));
             let create_source = row(
@@ -2227,7 +2378,15 @@ pub fn overlay(
         }
         Picker::Closed => unreachable!(),
     }
-    let footer = if current == Picker::RemoteUrl {
+    let footer = if current == Picker::Root {
+        local_folder_footer(
+            root.selected.get().is_some() && !root_matches.is_empty(),
+            false,
+            move || {
+                close.set(Picker::Closed);
+            },
+        )
+    } else if current == Picker::RemoteUrl {
         remote_url_footer(move || {
             close.set(Picker::Closed);
         })
@@ -2237,7 +2396,7 @@ pub fn overlay(
         } else {
             remote.highlighted.get().is_some()
         };
-        local_folder_footer(show_select, move || {
+        local_folder_footer(show_select, true, move || {
             close.set(Picker::Closed);
         })
     } else if current == Picker::New {
@@ -2310,7 +2469,7 @@ pub fn overlay(
     };
     if !matches!(
         current,
-        Picker::New | Picker::RemoteUrl | Picker::Local | Picker::CloneDestination
+        Picker::Root | Picker::New | Picker::RemoteUrl | Picker::Local | Picker::CloneDestination
     ) {
         rows.push(space(16.0));
     }
@@ -2353,6 +2512,8 @@ pub fn overlay(
             .callbacks(GestureCallbacks {
                 on_key: Some(Rc::new(move |event| {
                     let active_editor = match current {
+                        Picker::Root => Some(&shortcut_root),
+                        Picker::ThreadProjects => Some(&shortcut_thread_picker),
                         Picker::New => Some(&shortcut_edit.editor),
                         Picker::RemoteUrl => Some(&shortcut_url),
                         Picker::Local => Some(&shortcut_local),
@@ -2376,10 +2537,19 @@ pub fn overlay(
                             Picker::RemoteUrl => shortcut_url.text().is_empty(),
                             Picker::Local => shortcut_local.text().is_empty(),
                             Picker::CloneDestination => shortcut_clone.text().is_empty(),
+                            Picker::ThreadProjects if return_to_root => {
+                                shortcut_thread_picker.text().is_empty()
+                            }
                             _ => false,
                         }
                     {
-                        shortcut_step.set(Picker::Sources);
+                        if return_to_root && matches!(current, Picker::New | Picker::ThreadProjects)
+                        {
+                            shortcut_step.set(Picker::Root);
+                            shortcut_root_focus.request_focus();
+                        } else {
+                            shortcut_step.set(Picker::Sources);
+                        }
                         true
                     } else {
                         false
@@ -2393,7 +2563,7 @@ pub fn overlay(
     .into()
 }
 
-fn local_folder_footer(show_select: bool, close: impl Fn() + 'static) -> Widget {
+fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 'static) -> Widget {
     let text = |value| {
         Text::new(value)
             .style(
@@ -2446,7 +2616,9 @@ fn local_folder_footer(show_select: bool, close: impl Fn() + 'static) -> Widget 
     if show_select {
         hints.push(group(vec![key_text("Enter"), text("Select")]).into());
     }
-    hints.push(group(vec![key_text("Backspace"), text("Back")]).into());
+    if show_back {
+        hints.push(group(vec![key_text("Backspace"), text("Back")]).into());
+    }
     hints.push(
         ActionSurface::with_child(group(vec![key_text("Esc"), text("Close")]))
             .label("Close")
