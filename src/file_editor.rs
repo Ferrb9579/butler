@@ -20,6 +20,8 @@ enum Reload {
 #[derive(Clone)]
 pub struct Editor {
     field: TextEditingController,
+    focus: FocusNode,
+    focused: Signal<bool>,
     queue: Rc<RefCell<SaveSession>>,
     pending: Rc<RefCell<Option<incular::runtime::TaskHandle>>>,
     revision: Signal<u64>,
@@ -36,6 +38,8 @@ impl Editor {
         field.set_text(queue.draft());
         Self {
             field,
+            focus: FocusNode::new(),
+            focused: Signal::new(false),
             queue: Rc::new(RefCell::new(queue)),
             pending: Default::default(),
             revision: Signal::new(0),
@@ -44,6 +48,23 @@ impl Editor {
             ready: Default::default(),
             reload: Default::default(),
         }
+    }
+
+    pub fn focus_open_content(&self, reveal_line: Option<usize>) {
+        if self.field.selection_if_set().is_none() {
+            let at = self.field.with_value(|value| {
+                reveal_line.map_or(0, |line| {
+                    value
+                        .text
+                        .split_inclusive('\n')
+                        .take(line.saturating_sub(1))
+                        .map(str::len)
+                        .sum()
+                })
+            });
+            self.field.set_selection(TextSelection::collapsed(at));
+        }
+        self.focus.request_focus();
     }
 
     pub fn phase(&self) -> SavePhase {
@@ -216,6 +237,14 @@ impl Editor {
                 .with_initial_scroll_offset((y - 40.0).max(0.0));
         }
         let reveal_range = reveal.and_then(|line| geometry.range(line));
+        let active_range = if self.focused.get() {
+            self.field
+                .selection_if_set()
+                .filter(|range| range.is_collapsed())
+                .and_then(|range| geometry.range(geometry.line_at(range.extent)))
+        } else {
+            None
+        };
         let gutter = Container::new()
             .width(GUTTER)
             .alignment(Alignment::TOP_RIGHT)
@@ -230,18 +259,29 @@ impl Editor {
         let editor = self.clone();
         let field = Widget::from(
             EditableText::new(self.field.clone())
+                .focus_node(self.focus.clone())
                 .on_changed(move |text| editor.set_contents(text))
                 .input_type(TextInputTypeHint::Multiline)
                 .input_action(TextInputActionHint::Newline)
                 .min_lines(Some(1))
                 .max_lines(None)
-                .cursor_color(INK)
+                .cursor_color(Color::rgba(0, 159, 255, 255))
                 .cursor_width(CARET_WIDTH)
                 .autocorrect(false)
                 .enable_suggestions(false)
                 .style(monospace(13.0).color(INK)),
         )
         .accessibility_label(format!("Edit file: {relative}"));
+        // The active-line tint belongs to the editor focus, not to an open
+        // tab or a search result. This wrapper observes retained focus.
+        let focused = self.focused.clone();
+        let field = Focus::new(field)
+            .skip_traversal(true)
+            .can_request_focus(false)
+            .include_semantics(false)
+            .on_focus_change(move |has_focus| {
+                focused.set(has_focus);
+            });
         let request = self.clone();
         let primary = if cfg!(target_os = "macos") {
             Modifiers::META
@@ -266,17 +306,18 @@ impl Editor {
             Expanded::new(text_field).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Start);
-        let content: Widget = if let Some((top, height)) = reveal_range {
+        // T3's shipped light Pierre editor uses #e6f0ff under the first
+        // active line and the same blue caret as the package's modified color.
+        let tinted = reveal_range
+            .map(|range| (range, Color::rgba(254, 249, 195, 255)))
+            .or_else(|| active_range.map(|range| (range, Color::rgba(230, 240, 255, 255))));
+        let content: Widget = if let Some(((top, height), tint)) = tinted {
             Stack::new(Vec::<Widget>::from([
-                Positioned::new(
-                    Container::new()
-                        .height(height)
-                        .color(Color::rgba(254, 249, 195, 255)),
-                )
-                .left(0.0)
-                .right(0.0)
-                .top(top)
-                .into(),
+                Positioned::new(Container::new().height(height).color(tint))
+                    .left(0.0)
+                    .right(0.0)
+                    .top(top)
+                    .into(),
                 contents.into(),
             ]))
             .into()
@@ -392,11 +433,16 @@ fn unwrapped_width(text: &str, viewport: f32) -> f32 {
 }
 
 struct GutterGeometry {
+    starts: Vec<usize>,
     numbers: String,
     ranges: Vec<(f32, f32)>,
 }
 
 impl GutterGeometry {
+    fn line_at(&self, byte: usize) -> usize {
+        self.starts.partition_point(|&start| start <= byte)
+    }
+
     fn range(&self, one_based: usize) -> Option<(f32, f32)> {
         self.ranges.get(one_based.checked_sub(1)?).copied()
     }
@@ -445,7 +491,11 @@ fn gutter_geometry(text: &str, wrap_width: Option<f32>) -> GutterGeometry {
             ranges[line - 1].1 += 20.0;
         }
     }
-    GutterGeometry { numbers, ranges }
+    GutterGeometry {
+        starts,
+        numbers,
+        ranges,
+    }
 }
 
 #[cfg(test)]

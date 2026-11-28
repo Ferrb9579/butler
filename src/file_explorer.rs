@@ -1,7 +1,7 @@
 //! File explorer state for T3 v0.1.11 FileBrowserPanel and FileExplorerPane.
 //! Listings are lazy: opening a folder reads only its direct children.
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE, RULE, label},
+    empty_workspace::{INK, MUTED, PAGE, label},
     settings_icons::{file_tree_chevron, file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -441,7 +441,12 @@ impl Explorer {
                         )
                         .on_click(move || refresh.refresh())
                         .into(),
-                    Expanded::new(search).into(),
+                    Expanded::new(
+                        Container::new()
+                            .padding(EdgeInsets::only(9.0, 0.0, 0.0, 0.0))
+                            .child(search),
+                    )
+                    .into(),
                     bulk_toggle,
                 ]))
                 .spacing(4.0)
@@ -456,6 +461,11 @@ impl Explorer {
         const TREE_ROW_HEIGHT: f32 = 24.0;
         const TREE_ICON_WIDTH: f32 = 16.0;
         const TREE_ROW_GAP: f32 = 6.0 * 0.8;
+        const TREE_GUTTER: f32 = 16.0;
+        const TREE_ROW_PADDING: f32 = 8.0 * 0.8;
+        // Spacing lane: icon half-width minus its rule center, plus the
+        // package's compact level gap and the lane-to-icon row gap.
+        const TREE_LEVEL_INDENT: f32 = TREE_ICON_WIDTH / 2.0 - 0.5 + 8.0 * 0.8 + TREE_ROW_GAP;
         let list = ListView::builder(rows.len(), move |n| {
             let (entry, depth) = &rows[n];
             let is_selected = !entry.directory && entry.path == selected;
@@ -476,7 +486,7 @@ impl Explorer {
                             crate::typography::interface()
                                 .font_size(12.0)
                                 .line_height_absolute(20.0)
-                                .color(INK),
+                                .color(Color::rgba(24, 24, 27, 255)),
                         ),
                 )
                 .into(),
@@ -498,42 +508,50 @@ impl Explorer {
             };
             let row = Widget::from(
                 Container::new()
-                    .padding(EdgeInsets::only(8.0 + 12.0 * *depth as f32, 0.0, 8.0, 0.0))
+                    .padding(EdgeInsets::symmetric(TREE_GUTTER, 0.0))
                     .child(
-                        Button::with_child(format!("{action}: {}", path.display()), row.into())
-                            .style(
-                                ButtonStyle::new()
-                                    .variant(ButtonVariant::Ghost)
-                                    .height(TREE_ROW_HEIGHT)
-                                    .padding(EdgeInsets::symmetric(7.0, 0.0))
-                                    .alignment(Alignment::CENTER_LEFT)
-                                    .background(if is_selected {
-                                        Color::rgba(224, 224, 224, 255)
-                                    } else {
-                                        Color::TRANSPARENT
-                                    }),
-                            )
-                            .on_click(move || {
-                                if directory {
-                                    if searching {
-                                        search_select.clear_query();
-                                        search_select.reveal(&path);
-                                    }
-                                    search_select.toggle(path.clone());
+                        Button::with_child(
+                            format!("{action}: {}", path.display()),
+                            Container::new()
+                                .padding(EdgeInsets::only(
+                                    TREE_LEVEL_INDENT * *depth as f32,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                ))
+                                .child(row)
+                                .into(),
+                        )
+                        .style(
+                            ButtonStyle::new()
+                                .variant(ButtonVariant::Ghost)
+                                .height(TREE_ROW_HEIGHT)
+                                .padding(EdgeInsets::symmetric(TREE_ROW_PADDING - 1.0, 0.0))
+                                .alignment(Alignment::CENTER_LEFT)
+                                .background(if is_selected {
+                                    Color::rgba(224, 224, 224, 255)
                                 } else {
-                                    open(path.clone());
+                                    Color::TRANSPARENT
+                                }),
+                        )
+                        .on_click(move || {
+                            if directory {
+                                if searching {
+                                    search_select.clear_query();
+                                    search_select.reveal(&path);
                                 }
-                            }),
+                                search_select.toggle(path.clone());
+                            } else {
+                                open(path.clone());
+                            }
+                        }),
                     ),
             );
             actions.row(row, &entry.path)
         })
         .item_extent(TREE_ROW_HEIGHT)
         .controller(self.scroll.clone());
-        let mut body = vec![
-            Widget::from(header),
-            Container::new().height(1.0).color(RULE).into(),
-        ];
+        let mut body = vec![Widget::from(header), SizedBox::new().height(4.0).into()];
         if let Some(message) = message {
             body.push(
                 Container::new()

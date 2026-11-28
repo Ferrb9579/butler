@@ -2066,7 +2066,7 @@ capture_native_file_preview() {
   done
   (( tick < 15 )) || return 1
   settings_phrase "$prefix-opened.png" '249x168+1028+78' 'Search files' 11 >/dev/null || return 1
-  settings_phrase "$prefix-opened.png" '249x168+1028+78' 'project-note.txt' 11 >/dev/null || return 1
+  settings_phrase "$prefix-opened.png" '249x300+1028+78' 'project-note.txt' 11 >/dev/null || return 1
   # Preview tab's close control is 28px wide, with six pixels following it.
   xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
@@ -2222,6 +2222,20 @@ capture_native_png_preview() {
   rm -f -- "$marker"
 }
 
+live_file_search_excerpt() {
+  local file=$1 app=$2 expected=$3 row
+  # The pinned layouts space the first matching excerpt differently.
+  # Verify a complete single line with its logical number and exact words.
+  if [[ "$app" == t3 ]]; then row='470x38+350+198'; else row='535x29+356+158'; fi
+  local observed
+  observed=$(
+    "${transform[@]}" "$file" -crop "$row" +repage -resize 200% -colorspace gray png:- |
+      tesseract stdin stdout --psm 7 2>/dev/null |
+      awk '{$1=$1; print}'
+  ) || return 1
+  [[ "$observed" == "$expected" ]]
+}
+
 capture_large_file_search() {
   local window=$1 app=$2 prefix="$out/$2-large-file-search" tick found=no reveal=no
   local marker="$out/$app-large-file-search-unverified"
@@ -2237,7 +2251,7 @@ capture_large_file_search() {
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-control.png" || return 1
     if palette_text "$prefix-control.png" "$input" 'Amber control' &&
-       settings_phrase "$prefix-control.png" "$result" 'Amber control inside' 11 >/dev/null; then break; fi
+       live_file_search_excerpt "$prefix-control.png" "$app" '1 Amber control inside the short source file'; then break; fi
     sleep 0.35
   done
   (( tick < 16 )) || return 1
@@ -2248,7 +2262,7 @@ capture_large_file_search() {
     "${capture[@]}" -window "$window" "$prefix-deep-result.png" || return 1
     if palette_text "$prefix-deep-result.png" "$input" 'Obsidian needle'; then
       confirmed=yes
-      if settings_phrase "$prefix-deep-result.png" "$result" 'Obsidian needle beyond' 11 >/dev/null &&
+      if live_file_search_excerpt "$prefix-deep-result.png" "$app" '8193 Obsidian needle beyond' &&
          { settings_phrase "$prefix-deep-result.png" "$result" beyond-limit.txt 11 >/dev/null ||
            settings_phrase "$prefix-deep-result.png" "$result" src/beyond-limit.txt 11 >/dev/null; }; then
         found=yes
@@ -2271,8 +2285,21 @@ capture_large_file_search() {
   rm -f -- "$marker"
 }
 
+native_file_tree_src() {
+  local file=$1 tree=$2 observed
+  if settings_phrase "$file" "$tree" src 11; then return 0; fi
+  # The narrow fixture label was misread as “sre” in sparse OCR. Only
+  # accept the independently observed exact chevron and name in this row.
+  observed=$(
+    "${transform[@]}" "$file" -crop '60x23+1049+113' +repage -resize 400% -colorspace gray png:- |
+      tesseract stdin stdout --psm 7 2>/dev/null |
+      awk '{$1=$1; print}'
+  ) || return 1
+  if [[ "$observed" == '> src' ]]; then printf '1077 125\n'; else return 1; fi
+}
+
 capture_native_file_tree_bulk() {
-  local window=$1 prefix="$out/butler-file-tree-bulk" tick
+  local window=$1 prefix="$out/butler-file-tree-bulk" tick coords x y
   local marker="$out/butler-file-tree-bulk-unverified" tree='246x320+1030+115'
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
@@ -2285,14 +2312,18 @@ capture_native_file_tree_bulk() {
   xdotool mousemove 1390 890 || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-collapsed.png" || return 1
-    if settings_phrase "$prefix-collapsed.png" "$tree" src 11 >/dev/null &&
+    if coords=$(native_file_tree_src "$prefix-collapsed.png" "$tree") &&
        ! settings_phrase "$prefix-collapsed.png" "$tree" deep-token.txt 11 >/dev/null &&
        ! settings_phrase "$prefix-collapsed.png" "$tree" project-note.txt 11 >/dev/null; then break; fi
     sleep 0.32
   done
   (( tick < 12 )) || return 1
   # Restore the initially open source folder for the separate clipboard probe.
-  click_project_control "$window" "$prefix-reopen.png" "$tree" src 11 || return 1
+  "${capture[@]}" -window "$window" "$prefix-reopen.png" || return 1
+  coords=$(native_file_tree_src "$prefix-reopen.png" "$tree") || return 1
+  read -r x y <<<"$coords"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-restored.png" "$tree" project-note.txt 11 >/dev/null || return 1
   printf '%s\n' 'Verified real indexed descendant appears on Expand all, disappears on Collapse all, and the original folder can reopen.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
@@ -2422,7 +2453,18 @@ capture_native_file_editor() {
   await_project_phrase "$window" "$prefix-before.png" "$right" "$original" 11 >/dev/null || return 1
   butler_file_breadcrumb "$prefix-before.png" 'src/editor-check.txt'  || return 1
   cmp -s -- "$path" <(printf '%s' "$original") || return 1
-  click_project_control "$window" "$prefix-focus.png" "$right" "$original" 11 || return 1
+  # No click: the palette selection itself must focus the real editor.
+  # Check the sampled T3 active-line color only in the content region.
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-focus.png" || return 1
+    if "${transform[@]}" "$prefix-focus.png" -crop '274x56+746+79' +repage -alpha off \
+         -fuzz 0% -fill black +opaque '#e6f0ff' -fill white -opaque '#e6f0ff' \
+         -format '%[fx:mean]' info: | awk '$1 >= 0.08 { positive=1 } END { exit !positive }'; then
+      break
+    fi
+    sleep 0.25
+  done
+  (( tick < 15 )) || return 1
   xdotool key --clearmodifiers ctrl+a || return 1
   xdotool type --clearmodifiers "$expected" || return 1
   for ((tick=0; tick<20; tick++)); do
@@ -2433,7 +2475,7 @@ capture_native_file_editor() {
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-saved.png" "$right" "$expected" 11 >/dev/null || return 1
   butler_file_breadcrumb "$prefix-saved.png" 'src/editor-check.txt'  || return 1
-  printf '%s\n' 'Verified real X11 keyboard typing and autosave to the named disposable file; the saved bytes exactly match the screenshot text.' >"$notes" || return 1
+  printf '%s\n' 'Verified the palette gave the editor its active line without a click. Real X11 typing and autosave then matched the named disposable file bytes.' >"$notes" || return 1
   rm -f -- "$marker"
 }
 

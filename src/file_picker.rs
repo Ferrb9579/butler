@@ -93,6 +93,7 @@ struct ContentScan {
 #[derive(Clone, Default)]
 struct FileViewport {
     scroll: ScrollController,
+    content_focus: FocusNode,
     reveal_positioned: Rc<Cell<bool>>,
 }
 
@@ -324,11 +325,18 @@ impl Files {
                                 );
                             }
                             if let Some(snapshot) = snapshot {
-                                store
-                                    .editors
-                                    .borrow_mut()
+                                let mut editors = store.editors.borrow_mut();
+                                let editor = editors
                                     .entry((key.root.clone(), key.path.clone()))
                                     .or_insert_with(|| crate::file_editor::Editor::new(snapshot));
+                                if store
+                                    .preview_scrolls
+                                    .borrow()
+                                    .get(&key)
+                                    .is_some_and(|view| view.content_focus.has_primary_focus())
+                                {
+                                    editor.focus_open_content(line);
+                                }
                             }
                             Loading::Ready(Rc::new(content))
                         }
@@ -468,16 +476,22 @@ impl Files {
         let existing = tabs.iter().position(|file| file.key == key);
         if line.is_none() && existing.is_some_and(|at| !matches!(tabs[at].body, Loading::Failed(_)))
         {
+            if let Some(view) = self.preview_scrolls.borrow().get(&key) {
+                view.content_focus.request_focus();
+            }
             return;
         }
         self.large_files.borrow_mut().remove(&key);
         let id = self.file_generation.get().wrapping_add(1);
         self.file_generation.set(id);
         let offset = line.map_or(0.0, |line| line.saturating_sub(3) as f32 * 20.0);
+        let content_focus = FocusNode::new();
+        content_focus.request_focus();
         self.preview_scrolls.borrow_mut().insert(
             key.clone(),
             FileViewport {
                 scroll: ScrollController::new().with_initial_scroll_offset(offset),
+                content_focus,
                 reveal_positioned: Default::default(),
             },
         );
@@ -880,6 +894,32 @@ impl Files {
                     }
                 }
             },
+        };
+        let body = if let Some(viewport) = self.preview_scrolls.borrow().get(&active.key) {
+            let content_focus = viewport.content_focus.clone();
+            let check = content_focus.clone();
+            let selected_line = active.line;
+            let editor = self
+                .editors
+                .borrow()
+                .get(&(active.key.root.clone(), active.key.path.clone()))
+                .cloned();
+            Widget::from(
+                Focus::new(body)
+                    .node(content_focus)
+                    .include_semantics(false)
+                    .skip_traversal(true)
+                    .on_focus_change(move |focused| {
+                        if focused
+                            && check.has_primary_focus()
+                            && let Some(editor) = &editor
+                        {
+                            editor.focus_open_content(selected_line);
+                        }
+                    }),
+            )
+        } else {
+            body
         };
         let contents = if visible && let Some(explorer) = self.explorers.borrow().get(root).cloned()
         {

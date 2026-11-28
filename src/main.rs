@@ -4478,6 +4478,83 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn selecting_a_file_gives_its_new_editor_a_caret_without_clicking_it() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let entry = root.join("focus-note.txt");
+        fs::write(&entry, "original first line\n").unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Focus Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("focus").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open file: focus-note.txt").is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }));
+            sim.press(Code::Enter).unwrap();
+        });
+        // Pump real app tasks without moving focus to an accessibility label.
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(1280.0, 800.0));
+        let frame = |app: &mut Application| {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, bounds, Instant::now())
+                .unwrap()
+                .unwrap();
+        };
+        for _ in 0..25 {
+            frame(&mut app);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (display, _) = app
+            .run_window_frame_at(window, bounds, Instant::now())
+            .unwrap()
+            .unwrap();
+        use incular::rendering::{Brush, PaintCommand};
+        assert!(
+            display.commands().iter().any(|command| matches!(command,
+                PaintCommand::RRect { brush: Brush::Solid(color), rrect }
+                    if *color == Color::rgba(230, 240, 255, 255) && rrect.rect.size.height == 20.0
+            )),
+            "the focus must paint the reference active-line tint"
+        );
+        interact(&mut app, |sim| sim.type_text("At start: ").unwrap());
+        assert!(
+            (0..100).any(|_| {
+                frame(&mut app);
+                if fs::read_to_string(&entry).unwrap() == "At start: original first line\n" {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }),
+            "typing after file selection must go to the first line without clicking the editor"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn content_palette_exposes_a_real_match_past_the_editable_preview_limit() {
         use std::{io::Write, thread, time::Duration};
         let tmp = Fixture::new();
