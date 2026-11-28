@@ -1506,6 +1506,111 @@ mod ui_tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git_url_review_arrows_enter_tab_navigate_and_primary_enter_confirms() {
+        fn checkout(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
+            fs::create_dir(workspace.path().join(".git"))?;
+            fs::write(workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n")
+        }
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let pick = home.join("Choose Destination");
+        let child = pick.join("Proof Child");
+        fs::create_dir_all(child.join("Deep Proof")).unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application_with_transport(
+            Some(profile.clone()),
+            Some(home.clone()),
+            "Fixture".into(),
+            checkout,
+        )
+        .unwrap();
+        let unchecked = pick.clone();
+        interact(&mut app, move |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Git URL").unwrap();
+            sim.type_into("Enter Git clone URL", "Fixture/CaseRepo")
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.press(Code::ArrowDown).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Proof Child").unwrap();
+            assert!(!unchecked.join("CaseRepo").exists());
+            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            sim.press(Code::Tab).unwrap();
+            sim.focus("Deep Proof").unwrap();
+            assert!(!unchecked.join("Proof Child").join("CaseRepo").exists());
+            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            sim.press(Code::ArrowUp).unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.key_up(modifier).unwrap();
+            for _ in 0..100 {
+                if sim.focus("Open provider settings").is_ok() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("explicit primary confirmation did not activate");
+        });
+        let saved = LocalProjects::new(profile).list().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            saved[0].root,
+            child.join("CaseRepo").canonicalize().unwrap()
+        );
+        assert!(!pick.join("CaseRepo").exists());
+        assert!(!home.join("CaseRepo").exists());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git_url_review_empty_backspace_returns_to_sources_without_checkout() {
+        fn no_checkout(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {
+            panic!("closing a preview must not clone");
+        }
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application_with_transport(
+            Some(profile.clone()),
+            Some(tmp.0.clone()),
+            "Fixture".into(),
+            no_checkout,
+        )
+        .unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Git URL").unwrap();
+            sim.type_into("Enter Git clone URL", "Fixture/CaseRepo")
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.press(Code::Delete).unwrap();
+            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            sim.press(Code::Backspace).unwrap();
+            sim.focus("Git URL").unwrap();
+            assert!(sim.focus("Create & Clone").is_err());
+        });
+        assert!(!profile.join("local-projects").exists());
+        assert!(!tmp.0.join("CaseRepo").exists());
+    }
+
+    #[test]
     fn git_url_footer_hints_only_working_actions_and_keyboard_keeps_clone_explicit() {
         fn never_clone(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {
             panic!("the Git URL keyboard test must not reach the clone transport")

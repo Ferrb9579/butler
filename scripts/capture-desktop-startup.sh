@@ -1162,6 +1162,12 @@ capture_butler_git_url_keys() {
   await_project_phrase "$window" "$prefix-destination-typeahead.png" "$rows" 'Review Alpine' 11 >/dev/null || return 1
   ! settings_phrase "$prefix-destination-typeahead.png" "$rows" 'Review Alpha' 11 >/dev/null || return 1
   ! settings_phrase "$prefix-destination-typeahead.png" "$rows" 'Review Alpine File' 11 >/dev/null || return 1
+  # Tab is navigation only. The first Tab enters the sole row. Up selects
+  # the only child in that new parent, and the next Tab enters it too.
+  xdotool windowfocus "$window" key --clearmodifiers Tab || return 1
+  await_project_phrase "$window" "$prefix-destination-tab.png" "$rows" 'Review Deep' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Up Tab || return 1
+  await_project_phrase "$window" "$prefix-destination-highlighted-tab.png" "$rows" 'Arrow Proof' 11 >/dev/null || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   await_git_url_key_frame "$window" "$prefix-destination-closed.png" closed
 }
@@ -1173,18 +1179,19 @@ verify_butler_git_url_keys() (
   printf '%s\n' \
     'Optional Butler-only raw X11 Git URL keyboard fixture; separate from the click comparison.' \
     'A focused Backspace deletes one character; Backspace on empty returns to Sources; Escape closes to the landing.' \
-    'One Return is sent only in the verified URL entry. Review gets autofocused typeahead and Escape, never confirmation.' \
+    'One Return is sent only in the verified URL entry. Review gets typeahead, Tab navigation and Escape, never confirmation.' \
     'A non-root, nonwritable fixture HOME and browse folder block clone staging before the transport can run.' \
     >"$notes" || return 1
-  mkdir -p -m 700 "$runtime/home/FixtureFolder/Review Alpha" "$runtime/home/FixtureFolder/Review Alpine" "$runtime/state/butler" || return 1
+  local browse="$runtime/home/FixtureFolder" deeper="$runtime/home/FixtureFolder/Review Alpine"
+  mkdir -p -m 700 "$browse/Review Alpha" "$deeper/Review Deep/Arrow Proof" "$runtime/state/butler" || return 1
   touch "$runtime/home/FixtureFolder/Review Alpine File" || return 1
   printf '%s\n' 'butler-onboarding-complete-v1' >"$runtime/state/butler/onboarding" || return 1
   # clone_runner deliberately clears ambient Git settings. Keep the actual
   # destination parent read-only instead: clone_stage must create its
   # private staging directory there before it can invoke the transport.
-  chmod 500 "$runtime/home" "$runtime/home/FixtureFolder" || return 1
-  trap 'chmod 700 "$runtime/home" "$runtime/home/FixtureFolder"' EXIT
-  if (( EUID == 0 )) || [[ -w "$runtime/home" || -w "$runtime/home/FixtureFolder" ]]; then
+  chmod 500 "$runtime/home" "$browse" "$deeper" "$deeper/Review Deep" || return 1
+  trap 'chmod 700 "$runtime/home" "$browse" "$deeper" "$deeper/Review Deep"' EXIT
+  if (( EUID == 0 )) || [[ -w "$runtime/home" || -w "$browse" || -w "$deeper" || -w "$deeper/Review Deep" ]]; then
     echo 'Keyboard fixture not launched: could not enforce a nonwritable HOME.' | tee -a "$notes" >&2
     return 1
   fi
@@ -1193,7 +1200,8 @@ verify_butler_git_url_keys() (
   rc=$?
   set -e
   if (( rc != 0 )) || [[ -w "$runtime/home" || -e "$runtime/home/CaseRepo" || -L "$runtime/home/CaseRepo" ||
-       -w "$runtime/home/FixtureFolder" || -e "$runtime/home/FixtureFolder/Review Alpi" ||
+       -w "$browse" || -w "$deeper" || -w "$deeper/Review Deep" ||
+       -e "$browse/Review Alpi" || -e "$deeper/CaseRepo" || -e "$deeper/Review Deep/CaseRepo" ||
        -e "$runtime/state/butler/local-projects" ]] ||
        compgen -G "$runtime/home/.butler-clone-*" >/dev/null ||
        compgen -G "$runtime/home/FixtureFolder/.butler-clone-*" >/dev/null; then

@@ -986,6 +986,8 @@ pub struct RemoteFlow {
     browse: Signal<Option<FolderListing>>,
     browse_directory: Signal<Option<PathBuf>>,
     browse_leaf: Signal<String>,
+    highlighted: Signal<Option<PathBuf>>,
+    scroll: ScrollController,
     home: Signal<Option<PathBuf>>,
     active_project: Signal<Option<PathBuf>>,
     browse_error: Signal<Option<String>>,
@@ -1004,6 +1006,8 @@ impl RemoteFlow {
             browse: Signal::new(None),
             browse_directory: Signal::new(None),
             browse_leaf: Signal::new(String::new()),
+            highlighted: Signal::new(None),
+            scroll: ScrollController::default(),
             home: Signal::new(None),
             active_project: Signal::new(None),
             browse_error: Signal::new(None),
@@ -1020,6 +1024,8 @@ impl RemoteFlow {
         self.browse.set(None);
         self.browse_directory.set(None);
         self.browse_leaf.set(String::new());
+        self.highlighted.set(None);
+        self.scroll.jump_to(0.0);
         self.home.set(None);
         self.active_project.set(None);
         self.browse_error.set(None);
@@ -1061,6 +1067,8 @@ impl RemoteFlow {
     }
 
     fn refresh_browse(&self, query: &str) {
+        self.highlighted.set(None);
+        self.scroll.jump_to(0.0);
         let (directory, leaf) = split_folder_query(query);
         let candidate = self.candidate.get();
         self.browse_leaf.set(
@@ -1142,18 +1150,159 @@ impl RemoteFlow {
         matching_directory_rows(listing, &self.browse_leaf.get())
     }
 
+    fn browse_rows(&self, listing: &FolderListing) -> Vec<(&'static str, String, PathBuf)> {
+        let home = self.home.get().and_then(|path| path.canonicalize().ok());
+        let at_home = is_home_path(&self.destination_text.get())
+            && home.as_deref() == Some(listing.directory.as_path());
+        let up = (!at_home)
+            .then(|| listing.directory.parent())
+            .flatten()
+            .map(|path| {
+                (
+                    "corner-left-up",
+                    "Parent directory".to_owned(),
+                    path.to_owned(),
+                )
+            });
+        up.into_iter()
+            .chain(
+                self.visible_browse(listing)
+                    .into_iter()
+                    .map(|(name, path)| ("folder", name, path)),
+            )
+            .collect()
+    }
+
+    fn editor_key(
+        &self,
+        event: &KeyboardEvent,
+        step: &Signal<Picker>,
+        busy: bool,
+        submit: &impl Fn(ProjectRequest),
+    ) -> bool {
+        if busy
+            || step.get() != Picker::CloneDestination
+            || !event.state.is_down()
+            || event.is_composing
+            || self.destination.preedit().is_some()
+            || self.destination.composing().is_some()
+        {
+            return false;
+        }
+        let mods = event.modifiers;
+        let enter = matches!(event.code, Code::Enter | Code::NumpadEnter);
+        let plain = !mods.ctrl() && !mods.meta() && !mods.alt() && !mods.shift();
+        let primary = !mods.alt()
+            && !mods.shift()
+            && if cfg!(target_os = "macos") {
+                mods.meta() && !mods.ctrl()
+            } else {
+                mods.ctrl() && !mods.meta()
+            };
+        if !plain && !(enter && primary) {
+            return false;
+        }
+        let highlighted = self.highlighted.get();
+        if enter && (primary || highlighted.is_none()) {
+            if !event.repeat
+                && let Some(remote) = self.candidate.get()
+            {
+                let destination = self.destination.text();
+                if !destination.trim().is_empty() {
+                    submit(ProjectRequest::Clone {
+                        remote,
+                        destination,
+                    });
+                }
+            }
+            return true;
+        }
+        let Some(listing) = self.browse.get() else {
+            return false;
+        };
+        let rows = self.browse_rows(&listing);
+        let current = rows
+            .iter()
+            .position(|(_, _, path)| highlighted.as_ref() == Some(path));
+        if matches!(event.code, Code::ArrowUp | Code::ArrowDown) {
+            let next = next_browse_highlight(current, rows.len(), event.code == Code::ArrowDown);
+            self.highlighted
+                .set(next.map(|index| rows[index].2.clone()));
+            if let Some(index) = next {
+                let viewport = (rows.len() as f32 * BROWSE_ROW_HEIGHT).min(160.0);
+                let top = index as f32 * BROWSE_ROW_HEIGHT;
+                let offset = self.scroll.offset();
+                if top < offset {
+                    self.scroll.jump_to(top);
+                } else if top + BROWSE_ROW_HEIGHT > offset + viewport {
+                    self.scroll.jump_to(top + BROWSE_ROW_HEIGHT - viewport);
+                }
+            }
+            return !rows.is_empty();
+        }
+        if !enter && event.code != Code::Tab {
+            return false;
+        }
+        if let Some(index) = current {
+            if !event.repeat {
+                self.navigate_to(&rows[index].2);
+            }
+            return true;
+        }
+        if event.code == Code::Tab {
+            let children = self.visible_browse(&listing);
+            let filter = self.browse_leaf.get();
+            if let Some(FolderTab::Descend(target)) = folder_tab_completion(&children, &filter) {
+                self.navigate_to(target);
+            }
+            // The reference does not insert a multi-row prefix with a pinned clone leaf.
+            return true;
+        }
+        false
+    }
+
     fn browse_action(&self, glyph: &str, name: &str, directory: PathBuf, busy: bool) -> Widget {
         let remote = self.clone();
-        let surface = ActionSurface::with_child(row(
+        let selected = self.highlighted.get().as_ref() == Some(&directory);
+        let content = row(
             32.0,
             Row::new(vec![
                 icon(glyph, 16.0, MUTED),
-                label(name, 14.0, FontWeight::W400, INK),
+                Expanded::new(
+                    Text::new(if glyph == "corner-left-up" {
+                        ".."
+                    } else {
+                        name
+                    })
+                    .style(
+                        crate::typography::interface()
+                            .font_size(14.0)
+                            .line_height_absolute(20.0)
+                            .color(FOOTER_INK),
+                    )
+                    .max_lines(Some(1))
+                    .overflow(TextOverflow::Ellipsis),
+                )
+                .into(),
             ])
             .spacing(8.0)
             .cross_axis_alignment(CrossAxisAlignment::Center),
-        ))
+        );
+        let surface = ActionSurface::with_child(
+            Container::new()
+                .decoration(
+                    BoxDecoration::new()
+                        .color(if selected {
+                            NEW_HIGHLIGHT
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .border_radius(BorderRadius::circular(4.0)),
+                )
+                .child(content),
+        )
         .label(name)
+        .enabled(!busy)
         .size(Size::new(574.0, 32.0))
         .hover_color(Color::rgba(241, 241, 244, 255));
         if busy {
@@ -1221,6 +1370,7 @@ pub fn overlay(
     let shortcut_edit = new_project.clone();
     let shortcut_url = remote.url.clone();
     let shortcut_local = path.clone();
+    let shortcut_clone = remote.destination.clone();
     let new_existing_selected = current == Picker::New && new_project.existing_selected.get();
     let header_create: Widget = if current == Picker::RemoteUrl {
         let enabled = !remote.url_text.get().trim().is_empty();
@@ -1245,14 +1395,21 @@ pub fn overlay(
             !creating && pending.is_some() && !remote.destination_text.get().trim().is_empty();
         let field = remote.destination.clone();
         let submit = submit.clone();
-        palette_submit(
+        let key = if remote.highlighted.get().is_none() {
+            "Enter"
+        } else if cfg!(target_os = "macos") {
+            "⌘ Enter"
+        } else {
+            "Ctrl Enter"
+        };
+        palette_submit_with_key(
             if creating {
                 "Cloning"
             } else {
                 "Create & Clone"
             },
             "Create & Clone",
-            true,
+            Some(key),
             enabled,
             move || {
                 if let Some(remote) = pending.clone() {
@@ -1383,7 +1540,11 @@ pub fn overlay(
     };
     let mut rows = vec![row_with_end_inset(
         48.0,
-        if current == Picker::Local { 10.0 } else { 16.0 },
+        if matches!(current, Picker::Local | Picker::CloneDestination) {
+            10.0
+        } else {
+            16.0
+        },
         Row::new(vec![
             Button::with_child("Back", icon("arrow-left", 16.0, MUTED))
                 .style(
@@ -1479,35 +1640,7 @@ pub fn overlay(
                             .on_changed(move |value| edit.edited_destination(value)),
                     )
                     .include_semantics(false)
-                    .on_key(move |event| {
-                        let mods = event.modifiers;
-                        if creating
-                            || step.get() != Picker::CloneDestination
-                            || !event.state.is_down()
-                            || !matches!(event.code, Code::Enter | Code::NumpadEnter)
-                            || event.is_composing
-                            || confirmation.destination.preedit().is_some()
-                            || confirmation.destination.composing().is_some()
-                            || mods.ctrl()
-                            || mods.meta()
-                            || mods.alt()
-                            || mods.shift()
-                        {
-                            return false;
-                        }
-                        if !event.repeat
-                            && let Some(candidate) = confirmation.candidate.get()
-                        {
-                            let destination = confirmation.destination.text();
-                            if !destination.trim().is_empty() {
-                                submit(ProjectRequest::Clone {
-                                    remote: candidate,
-                                    destination,
-                                });
-                            }
-                        }
-                        true
-                    }),
+                    .on_key(move |event| confirmation.editor_key(&event, &step, creating, &submit)),
                 )
                 .into()
             } else if current == Picker::New {
@@ -1716,16 +1849,7 @@ pub fn overlay(
             // LegendList applies 8 px to both ends; the group heading uses
             // 6 px vertical padding around a 16 px text line.
             rows.push(space(8.0));
-            rows.push(row(
-                28.0,
-                Text::new("Directories").style(
-                    crate::typography::interface()
-                        .font_size(12.0)
-                        .line_height_absolute(16.0)
-                        .font_weight(FontWeight::W500)
-                        .color(MUTED),
-                ),
-            ));
+            rows.push(folder_group_heading("Directories"));
             if let Some(listing) = listing {
                 let mut dirs = Vec::new();
                 let selected = local_browse.highlighted.get();
@@ -1910,52 +2034,41 @@ pub fn overlay(
             }
         }
         Picker::CloneDestination => {
+            rows.push(space(8.0));
             if let Some(candidate) = remote.candidate.get() {
-                rows.push(row(
-                    24.0,
-                    label("Repository", 12.0, FontWeight::W500, MUTED),
-                ));
+                rows.push(folder_group_heading("Repository"));
                 rows.push(row(
                     48.0,
                     source("palette-link", &candidate.input, &candidate.url, true),
                 ));
+                rows.push(space(6.0));
             }
-            rows.push(row(
-                28.0,
-                label("Select where to clone", 12.0, FontWeight::W500, MUTED),
-            ));
+            rows.push(folder_group_heading("Select where to clone"));
             let mut has_choices = false;
             if let Some(listing) = remote.browse.get() {
-                let at_home = home
-                    .as_ref()
-                    .and_then(|path| path.canonicalize().ok())
-                    .is_some_and(|root| root == listing.directory);
-                let mut choices = Vec::new();
-                if !at_home && let Some(parent) = listing.directory.parent() {
-                    choices.push(remote.browse_action(
-                        "corner-left-up",
-                        "Parent directory",
-                        parent.to_owned(),
-                        creating,
-                    ));
-                }
-                for (name, path) in remote.visible_browse(&listing) {
-                    choices.push(remote.browse_action("folder", &name, path, creating));
-                }
+                let choices = remote
+                    .browse_rows(&listing)
+                    .into_iter()
+                    .map(|(glyph, name, path)| remote.browse_action(glyph, &name, path, creating))
+                    .collect::<Vec<_>>();
                 if !choices.is_empty() {
                     has_choices = true;
                     rows.push(
                         Container::new()
                             .height((choices.len() as f32 * 32.0).min(160.0))
-                            .child(SingleChildScrollView::new(
-                                Column::new(choices)
-                                    .main_axis_size(MainAxisSize::Min)
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                            ))
+                            .child(
+                                SingleChildScrollView::new(
+                                    Column::new(choices)
+                                        .main_axis_size(MainAxisSize::Min)
+                                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                                )
+                                .controller(remote.scroll.clone()),
+                            )
                             .into(),
                     );
                 }
             }
+            rows.push(space(8.0));
             if let Some(message) = remote.browse_error.get() {
                 rows.push(row(30.0, label(&message, 13.0, FontWeight::W400, MUTED)));
             }
@@ -2043,8 +2156,12 @@ pub fn overlay(
         remote_url_footer(move || {
             close.set(Picker::Closed);
         })
-    } else if current == Picker::Local {
-        let show_select = local_browse.highlighted.get().is_some();
+    } else if matches!(current, Picker::Local | Picker::CloneDestination) {
+        let show_select = if current == Picker::Local {
+            local_browse.highlighted.get().is_some()
+        } else {
+            remote.highlighted.get().is_some()
+        };
         local_folder_footer(show_select, move || {
             close.set(Picker::Closed);
         })
@@ -2116,10 +2233,16 @@ pub fn overlay(
             }),
         )
     };
-    if !matches!(current, Picker::New | Picker::RemoteUrl | Picker::Local) {
+    if !matches!(
+        current,
+        Picker::New | Picker::RemoteUrl | Picker::Local | Picker::CloneDestination
+    ) {
         rows.push(space(16.0));
     }
-    if !matches!(current, Picker::RemoteUrl | Picker::Local) {
+    if !matches!(
+        current,
+        Picker::RemoteUrl | Picker::Local | Picker::CloneDestination
+    ) {
         rows.push(Container::new().height(1.0).color(RULE).into());
     }
     rows.push(footer);
@@ -2158,6 +2281,7 @@ pub fn overlay(
                         Picker::New => Some(&shortcut_edit.editor),
                         Picker::RemoteUrl => Some(&shortcut_url),
                         Picker::Local => Some(&shortcut_local),
+                        Picker::CloneDestination => Some(&shortcut_clone),
                         _ => None,
                     };
                     if creating
@@ -2176,6 +2300,7 @@ pub fn overlay(
                             Picker::New => shortcut_edit.editor.text().is_empty(),
                             Picker::RemoteUrl => shortcut_url.text().is_empty(),
                             Picker::Local => shortcut_local.text().is_empty(),
+                            Picker::CloneDestination => shortcut_clone.text().is_empty(),
                             _ => false,
                         }
                     {
@@ -2387,9 +2512,25 @@ fn palette_submit(
     enabled: bool,
     click: impl Fn() + 'static,
 ) -> Widget {
+    palette_submit_with_key(
+        text,
+        accessible,
+        with_enter.then_some("Enter"),
+        enabled,
+        click,
+    )
+}
+
+fn palette_submit_with_key(
+    text: &str,
+    accessible: &str,
+    key: Option<&str>,
+    enabled: bool,
+    click: impl Fn() + 'static,
+) -> Widget {
     let mut children = vec![label(text, 12.0, FontWeight::W500, INK)];
-    if with_enter {
-        children.push(shortcut_key("Enter"));
+    if let Some(key) = key {
+        children.push(shortcut_key(key));
     }
     Button::with_child(
         accessible,
@@ -2426,6 +2567,19 @@ fn shortcut_cap(child: Widget) -> Widget {
         )
         .child(child)
         .into()
+}
+
+fn folder_group_heading(title: &str) -> Widget {
+    row(
+        28.0,
+        Text::new(title).style(
+            crate::typography::interface()
+                .font_size(12.0)
+                .line_height_absolute(16.0)
+                .font_weight(FontWeight::W500)
+                .color(MUTED),
+        ),
+    )
 }
 
 fn row(height: f32, child: impl Into<Widget>) -> Widget {
