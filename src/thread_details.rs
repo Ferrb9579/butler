@@ -69,17 +69,23 @@ impl ClipboardWriter {
     }
 
     pub(crate) fn write(&self, text: String) {
-        let Some(dispatcher) = self.0.get() else {
-            return;
-        };
-        dispatcher.dispatch(move |runtime| {
-            if !runtime
-                .write_clipboard(DataTransfer::plain_text(text))
-                .is_ok_and(|report| report.written.contains(&TransferFormat::PlainText))
-            {
-                eprintln!("Butler could not copy the requested text to the clipboard.");
-            }
-        });
+        let _ = self.write_with_receipt(text);
+    }
+
+    pub(crate) fn write_with_receipt(&self, text: String) -> std::sync::mpsc::Receiver<bool> {
+        let (sender, receipt) = std::sync::mpsc::channel();
+        if let Some(dispatcher) = self.0.get() {
+            dispatcher.dispatch(move |runtime| {
+                let copied = runtime
+                    .write_clipboard(DataTransfer::plain_text(text))
+                    .is_ok_and(|report| report.written.contains(&TransferFormat::PlainText));
+                if !copied {
+                    eprintln!("Butler could not copy the requested text to the clipboard.");
+                }
+                let _ = sender.send(copied);
+            });
+        }
+        receipt
     }
 }
 

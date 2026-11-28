@@ -4621,7 +4621,7 @@ mod ui_tests {
         });
         let font = TextStyle::new()
             .font_family("Liberation Mono")
-            .font_size(13.0);
+            .font_size(12.0);
         let shape = |text| -> Vec<u16> {
             incular::text::TextEngine::with_shared(|engine| {
                 engine.layout(text, &font, None, TextAlign::Start).lines[0]
@@ -4653,11 +4653,11 @@ mod ui_tests {
                         brush: Brush::Solid(color),
                     } if *color == Color::rgba(254, 249, 195, 255) => {
                         let at = rrect.rect.origin + *translations.last().unwrap();
-                        if at.y >= 100.0 && at.y + rrect.rect.size.height <= 900.0 {
+                        if at.y >= 100.0 && at.y + rrect.rect.size.height <= 1200.0 {
                             highlighted = Some((at.y, at.y + rrect.rect.size.height));
                         }
                     }
-                    PaintCommand::GlyphRun { run, .. } if run.font_size == 13.0 => {
+                    PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
                         let at = run.origin + *translations.last().unwrap();
                         let has_prefix = |prefix: &[u16]| {
                             run.glyphs
@@ -4668,7 +4668,7 @@ mod ui_tests {
                         };
                         visible |= highlighted.is_some_and(|(top, end)| (top..end).contains(&at.y))
                             && has_prefix(&expected);
-                        lazy_visible |= (100.0..895.0).contains(&at.y)
+                        lazy_visible |= (100.0..1196.0).contains(&at.y)
                             && at.x > 740.0
                             && has_prefix(&lazy_line);
                     }
@@ -4683,7 +4683,7 @@ mod ui_tests {
                 let (paint, _) = app
                     .run_window_frame_at(
                         window,
-                        Constraints::tight(Size::new(1280.0, 900.0)),
+                        Constraints::tight(Size::new(1280.0, 1200.0)),
                         std::time::Instant::now(),
                     )
                     .unwrap()
@@ -4695,6 +4695,39 @@ mod ui_tests {
                 hit
             }),
             "both the highlighted target and a row from the following uncached page must paint in view"
+        );
+        use incular::platform::{TransferFormat, TransferReadRequest};
+        let read_clipboard = |app: &mut Application| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let result = runtime
+                    .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                    .unwrap();
+                sender
+                    .send(result.plain_text_value().unwrap().unwrap().to_string())
+                    .unwrap();
+            });
+            app.process_runtime_work();
+            receiver.try_recv().unwrap()
+        };
+        app.dispatch(|runtime| runtime.set_clipboard_text("Existing transfer"));
+        assert_eq!(read_clipboard(&mut app), "Existing transfer");
+        interact(&mut app, |sim| {
+            sim.click("Copy contents").unwrap();
+            assert!(
+                (0..120).any(|_| {
+                    if sim.focus("Copied").is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                }),
+                "Copied requires the actual platform receipt"
+            );
+        });
+        assert!(
+            read_clipboard(&mut app).as_bytes() == initial,
+            "the explicit copy must include the entire source beyond the visible page"
         );
         assert_eq!(fs::read(&entry).unwrap(), initial);
     }

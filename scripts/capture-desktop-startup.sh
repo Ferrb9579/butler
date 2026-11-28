@@ -260,7 +260,7 @@ capture_one() (
         echo 'Optional native PNG preview did not verify' >&2
       fi
     fi
-    if ! capture_large_file_search "$window" butler; then
+    if ! capture_large_file_search "$window" butler "$runtime"; then
       echo 'Optional Butler large-file search did not verify its control' >&2
     fi
     if ! capture_native_file_tree_bulk "$window"; then
@@ -2236,8 +2236,33 @@ live_file_search_excerpt() {
   [[ "$observed" == "$expected" ]]
 }
 
+capture_native_large_copy() {
+  local window=$1 runtime=$2 source="$2/project/src/beyond-limit.txt" tick
+  local prefix="$out/butler-large-file-copy" marker="$out/butler-large-file-copy-unverified"
+  touch "$marker" || return 1
+  [[ "$runtime" == "$tmp/butler-file-preview" && -f "$source" && ! -L "$source" ]] || return 1
+  (( $(wc -c <"$source") > 1048576 )) || return 1
+  # Only in the isolated file fixture, and only after successful deep reveal.
+  # The Full file header is in the data pane immediately above the hit; its
+  # final button is the 24px Copy contents control, inset 12px on the right.
+  await_project_phrase "$window" "$prefix-ready.png" '250x43+742+76' 'Full file' 11 >/dev/null || return 1
+  butler_file_breadcrumb "$prefix-ready.png" 'src/beyond-limit.txt' || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1000 96 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    if timeout 3s xclip -selection clipboard -out 2>/dev/null | cmp -s -- "$source" -; then
+      "${capture[@]}" -window "$window" "$prefix.png" || return 1
+      printf '%s\n' 'Real X11 Copy contents matched the entire disposable file, including bytes after 1 MiB.' >"$prefix-notes.txt" || return 1
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
 capture_large_file_search() {
-  local window=$1 app=$2 prefix="$out/$2-large-file-search" tick found=no reveal=no
+  local window=$1 app=$2 runtime=${3:-} prefix="$out/$2-large-file-search" tick found=no reveal=no
   local marker="$out/$app-large-file-search-unverified"
   local prompt='Search project contents' input='310x29+385+89' result='550x250+363+123'
   # The current reference labels its real content search after the project;
@@ -2245,6 +2270,7 @@ capture_large_file_search() {
   # from the search icon, which OCR can read as a leading underscore.
   if [[ "$app" == t3 ]]; then prompt='Search in Launch Check'; fi
   touch "$marker" || return 1
+  if [[ "$app" == butler ]]; then touch "$out/butler-large-file-copy-unverified" || return 1; fi
   xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+shift+f || return 1
   await_project_phrase "$window" "$prefix-control-picker.png" '410x37+383+85' "$prompt" 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'Amber control' || return 1
@@ -2277,6 +2303,9 @@ capture_large_file_search() {
     if await_file_line_reveal "$window" "$prefix-deep-preview.png" 'src/beyond-limit.txt' 8193 \
         'Obsidian needle beyond'; then
       reveal=yes
+      if [[ "$app" == butler ]] && ! capture_native_large_copy "$window" "$runtime"; then
+        echo 'Optional native full-file copy did not verify' >&2
+      fi
     fi
   fi
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1

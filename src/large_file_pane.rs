@@ -1,6 +1,11 @@
 //! Read-only source pages on Incular's virtual list. No editable buffer is
 //! installed for a large file, and page reads run off the UI thread.
-use crate::empty_workspace::{INK, MUTED, label};
+use crate::{
+    empty_workspace::{INK, MUTED, PAGE, RULE, label},
+    settings_icons::icon,
+    thread_details::ClipboardWriter,
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
 use butler::large_text::{PAGE_ROWS, PageIndex};
 use incular::prelude::*;
 use std::{
@@ -8,8 +13,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, mpsc::Receiver},
+    time::Duration,
 };
+
+// Pinned VirtualTablePreview.tsx plain-source row and gutter dimensions.
+const SOURCE_ROW_HEIGHT: f32 = 29.0;
+const SOURCE_GUTTER_WIDTH: f32 = 56.0;
+
+pub(crate) fn reveal_offset(line: Option<usize>) -> f32 {
+    line.unwrap_or(1).saturating_sub(1) as f32 * SOURCE_ROW_HEIGHT
+}
 
 // FilePreviewPanel uses its dedicated rich/browser routes for these
 // types rather than WorkspaceLargeTextPreview.
@@ -67,6 +81,15 @@ impl Source {
 type Page = Rc<Result<Arc<Vec<String>>, String>>;
 type Cache = BTreeMap<usize, (usize, Page)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copy {
+    Idle,
+    Reading,
+    AwaitingClipboard,
+    Done,
+    Failed,
+}
+
 #[derive(Clone)]
 pub(crate) struct Pane(Rc<State>);
 
@@ -76,12 +99,18 @@ struct State {
     pending: RefCell<BTreeSet<usize>>,
     scroll: ScrollController,
     wake: Signal<u64>,
+    copy: Signal<Copy>,
+    copy_requested: Cell<bool>,
+    copy_generation: Cell<u64>,
+    copy_reset_pending: Cell<bool>,
+    copy_receipt: RefCell<Option<Receiver<bool>>>,
+    clipboard: ClipboardWriter,
     tick: Cell<usize>,
     revision: Rc<Cell<u64>>,
 }
 
 impl Pane {
-    pub fn new(source: Source, scroll: ScrollController) -> Self {
+    pub fn new(source: Source, scroll: ScrollController, clipboard: ClipboardWriter) -> Self {
         let pages = source
             .initial
             .iter()
@@ -93,6 +122,12 @@ impl Pane {
             pending: RefCell::new(BTreeSet::new()),
             scroll,
             wake: Signal::new(0),
+            copy: Signal::new(Copy::Idle),
+            copy_requested: Cell::new(false),
+            copy_generation: Cell::new(0),
+            copy_reset_pending: Cell::new(false),
+            copy_receipt: Default::default(),
+            clipboard,
             tick: Cell::new(0),
             revision: Default::default(),
         }))
@@ -106,27 +141,74 @@ impl Pane {
             let number = row + 1;
             Widget::stateful_builder(pane.0.revision.clone(), move |_| {
                 match pane.page(page).as_deref() {
-                    Some(Ok(lines)) => numbered_row(
+                    Some(Ok(lines)) => source_row(
                         number,
                         lines.get(row % PAGE_ROWS).map_or("", String::as_str),
                         target == Some(number),
                     ),
-                    Some(Err(reason)) if row % PAGE_ROWS == 0 => {
-                        numbered_row(number, reason, false)
-                    }
-                    _ => numbered_row(number, "", false),
+                    Some(Err(reason)) if row % PAGE_ROWS == 0 => source_row(number, reason, false),
+                    _ => source_row(number, "", false),
                 }
             })
         })
-        .item_extent(20.0)
+        .item_extent(SOURCE_ROW_HEIGHT)
         .controller(self.0.scroll.clone());
+        let status = self.0.copy.get();
+        let pane = self.clone();
+        let busy = matches!(status, Copy::Reading | Copy::AwaitingClipboard);
+        let button: Widget = Button::with_child(
+            match status {
+                Copy::Reading | Copy::AwaitingClipboard => "Copying contents",
+                Copy::Done => "Copied",
+                _ => "Copy contents",
+            },
+            icon(
+                if status == Copy::Done {
+                    "check"
+                } else {
+                    "copy"
+                },
+                14.0,
+                MUTED,
+            ),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(24.0, 24.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .enabled(!busy)
+        .on_click(move || {
+            pane.0
+                .copy_generation
+                .set(pane.0.copy_generation.get().wrapping_add(1));
+            pane.0.copy_requested.set(true);
+            pane.0.copy.set(Copy::Reading);
+        })
+        .into();
         Column::new([
             Widget::from(
                 Container::new()
                     .height(32.0)
-                    .alignment(Alignment::CENTER_LEFT)
                     .padding(EdgeInsets::symmetric(12.0, 0.0))
-                    .child(label("Full file", 12.0, FontWeight::W400, MUTED)),
+                    .child(
+                        Row::new([
+                            Expanded::new(label(
+                                if status == Copy::Failed {
+                                    "Could not copy file contents."
+                                } else {
+                                    "Full file"
+                                },
+                                12.0,
+                                FontWeight::W400,
+                                MUTED,
+                            ))
+                            .into(),
+                            button,
+                        ])
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                    ),
             ),
             Expanded::new(list).into(),
         ])
@@ -147,8 +229,61 @@ impl Pane {
             })
     }
 
+    fn poll_copy(&self, cx: &incular::runtime::BuildContext) {
+        self.0.copy.get();
+        if self.0.copy_requested.replace(false) {
+            let index = self.0.source.index.clone();
+            let pane = self.clone();
+            cx.spawn_blocking(
+                move || index.decoded_source(),
+                move |value, _| {
+                    if let Ok(Ok(text)) = value {
+                        *pane.0.copy_receipt.borrow_mut() =
+                            Some(pane.0.clipboard.write_with_receipt(text));
+                        pane.0.copy.set(Copy::AwaitingClipboard);
+                    } else {
+                        pane.0.copy.set(Copy::Failed);
+                    }
+                },
+            );
+        }
+        if let Some(receipt) = self.0.copy_receipt.borrow_mut().take() {
+            let pane = self.clone();
+            cx.spawn_blocking(
+                move || {
+                    receipt
+                        .recv_timeout(Duration::from_secs(2))
+                        .unwrap_or(false)
+                },
+                move |value, _| {
+                    let copied = value.unwrap_or(false);
+                    pane.0.copy_reset_pending.set(copied);
+                    pane.0
+                        .copy
+                        .set(if copied { Copy::Done } else { Copy::Failed });
+                },
+            );
+        }
+        if self.0.copy_reset_pending.replace(false) {
+            let generation = self.0.copy_generation.get();
+            let pane = self.clone();
+            cx.spawn_into(
+                incular::runtime::sleep(Duration::from_secs(2)),
+                move |value, _| {
+                    if value.is_ok()
+                        && pane.0.copy_generation.get() == generation
+                        && pane.0.copy.get() == Copy::Done
+                    {
+                        pane.0.copy.set(Copy::Idle);
+                    }
+                },
+            );
+        }
+    }
+
     pub fn poll(&self, cx: &incular::runtime::BuildContext) {
         const MAX_PENDING: usize = 4;
+        self.poll_copy(cx);
         self.0.wake.get();
         let offset = self.0.scroll.offset().max(0.0);
         let viewport = self.0.scroll.viewport_extent();
@@ -156,8 +291,8 @@ impl Pane {
         if viewport <= 0.0 || rows == 0 {
             return;
         }
-        let top = (offset / 20.0) as usize / PAGE_ROWS;
-        let bottom = ((offset + viewport) / 20.0).ceil() as usize / PAGE_ROWS;
+        let top = (offset / SOURCE_ROW_HEIGHT) as usize / PAGE_ROWS;
+        let bottom = ((offset + viewport) / SOURCE_ROW_HEIGHT).ceil() as usize / PAGE_ROWS;
         let last = (rows - 1) / PAGE_ROWS;
         let first_needed = top.saturating_sub(1).min(last);
         let last_needed = bottom.saturating_add(1).min(last);
@@ -201,6 +336,58 @@ impl Pane {
             );
         }
     }
+}
+
+fn source_row(number: usize, text: &str, highlighted: bool) -> Widget {
+    // The reference gives plain source rows min-h-[29px], a fixed 56px
+    // number lane with its own background and right border, and a px-3 py-1
+    // content cell. A separate wrapping viewport is still to follow.
+    Container::new()
+        .height(SOURCE_ROW_HEIGHT)
+        .color(if highlighted {
+            Color::rgba(254, 249, 195, 255)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(
+            Row::new([
+                Widget::from(
+                    Container::new()
+                        .width(SOURCE_GUTTER_WIDTH)
+                        .height(SOURCE_ROW_HEIGHT)
+                        .alignment(Alignment::TOP_RIGHT)
+                        .padding(EdgeInsets::only(8.0, 6.0, 8.0, 0.0))
+                        .decoration(BoxDecoration::new().color(PAGE).border(Border {
+                            right: BorderSide::solid(RULE, 1.0),
+                            ..Border::default()
+                        }))
+                        .child(Text::new(number.to_string()).style(source_style(MUTED))),
+                ),
+                Expanded::new(
+                    Container::new()
+                        .alignment(Alignment::TOP_LEFT)
+                        .padding(EdgeInsets::only(12.0, 4.0, 12.0, 0.0))
+                        .child(
+                            Text::new(text)
+                                .soft_wrap(false)
+                                .max_lines(Some(1))
+                                .overflow(TextOverflow::Clip)
+                                .style(source_style(INK)),
+                        ),
+                )
+                .into(),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+        .into()
+}
+
+fn source_style(color: Color) -> TextStyle {
+    TextStyle::new()
+        .font_family("Liberation Mono")
+        .font_size(12.0)
+        .line_height_absolute(16.0)
+        .color(color)
 }
 
 pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widget {

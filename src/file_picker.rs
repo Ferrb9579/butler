@@ -318,10 +318,17 @@ impl Files {
                                     .get(&key)
                                     .cloned()
                                     .unwrap_or_default()
-                                    .scroll;
+                                    .scroll
+                                    .with_initial_scroll_offset(
+                                        crate::large_file_pane::reveal_offset(line),
+                                    );
                                 store.large_files.borrow_mut().insert(
                                     key.clone(),
-                                    crate::large_file_pane::Pane::new(source.clone(), scroll),
+                                    crate::large_file_pane::Pane::new(
+                                        source.clone(),
+                                        scroll,
+                                        store.clipboard.clone(),
+                                    ),
                                 );
                             }
                             if let Some(snapshot) = snapshot {

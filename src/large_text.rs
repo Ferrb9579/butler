@@ -10,6 +10,7 @@ use std::{
 pub const PAGE_ROWS: usize = 32;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ROWS: usize = 5_000_000;
+const MAX_LINE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
@@ -50,17 +51,19 @@ impl PageIndex {
         let mut prefix = [0; 4];
         let mut held = 0;
         let mut byte_position = 0;
+        let mut line_start = 0;
         let mut offsets = vec![0];
         let mut ends_lf = false;
         let mut rows = 0;
         let mut pending_cr = false;
-        let mut finish_row = |at| -> io::Result<()> {
+        let mut finish_row = |at, line_start: &mut u64| -> io::Result<()> {
             if rows >= MAX_ROWS {
                 return Err(io::Error::other(
                     "File exceeds the five-million-row preview limit.",
                 ));
             }
             rows += 1;
+            *line_start = at;
             if rows % PAGE_ROWS == 0 {
                 offsets.push(at);
             }
@@ -77,14 +80,19 @@ impl PageIndex {
             }
             validate_utf8_chunk(bytes, &mut prefix, &mut held)?;
             for &byte in bytes {
+                if byte_position - line_start > MAX_LINE_BYTES {
+                    return Err(io::Error::other(
+                        "A line exceeds the 1 MiB full preview limit.",
+                    ));
+                }
                 if pending_cr && byte != b'\n' {
-                    finish_row(byte_position)?;
+                    finish_row(byte_position, &mut line_start)?;
                 }
                 pending_cr = byte == b'\r';
                 byte_position += 1;
                 ends_lf = byte == b'\n';
                 if ends_lf {
-                    finish_row(byte_position)?;
+                    finish_row(byte_position, &mut line_start)?;
                 }
             }
         }
@@ -95,7 +103,7 @@ impl PageIndex {
             return Err(changed());
         }
         if byte_position > 0 && !ends_lf {
-            finish_row(byte_position)?;
+            finish_row(byte_position, &mut line_start)?;
         }
         if offsets.last().copied() != Some(byte_position) {
             offsets.push(byte_position);
@@ -110,6 +118,23 @@ impl PageIndex {
 
     pub fn rows(&self) -> usize {
         self.rows
+    }
+
+    /// Exact decoded source for a later explicit Copy contents action.
+    /// No clipboard or write operation is performed by this index.
+    pub fn decoded_source(&self) -> io::Result<String> {
+        if self.stamp != Stamp::from(&self.file.metadata()?) {
+            return Err(changed());
+        }
+        let mut bytes = vec![0; self.stamp.bytes as usize];
+        self.file.read_exact_at(&mut bytes, 0)?;
+        if self.stamp != Stamp::from(&self.file.metadata()?) {
+            return Err(changed());
+        }
+        if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+            bytes.drain(..3);
+        }
+        String::from_utf8(bytes).map_err(|_| binary())
     }
 
     pub fn page(&self, index: usize) -> io::Result<Vec<String>> {
@@ -242,6 +267,40 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("changed")
+        );
+    }
+
+    #[test]
+    fn exact_copy_source_keeps_original_line_endings_and_excludes_only_the_bom() {
+        let fixture = Fixture::create();
+        let path = Path::new("source.txt");
+        fs::write(fixture.0.join(path), "\u{feff}hello\r\nfrom\rsource\n").unwrap();
+        let index = PageIndex::open(&fixture.0, path).unwrap();
+        assert_eq!(index.decoded_source().unwrap(), "hello\r\nfrom\rsource\n");
+        fs::write(fixture.0.join(path), "another source").unwrap();
+        assert!(
+            index
+                .decoded_source()
+                .unwrap_err()
+                .to_string()
+                .contains("changed")
+        );
+    }
+
+    #[test]
+    fn oversized_single_line_uses_the_reference_full_preview_limit() {
+        let fixture = Fixture::create();
+        let path = Path::new("long_line.txt");
+        fs::write(
+            fixture.0.join(path),
+            vec![b'x'; MAX_LINE_BYTES as usize + 2],
+        )
+        .unwrap();
+        assert!(
+            PageIndex::open(&fixture.0, path)
+                .unwrap_err()
+                .to_string()
+                .contains("A line exceeds")
         );
     }
 
