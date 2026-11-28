@@ -4,6 +4,8 @@ mod branch_lookup;
 mod composer_drafts;
 mod empty_workspace;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_editor;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_picker;
 mod folder_paste;
 mod message_jump;
@@ -4519,15 +4521,33 @@ mod ui_tests {
             );
             sim.press(Code::Enter).unwrap();
             assert!(
-                wait_for("The Prism Needle is stored on this line."),
-                "file pane must reveal the real line below the first viewport"
+                wait_for("Edit file: src/search-notes.txt"),
+                "file pane must open the real match"
             );
-            sim.focus("64").unwrap();
+        });
+        let window = app.active_window_ids()[0];
+        let (paint, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        let yellow = Color::rgba(254, 249, 195, 255);
+        use incular::rendering::{Brush, PaintCommand};
+        assert!(
+            paint.commands().windows(2).any(|pair| matches!(
+                pair,
+                [PaintCommand::PushTransform { transform }, PaintCommand::RRect { rrect, brush: Brush::Solid(color) }]
+                    if *color == yellow && rrect.rect.size.height == 20.0
+                        && (140.0..760.0).contains(&transform.transform_point(Offset::ZERO).y)
+            )),
+            "the highlighted match must actually be on the viewport"
+        );
+        interact(&mut app, |sim| {
             sim.click("Close file preview").unwrap();
-            assert!(
-                sim.focus("The Prism Needle is stored on this line.")
-                    .is_err()
-            );
+            assert!(sim.focus("Edit file: src/search-notes.txt").is_err());
         });
         assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
@@ -4654,20 +4674,111 @@ mod ui_tests {
                 sim.press(Code::Enter).unwrap();
                 assert!(wait_for(body));
             };
-            open("alpha", "Open file: alpha.txt", "Alpha preview body.");
-            open("beta", "Open file: beta.txt", "Beta preview body.");
+            open("alpha", "Open file: alpha.txt", "Edit file: alpha.txt");
+            open("beta", "Open file: beta.txt", "Edit file: beta.txt");
             sim.focus("Show file: alpha.txt").unwrap();
             sim.focus("Show file: beta.txt").unwrap();
             sim.click("Show file: alpha.txt").unwrap();
-            sim.focus("Alpha preview body.").unwrap();
+            sim.focus("Edit file: alpha.txt").unwrap();
             sim.click("Close file preview").unwrap();
-            sim.focus("Beta preview body.").unwrap();
+            sim.focus("Edit file: beta.txt").unwrap();
             assert!(sim.focus("Show file: alpha.txt").is_err());
             sim.click("Close file preview").unwrap();
             assert!(sim.focus("Show file: beta.txt").is_err());
         });
         assert_eq!(fs::read_to_string(alpha).unwrap(), "Alpha preview body.");
         assert_eq!(fs::read_to_string(beta).unwrap(), "Beta preview body.");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn local_file_editor_saves_actual_typing_after_t3_debounce_and_refuses_a_stale_revision() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("revision.txt");
+        let original = b"\xef\xbb\xbfOld line\r\n";
+        fs::write(&path, original).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Editor Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let target = path.clone();
+        interact(&mut app, move |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let chord = |character: &str, key| {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character(character.into()), key)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            let wait_for = |predicate: &dyn Fn() -> bool| {
+                (0..110).any(|_| {
+                    if predicate() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            chord("p", Code::KeyP);
+            sim.type_text("revision").unwrap();
+            assert!(wait_for(&|| sim.focus("Open file: revision.txt").is_ok()));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for(&|| sim.focus("Edit file: revision.txt").is_ok()));
+            assert_eq!(fs::read(&target).unwrap(), original);
+            chord("a", Code::KeyA);
+            sim.type_text("Actual edited text").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.type_text("Another line").unwrap();
+            sim.press(Code::Enter).unwrap();
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                original,
+                "an input event does not save immediately"
+            );
+            let changed = b"\xef\xbb\xbfActual edited text\r\nAnother line\r\n";
+            assert!(
+                wait_for(&|| {
+                    let _ = sim.focus("Edit file: revision.txt");
+                    fs::read(&target).unwrap() == changed
+                }),
+                "500 ms autosave must persist typed contents; disk now contains {:?}",
+                String::from_utf8_lossy(&fs::read(&target).unwrap())
+            );
+            fs::write(&target, b"External change.\n").unwrap();
+            chord("a", Code::KeyA);
+            sim.type_text("Unsaved local change").unwrap();
+            chord("s", Code::KeyS);
+            assert!(wait_for(&|| sim
+                .focus("The file changed on disk. Reopen it before saving.")
+                .is_ok()));
+            assert_eq!(fs::read(&target).unwrap(), b"External change.\n");
+            sim.click("Reload from disk…").unwrap();
+            sim.click("Keep draft").unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"External change.\n");
+            sim.click("Reload from disk…").unwrap();
+            sim.click("Discard draft and reload").unwrap();
+            assert!(wait_for(&|| sim.focus("Reload from disk…").is_err()
+                && sim.focus("Discard draft and reload").is_err()));
+            assert!(wait_for(&|| sim
+                .focus("The file changed on disk. Reopen it before saving.")
+                .is_err()));
+            sim.focus("Edit file: revision.txt").unwrap();
+            chord("a", Code::KeyA);
+            sim.type_text("Typed after explicit reload").unwrap();
+            sim.click("Close file preview").unwrap();
+            assert!(wait_for(&|| {
+                let _ = sim.focus("Editor Fixture");
+                fs::read(&target).unwrap() == b"Typed after explicit reload"
+            }));
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4683,6 +4794,7 @@ mod ui_tests {
 let preview_anchor = 73;
 ";
         fs::write(&sample, original).unwrap();
+        std::fs::hard_link(&sample, root.join("linked-copy.rs")).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Preview Project")
             .unwrap();

@@ -5,6 +5,8 @@ pub mod managed_projects;
 pub mod onboarding;
 pub mod profile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod project_file_edit;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_file_views;
 pub mod projects;
 pub mod remote_projects;

@@ -254,6 +254,9 @@ capture_one() (
     if ! capture_native_png_preview "$window"; then
       echo 'Optional native PNG preview did not verify' >&2
     fi
+    if ! capture_native_file_editor "$window" "$runtime"; then
+      echo 'Optional native workspace editor did not verify' >&2
+    fi
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -1897,9 +1900,25 @@ capture_native_root_depth() {
   capture_native_root_message "$window" butler-root-depth-message
 }
 
+reference_file_contents_visible() {
+  local frame=$1 path body
+  path=$(
+    "${transform[@]}" "$frame" -crop '275x34+742+36' +repage -resize 400% -colorspace gray png:- |
+      tesseract stdin stdout --psm 7 2>/dev/null
+  ) || return 1
+  [[ "$path" == *'Launch Check'* && "$path" == *'src'* && "$path" == *'project-note.txt'* ]] || return 1
+  body=$(
+    "${transform[@]}" "$frame" -crop '282x68+742+83' +repage -resize 400% -colorspace gray png:- |
+      tesseract stdin stdout --psm 6 2>/dev/null |
+      tr '\n' ' ' | awk '{$1=$1; print}'
+  ) || return 1
+  # With the reference explorer open, logical line 1 wraps across two visual rows.
+  [[ "$body" == '1 Pocket compass from the saved file 2 Second fixture line'* ]]
+}
+
 capture_reference_file_preview() {
   local window=$1 prefix="$out/t3-file-preview" frame tick
-  local input='488x40+386+84' results='516x148+369+133' right='545x314+720+38'
+  local input='488x40+386+84' results='516x148+369+133'
   xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
   await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'project-note' || return 1
@@ -1914,8 +1933,13 @@ capture_reference_file_preview() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-opened.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null || return 1
-  settings_phrase "$prefix-opened.png" "$right" 'Second fixture line' 11 >/dev/null
+  frame="$prefix-opened.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if reference_file_contents_visible "$frame"; then return 0; fi
+    sleep 0.4
+  done
+  return 1
 }
 
 verify_reference_file_preview() (
@@ -2089,6 +2113,41 @@ capture_native_png_preview() {
   rm -f -- "$marker"
 }
 
+capture_native_file_editor() {
+  local window=$1 runtime=$2 prefix="$out/butler-file-editor" tick
+  local marker="$out/butler-file-editor-unverified" notes="$out/butler-file-editor-notes.txt"
+  local path="$runtime/project/src/editor-check.txt" input='488x40+386+84'
+  local rows='516x140+369+130' right='392x140+860+75'
+  local original='Original editing fixture' expected='Saved from Butler editor'
+  touch "$marker" || return 1
+  # Only a disposable file can receive typed edits. This target is outside
+  # the checksum list used to prove that navigation is read-only.
+  [[ "$runtime" == "$tmp/butler-file-preview" && -f "$path" && ! -L "$path" ]] || return 1
+  cmp -s -- "$path" <(printf '%s' "$original") || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'editor-check' || return 1
+  await_project_phrase "$window" "$prefix-filtered.png" "$rows" 'editor-check.txt' 11 >/dev/null || return 1
+  palette_text "$prefix-filtered.png" "$input" editor-check || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-before.png" "$right" "$original" 11 >/dev/null || return 1
+  settings_phrase "$prefix-before.png" '420x34+841+36' 'src/editor-check.txt' 11 >/dev/null || return 1
+  cmp -s -- "$path" <(printf '%s' "$original") || return 1
+  click_project_control "$window" "$prefix-focus.png" "$right" "$original" 11 || return 1
+  xdotool key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers "$expected" || return 1
+  for ((tick=0; tick<20; tick++)); do
+    if cmp -s -- "$path" <(printf '%s' "$expected"); then break; fi
+    sleep 0.25
+  done
+  (( tick < 20 )) || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_project_phrase "$window" "$prefix-saved.png" "$right" "$expected" 11 >/dev/null || return 1
+  settings_phrase "$prefix-saved.png" '420x34+841+36' 'src/editor-check.txt' 11 >/dev/null || return 1
+  printf '%s\n' 'Verified real X11 keyboard typing and autosave to the named disposable file; the saved bytes exactly match the screenshot text.' >"$notes" || return 1
+  rm -f -- "$marker"
+}
+
 verify_native_file_preview() {
   local name='butler-file-preview' runtime profile root before after rc i
   local marker="$out/$name-unverified" notes="$out/$name-notes.txt"
@@ -2112,6 +2171,7 @@ title	"File Preview Fixture"
     if (( i == 64 )); then printf '%s\n' 'Hidden quartz marks the exact line.'
     else printf 'Ordinary search fixture line %d\n' "$i"; fi
   done >"$root/src/search-notes.txt"
+  printf '%s' 'Original editing fixture' >"$root/src/editor-check.txt" || return 1
   python3 - "$root/letterbox.png" <<'PYTHON'
 import pathlib
 import struct
@@ -2131,7 +2191,7 @@ PYTHON
   after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$profile/local-projects") || return 1
   (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
   rm -f -- "$marker" || return 1
-  echo 'Verified native file filtering, read-only text preview and close with unchanged fixture files.' | tee -a "$notes"
+  echo 'Verified native file filtering, text preview and close with unchanged navigation fixture files.' | tee -a "$notes"
 }
 
 verify_native_root_depth() {

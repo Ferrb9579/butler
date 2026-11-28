@@ -1,4 +1,4 @@
-//! In-app file picker and bounded read-only text pane for a local project.
+//! In-app file picker and bounded local file pane for a local project.
 //! T3 v0.1.11: ProjectFilePicker.tsx and FilePreviewPanel.tsx.
 use crate::{
     empty_workspace::{INK, MUTED, PAGE, RULE, label, space},
@@ -109,6 +109,7 @@ pub struct Files {
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, ScrollController>>>,
     image_zoom: Signal<Vec<(FileKey, f32)>>,
+    editors: Rc<RefCell<std::collections::HashMap<(PathBuf, PathBuf), crate::file_editor::Editor>>>,
     from_root: Rc<Cell<bool>>,
     mode: Rc<Cell<Mode>>,
     root: Rc<RefCell<Option<PathBuf>>>,
@@ -135,6 +136,7 @@ impl Files {
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
             image_zoom: Signal::new(Vec::new()),
+            editors: Default::default(),
             from_root: Default::default(),
             mode: Rc::new(Cell::new(Mode::Names)),
             root: Default::default(),
@@ -176,6 +178,13 @@ impl Files {
 
     pub fn poll(&self, cx: &incular::runtime::BuildContext, open: bool) {
         self.poll_content(cx, open);
+        let tabs = self.opened.get();
+        self.editors.borrow_mut().retain(|(root, path), editor| {
+            editor.poll(cx);
+            tabs.iter()
+                .any(|file| &file.key.root == root && &file.key.path == path)
+                || editor.phase() != butler::project_file_edit::SavePhase::Clean
+        });
         if let Some((id, root)) = self.pending_index.borrow_mut().take() {
             let state = self.clone();
             cx.spawn_blocking(
@@ -209,21 +218,32 @@ impl Files {
                     {
                         let (image, width, height) =
                             crate::project_favicon::workspace_png(&read.root, &read.path)?;
-                        Ok::<_, std::io::Error>(PaneContent::Picture(PictureView {
-                            image,
-                            width,
-                            height,
-                        }))
+                        Ok::<_, std::io::Error>((
+                            PaneContent::Picture(PictureView {
+                                image,
+                                width,
+                                height,
+                            }),
+                            None,
+                        ))
                     } else {
                         let preview = project_file_views::read_text(&read.root, &read.path)?;
                         let mut lines = preview.text.lines().map(str::to_owned).collect::<Vec<_>>();
                         if preview.text.ends_with('\n') {
                             lines.push(String::new());
                         }
-                        Ok(PaneContent::Text(TextView {
-                            lines,
-                            truncated: preview.truncated,
-                        }))
+                        let snapshot = (!preview.truncated)
+                            .then(|| {
+                                butler::project_file_edit::open_edit(&read.root, &read.path).ok()
+                            })
+                            .flatten();
+                        Ok((
+                            PaneContent::Text(TextView {
+                                lines,
+                                truncated: preview.truncated,
+                            }),
+                            snapshot,
+                        ))
                     }
                 },
                 move |result, _| {
@@ -236,7 +256,16 @@ impl Files {
                         return;
                     };
                     let body = match result {
-                        Ok(Ok(content)) => Loading::Ready(Rc::new(content)),
+                        Ok(Ok((content, snapshot))) => {
+                            if let Some(snapshot) = snapshot {
+                                store
+                                    .editors
+                                    .borrow_mut()
+                                    .entry((key.root.clone(), key.path.clone()))
+                                    .or_insert_with(|| crate::file_editor::Editor::new(snapshot));
+                            }
+                            Loading::Ready(Rc::new(content))
+                        }
                         Ok(Err(error)) => {
                             Loading::Failed(format!("Could not preview file: {error}"))
                         }
@@ -401,6 +430,16 @@ impl Files {
 
     fn select_file(&self, key: FileKey) {
         let mut selected = self.selected_files.get();
+        if let Some(previous) = selected
+            .iter()
+            .find(|previous| previous.in_scope(&key.root, key.thread) && previous.path != key.path)
+            && let Some(editor) = self
+                .editors
+                .borrow()
+                .get(&(previous.root.clone(), previous.path.clone()))
+        {
+            editor.flush();
+        }
         selected.retain(|previous| !previous.in_scope(&key.root, key.thread));
         selected.push(key);
         self.selected_files.set(selected);
@@ -431,6 +470,16 @@ impl Files {
         let mut zoom = self.image_zoom.get();
         zoom.retain(|(old, _)| old != key);
         self.image_zoom.set(zoom);
+        if !tabs
+            .iter()
+            .any(|tab| tab.key.root == key.root && tab.key.path == key.path)
+            && let Some(editor) = self
+                .editors
+                .borrow()
+                .get(&(key.root.clone(), key.path.clone()))
+        {
+            editor.flush();
+        }
         self.opened.set(tabs);
         self.selected_files.set(selected);
     }
@@ -524,6 +573,26 @@ impl Files {
             Loading::Failed(reason) => center_message(reason.as_str()),
             Loading::Ready(content) => match content.as_ref() {
                 PaneContent::Picture(image) => self.picture(&active.key, image.clone()),
+                PaneContent::Text(_)
+                    if self
+                        .editors
+                        .borrow()
+                        .contains_key(&(active.key.root.clone(), active.key.path.clone())) =>
+                {
+                    let editor = self
+                        .editors
+                        .borrow()
+                        .get(&(active.key.root.clone(), active.key.path.clone()))
+                        .cloned()
+                        .expect("an eligible local editor");
+                    let scroll = self
+                        .preview_scrolls
+                        .borrow()
+                        .get(&active.key)
+                        .cloned()
+                        .unwrap_or_default();
+                    editor.view(&active.key.path.to_string_lossy(), scroll, active.line)
+                }
                 PaneContent::Text(preview) if preview.lines.is_empty() => {
                     center_message("This file is empty.")
                 }
