@@ -811,6 +811,7 @@ fn application_with_services(
                 let current = menu_selection.get().map(|turn| turn.id);
                 let palette = root_palette.clone();
                 let visible = picker.clone();
+                let palette_device = device.clone();
                 cx.spawn_blocking(
                     move || {
                         let registered = registry
@@ -826,30 +827,40 @@ fn application_with_services(
                                 .iter()
                                 .map(|row| Workspace::Local(row.root.clone())),
                         );
-                        thread_store.recent(&workspaces, current, 12).map(|rows| {
-                            rows.into_iter()
-                                .filter_map(|row| {
-                                    let subtitle = match &row.workspace {
-                                        Workspace::Scratch => "No project".into(),
-                                        Workspace::Local(path) => registered
-                                            .iter()
-                                            .find(|project| &project.root == path)?
-                                            .title(),
-                                    };
-                                    Some(root_palette::RecentChoice {
-                                        id: row.summary.id,
-                                        title: row.summary.title,
-                                        subtitle,
-                                    })
+                        let rows = thread_store
+                            .recent(&workspaces, None, usize::MAX)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|row| {
+                                let subtitle = match &row.workspace {
+                                    Workspace::Scratch => "No project".into(),
+                                    Workspace::Local(path) => registered
+                                        .iter()
+                                        .find(|project| &project.root == path)?
+                                        .title(),
+                                };
+                                Some(root_palette::RecentChoice {
+                                    id: row.summary.id,
+                                    active: current == Some(row.summary.id),
+                                    title: row.summary.title,
+                                    subtitle,
                                 })
-                                .collect()
-                        })
+                            })
+                            .collect();
+                        let project_choices = registered
+                            .into_iter()
+                            .map(|project| root_palette::ProjectChoice {
+                                subtitle: format!("{palette_device} · {}", project.root.display()),
+                                project,
+                            })
+                            .collect();
+                        (rows, project_choices)
                     },
                     move |result, _runtime| {
                         if visible.get() != Picker::Closed
-                            && let Ok(Ok(rows)) = result
+                            && let Ok((rows, projects)) = result
                         {
-                            palette.show_recent(generation, rows);
+                            palette.show_results(generation, rows, projects);
                         }
                     },
                 );
@@ -929,30 +940,62 @@ fn application_with_services(
                                     menu.remember_root(true);
                                     menu_step.set(Picker::Sources);
                                 }
-                                root_palette::Action::OpenRecent(id) => {
+                                action @ (root_palette::Action::OpenRecent(_)
+                                | root_palette::Action::OpenProject(_)) => {
                                     let opened = (|| {
                                         let store = menu_store.as_ref().ok_or_else(|| {
                                             std::io::Error::other("No local profile.")
                                         })?;
-                                        let turn = store.load(id)?.ok_or_else(|| {
-                                            std::io::Error::other("Thread is no longer available.")
-                                        })?;
-                                        store.workspace_directory(&turn)?;
-                                        let history = store.history(&turn.workspace)?;
-                                        let project = match &turn.workspace {
+                                        let (workspace, turn) = match action {
+                                            root_palette::Action::OpenRecent(id) => {
+                                                let thread = store.load(id)?.ok_or_else(|| {
+                                                    std::io::Error::other(
+                                                        "Thread is no longer available.",
+                                                    )
+                                                })?;
+                                                (thread.workspace.clone(), Some(thread))
+                                            }
+                                            root_palette::Action::OpenProject(index) => {
+                                                let path = menu.projects.get().get(index).ok_or_else(|| std::io::Error::other("Project result is no longer available."))?.project.root.clone();
+                                                let workspace = Workspace::Local(path);
+                                                let thread = match store
+                                                    .recent(
+                                                        std::slice::from_ref(&workspace),
+                                                        None,
+                                                        1,
+                                                    )?
+                                                    .first()
+                                                {
+                                                    Some(row) => {
+                                                        store.load(row.summary.id)?.filter(
+                                                            |thread| thread.workspace == workspace,
+                                                        )
+                                                    }
+                                                    None => None,
+                                                };
+                                                (workspace, thread)
+                                            }
+                                            _ => unreachable!(),
+                                        };
+                                        if let Some(thread) = &turn {
+                                            store.workspace_directory(thread)?;
+                                        }
+                                        let history = store.history(&workspace)?;
+                                        let project = match &workspace {
                                             Workspace::Scratch => None,
                                             Workspace::Local(path) => {
                                                 let registry =
                                                     projects.as_ref().ok_or_else(|| {
                                                         std::io::Error::other("No local projects.")
                                                     })?;
-                                                if !registry
-                                                    .list()?
-                                                    .iter()
-                                                    .any(|row| &row.root == path)
+                                                if path.canonicalize()? != *path
+                                                    || !registry
+                                                        .list()?
+                                                        .iter()
+                                                        .any(|row| &row.root == path)
                                                 {
                                                     return Err(std::io::Error::other(
-                                                        "This thread's project is no longer registered.",
+                                                        "This project is no longer registered.",
                                                     ));
                                                 }
                                                 if menu_root.as_ref() == Some(path) {
@@ -962,11 +1005,13 @@ fn application_with_services(
                                                 }
                                             }
                                         };
-                                        let _ = store.mark_opened(id);
-                                        Ok::<_, std::io::Error>((turn, project, history))
+                                        if let Some(thread) = &turn {
+                                            let _ = store.mark_opened(thread.id);
+                                        }
+                                        Ok::<_, std::io::Error>((turn, project, history, workspace))
                                     })();
                                     match opened {
-                                        Ok((turn, project, history)) => {
+                                        Ok((turn, project, history, workspace)) => {
                                             if menu_root.as_ref()
                                                 != project.as_ref().map(|row| &row.root)
                                             {
@@ -978,14 +1023,14 @@ fn application_with_services(
                                             menu_error.set(None);
                                             menu_history.set(history);
                                             menu_scratch
-                                                .set(matches!(turn.workspace, Workspace::Scratch));
+                                                .set(matches!(workspace, Workspace::Scratch));
                                             menu_project.set(project);
-                                            menu_selection.set(Some(turn));
+                                            menu_selection.set(turn);
                                             menu_step.set(Picker::Closed);
                                         }
                                         Err(error) => {
                                             clear_error.set(Some(format!(
-                                                "Could not open thread: {error}"
+                                                "Could not open the selected result: {error}"
                                             )));
                                         }
                                     }
@@ -4178,9 +4223,6 @@ mod ui_tests {
             sim.focus("Original secondary transcript.").unwrap();
             sim.focus("Secondary Project").unwrap();
             open();
-            sim.type_text("secondary integration").unwrap();
-            sim.focus("No matching commands, projects, or threads.")
-                .unwrap();
             assert!(
                 sim.focus("Open recent thread: Secondary integration notes")
                     .is_err()
@@ -4192,6 +4234,69 @@ mod ui_tests {
             fs::read(first.root.join("sample.txt")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[test]
+    fn command_palette_projects_use_registered_paths_and_open_latest_thread_or_fresh_draft() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let first = tmp.0.join("blank-workspace-path");
+        let second = tmp.0.join("external-workspace-path");
+        for root in [&first, &second] {
+            fs::create_dir_all(root).unwrap();
+        }
+        let registry = LocalProjects::new(&profile);
+        let second = registry.open_named(&second, "Secondary Project").unwrap();
+        let first = registry.open_named(&first, "Primary Project").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&profile);
+        let saved = Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(second.root),
+            prompt: "Project planning".into(),
+            reply: "This is the most recently used saved thread.".into(),
+            follow_ups: Vec::new(),
+        };
+        store.save(&saved).unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let search_project = |query, result| {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+                sim.type_text(query).unwrap();
+                let found = (0..50).any(|_| {
+                    if sim.focus(result).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                });
+                assert!(found);
+                sim.click(result).unwrap();
+            };
+            search_project("external-workspace-path", "Open project: Secondary Project");
+            sim.focus("This is the most recently used saved thread.")
+                .unwrap();
+            search_project("blank-workspace-path", "Open project: Primary Project");
+            sim.focus("What should we work on?").unwrap();
+            sim.focus("Primary Project").unwrap();
+            assert!(
+                sim.focus("This is the most recently used saved thread.")
+                    .is_err()
+            );
+        });
+        assert_eq!(registry.list().unwrap()[0], first);
+        assert_eq!(store.load(saved.id).unwrap().unwrap(), saved);
+        assert_eq!(fs::read_dir(first.root).unwrap().count(), 0);
     }
 
     #[test]

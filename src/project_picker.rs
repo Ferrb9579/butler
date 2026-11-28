@@ -1448,6 +1448,11 @@ pub fn overlay(
     }
     let mut actions =
         root_palette::entries(current_name, project_data.is_some(), can_scratch, can_find);
+    let root_query = if current == Picker::Root {
+        root.query.get()
+    } else {
+        String::new()
+    };
     let root_matches = if current == Picker::Root {
         actions.extend(
             root.recent
@@ -1455,7 +1460,14 @@ pub fn overlay(
                 .iter()
                 .map(root_palette::RecentChoice::entry),
         );
-        root_palette::filtered(&actions, &root.query.get())
+        actions.extend(
+            root.projects
+                .get()
+                .iter()
+                .enumerate()
+                .map(|(index, project)| project.entry(index)),
+        );
+        root_palette::filtered(&actions, &root_query)
     } else {
         Vec::new()
     };
@@ -1926,23 +1938,24 @@ pub fn overlay(
                 let mut list_height = 16.0;
                 let mut section = None;
                 for (index, entry) in root_matches.iter().enumerate() {
-                    let is_recent = entry.subtitle.is_some();
-                    if section != Some(is_recent) {
+                    let group = entry.section();
+                    if section != Some(group) {
                         if section.is_some() {
                             options.push(space(6.0));
                             list_height += 6.0;
                         }
-                        options.push(folder_group_heading(if is_recent {
-                            "Recent Threads"
-                        } else {
-                            "Actions"
+                        options.push(folder_group_heading(match group {
+                            0 => "Actions",
+                            1 if root_query.trim().is_empty() => "Recent Threads",
+                            1 => "Threads",
+                            _ => "Projects",
                         }));
                         list_height += 28.0;
-                        section = Some(is_recent);
+                        section = Some(group);
                     }
                     let run = submit.clone();
                     let action = entry.action;
-                    let item_height = if is_recent { 48.0 } else { 32.0 };
+                    let item_height = if group == 0 { 32.0 } else { 48.0 };
                     let title = Text::new(entry.title.clone())
                         .max_lines(Some(1))
                         .overflow(TextOverflow::Ellipsis)
@@ -1972,8 +1985,12 @@ pub fn overlay(
                     } else {
                         title.into()
                     };
-                    let mut content =
-                        vec![icon(entry.icon, 16.0, MUTED), Expanded::new(text).into()];
+                    let glyph = if group == 2 {
+                        crate::project_icon_view::project_mark(&entry.title, None, 16.0)
+                    } else {
+                        icon(entry.icon, 16.0, MUTED)
+                    };
+                    let mut content = vec![glyph, Expanded::new(text).into()];
                     match action {
                         root_palette::Action::ChooseThread => {
                             content.push(icon("chevron-right", 16.0, MUTED));
@@ -2037,10 +2054,10 @@ pub fn overlay(
                                 .child(content),
                         )
                         .size(Size::new(574.0, item_height))
-                        .label(if is_recent {
-                            format!("Open recent thread: {}", entry.title)
-                        } else {
-                            entry.title.clone()
+                        .label(match group {
+                            1 => format!("Open recent thread: {}", entry.title),
+                            2 => format!("Open project: {}", entry.title),
+                            _ => entry.title.clone(),
                         })
                         .hover_color(Color::rgba(241, 241, 244, 255))
                         .on_press(move || run(ProjectRequest::RootAction(action)))

@@ -2,6 +2,9 @@
 use incular::prelude::*;
 use std::{cell::Cell, rc::Rc};
 
+const RECENT_LIMIT: usize = 12;
+const SEARCH_THREAD_LIMIT: usize = 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     ThreadHere,
@@ -11,6 +14,7 @@ pub enum Action {
     AddProject,
     FindCurrent,
     OpenRecent(uuid::Uuid),
+    OpenProject(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +22,7 @@ pub struct Entry {
     pub action: Action,
     pub title: String,
     pub subtitle: Option<String>,
+    pub active: bool,
     pub icon: &'static str,
     search: &'static str,
 }
@@ -27,6 +32,7 @@ fn entry(action: Action, title: &str, icon: &'static str, search: &'static str) 
         action,
         title: title.to_owned(),
         subtitle: None,
+        active: false,
         icon,
         search,
     }
@@ -89,6 +95,7 @@ pub fn entries(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecentChoice {
     pub id: uuid::Uuid,
+    pub active: bool,
     pub title: String,
     pub subtitle: String,
 }
@@ -99,8 +106,38 @@ impl RecentChoice {
             action: Action::OpenRecent(self.id),
             title: self.title.clone(),
             subtitle: Some(self.subtitle.clone()),
+            active: self.active,
             icon: "message-square",
             search: "recent thread chat",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectChoice {
+    pub project: butler::projects::LocalProject,
+    pub subtitle: String,
+}
+
+impl ProjectChoice {
+    pub fn entry(&self, index: usize) -> Entry {
+        Entry {
+            action: Action::OpenProject(index),
+            title: self.project.title(),
+            subtitle: Some(self.subtitle.clone()),
+            active: false,
+            icon: "folder",
+            search: "local project",
+        }
+    }
+}
+
+impl Entry {
+    pub fn section(&self) -> u8 {
+        match self.action {
+            Action::OpenRecent(_) => 1,
+            Action::OpenProject(_) => 2,
+            _ => 0,
         }
     }
 }
@@ -108,7 +145,23 @@ impl RecentChoice {
 pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
-        return actions.to_vec();
+        let mut count = 0;
+        return actions
+            .iter()
+            .filter(|item| {
+                if matches!(item.action, Action::OpenProject(_)) {
+                    return false;
+                }
+                if let Action::OpenRecent(_) = item.action {
+                    if item.active || count == RECENT_LIMIT {
+                        return false;
+                    }
+                    count += 1;
+                }
+                true
+            })
+            .cloned()
+            .collect();
     }
     let words = query.split_whitespace().collect::<Vec<_>>();
     let mut matching = actions
@@ -135,8 +188,21 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
             Some((rank, entry.clone()))
         })
         .collect::<Vec<_>>();
-    matching.sort_by_key(|(rank, item)| (item.subtitle.is_some(), *rank));
-    matching.into_iter().map(|(_, entry)| entry).collect()
+    matching.sort_by_key(|(rank, item)| (item.section(), *rank));
+    let mut threads = 0;
+    matching
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .filter(|entry| {
+            if matches!(entry.action, Action::OpenRecent(_)) {
+                if threads == SEARCH_THREAD_LIMIT {
+                    return false;
+                }
+                threads += 1;
+            }
+            true
+        })
+        .collect()
 }
 
 #[derive(Clone)]
@@ -146,6 +212,7 @@ pub struct RootPalette {
     pub query: Signal<String>,
     pub selected: Signal<Option<usize>>,
     pub recent: Signal<Vec<RecentChoice>>,
+    pub projects: Signal<Vec<ProjectChoice>>,
     pub scroll: ScrollController,
     generation: Rc<Cell<u64>>,
     load_pending: Rc<Cell<bool>>,
@@ -160,6 +227,7 @@ impl RootPalette {
             query: Signal::new(String::new()),
             selected: Signal::new(Some(0)),
             recent: Signal::new(Vec::new()),
+            projects: Signal::new(Vec::new()),
             scroll: ScrollController::new(),
             generation: Rc::new(Cell::new(0)),
             load_pending: Rc::new(Cell::new(false)),
@@ -170,6 +238,7 @@ impl RootPalette {
     pub fn open(&self) {
         self.edit.clear();
         self.recent.set(Vec::new());
+        self.projects.set(Vec::new());
         self.generation.set(self.generation.get().wrapping_add(1));
         self.load_pending.set(true);
         self.changed("");
@@ -183,9 +252,15 @@ impl RootPalette {
             .then(|| self.generation.get())
     }
 
-    pub fn show_recent(&self, generation: u64, recent: Vec<RecentChoice>) {
+    pub fn show_results(
+        &self,
+        generation: u64,
+        recent: Vec<RecentChoice>,
+        projects: Vec<ProjectChoice>,
+    ) {
         if generation == self.generation.get() {
             self.recent.set(recent);
+            self.projects.set(projects);
         }
     }
 
@@ -193,12 +268,12 @@ impl RootPalette {
         let mut previous = None;
         let mut top = 8.0;
         for (index, entry) in entries.iter().enumerate() {
-            let recent = entry.subtitle.is_some();
-            if previous != Some(recent) {
+            let section = entry.section();
+            if previous != Some(section) {
                 top += if previous.is_some() { 34.0 } else { 28.0 };
-                previous = Some(recent);
+                previous = Some(section);
             }
-            let bottom = top + if recent { 48.0 } else { 32.0 };
+            let bottom = top + if section != 0 { 48.0 } else { 32.0 };
             if index == target {
                 let scroll = self.scroll.offset();
                 if top < scroll {
@@ -234,6 +309,35 @@ pub fn list_height(viewport: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_thread_search_is_not_limited_to_the_twelve_recent_entries() {
+        let choices = (0..24)
+            .map(|index| {
+                RecentChoice {
+                    id: uuid::Uuid::from_u128(index as u128 + 1),
+                    active: index == 0,
+                    title: if index == 22 {
+                        "Older migration thread".into()
+                    } else {
+                        format!("Local thread {index}")
+                    },
+                    subtitle: "Release engineering".into(),
+                }
+                .entry()
+            })
+            .collect::<Vec<_>>();
+        let recent = filtered(&choices, "");
+        assert_eq!(recent.len(), RECENT_LIMIT);
+        assert!(!recent.iter().any(|entry| entry.active));
+        let results = filtered(&choices, "release engineering");
+        assert_eq!(results.len(), SEARCH_THREAD_LIMIT);
+        assert!(results.iter().any(|entry| entry.active));
+        assert_eq!(
+            filtered(&choices, "older migration")[0].title,
+            "Older migration thread"
+        );
+    }
 
     #[test]
     fn root_palette_only_offers_supported_actions_and_ranks_title_matches_first() {

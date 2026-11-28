@@ -864,7 +864,35 @@ capture_sidebar_toggle() {
   xdotool windowfocus "$window" mousemove --window "$window" 27 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-restored.png" "$nav" 'No projects yet' 11 >/dev/null || return 1
-  settings_phrase "$prefix-restored.png" "$nav" 'Search' 11 >/dev/null
+  settings_phrase "$prefix-restored.png" "$nav" 'Search' 11 >/dev/null || return 1
+  if ! capture_root_palette_landing "$window" "${name%%-*}" "$nav"; then
+    echo "$name: optional palette capture did not complete" >&2
+  fi
+}
+
+capture_root_palette_landing() {
+  local window=$1 app=$2 nav=$3 marker="$out/$2-root-palette-landing-unverified"
+  local file="$out/$app-root-palette-landing.png" candidate="$tmp/$app-root-palette-landing-probe.png"
+  local input='435x45+365+78' list='550x390+365+130' tick
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$candidate" || return 1
+    if settings_phrase "$candidate" "$input" 'Search commands projects and threads' 7 >/dev/null &&
+       settings_phrase "$candidate" "$list" 'Actions' 11 >/dev/null &&
+       settings_phrase "$candidate" "$list" 'Add project' 11 >/dev/null; then
+      cp -- "$candidate" "$file" || return 1
+      break
+    fi
+    sleep 0.4
+  done
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  if (( tick < 15 )) &&
+     await_project_phrase "$window" "$tmp/$app-root-palette-landing-dismissed.png" "$nav" 'No projects yet' 11 >/dev/null; then
+    rm -f -- "$marker" || return 1
+  else
+    echo "$app: optional native root landing palette did not verify" >&2
+  fi
 }
 
 verify_sidebar_toggle_pair() (
@@ -891,6 +919,15 @@ verify_sidebar_toggle_pair() (
   rm -f -- "$marker" || return 1
   printf '%s
 ' 'Both apps concealed the sidebar, kept the landing content, and exposed the same visible control to restore it.' >>"$notes"
+  touch "$out/root-palette-landing-pair-unverified" || return 1
+  if [[ ! -e "$out/t3-root-palette-landing-unverified" &&
+        ! -e "$out/butler-root-palette-landing-unverified" &&
+        -f "$out/t3-root-palette-landing.png" && -f "$out/butler-root-palette-landing.png" ]] &&
+     compare_frames t3-root-palette-landing butler-root-palette-landing root-palette-landing; then
+    rm -f -- "$out/root-palette-landing-pair-unverified" || return 1
+    printf '%s
+' 'Native root palette landing comparison captured; any differing controls or positions remain diagnostic.' >>"$notes"
+  fi
 )
 
 verify_native_new_project() {
@@ -1010,6 +1047,19 @@ project_literal() {
       tesseract stdin stdout --psm "$psm" 2>/dev/null
   ) || return 1
   sed 's/[[:space:]]//g' <<<"$recognized" | grep -Fxq -- "$expected"
+}
+
+# Unlike project_literal, the palette checks keep real inter-word spaces:
+# they must reject a different query that merely collapses to the same bytes.
+palette_text() {
+  local file=$1 crop=$2 expected=$3 recognized
+  recognized=$(
+    "${transform[@]}" "$file" -crop "$crop" +repage -resize 400%       -colorspace gray -contrast-stretch 1%x1% png:- |
+      tesseract stdin stdout --psm 7 2>/dev/null
+  ) || return 1
+  [[ "$recognized" != *$'\n'* ]] || return 1
+  recognized=$(sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/ /g; s/[[:space:]]*[|]$//' <<<"$recognized")
+  [[ "$recognized" == "$expected" ]]
 }
 
 git_destination_frame() {
@@ -1194,7 +1244,7 @@ await_git_url_key_frame() {
 
 git_clone_typeahead_frame() {
   local frame=$1 input=$2 rows=$3
-  project_literal "$frame" "$input" '~/FixtureFolder/Review Alpi' 7 &&
+  palette_text "$frame" "$input" '~/FixtureFolder/Review Alpi' &&
     settings_phrase "$frame" "$rows" 'Review Alpine' 11 >/dev/null &&
     ! settings_phrase "$frame" "$rows" 'Review Alpha' 11 >/dev/null &&
     ! settings_phrase "$frame" "$rows" 'Review Alpine File' 11 >/dev/null
@@ -1448,8 +1498,8 @@ capture_native_root_palette() {
   # Opens with the same nonempty profile as the project chooser. Typing
   # goes straight to the palette, and opening Sources must not alter files.
   xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
-  await_project_phrase "$window" "$prefix-open.png" "$input_crop" 'Search commands, projects, and threads' 7 >/dev/null || return 1
-  settings_phrase "$prefix-open.png" "$row_crop" 'New project' 11 >/dev/null || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input_crop" 'Search commands projects and threads' 7 >/dev/null || return 1
+  settings_phrase "$prefix-open.png" '500x285+380+133' 'New project' 11 >/dev/null || return 1
   xdotool type --clearmodifiers 'clone remote' || return 1
   await_root_clone_action "$window" "$prefix-filtered.png" "$input_crop" "$row_crop" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
@@ -1465,7 +1515,7 @@ await_root_clone_action() {
   local window=$1 frame=$2 input=$3 rows=$4 tick
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
-    if project_literal "$frame" "$input" 'clone remote' 7 &&
+    if palette_text "$frame" "$input" 'clone remote' &&
        settings_phrase "$frame" "$rows" 'Add project' 11 >/dev/null &&
        ! settings_phrase "$frame" "$rows" 'New project' 11 >/dev/null; then
       return 0
@@ -1670,13 +1720,14 @@ capture_native_root_recent() {
   local window=$1 prefix="$out/butler-root-recent" frame tick
   local input='405x39+386+84' results='520x125+365+131'
   xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
-  await_project_phrase "$window" "$prefix-open.png" "$input" 'Search commands, projects, and threads' 7 >/dev/null || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input" 'Search commands projects and threads' 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'release open' || return 1
   frame="$prefix-filtered.png"
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
-    if project_literal "$frame" "$input" 'release open' 7 &&
-       settings_phrase "$frame" "$results" 'Recent Threads' 11 >/dev/null &&
+    if palette_text "$frame" "$input" 'release open' &&
+       settings_phrase "$frame" "$results" 'Threads' 11 >/dev/null &&
+       ! settings_phrase "$frame" "$results" 'Recent Threads' 11 >/dev/null &&
        settings_phrase "$frame" "$results" 'Does the release open' 11 >/dev/null &&
        settings_phrase "$frame" "$results" 'Launch Check' 11 >/dev/null &&
        ! settings_phrase "$frame" "$results" 'Add project' 11 >/dev/null; then
