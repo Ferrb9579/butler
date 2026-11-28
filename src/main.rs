@@ -4534,6 +4534,65 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn workspace_file_tabs_switch_and_close_without_losing_the_other_file() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let alpha = root.join("alpha.txt");
+        let beta = root.join("beta.txt");
+        fs::write(&alpha, "Alpha preview body.").unwrap();
+        fs::write(&beta, "Beta preview body.").unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Tabs Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let wait_for = |label| {
+                (0..75).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            let open = |query, label, body| {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+                sim.type_text(query).unwrap();
+                assert!(wait_for(label));
+                sim.press(Code::Enter).unwrap();
+                assert!(wait_for(body));
+            };
+            open("alpha", "Open file: alpha.txt", "Alpha preview body.");
+            open("beta", "Open file: beta.txt", "Beta preview body.");
+            sim.focus("Show file: alpha.txt").unwrap();
+            sim.focus("Show file: beta.txt").unwrap();
+            sim.click("Show file: alpha.txt").unwrap();
+            sim.focus("Alpha preview body.").unwrap();
+            sim.click("Close file preview").unwrap();
+            sim.focus("Beta preview body.").unwrap();
+            assert!(sim.focus("Show file: alpha.txt").is_err());
+            sim.click("Close file preview").unwrap();
+            assert!(sim.focus("Show file: beta.txt").is_err());
+        });
+        assert_eq!(fs::read_to_string(alpha).unwrap(), "Alpha preview body.");
+        assert_eq!(fs::read_to_string(beta).unwrap(), "Beta preview body.");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn file_picker_opens_real_read_only_project_text_and_closes_without_writing() {
         use std::{thread, time::Duration};
         let tmp = Fixture::new();

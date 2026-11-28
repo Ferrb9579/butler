@@ -242,7 +242,11 @@ capture_one() (
     capture_native_root_depth "$window"
   elif [[ "$name" == butler-file-preview ]]; then
     capture_native_file_preview "$window" || return 1
-    if ! capture_native_content_search "$window"; then
+    if capture_native_content_search "$window"; then
+      if ! capture_native_file_tabs "$window"; then
+        echo 'Optional native file tab switch did not verify' >&2
+      fi
+    else
       echo 'Optional native content search did not verify' >&2
     fi
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
@@ -1938,6 +1942,36 @@ capture_native_content_search() {
   await_project_phrase "$window" "$prefix-opened.png" "$right" 'Hidden quartz marks the exact line' 11 >/dev/null || return 1
   settings_phrase "$prefix-opened.png" '420x34+841+36' 'src/search-notes.txt' 11 >/dev/null || return 1
   settings_phrase "$prefix-opened.png" '50x150+843+80' 64 11 >/dev/null || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_file_tabs() {
+  local window=$1 prefix="$out/butler-file-tabs" frame tick
+  local input='488x40+386+84' results='516x132+369+133' panes='390x190+857+45'
+  local header='395x34+838+2' marker="$out/butler-file-tabs-unverified"
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'project-note' || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" 'project-note' &&
+       settings_phrase "$frame" "$results" 'project-note.txt' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-two.png" "$panes" 'Pocket compass from the saved file' 11 >/dev/null || return 1
+  settings_phrase "$prefix-two.png" "$header" 'project-note.txt' 11 >/dev/null || return 1
+  click_project_control "$window" "$prefix-switch.png" "$header" 'search-notes.txt' 11 || return 1
+  await_project_phrase "$window" "$prefix-restored-line.png" "$panes" 'Hidden quartz marks the exact line' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_project_phrase "$window" "$prefix-remaining.png" "$panes" 'Pocket compass from the saved file' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-remaining.png" "$header" 'search-notes.txt' 11 >/dev/null || return 1
   rm -f -- "$marker"
 }
 

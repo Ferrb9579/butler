@@ -29,11 +29,30 @@ struct TextView {
     truncated: bool,
 }
 
-#[derive(Clone, PartialEq)]
-struct OpenedFile {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FileKey {
     root: PathBuf,
     thread: Option<uuid::Uuid>,
     path: PathBuf,
+}
+
+impl FileKey {
+    fn in_scope(&self, root: &Path, thread: Option<uuid::Uuid>) -> bool {
+        self.root == root && self.thread == thread
+    }
+}
+
+#[derive(Clone)]
+struct PendingFile {
+    key: FileKey,
+    id: u64,
+    line: Option<usize>,
+}
+
+#[derive(Clone, PartialEq)]
+struct OpenedFile {
+    key: FileKey,
+    id: u64,
     line: Option<usize>,
     body: Loading<TextView>,
 }
@@ -71,10 +90,11 @@ pub struct Files {
     scroll: ScrollController,
     pending_index: Rc<RefCell<Option<(u64, PathBuf)>>>,
     generation: Rc<Cell<u64>>,
-    pending_file: Rc<RefCell<Option<(u64, PathBuf, Option<uuid::Uuid>, PathBuf, Option<usize>)>>>,
+    pending_file: Rc<RefCell<Vec<PendingFile>>>,
     file_generation: Rc<Cell<u64>>,
-    opened: Signal<Option<Rc<OpenedFile>>>,
-    preview_scroll: Rc<RefCell<ScrollController>>,
+    opened: Signal<Vec<Rc<OpenedFile>>>,
+    selected_files: Signal<Vec<FileKey>>,
+    preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, ScrollController>>>,
     from_root: Rc<Cell<bool>>,
     mode: Rc<Cell<Mode>>,
     root: Rc<RefCell<Option<PathBuf>>>,
@@ -97,8 +117,9 @@ impl Files {
             generation: Default::default(),
             pending_file: Default::default(),
             file_generation: Default::default(),
-            opened: Signal::new(None),
-            preview_scroll: Default::default(),
+            opened: Signal::new(Vec::new()),
+            selected_files: Signal::new(Vec::new()),
+            preview_scrolls: Default::default(),
             from_root: Default::default(),
             mode: Rc::new(Cell::new(Mode::Names)),
             root: Default::default(),
@@ -158,39 +179,46 @@ impl Files {
                 },
             );
         }
-        if let Some((id, root, thread, path, line)) = self.pending_file.borrow_mut().take() {
-            let state = self.clone();
-            let read_root = root.clone();
-            let read_path = path.clone();
+        let waiting = std::mem::take(&mut *self.pending_file.borrow_mut());
+        for pending in waiting {
+            let PendingFile { key, id, line } = pending;
+            let store = self.clone();
+            let read = key.clone();
             cx.spawn_blocking(
-                move || project_file_views::read_text(&read_root, &read_path),
+                move || project_file_views::read_text(&read.root, &read.path),
                 move |result, _| {
-                    if state.file_generation.get() == id {
-                        let body = match result {
-                            Ok(Ok(preview)) => {
-                                let mut lines: Vec<String> =
-                                    preview.text.lines().map(str::to_owned).collect();
-                                if preview.text.ends_with('\n') {
-                                    lines.push(String::new());
-                                }
-                                Loading::Ready(Rc::new(TextView {
-                                    lines: Rc::new(lines),
-                                    truncated: preview.truncated,
-                                }))
+                    let mut tabs = store.opened.get();
+                    let Some(at) = tabs
+                        .iter()
+                        .position(|file| file.key == key && file.id == id)
+                    else {
+                        // Closing or reopening the same tab invalidates its old read.
+                        return;
+                    };
+                    let body = match result {
+                        Ok(Ok(preview)) => {
+                            let mut lines =
+                                preview.text.lines().map(str::to_owned).collect::<Vec<_>>();
+                            if preview.text.ends_with('\n') {
+                                lines.push(String::new());
                             }
-                            Ok(Err(error)) => {
-                                Loading::Failed(format!("Could not preview file: {error}"))
-                            }
-                            Err(_) => Loading::Failed("Could not preview file.".into()),
-                        };
-                        state.opened.set(Some(Rc::new(OpenedFile {
-                            root,
-                            thread,
-                            path,
-                            line,
-                            body,
-                        })));
-                    }
+                            Loading::Ready(Rc::new(TextView {
+                                lines: Rc::new(lines),
+                                truncated: preview.truncated,
+                            }))
+                        }
+                        Ok(Err(error)) => {
+                            Loading::Failed(format!("Could not preview file: {error}"))
+                        }
+                        Err(_) => Loading::Failed("Could not preview file.".into()),
+                    };
+                    tabs[at] = Rc::new(OpenedFile {
+                        key,
+                        id,
+                        line,
+                        body,
+                    });
+                    store.opened.set(tabs);
                 },
             );
         }
@@ -309,36 +337,87 @@ impl Files {
         path: PathBuf,
         line: Option<usize>,
     ) {
+        let key = FileKey { root, thread, path };
+        self.select_file(key.clone());
+        let mut tabs = self.opened.get();
+        let existing = tabs.iter().position(|file| file.key == key);
+        if line.is_none() && existing.is_some_and(|at| !matches!(tabs[at].body, Loading::Failed(_)))
+        {
+            return;
+        }
         let id = self.file_generation.get().wrapping_add(1);
         self.file_generation.set(id);
         let offset = line.map_or(0.0, |line| line.saturating_sub(3) as f32 * 20.0);
-        *self.preview_scroll.borrow_mut() =
-            ScrollController::new().with_initial_scroll_offset(offset);
-        self.opened.set(Some(Rc::new(OpenedFile {
-            root: root.clone(),
-            thread,
-            path: path.clone(),
+        self.preview_scrolls.borrow_mut().insert(
+            key.clone(),
+            ScrollController::new().with_initial_scroll_offset(offset),
+        );
+        let tab = Rc::new(OpenedFile {
+            key: key.clone(),
+            id,
             line,
             body: Loading::Pending,
-        })));
-        *self.pending_file.borrow_mut() = Some((id, root, thread, path, line));
+        });
+        if let Some(at) = existing {
+            tabs[at] = tab;
+        } else {
+            tabs.push(tab);
+        }
+        self.opened.set(tabs);
+        self.pending_file
+            .borrow_mut()
+            .push(PendingFile { id, key, line });
     }
 
-    fn close_file(&self) {
-        self.file_generation
-            .set(self.file_generation.get().wrapping_add(1));
-        self.pending_file.borrow_mut().take();
-        self.opened.set(None);
+    fn select_file(&self, key: FileKey) {
+        let mut selected = self.selected_files.get();
+        selected.retain(|previous| !previous.in_scope(&key.root, key.thread));
+        selected.push(key);
+        self.selected_files.set(selected);
+    }
+
+    fn close_file(&self, key: &FileKey) {
+        let mut tabs = self.opened.get();
+        let Some(index) = tabs.iter().position(|file| &file.key == key) else {
+            return;
+        };
+        tabs.remove(index);
+        let next = tabs[..index]
+            .iter()
+            .rev()
+            .chain(tabs[index..].iter())
+            .find(|file| file.key.in_scope(&key.root, key.thread))
+            .map(|file| file.key.clone());
+        let mut selected = self.selected_files.get();
+        let was_active = selected.iter().any(|file| file == key);
+        selected.retain(|file| file != key);
+        if was_active && let Some(next) = next {
+            selected.push(next);
+        }
+        self.pending_file
+            .borrow_mut()
+            .retain(|waiting| &waiting.key != key);
+        self.preview_scrolls.borrow_mut().remove(key);
+        self.opened.set(tabs);
+        self.selected_files.set(selected);
     }
 
     pub fn panel(&self, root: &Path, thread: Option<uuid::Uuid>) -> Option<Widget> {
-        let active = self
+        let selected = self
+            .selected_files
+            .get()
+            .into_iter()
+            .find(|file| file.in_scope(root, thread))?;
+        let tabs = self
             .opened
             .get()
-            .filter(|file| file.root == root && file.thread == thread)?;
-        let name = active.path.file_name()?.to_string_lossy().into_owned();
-        let location = active.path.to_string_lossy().into_owned();
+            .into_iter()
+            .filter(|file| file.key.in_scope(root, thread))
+            .collect::<Vec<_>>();
+        let active = tabs.iter().find(|file| file.key == selected)?.clone();
+        let location = active.key.path.to_string_lossy().into_owned();
         let state = self.clone();
+        let close_key = active.key.clone();
         let close = Button::with_child("Close file preview", icon("x", 14.0, MUTED))
             .style(
                 ButtonStyle::new()
@@ -346,25 +425,56 @@ impl Files {
                     .fixed_size(Size::new(28.0, 28.0))
                     .padding(EdgeInsets::ZERO),
             )
-            .on_click(move || state.close_file());
+            .on_click(move || state.close_file(&close_key));
+        let tab_buttons = tabs
+            .iter()
+            .map(|file| {
+                let key = file.key.clone();
+                let name = key.path.file_name().unwrap_or_default().to_string_lossy();
+                let semantic = format!("Show file: {}", key.path.display());
+                let active = key == selected;
+                let select = self.clone();
+                Button::with_child(
+                    &semantic,
+                    Row::new(vec![
+                        icon("file-diff", 14.0, MUTED),
+                        preview_label(&name, 13.0, if active { INK } else { MUTED }),
+                    ])
+                    .spacing(6.0)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into(),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(29.0)
+                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                        .background(if active {
+                            Color::rgba(244, 244, 245, 255)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .on_click(move || select.select_file(key.clone()))
+                .into()
+            })
+            .collect::<Vec<Widget>>();
+        let tabs = SingleChildScrollView::new(
+            Row::new(tab_buttons)
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+        )
+        .scroll_direction(Axis::Horizontal);
         let tab = Container::new()
             .height(40.0)
             .color(PAGE)
-            .padding(EdgeInsets::only(12.0, 0.0, 6.0, 0.0))
+            .padding(EdgeInsets::only(10.0, 0.0, 6.0, 0.0))
             .child(
-                Row::new(vec![
-                    icon("file-diff", 14.0, MUTED),
-                    Expanded::new(
-                        Text::new(name)
-                            .max_lines(Some(1))
-                            .overflow(TextOverflow::Ellipsis)
-                            .style(crate::typography::interface().font_size(13.0).color(INK)),
-                    )
-                    .into(),
-                    close.into(),
-                ])
-                .spacing(8.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
+                Row::new(vec![Widget::from(Expanded::new(tabs)), close.into()])
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
             );
         let breadcrumb = Container::new()
             .height(33.0)
@@ -428,7 +538,13 @@ impl Files {
                         )
                 })
                 .item_extent(20.0)
-                .controller(self.preview_scroll.borrow().clone());
+                .controller(
+                    self.preview_scrolls
+                        .borrow()
+                        .get(&active.key)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 if preview.truncated {
                     Column::new(vec![
                         label("Showing the first 1 MiB", 12.0, FontWeight::W500, MUTED),
