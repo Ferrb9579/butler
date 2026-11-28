@@ -30,12 +30,7 @@ struct TextView {
     truncated: bool,
 }
 
-#[derive(Clone, PartialEq)]
-struct PictureView {
-    image: incular::image::ImageHandle,
-    width: u32,
-    height: u32,
-}
+type PictureView = crate::file_media::FileImage;
 
 #[derive(Clone, PartialEq)]
 enum PaneContent {
@@ -254,12 +249,15 @@ impl Files {
                             crate::project_favicon::workspace_png(&read.root, &read.path)?;
                         Ok::<_, std::io::Error>((
                             PaneContent::Picture(PictureView {
-                                image,
+                                source: crate::file_media::Source::Still(image),
                                 width,
                                 height,
                             }),
                             None,
                         ))
+                    } else if let Some(format) = crate::file_media::Format::from_path(&read.path) {
+                        let image = crate::file_media::load(&read.root, &read.path, format)?;
+                        Ok((PaneContent::Picture(image), None))
                     } else {
                         let preview = project_file_views::read_text(&read.root, &read.path)?;
                         let mut lines = preview.text.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -1005,13 +1003,19 @@ impl Files {
                 );
             let image_width = natural_width * scale;
             let image_height = natural_height * scale;
-            let image = Widget::from(
-                Image::new(picture.image.clone())
+            let image: Widget = match &picture.source {
+                crate::file_media::Source::Still(image) => Image::new(image.clone())
                     .width(image_width)
                     .height(image_height)
-                    .fit(BoxFit::Contain),
-            )
-            .semantics(
+                    .fit(BoxFit::Contain)
+                    .into(),
+                crate::file_media::Source::AnimatedWebp(data) => Image::memory(data.clone())
+                    .width(image_width)
+                    .height(image_height)
+                    .fit(BoxFit::Contain)
+                    .into(),
+            };
+            let image = image.semantics(
                 ExplicitSemantics::new(SemanticRole::Image)
                     .label(format!("Image preview: {}", target.path.display())),
             );

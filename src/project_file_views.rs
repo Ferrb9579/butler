@@ -360,7 +360,7 @@ pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
 }
 
 /// Reads a selected static image through the same workspace descriptor chain.
-pub fn read_png(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
+pub fn read_image_bytes(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
     use rustix::fs::{self, Mode, OFlags};
     use std::io::Read;
     const MAX: usize = 16 * 1024 * 1024;

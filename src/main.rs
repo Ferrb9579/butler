@@ -8,6 +8,8 @@ mod file_editor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_explorer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_media;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_picker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_resize;
@@ -4715,6 +4717,95 @@ mod ui_tests {
                 && destination.size == Size::new(32.0, 16.0)
         )));
         assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn local_media_pane_paints_the_jpeg_and_plays_distinct_webp_frames() {
+        use incular::rendering::PaintCommand;
+        use std::time::Instant;
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let bytes = include_bytes!("../assets/test-media/fixture.jpg");
+        let motion = include_bytes!("../assets/test-media/fixture-motion.webp");
+        fs::write(root.join("picture.jpeg"), bytes).unwrap();
+        fs::write(root.join("motion.webp"), motion).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Media Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        fn open(sim: Simulation, name: &'static str) {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text(name).unwrap();
+            let wait = |label: String| {
+                (0..90).any(|_| {
+                    if sim.focus(label.as_str()).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait(format!("Open file: {name}")));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait(format!("Image preview: {name}")));
+            sim.focus("12 × 8").unwrap();
+        }
+
+        let window = app.primary_window();
+        let viewport = Constraints::tight(Size::new(1280.0, 800.0));
+        let colors = |app: &mut Application| -> Vec<[u8; 4]> {
+            app.process_runtime_work_at(Instant::now());
+            let frame = app
+                .run_window_frame_at(window, viewport, Instant::now())
+                .unwrap()
+                .unwrap()
+                .0;
+            frame
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    PaintCommand::Image {
+                        image, destination, ..
+                    } if destination.size == Size::new(12.0, 8.0) => {
+                        Some(image.decoded().pixels()[..4].try_into().unwrap())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        interact(&mut app, |sim| open(sim, "picture.jpeg"));
+        assert!(colors(&mut app).iter().any(|sample| {
+            sample
+                .iter()
+                .zip([180u8, 32, 90, 255])
+                .all(|(&actual, reference)| actual.abs_diff(reference) <= 5)
+        }));
+        interact(&mut app, |sim| open(sim, "motion.webp"));
+        let start = Instant::now();
+        let mut frames = std::collections::BTreeSet::new();
+        while start.elapsed() < Duration::from_millis(1200) {
+            frames.extend(colors(&mut app));
+            if frames.contains(&[180, 32, 90, 255]) && frames.contains(&[40, 118, 210, 255]) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(11));
+        }
+        assert!(frames.contains(&[180, 32, 90, 255]), "{frames:?}");
+        assert!(frames.contains(&[40, 118, 210, 255]), "{frames:?}");
+        assert_eq!(fs::read(root.join("picture.jpeg")).unwrap(), bytes);
+        assert_eq!(fs::read(root.join("motion.webp")).unwrap(), motion);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

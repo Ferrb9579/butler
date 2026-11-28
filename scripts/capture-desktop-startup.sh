@@ -257,6 +257,9 @@ capture_one() (
         echo 'Optional native PNG preview did not verify' >&2
       fi
     fi
+    if ! capture_native_jpeg_webp "$window"; then
+      echo 'Optional native JPEG/WebP did not verify' >&2
+    fi
     touch "$out/butler-file-resize-unverified" || return 1
     if capture_native_file_editor "$window" "$runtime"; then
       if ! capture_native_file_resize "$window" "$runtime"; then
@@ -2154,6 +2157,65 @@ capture_native_png_preview() {
   rm -f -- "$marker"
 }
 
+capture_media_file() {
+  local window=$1 file=$2 name=$3 prefix=$4 tick
+  local input='488x40+386+84' rows='516x140+369+130'
+  xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers "$name" || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-filtered.png" || return 1
+    if palette_text "$prefix-filtered.png" "$input" "$name" &&
+       settings_phrase "$prefix-filtered.png" "$rows" "$file" 11 >/dev/null; then break; fi
+    sleep 0.35
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+}
+
+media_color_bounds() {
+  local frame=$1 color=$2 tolerance=${3:-0%}
+  "${transform[@]}" "$frame" -crop '280x510+742+220' +repage -alpha off \
+    -fuzz "$tolerance" -fill black +opaque "$color" -fill white -opaque "$color" \
+    -fuzz 0% -trim -format '%wx%h' info:
+}
+
+capture_native_jpeg_webp() {
+  local window=$1 prefix="$out/butler-file-media" frame tick seen_a=0 seen_b=0
+  local marker="$out/butler-file-media-unverified"
+  touch "$marker" || return 1
+  capture_media_file "$window" preview-still.jpg preview-still "$prefix-jpeg" || return 1
+  frame="$prefix-jpeg-opened.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if butler_file_breadcrumb "$frame" preview-still.jpg &&
+       [[ "$(media_color_bounds "$frame" '#B4205A' '2%')" == '12x8' ]]; then break; fi
+    sleep 0.35
+  done
+  (( tick < 15 )) || return 1
+
+  capture_media_file "$window" preview-motion.webp preview-motion "$prefix-webp" || return 1
+  frame="$prefix-webp-latest.png"
+  for ((tick=0; tick<24; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if butler_file_breadcrumb "$frame" preview-motion.webp; then
+      if (( !seen_a )) && [[ "$(media_color_bounds "$frame" '#B4205A')" == '112x84' ]]; then
+        cp -- "$frame" "$prefix-webp-frame-a.png" || return 1
+        seen_a=1
+      fi
+      if (( !seen_b )) && [[ "$(media_color_bounds "$frame" '#2876D2')" == '112x84' ]]; then
+        cp -- "$frame" "$prefix-webp-frame-b.png" || return 1
+        seen_b=1
+      fi
+      (( seen_a && seen_b )) && break
+    fi
+    sleep 0.16
+  done
+  (( seen_a && seen_b )) || return 1
+  printf '%s\n' 'Saved JPEG drew the expected pixels; the same live WebP file drew two distinct 112x84 animation frames.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 capture_native_file_editor() {
   local window=$1 runtime=$2 prefix="$out/butler-file-editor" tick
   local marker="$out/butler-file-editor-unverified" notes="$out/butler-file-editor-notes.txt"
@@ -2275,6 +2337,10 @@ title	"File Preview Fixture"
     else printf 'Ordinary search fixture line %d\n' "$i"; fi
   done >"$root/src/search-notes.txt"
   printf '%s' 'Original editing fixture' >"$root/src/editor-check.txt" || return 1
+  local fixtures
+  fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
+  cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
+  cp -- "$fixtures/fixture-native-motion.webp" "$root/preview-motion.webp" || return 1
   python3 - "$root/letterbox.png" <<'PYTHON'
 import pathlib
 import struct
@@ -2286,12 +2352,12 @@ header = block(b"IHDR", struct.pack(">IIBBBBB", 160, 96, 8, 6, 0, 0, 0))
 pixels = (bytes((0,)) + bytes((181, 29, 89, 255)) * 160) * 96
 pathlib.Path(sys.argv[1]).write_bytes(bytes((137,80,78,71,13,10,26,10)) + header + block(b"IDAT",zlib.compress(pixels)) + block(b"IEND",b""))
 PYTHON
-  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$profile/local-projects") || return 1
+  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
   set +e
   GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
   rc=$?
   set -e
-  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$profile/local-projects") || return 1
+  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$root/preview-still.jpg" "$root/preview-motion.webp" "$profile/local-projects") || return 1
   (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
   rm -f -- "$marker" || return 1
   echo 'Verified native file filtering, text preview and close with unchanged navigation fixture files.' | tee -a "$notes"

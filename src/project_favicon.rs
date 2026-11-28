@@ -138,7 +138,7 @@ fn decode_png(bytes: &[u8], expected: Option<(u32, u32)>) -> Option<Bitmap> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn workspace_png(root: &Path, relative: &Path) -> std::io::Result<(ImageHandle, u32, u32)> {
-    let bytes = butler::project_file_views::read_png(root, relative)?;
+    let bytes = butler::project_file_views::read_image_bytes(root, relative)?;
     let bitmap = decode_png_bounded(&bytes, None, 16 * 1024 * 1024, 4096, 64 * 1024 * 1024)
         .ok_or_else(|| std::io::Error::other("Unable to load workspace image."))?;
     let handle = ImageHandle::from_rgba8(bitmap.width, bitmap.height, bitmap.pixels)
