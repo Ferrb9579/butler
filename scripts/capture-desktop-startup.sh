@@ -1152,10 +1152,18 @@ capture_butler_git_url_keys() {
   click_project_control "$window" "$prefix-empty-for-enter.png" "$input" 'Enter Git clone URL' 7 || return 1
   xdotool type --clearmodifiers "$query" || return 1
   await_git_url_key_frame "$window" "$prefix-before-enter.png" typed "$query" || return 1
-  # Exactly one Return, and only from the verified URL-entry state. Never
-  # retry the key or issue any pointer/keyboard input on clone review.
+  # Exactly one Return, only in the verified URL-entry state. Review
+  # receives query editing and Escape, never a second confirmation.
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_git_url_key_frame "$window" "$prefix-destination.png" destination
+  await_git_url_key_frame "$window" "$prefix-destination.png" destination || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+a || return 1
+  xdotool type --clearmodifiers '~/FixtureFolder/Review Alpi' || return 1
+  local rows='445x155+362+217'
+  await_project_phrase "$window" "$prefix-destination-typeahead.png" "$rows" 'Review Alpine' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-destination-typeahead.png" "$rows" 'Review Alpha' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-destination-typeahead.png" "$rows" 'Review Alpine File' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  await_git_url_key_frame "$window" "$prefix-destination-closed.png" closed
 }
 
 verify_butler_git_url_keys() (
@@ -1165,17 +1173,18 @@ verify_butler_git_url_keys() (
   printf '%s\n' \
     'Optional Butler-only raw X11 Git URL keyboard fixture; separate from the click comparison.' \
     'A focused Backspace deletes one character; Backspace on empty returns to Sources; Escape closes to the landing.' \
-    'One Return is sent only in the verified URL entry. Captures only after Return; no clone action or remote contact.' \
-    'A non-root, nonwritable fixture HOME blocks clone staging before the transport can run.' \
+    'One Return is sent only in the verified URL entry. Review gets autofocused typeahead and Escape, never confirmation.' \
+    'A non-root, nonwritable fixture HOME and browse folder block clone staging before the transport can run.' \
     >"$notes" || return 1
-  mkdir -p -m 700 "$runtime/home/FixtureFolder" "$runtime/state/butler" || return 1
+  mkdir -p -m 700 "$runtime/home/FixtureFolder/Review Alpha" "$runtime/home/FixtureFolder/Review Alpine" "$runtime/state/butler" || return 1
+  touch "$runtime/home/FixtureFolder/Review Alpine File" || return 1
   printf '%s\n' 'butler-onboarding-complete-v1' >"$runtime/state/butler/onboarding" || return 1
   # clone_runner deliberately clears ambient Git settings. Keep the actual
   # destination parent read-only instead: clone_stage must create its
   # private staging directory there before it can invoke the transport.
-  chmod 500 "$runtime/home" || return 1
-  trap 'chmod 700 "$runtime/home"' EXIT
-  if (( EUID == 0 )) || [[ -w "$runtime/home" ]]; then
+  chmod 500 "$runtime/home" "$runtime/home/FixtureFolder" || return 1
+  trap 'chmod 700 "$runtime/home" "$runtime/home/FixtureFolder"' EXIT
+  if (( EUID == 0 )) || [[ -w "$runtime/home" || -w "$runtime/home/FixtureFolder" ]]; then
     echo 'Keyboard fixture not launched: could not enforce a nonwritable HOME.' | tee -a "$notes" >&2
     return 1
   fi
@@ -1184,7 +1193,10 @@ verify_butler_git_url_keys() (
   rc=$?
   set -e
   if (( rc != 0 )) || [[ -w "$runtime/home" || -e "$runtime/home/CaseRepo" || -L "$runtime/home/CaseRepo" ||
-       -e "$runtime/state/butler/local-projects" ]] || compgen -G "$runtime/home/.butler-clone-*" >/dev/null; then
+       -w "$runtime/home/FixtureFolder" || -e "$runtime/home/FixtureFolder/Review Alpi" ||
+       -e "$runtime/state/butler/local-projects" ]] ||
+       compgen -G "$runtime/home/.butler-clone-*" >/dev/null ||
+       compgen -G "$runtime/home/FixtureFolder/.butler-clone-*" >/dev/null; then
     echo 'Butler Git URL keyboard fixture incomplete; raw frames are diagnostic only.' | tee -a "$notes" >&2
     return 1
   fi

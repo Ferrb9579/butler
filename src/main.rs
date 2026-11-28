@@ -1413,9 +1413,10 @@ mod ui_tests {
             sim.type_into("Enter Git clone URL", "Fixture/HostLayout")
                 .unwrap();
             sim.press(Code::Enter).unwrap();
-            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            // The destination takes focus on entering review. The first
+            // Enter only navigates; this separate confirmation starts clone.
             assert!(!host_before.exists() && !registry.exists());
-            sim.click("Create & Clone").unwrap();
+            sim.press(Code::Enter).unwrap();
             for _ in 0..100 {
                 if sim.focus("Open provider settings").is_ok() {
                     return;
@@ -1437,6 +1438,71 @@ mod ui_tests {
                 .unwrap();
             assert!(!preferences.clone_into_host_folders().unwrap());
         });
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn git_url_destination_typeahead_updates_rows_without_starting_checkout() {
+        fn no_checkout(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {
+            panic!("browsing must not clone");
+        }
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let base = home.join("Sources");
+        let selected = base.join("Alpine");
+        fs::create_dir_all(selected.join("Browse Proof")).unwrap();
+        fs::create_dir_all(base.join("Alpha")).unwrap();
+        fs::create_dir_all(base.join(".Alpine hidden")).unwrap();
+        fs::create_dir_all(home.join("Home Decoy")).unwrap();
+        fs::write(base.join("Alpine File"), b"not a directory").unwrap();
+        let preferences = Profile::new(&profile);
+        preferences.complete_onboarding().unwrap();
+        preferences
+            .save_add_project_base_directory("Sources")
+            .unwrap();
+        let mut app = application_with_transport(
+            Some(profile.clone()),
+            Some(home),
+            "Fixture".into(),
+            no_checkout,
+        )
+        .unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Git URL").unwrap();
+            sim.type_into("Enter Git clone URL", "Fixture/CaseRepo")
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Alpha").unwrap(); // The pinned leaf is not a row filter.
+            sim.focus("Alpine").unwrap();
+            assert!(sim.focus("Home Decoy").is_err());
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.type_text("~/Sources/alpi").unwrap();
+            sim.focus("Alpine").unwrap();
+            assert!(sim.focus("Alpha").is_err());
+            assert!(sim.focus(".Alpine hidden").is_err());
+            assert!(sim.focus("Alpine File").is_err());
+            sim.click("Alpine").unwrap(); // Picks a base, not an installation.
+            sim.focus("Browse Proof").unwrap();
+            sim.focus("Create & Clone").unwrap();
+            sim.press(Code::Escape).unwrap();
+        });
+        assert!(!selected.join("CaseRepo").exists());
+        assert!(!profile.join("local-projects").exists());
+        assert_eq!(
+            fs::read(base.join("Alpine File")).unwrap(),
+            b"not a directory"
+        );
     }
 
     #[test]

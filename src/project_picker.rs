@@ -408,30 +408,7 @@ impl LocalBrowse {
     }
 
     fn visible_children(&self, listing: &FolderListing) -> Vec<(String, PathBuf)> {
-        let leaf = self.leaf.get();
-        let query = leaf.to_lowercase();
-        let nfc = ComposingNormalizer::new_nfc();
-        let normalized_query = nfc.normalize(&leaf).to_lowercase();
-        let mut matches = listing
-            .children
-            .iter()
-            .filter(|(name, _)| leaf.starts_with('.') || !name.starts_with('.'))
-            .filter_map(|entry| {
-                [
-                    folder_match(&entry.0.to_lowercase(), &query),
-                    folder_match(&nfc.normalize(&entry.0).to_lowercase(), &normalized_query),
-                ]
-                .into_iter()
-                .flatten()
-                .min()
-                .map(|score| (score, entry))
-            })
-            .collect::<Vec<_>>();
-        matches.sort_by_key(|(score, _)| *score);
-        matches
-            .into_iter()
-            .map(|(_, entry)| entry.clone())
-            .collect()
+        matching_directory_rows(listing, &self.leaf.get())
     }
 
     fn open_target(&self, text: &str) -> Option<(PathBuf, bool)> {
@@ -729,6 +706,32 @@ fn resolve_local_picker_path(
     home.map(|base| base.join(tail))
 }
 
+fn matching_directory_rows(listing: &FolderListing, leaf: &str) -> Vec<(String, PathBuf)> {
+    let query = leaf.to_lowercase();
+    let nfc = ComposingNormalizer::new_nfc();
+    let normalized_query = nfc.normalize(leaf).to_lowercase();
+    let mut matches = listing
+        .children
+        .iter()
+        .filter(|(name, _)| leaf.starts_with('.') || !name.starts_with('.'))
+        .filter_map(|entry| {
+            [
+                folder_match(&entry.0.to_lowercase(), &query),
+                folder_match(&nfc.normalize(&entry.0).to_lowercase(), &normalized_query),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|score| (score, entry))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|(score, _)| *score);
+    matches
+        .into_iter()
+        .map(|(_, entry)| entry.clone())
+        .collect()
+}
+
 // T3 filesystem.ts:137–142 prefers the literal spelling, then exactly
 // one NFC-equivalent directory. A fuzzy prefix isn't the typed target.
 fn exact_browse_child<'a>(children: &'a [(String, PathBuf)], leaf: &str) -> Option<&'a Path> {
@@ -976,10 +979,15 @@ pub struct RemoteFlow {
     url: TextEditingController,
     url_text: Signal<String>,
     destination: TextEditingController,
+    destination_focus: FocusNode,
     destination_text: Signal<String>,
     candidate: Signal<Option<RemoteProject>>,
     error: Signal<Option<String>>,
     browse: Signal<Option<FolderListing>>,
+    browse_directory: Signal<Option<PathBuf>>,
+    browse_leaf: Signal<String>,
+    home: Signal<Option<PathBuf>>,
+    active_project: Signal<Option<PathBuf>>,
     browse_error: Signal<Option<String>>,
 }
 
@@ -989,10 +997,15 @@ impl RemoteFlow {
             url: TextEditingController::new(),
             url_text: Signal::new(String::new()),
             destination: TextEditingController::new(),
+            destination_focus: FocusNode::new(),
             destination_text: Signal::new(String::new()),
             candidate: Signal::new(None),
             error: Signal::new(None),
             browse: Signal::new(None),
+            browse_directory: Signal::new(None),
+            browse_leaf: Signal::new(String::new()),
+            home: Signal::new(None),
+            active_project: Signal::new(None),
             browse_error: Signal::new(None),
         }
     }
@@ -1005,6 +1018,10 @@ impl RemoteFlow {
         self.candidate.set(None);
         self.error.set(None);
         self.browse.set(None);
+        self.browse_directory.set(None);
+        self.browse_leaf.set(String::new());
+        self.home.set(None);
+        self.active_project.set(None);
         self.browse_error.set(None);
     }
 
@@ -1025,17 +1042,16 @@ impl RemoteFlow {
             Ok(candidate) => {
                 let initial = initial_project_folder_query(configured_start, home.is_some());
                 let suggestion = candidate.suggested_destination_for_layout(&initial, host_layout);
-                self.set_destination(suggestion);
                 self.candidate.set(Some(candidate));
                 self.error.set(None);
                 self.browse.set(None);
+                self.browse_directory.set(None);
                 self.browse_error.set(None);
-                if let Some(base) =
-                    resolve_local_picker_path(Path::new(&initial), home, active_project)
-                {
-                    self.load_parent(&base, false);
-                }
+                self.home.set(home.map(Path::to_owned));
+                self.active_project.set(active_project.map(Path::to_owned));
+                self.set_destination(suggestion);
                 step.set(Picker::CloneDestination);
+                self.destination_focus.request_focus();
             }
             Err(error) => {
                 self.candidate.set(None);
@@ -1044,25 +1060,86 @@ impl RemoteFlow {
         }
     }
 
-    fn load_parent(&self, directory: &Path, update_destination: bool) {
-        match FolderListing::read(directory) {
-            Ok(list) => {
-                if update_destination && let Some(candidate) = self.candidate.get() {
-                    let path = if list.directory.file_name() == Some(candidate.leaf.as_ref()) {
-                        list.directory.clone()
-                    } else {
-                        list.directory.join(&candidate.leaf)
-                    };
-                    self.set_destination(path.to_string_lossy().into_owned());
-                }
+    fn refresh_browse(&self, query: &str) {
+        let (directory, leaf) = split_folder_query(query);
+        let candidate = self.candidate.get();
+        self.browse_leaf.set(
+            if candidate
+                .as_ref()
+                .is_some_and(|repo| clone_names_match(&repo.leaf, leaf))
+            {
+                String::new()
+            } else {
+                leaf.to_owned()
+            },
+        );
+        let base = self.active_project.get();
+        let explicitly_relative = is_explicit_project_path(query.trim());
+        let directory = directory.and_then(|path| {
+            resolve_local_picker_path(path, self.home.get().as_deref(), base.as_deref())
+        });
+        if directory.is_none() {
+            self.browse_directory.set(None);
+            self.browse.set(None);
+            self.browse_error.set(
+                (explicitly_relative && base.is_none())
+                    .then(|| "Relative paths require an active project.".to_owned()),
+            );
+            return;
+        }
+        let Some(directory) = directory else { return };
+        if self.browse_directory.get().as_ref() == Some(&directory) {
+            return;
+        }
+        self.browse_directory.set(Some(directory.clone()));
+        match FolderListing::read_for_picker(&directory) {
+            Ok(listing) => {
+                self.browse.set(Some(listing));
                 self.browse_error.set(None);
-                self.browse.set(Some(list));
             }
             Err(error) => {
-                self.browse_error
-                    .set(Some(format!("Could not browse folder: {error}")));
+                self.browse.set(None);
+                // A possible future clone parent is not an I/O error yet.
+                self.browse_error.set(
+                    (error.kind() != std::io::ErrorKind::NotFound)
+                        .then(|| format!("Could not browse folder: {error}")),
+                );
             }
         }
+    }
+
+    fn edited_destination(&self, text: &str) {
+        let previous = self.destination_text.get();
+        let text = crate::folder_paste::resolve_pasted_folder_query(&previous, text);
+        if self.destination.text() != text {
+            set_folder_query(&self.destination, text.clone());
+        }
+        self.destination_text.set(text.clone());
+        self.refresh_browse(&text);
+    }
+
+    fn navigate_to(&self, directory: &Path) {
+        let Some(candidate) = self.candidate.get() else {
+            return;
+        };
+        let already_named = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| clone_names_match(name, &candidate.leaf));
+        let path = if already_named {
+            directory.to_owned()
+        } else {
+            directory.join(&candidate.leaf)
+        };
+        let mut query = path.to_string_lossy().into_owned();
+        if already_named && !query.ends_with(std::path::is_separator) {
+            query.push(std::path::MAIN_SEPARATOR);
+        }
+        self.set_destination(query);
+    }
+
+    fn visible_browse(&self, listing: &FolderListing) -> Vec<(String, PathBuf)> {
+        matching_directory_rows(listing, &self.browse_leaf.get())
     }
 
     fn browse_action(&self, glyph: &str, name: &str, directory: PathBuf, busy: bool) -> Widget {
@@ -1083,14 +1160,23 @@ impl RemoteFlow {
             surface.into()
         } else {
             surface
-                .on_press(move || remote.load_parent(&directory, true))
+                .on_press(move || remote.navigate_to(&directory))
                 .into()
         }
     }
 
     fn set_destination(&self, value: String) {
-        self.destination.set_text(value.clone());
-        self.destination_text.set(value);
+        set_folder_query(&self.destination, value.clone());
+        self.destination_text.set(value.clone());
+        self.refresh_browse(&value);
+    }
+}
+
+fn clone_names_match(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        left.to_lowercase() == right.to_lowercase()
+    } else {
+        left == right
     }
 }
 
@@ -1166,7 +1252,7 @@ pub fn overlay(
                 "Create & Clone"
             },
             "Create & Clone",
-            false,
+            true,
             enabled,
             move || {
                 if let Some(remote) = pending.clone() {
@@ -1378,15 +1464,50 @@ pub fn overlay(
                 .into()
             } else if current == Picker::CloneDestination {
                 let edit = remote.clone();
+                let confirmation = remote.clone();
+                let submit = submit.clone();
+                let step = step.clone();
                 Expanded::new(
-                    EditableText::new(remote.destination.clone())
-                        .placeholder("Enter path (e.g. ~/projects/my-app)")
-                        .placeholder_color(MUTED)
-                        .read_only(creating)
-                        .style(crate::typography::interface().font_size(15.0).color(INK))
-                        .on_changed(move |value| {
-                            edit.destination_text.set(value.to_owned());
-                        }),
+                    KeyboardListener::new(
+                        EditableText::new(remote.destination.clone())
+                            .focus_node(remote.destination_focus.clone())
+                            .autofocus(true)
+                            .placeholder("Enter path (e.g. ~/projects/my-app)")
+                            .placeholder_color(MUTED)
+                            .read_only(creating)
+                            .style(crate::typography::interface().font_size(15.0).color(INK))
+                            .on_changed(move |value| edit.edited_destination(value)),
+                    )
+                    .include_semantics(false)
+                    .on_key(move |event| {
+                        let mods = event.modifiers;
+                        if creating
+                            || step.get() != Picker::CloneDestination
+                            || !event.state.is_down()
+                            || !matches!(event.code, Code::Enter | Code::NumpadEnter)
+                            || event.is_composing
+                            || confirmation.destination.preedit().is_some()
+                            || confirmation.destination.composing().is_some()
+                            || mods.ctrl()
+                            || mods.meta()
+                            || mods.alt()
+                            || mods.shift()
+                        {
+                            return false;
+                        }
+                        if !event.repeat
+                            && let Some(candidate) = confirmation.candidate.get()
+                        {
+                            let destination = confirmation.destination.text();
+                            if !destination.trim().is_empty() {
+                                submit(ProjectRequest::Clone {
+                                    remote: candidate,
+                                    destination,
+                                });
+                            }
+                        }
+                        true
+                    }),
                 )
                 .into()
             } else if current == Picker::New {
@@ -1818,7 +1939,7 @@ pub fn overlay(
                         creating,
                     ));
                 }
-                for (name, path) in listing.children {
+                for (name, path) in remote.visible_browse(&listing) {
                     choices.push(remote.browse_action("folder", &name, path, creating));
                 }
                 if !choices.is_empty() {
