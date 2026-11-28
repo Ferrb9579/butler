@@ -324,6 +324,13 @@ wait_for_settings_view() {
   for ((tick=0; tick<15; tick++)); do
     "${capture[@]}" -window "$window" "$file" || return 1
     header=$(settings_phrase "$file" '410x45+288+42' "Settings $title" 7) || header=
+    if [[ -z "$header" && "$title" == 'Open source licenses' ]] &&
+       settings_phrase "$file" '80x40+296+47' 'Settings' 7 >/dev/null &&
+       settings_phrase "$file" '278x36+379+48' 'Open source licenses' 7 >/dev/null; then
+      # The separators can split the two components into separate OCR lines.
+      # Require both exact components in separate nonoverlapping header crops.
+      header=verified
+    fi
     if [[ -n "$header" ]] && settings_phrase "$file" '932x250+294+99' "$heading" >/dev/null; then
       return 0
     fi
@@ -2153,7 +2160,7 @@ if [[ "${VERIFY_BUTLER_ONBOARDING:-0}" == 1 ]]; then
     printf '%s\n' \
       'About and Third-party notices were attempted in the same fresh native profiles after the verified Providers route.' \
       'Use provenance.txt for exact builds. A *-unverified marker means the corresponding PNG is diagnostic only.' \
-      'Butler only displays its three bundled notices, not T3 Code’s full dependency manifest.' \
+      'Butler displays bundled notices, not T3 Code’s full dependency manifest.' \
       >"$out/about-settings-capture-notes.txt"
     for state in about-settings open-source-licenses; do
       if [[ ! -e "$out/t3-$state-unverified" && ! -e "$out/butler-$state-unverified" &&
