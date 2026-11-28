@@ -3120,6 +3120,99 @@ mod ui_tests {
     }
 
     #[test]
+    fn local_folder_browses_and_adds_relative_to_the_active_project() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let home = tmp.0.join("Home");
+        let active = tmp.0.join("workspace").join("Project Root");
+        let sibling = active.parent().unwrap().join("other");
+        for directory in [
+            active.join("src").join("Project child"),
+            home.join("src").join("Home child"),
+            tmp.0.join("src").join("Unrelated child"),
+            sibling.join("Sibling child"),
+        ] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let projects = LocalProjects::new(&profile);
+        projects.open(&active).unwrap();
+        let original = fs::read(profile.join("local-projects")).unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(home.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, move |sim| {
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let replace_query = |query: &str| {
+                sim.key_down(modifier).unwrap();
+                sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                    .unwrap();
+                sim.key_up(modifier).unwrap();
+                sim.type_text(query).unwrap();
+            };
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            replace_query("./src/");
+            sim.focus("Project child").unwrap();
+            assert!(sim.focus("Home child").is_err());
+            assert!(sim.focus("Unrelated child").is_err());
+            sim.click("Project child").unwrap(); // Navigates, but does not add.
+            sim.click("Parent directory").unwrap();
+            sim.focus("Project child").unwrap();
+            assert_eq!(fs::read(profile.join("local-projects")).unwrap(), original);
+            sim.focus("Absolute folder path").unwrap();
+            replace_query("../other/");
+            sim.focus("Sibling child").unwrap();
+            assert!(sim.focus("Project child").is_err());
+            sim.click("Add folder").unwrap();
+        });
+        assert_eq!(
+            projects
+                .list()
+                .unwrap()
+                .iter()
+                .map(|p| p.root.clone())
+                .collect::<Vec<_>>(),
+            [
+                sibling.canonicalize().unwrap(),
+                active.canonicalize().unwrap()
+            ]
+        );
+        drop(app);
+        let empty_profile = tmp.0.join("empty-profile");
+        Profile::new(&empty_profile).complete_onboarding().unwrap();
+        let mut standalone =
+            application(Some(empty_profile.clone()), Some(home), "Fixture".into()).unwrap();
+        interact(&mut standalone, |sim| {
+            sim.click("Add project").unwrap();
+            sim.click("Local folder").unwrap();
+            sim.focus("src").unwrap(); // Verify old rows are actually present before replacing.
+            sim.focus("Absolute folder path").unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.type_text("./src/").unwrap();
+            sim.focus("Relative paths require an active project.")
+                .unwrap();
+            assert!(sim.focus("src").is_err());
+            assert!(sim.focus("Project child").is_err());
+            assert!(sim.focus("Home child").is_err());
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Absolute folder path").unwrap(); // No registration or dismissal.
+        });
+        assert!(LocalProjects::new(empty_profile).list().unwrap().is_empty());
+    }
+
+    #[test]
     fn imports_a_folder_through_the_picker_then_reopens_the_project() {
         let tmp = Fixture::new();
         let root = tmp.0.join("Native test folder");

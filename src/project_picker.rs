@@ -204,6 +204,7 @@ pub struct LocalBrowse {
     error: Signal<Option<String>>,
     home: Signal<Option<PathBuf>>,
     home_relative: Signal<bool>,
+    project_root: Signal<Option<PathBuf>>,
     previous_query: Signal<String>,
     focus: FocusNode,
     highlighted: Signal<Option<PathBuf>>,
@@ -219,6 +220,7 @@ impl LocalBrowse {
             error: Signal::new(None),
             home: Signal::new(None),
             home_relative: Signal::new(false),
+            project_root: Signal::new(None),
             previous_query: Signal::new(String::new()),
             focus: FocusNode::new(),
             highlighted: Signal::new(None),
@@ -226,7 +228,17 @@ impl LocalBrowse {
         }
     }
 
-    fn reset(&self, home: Option<&Path>, editor: &TextEditingController) {
+    fn reset(
+        &self,
+        home: Option<&Path>,
+        project_root: Option<&Path>,
+        editor: &TextEditingController,
+    ) {
+        self.project_root.set(
+            project_root
+                .filter(|root| root.is_absolute())
+                .map(Path::to_owned),
+        );
         self.clear_highlight();
         self.leaf.set(String::new());
         self.requested.set(None);
@@ -268,8 +280,11 @@ impl LocalBrowse {
         self.leaf.set(leaf.to_owned());
         self.home_relative.set(is_home_path(text));
         let home = self.home.get();
+        let project_root = self.project_root.get();
+        let explicit = is_explicit_project_path(text.trim());
         let target = match directory {
-            Some(p) => resolve_local_picker_path(p, home.as_deref()),
+            Some(p) => resolve_local_picker_path(p, home.as_deref(), project_root.as_deref()),
+            None if explicit => None,
             None => home,
         };
         if let Some(directory) = target {
@@ -294,11 +309,14 @@ impl LocalBrowse {
 
     fn browse_to(&self, directory: &Path, editor: &TextEditingController) {
         // A row is navigation only. It never opens or registers a project.
+        let relative = self.relative_navigation_query(directory);
         if self.load(directory) {
             self.clear_highlight();
             self.leaf.set(String::new());
             let home = self.home.get();
-            let mut text = if self.home_relative.get()
+            let mut text = if let Some(relative) = relative {
+                relative
+            } else if self.home_relative.get()
                 && let Some(tail) = home
                     .as_ref()
                     .and_then(|root| directory.strip_prefix(root).ok())
@@ -316,18 +334,54 @@ impl LocalBrowse {
         }
     }
 
+    fn relative_navigation_query(&self, target: &Path) -> Option<String> {
+        let query = self.previous_query.get();
+        if !is_explicit_project_path(&query) {
+            return None;
+        }
+        let listing = self.listing.get()?;
+        let directory = split_folder_query(&query).0?.to_str()?;
+        let separator = if directory.ends_with('\\') { '\\' } else { '/' };
+        if let Some(parent) = explicit_browse_parent(directory)
+            && self.relative_folder(&parent).as_deref() == Some(target)
+        {
+            return Some(parent);
+        }
+        let name = target.file_name()?.to_str()?;
+        (target.parent() == Some(listing.directory.as_path()))
+            .then(|| format!("{directory}{name}{separator}"))
+    }
+
+    fn needs_active_project(&self) -> bool {
+        is_explicit_project_path(self.previous_query.get().trim())
+            && self.project_root.get().is_none()
+    }
+
+    fn relative_folder(&self, query: &str) -> Option<PathBuf> {
+        resolve_local_picker_path(Path::new(query), None, self.project_root.get().as_deref())
+    }
+
     fn clear_highlight(&self) {
         self.highlighted.set(None);
         self.scroll.jump_to(0.0);
     }
 
     fn browse_rows(&self, listing: &FolderListing) -> Vec<(&'static str, String, PathBuf)> {
-        let has_parent = !self.home_relative.get()
-            || self.home.get().as_deref() != Some(listing.directory.as_path());
-        let up = has_parent
-            .then(|| listing.directory.parent())
-            .flatten()
-            .map(|p| ("corner-left-up", "..".to_owned(), p.to_owned()));
+        let query = self.previous_query.get();
+        let parent = if is_explicit_project_path(&query) {
+            split_folder_query(&query)
+                .0
+                .and_then(Path::to_str)
+                .and_then(explicit_browse_parent)
+                .and_then(|path| self.relative_folder(&path))
+        } else if !self.home_relative.get()
+            || self.home.get().as_deref() != Some(listing.directory.as_path())
+        {
+            listing.directory.parent().map(Path::to_owned)
+        } else {
+            None
+        };
+        let up = parent.map(|path| ("corner-left-up", "..".to_owned(), path));
         up.into_iter()
             .chain(
                 self.visible_children(listing)
@@ -382,7 +436,11 @@ impl LocalBrowse {
         let candidate = if text.trim().is_empty() {
             listing?.directory
         } else {
-            resolve_local_picker_path(Path::new(text.trim()), self.home.get().as_deref())?
+            resolve_local_picker_path(
+                Path::new(text.trim()),
+                self.home.get().as_deref(),
+                self.project_root.get().as_deref(),
+            )?
         };
         (candidate.is_absolute() && candidate.is_dir())
             .then(|| candidate.to_str().map(str::to_owned))
@@ -536,7 +594,12 @@ fn folder_tab_completion<'a>(
 }
 
 fn split_folder_query(text: &str) -> (Option<&Path>, &str) {
-    if Path::new(text).is_absolute() || is_home_path(text) {
+    if is_explicit_project_path(text) {
+        if let Some(separator) = text.rfind(['/', '\\']) {
+            let end = separator + 1;
+            return (Some(Path::new(&text[..end])), &text[end..]);
+        }
+    } else if Path::new(text).is_absolute() || is_home_path(text) {
         if let Some(separator) = text.rfind(std::path::is_separator) {
             let end = separator + 1;
             return (Some(Path::new(&text[..end])), &text[end..]);
@@ -551,11 +614,55 @@ fn is_home_path(text: &str) -> bool {
         .is_some_and(std::path::is_separator)
 }
 
-fn resolve_local_picker_path(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+fn is_explicit_project_path(text: &str) -> bool {
+    matches!(text, "." | "..")
+        || ["./", "../", ".\\", "..\\"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+}
+
+fn explicit_browse_parent(directory: &str) -> Option<String> {
+    let trimmed = directory.trim_end_matches(['/', '\\']);
+    let separator = directory
+        .chars()
+        .last()
+        .filter(|c| matches!(c, '/' | '\\'))?;
+    let last = trimmed.rfind(['/', '\\'])?;
+    Some(format!("{}{separator}", &trimmed[..last]))
+}
+
+fn resolve_local_picker_path(
+    path: &Path,
+    home: Option<&Path>,
+    project_root: Option<&Path>,
+) -> Option<PathBuf> {
     if path.is_absolute() {
         return Some(path.to_owned());
     }
     let text = path.to_str()?;
+    if is_explicit_project_path(text) {
+        let mut result = project_root.filter(|path| path.is_absolute())?.to_owned();
+        for part in text.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    result.pop();
+                }
+                _ => {
+                    let segment = Path::new(part);
+                    // Do not allow a drive-prefixed segment to replace the active base.
+                    if !matches!(
+                        segment.components().next(),
+                        Some(std::path::Component::Normal(_))
+                    ) {
+                        return None;
+                    }
+                    result.push(segment);
+                }
+            }
+        }
+        return Some(result);
+    }
     if !is_home_path(text) {
         return None;
     }
@@ -636,22 +743,73 @@ mod local_browse_tests {
             (Some(Path::new("~/some/")), "AL")
         );
         assert_eq!(
-            resolve_local_picker_path(Path::new("~//some"), Some(home)),
+            resolve_local_picker_path(Path::new("~//some"), Some(home), None),
             Some(home.join("some"))
         );
         assert_eq!(
-            resolve_local_picker_path(Path::new("~/"), Some(home)),
+            resolve_local_picker_path(Path::new("~/"), Some(home), None),
             Some(home.to_owned())
         );
-        assert_eq!(resolve_local_picker_path(Path::new("~/"), None), None);
+        assert_eq!(resolve_local_picker_path(Path::new("~/"), None, None), None);
         assert_eq!(
-            resolve_local_picker_path(Path::new("~other/some"), Some(home)),
+            resolve_local_picker_path(Path::new("~other/some"), Some(home), None),
             None
         );
         assert_eq!(
-            resolve_local_picker_path(Path::new("$HOME/some"), Some(home)),
+            resolve_local_picker_path(Path::new("$HOME/some"), Some(home), None),
             None
         );
+    }
+
+    #[test]
+    fn explicit_relative_dispatch_uses_only_an_absolute_active_project() {
+        let base = if cfg!(windows) {
+            Path::new(r"C:\\fixture\\repo\\app")
+        } else {
+            Path::new("/fixture/repo/app")
+        };
+        let home = base.join("simulated-home");
+        assert_eq!(
+            resolve_local_picker_path(Path::new("./src/"), Some(&home), Some(base)),
+            Some(base.join("src"))
+        );
+        assert_eq!(
+            resolve_local_picker_path(Path::new(r"..\\other\\"), Some(&home), Some(base)),
+            Some(base.parent().unwrap().join("other"))
+        );
+        assert_eq!(
+            resolve_local_picker_path(Path::new("./missing/../src"), Some(&home), Some(base)),
+            Some(base.join("src")),
+            "relative dot segments are removed lexically before reading the filesystem"
+        );
+        assert_eq!(
+            resolve_local_picker_path(Path::new("."), None, Some(base)),
+            Some(base.to_owned())
+        );
+        for (query, root) in [
+            ("./src/", None),
+            ("../other/", None),
+            ("src/", Some(base)),
+            ("./src/", Some(Path::new("relative-base"))),
+        ] {
+            assert_eq!(
+                resolve_local_picker_path(Path::new(query), Some(&home), root),
+                None,
+                "{query}"
+            );
+        }
+        assert_eq!(explicit_browse_parent("./"), None);
+        assert_eq!(explicit_browse_parent("../"), None);
+        assert_eq!(explicit_browse_parent("./src/").as_deref(), Some("./"));
+        assert_eq!(
+            explicit_browse_parent(r"..\\other\\").as_deref(),
+            Some(r"..\\")
+        );
+        assert_eq!(
+            split_folder_query("./src/fea"),
+            (Some(Path::new("./src/")), "fea")
+        );
+        assert_eq!(split_folder_query("src/"), (None, "src/"));
     }
 
     #[test]
@@ -836,6 +994,7 @@ pub fn overlay(
     submit: impl Fn(ProjectRequest) + Clone + 'static,
 ) -> Widget {
     let current = step.get();
+    let relative_without_project = current == Picker::Local && local_browse.needs_active_project();
     if current == Picker::Closed {
         return workspace;
     }
@@ -1194,8 +1353,9 @@ pub fn overlay(
                     let local_browse = local_browse.clone();
                     let local_editor = path.clone();
                     let step = step.clone();
+                    let project_root = current_project.map(Path::to_owned);
                     move || {
-                        local_browse.reset(home.as_deref(), &local_editor);
+                        local_browse.reset(home.as_deref(), project_root.as_deref(), &local_editor);
                         step.set(Picker::Local);
                         // The source picker swaps its input into an already
                         // open modal. Request the incoming editor, rather than
@@ -1235,6 +1395,24 @@ pub fn overlay(
                 48.0,
                 source("◉", "GitHub repository", "Clone GitHub owner/repo", false),
             ));
+        }
+        Picker::Local if relative_without_project => {
+            // CommandPaletteResults.tsx uses py-10, centered text-sm and
+            // muted-foreground for this non-error empty state.
+            rows.push(
+                Container::new()
+                    .width(574.0)
+                    .height(100.0)
+                    .child(Center::new(
+                        Text::new("Relative paths require an active project.").style(
+                            crate::typography::interface()
+                                .font_size(14.0)
+                                .line_height_absolute(20.0)
+                                .color(MUTED),
+                        ),
+                    ))
+                    .into(),
+            );
         }
         Picker::Local => {
             let listing = local_browse.listing.get();
@@ -1631,7 +1809,7 @@ pub fn overlay(
             }),
         )
     };
-    if !matches!(current, Picker::New | Picker::RemoteUrl) {
+    if !relative_without_project && !matches!(current, Picker::New | Picker::RemoteUrl) {
         rows.push(space(16.0));
     }
     if !matches!(current, Picker::RemoteUrl | Picker::Local) {
