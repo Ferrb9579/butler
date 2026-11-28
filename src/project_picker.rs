@@ -1413,6 +1413,7 @@ pub fn overlay(
     remote: RemoteFlow,
     thread_projects: ThreadProjects,
     root: RootPalette,
+    palette_messages: crate::message_search::Results,
     device: &str,
     current_name: Option<&str>,
     viewport_height: f32,
@@ -1454,12 +1455,20 @@ pub fn overlay(
         String::new()
     };
     let root_matches = if current == Picker::Root {
-        actions.extend(
-            root.recent
-                .get()
-                .iter()
-                .map(root_palette::RecentChoice::entry),
-        );
+        let hits = match &palette_messages {
+            crate::message_search::Results::Ready(results) => results.as_slice(),
+            _ => &[],
+        };
+        actions.extend(root.recent.get().iter().map(|thread| {
+            let title = thread.entry();
+            if let Some(hit) = hits.iter().find(|hit| hit.thread_id == thread.id)
+                && root_palette::filtered(std::slice::from_ref(&title), &root_query).is_empty()
+            {
+                root_palette::message_entry(thread, hit)
+            } else {
+                title
+            }
+        }));
         actions.extend(
             root.projects
                 .get()
@@ -1731,10 +1740,7 @@ pub fn overlay(
                             return false;
                         }
                         let choices = root_palette::filtered(&actions, &key_root.query.get());
-                        let current = key_root
-                            .selected
-                            .get()
-                            .filter(|&index| index < choices.len());
+                        let current = key_root.selected_index(&choices);
                         match event.code {
                             Code::ArrowUp | Code::ArrowDown => {
                                 let selection = next_browse_highlight(
@@ -1742,7 +1748,7 @@ pub fn overlay(
                                     choices.len(),
                                     event.code == Code::ArrowDown,
                                 );
-                                key_root.selected.set(selection);
+                                key_root.select(selection, &choices);
                                 if let Some(index) = selection {
                                     key_root.reveal(index, &choices, viewport_height);
                                 }
@@ -1923,7 +1929,16 @@ pub fn overlay(
                     Container::new()
                         .height(100.0)
                         .child(Center::new(
-                            Text::new("No matching commands, projects, or threads.").style(
+                            Text::new(match &palette_messages {
+                                crate::message_search::Results::Pending => {
+                                    "Searching thread messages…"
+                                }
+                                crate::message_search::Results::Failed => {
+                                    "Couldn't search thread messages."
+                                }
+                                _ => "No matching commands, projects, or threads.",
+                            })
+                            .style(
                                 crate::typography::interface()
                                     .font_size(14.0)
                                     .line_height_absolute(20.0)
@@ -1933,7 +1948,7 @@ pub fn overlay(
                         .into(),
                 );
             } else {
-                let selected = root.selected.get();
+                let selected = root.selected_index(&root_matches);
                 let mut options = vec![space(8.0)];
                 let mut list_height = 16.0;
                 let mut section = None;
@@ -1966,8 +1981,16 @@ pub fn overlay(
                                 .color(FOOTER_INK),
                         );
                     let text: Widget = if let Some(subtitle) = &entry.subtitle {
-                        Column::new(vec![
-                            Widget::from(title),
+                        let hit = match (entry.action, &palette_messages) {
+                            (
+                                root_palette::Action::OpenMessage(id),
+                                crate::message_search::Results::Ready(rows),
+                            ) => rows.iter().find(|hit| hit.thread_id == id),
+                            _ => None,
+                        };
+                        let description: Widget = if let Some(hit) = hit {
+                            root_palette::message_excerpt(hit, &root_query)
+                        } else {
                             Text::new(subtitle.clone())
                                 .max_lines(Some(1))
                                 .overflow(TextOverflow::Ellipsis)
@@ -1977,11 +2000,12 @@ pub fn overlay(
                                         .line_height_absolute(16.0)
                                         .color(MUTED),
                                 )
-                                .into(),
-                        ])
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(CrossAxisAlignment::Start)
-                        .into()
+                                .into()
+                        };
+                        Column::new(vec![Widget::from(title), description])
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Start)
+                            .into()
                     } else {
                         title.into()
                     };
@@ -2055,6 +2079,9 @@ pub fn overlay(
                         )
                         .size(Size::new(574.0, item_height))
                         .label(match group {
+                            1 if matches!(action, root_palette::Action::OpenMessage(_)) => {
+                                format!("Open matching message in {}", entry.title)
+                            }
                             1 => format!("Open recent thread: {}", entry.title),
                             2 => format!("Open project: {}", entry.title),
                             _ => entry.title.clone(),
@@ -2519,7 +2546,7 @@ pub fn overlay(
     }
     let footer = if current == Picker::Root {
         local_folder_footer(
-            root.selected.get().is_some() && !root_matches.is_empty(),
+            root.selected_index(&root_matches).is_some(),
             false,
             move || {
                 close.set(Picker::Closed);

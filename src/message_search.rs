@@ -9,7 +9,7 @@ use icu_normalizer::{
 use std::{borrow::Cow, collections::HashSet, io};
 use uuid::Uuid;
 
-const MAX_CANDIDATES: usize = 50;
+pub const MAX_CANDIDATES: usize = 50;
 const QUERY_UNITS: usize = 200;
 const SNIPPET_UNITS: usize = 240;
 const SNIPPET_LEAD: usize = 24;
@@ -602,9 +602,14 @@ pub enum Results {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub workspace: Workspace,
+    pub candidates: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
-    workspace: Workspace,
-    candidates: Vec<Uuid>,
+    scopes: Vec<Scope>,
     query: String,
     history_revision: u64,
 }
@@ -644,15 +649,40 @@ impl Lookup {
         query: String,
         history_revision: u64,
     ) -> Results {
-        self.changed.get();
-        let request =
-            (store.is_some() && !history.is_empty() && qualifies(&query)).then(|| Request {
+        self.poll_scopes(
+            cx,
+            store,
+            vec![Scope {
                 workspace: workspace.clone(),
                 candidates: history
                     .iter()
                     .take(MAX_CANDIDATES)
                     .map(|row| row.id)
                     .collect(),
+            }],
+            query,
+            history_revision,
+        )
+    }
+
+    pub fn poll_scopes(
+        &self,
+        cx: &incular::runtime::BuildContext,
+        store: Option<&ThreadStore>,
+        mut scopes: Vec<Scope>,
+        query: String,
+        history_revision: u64,
+    ) -> Results {
+        self.changed.get();
+        let mut remaining = MAX_CANDIDATES;
+        for scope in &mut scopes {
+            scope.candidates.truncate(remaining);
+            remaining -= scope.candidates.len();
+        }
+        scopes.retain(|scope| !scope.candidates.is_empty());
+        let request =
+            (store.is_some() && !scopes.is_empty() && qualifies(&query)).then_some(Request {
+                scopes,
                 query,
                 history_revision,
             });
@@ -695,12 +725,16 @@ impl Lookup {
             let generation = state.generation;
             cx.spawn_blocking(
                 move || {
-                    search(
-                        &store,
-                        &request.workspace,
-                        &request.candidates,
-                        &request.query,
-                    )
+                    let mut hits = Vec::new();
+                    for scope in &request.scopes {
+                        hits.extend(search(
+                            &store,
+                            &scope.workspace,
+                            &scope.candidates,
+                            &request.query,
+                        )?);
+                    }
+                    Ok::<_, std::io::Error>(hits)
                 },
                 move |result, _| {
                     let mut state = lookup.state.borrow_mut();

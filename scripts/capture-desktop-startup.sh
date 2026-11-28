@@ -232,7 +232,10 @@ capture_one() (
   elif [[ "$name" == butler-thread-chooser ]]; then
     capture_native_thread_chooser "$window" "$runtime"
   elif [[ "$name" == butler-root-recent ]]; then
-    capture_native_root_recent "$window"
+    capture_native_root_recent "$window" || return 1
+    if ! capture_native_root_message "$window"; then
+      echo 'Optional native palette message hit did not verify' >&2
+    fi
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
@@ -1747,6 +1750,31 @@ capture_native_root_recent() {
     sleep 0.4
   done
   return 1
+}
+
+capture_native_root_message() {
+  local window=$1 prefix="$out/butler-root-message" frame tick
+  local marker="$out/butler-root-message-unverified" query='opens and shows'
+  local input='405x39+386+84' results='520x125+365+131'
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
+  await_project_phrase "$window" "$prefix-open.png" "$input" 'Search commands projects and threads' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers "$query" || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" "$query" &&
+       settings_phrase "$frame" "$results" 'Threads' 11 >/dev/null &&
+       settings_phrase "$frame" "$results" 'Does the release open' 11 >/dev/null &&
+       settings_phrase "$frame" "$results" "$query" 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_thread_find_count butler "$window" "$prefix-selected.png" "$query" '1/1' 70 || return 1
+  rm -f -- "$marker"
 }
 
 verify_native_root_recent() {

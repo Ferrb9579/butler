@@ -165,6 +165,7 @@ fn application_with_services(
     let thread_projects = ThreadProjects::new();
     let sidebar_search = sidebar_search::Search::new();
     let message_lookup = message_search::Lookup::default();
+    let palette_message_lookup = message_search::Lookup::default();
     let project_icon_lookup = project_icon_view::Lookup::default();
     let project_icon_revision = Signal::new(0_u64);
     let message_history_revision = Signal::new(0_u64);
@@ -842,6 +843,7 @@ fn application_with_services(
                                 Some(root_palette::RecentChoice {
                                     id: row.summary.id,
                                     active: current == Some(row.summary.id),
+                                    workspace: row.workspace,
                                     title: row.summary.title,
                                     subtitle,
                                 })
@@ -874,6 +876,44 @@ fn application_with_services(
             let menu_sidebar_search = sidebar_search.clone();
             let menu_icon = project_icon_revision.clone();
             let menu_root = active_root.clone();
+            let mut palette_scopes: Vec<message_search::Scope> = Vec::new();
+            let palette_query = if picker.get() == Picker::Root {
+                root_palette.query.get()
+            } else {
+                String::new()
+            };
+            if message_search::qualifies(&palette_query) {
+                for row in root_palette
+                    .recent
+                    .get()
+                    .into_iter()
+                    .take(message_search::MAX_CANDIDATES)
+                {
+                    if let Some(scope) = palette_scopes
+                        .iter_mut()
+                        .find(|scope| scope.workspace == row.workspace)
+                    {
+                        scope.candidates.push(row.id);
+                    } else {
+                        palette_scopes.push(message_search::Scope {
+                            workspace: row.workspace,
+                            candidates: vec![row.id],
+                        });
+                    }
+                }
+            }
+            let palette_messages = palette_message_lookup.poll_scopes(
+                cx,
+                menu_history_store.as_ref(),
+                palette_scopes,
+                palette_query.clone(),
+                message_history_revision.get(),
+            );
+            let menu_hits = match &palette_messages {
+                message_search::Results::Ready(hits) => hits.clone(),
+                _ => Vec::new(),
+            };
+            let menu_find_input = thread_find_input.clone();
             let desktop = project_picker::overlay(
                 workspace,
                 picker.clone(),
@@ -882,6 +922,7 @@ fn application_with_services(
                 remote_flow.clone(),
                 thread_projects.clone(),
                 root_palette.clone(),
+                palette_messages,
                 &device,
                 active_name.as_deref(),
                 cx.viewport().height,
@@ -941,13 +982,15 @@ fn application_with_services(
                                     menu_step.set(Picker::Sources);
                                 }
                                 action @ (root_palette::Action::OpenRecent(_)
+                                | root_palette::Action::OpenMessage(_)
                                 | root_palette::Action::OpenProject(_)) => {
                                     let opened = (|| {
                                         let store = menu_store.as_ref().ok_or_else(|| {
                                             std::io::Error::other("No local profile.")
                                         })?;
                                         let (workspace, turn) = match action {
-                                            root_palette::Action::OpenRecent(id) => {
+                                            root_palette::Action::OpenRecent(id)
+                                            | root_palette::Action::OpenMessage(id) => {
                                                 let thread = store.load(id)?.ok_or_else(|| {
                                                     std::io::Error::other(
                                                         "Thread is no longer available.",
@@ -1018,7 +1061,29 @@ fn application_with_services(
                                                 menu_sidebar_search.reset();
                                                 menu_icon.set(menu_icon.get().wrapping_add(1));
                                             }
-                                            menu_jump.set(None);
+                                            let jump = if let (
+                                                root_palette::Action::OpenMessage(id),
+                                                Some(thread),
+                                            ) = (action, &turn)
+                                            {
+                                                menu_hits
+                                                    .iter()
+                                                    .find(|hit| hit.thread_id == id)
+                                                    .cloned()
+                                                    .and_then(|hit| {
+                                                        message_jump::Jump::from_result(
+                                                            thread,
+                                                            hit,
+                                                            &palette_query,
+                                                        )
+                                                    })
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(jump) = &jump {
+                                                menu_find_input.set_text(jump.query.clone());
+                                            }
+                                            menu_jump.set(jump);
                                             menu_rename.clear();
                                             menu_error.set(None);
                                             menu_history.set(history);
@@ -4234,6 +4299,74 @@ mod ui_tests {
             fs::read(first.root.join("sample.txt")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[test]
+    fn command_palette_can_jump_to_a_matching_saved_message_in_another_project() {
+        use butler::threads::Exchange;
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let other = tmp.0.join("secondary");
+        let first = tmp.0.join("primary");
+        for root in [&other, &first] {
+            fs::create_dir_all(root).unwrap();
+        }
+        let registry = LocalProjects::new(&profile);
+        let other = registry.open_named(&other, "Secondary Project").unwrap();
+        registry.open_named(&first, "Primary Project").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&profile);
+        let saved = Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(other.root.clone()),
+            prompt: "Release checklist".into(),
+            reply: "Open the ordinary notes.".into(),
+            follow_ups: Vec::new(),
+        };
+        store.save(&saved).unwrap();
+        let stored = store
+            .append(
+                &saved,
+                Exchange {
+                    prompt: "Continue the checklist".into(),
+                    reply: "The sandstone prism matches this step.".into(),
+                },
+            )
+            .unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("sandstone prism").unwrap();
+            let label = "Open matching message in Release checklist";
+            let found = (0..80).any(|_| {
+                if sim.focus(label).is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            });
+            assert!(
+                found,
+                "qualified local query should search saved messages in the second project"
+            );
+            sim.click(label).unwrap();
+            sim.focus("Secondary Project").unwrap();
+            sim.focus("1/1").unwrap();
+            sim.focus("The sandstone prism matches this step.").unwrap();
+        });
+        assert_eq!(store.load(saved.id).unwrap().unwrap(), stored);
+        assert_eq!(fs::read_dir(first).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(other.root).unwrap().count(), 0);
     }
 
     #[test]

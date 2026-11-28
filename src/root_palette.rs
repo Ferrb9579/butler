@@ -14,6 +14,7 @@ pub enum Action {
     AddProject,
     FindCurrent,
     OpenRecent(uuid::Uuid),
+    OpenMessage(uuid::Uuid),
     OpenProject(usize),
 }
 
@@ -96,6 +97,7 @@ pub fn entries(
 pub struct RecentChoice {
     pub id: uuid::Uuid,
     pub active: bool,
+    pub workspace: butler::threads::Workspace,
     pub title: String,
     pub subtitle: String,
 }
@@ -111,6 +113,63 @@ impl RecentChoice {
             search: "recent thread chat",
         }
     }
+}
+
+pub fn message_entry(thread: &RecentChoice, hit: &crate::message_search::MessageHit) -> Entry {
+    Entry {
+        action: Action::OpenMessage(thread.id),
+        title: thread.title.clone(),
+        subtitle: Some(hit.snippet.clone()),
+        active: thread.active,
+        icon: "message-square",
+        search: "",
+    }
+}
+
+/// Source ThreadSearchMatch.tsx keeps snippets on the subtitle line and
+/// paints source captions and matching words without a highlight background.
+pub fn message_excerpt(hit: &crate::message_search::MessageHit, query: &str) -> Widget {
+    use crate::message_search::MessageSource;
+    let body = &hit.snippet;
+    let base = crate::typography::interface()
+        .font_size(12.0)
+        .line_height_absolute(16.0)
+        .color(Color::rgba(113, 113, 123, 255));
+    let emphasized = base
+        .clone()
+        .font_weight(FontWeight::W600)
+        .color(Color::rgba(24, 24, 27, 255));
+    let (caption, color) = match hit.source {
+        MessageSource::User => ("You: ", Color::rgba(20, 71, 230, 255)),
+        MessageSource::Assistant => ("Agent: ", Color::rgba(0, 122, 85, 255)),
+    };
+    let mut ranges = query
+        .split_whitespace()
+        .flat_map(|word| crate::thread_find::find_ranges(body, word.trim_matches(['"', '\'', '`'])))
+        .collect::<Vec<_>>();
+    ranges.sort_unstable_by_key(|range| (range.start, range.end));
+    let mut combined = Vec::<std::ops::Range<usize>>::new();
+    for range in ranges {
+        if let Some(previous) = combined.last_mut()
+            && range.start <= previous.end
+        {
+            previous.end = previous.end.max(range.end);
+        } else {
+            combined.push(range);
+        }
+    }
+    let mut parts = vec![TextSpan::new(caption).style(base.clone().color(color))];
+    let mut end = 0;
+    for range in combined {
+        parts.push(TextSpan::new(&body[end..range.start]));
+        parts.push(TextSpan::new(&body[range.clone()]).style(emphasized.clone()));
+        end = range.end;
+    }
+    parts.push(TextSpan::new(&body[end..]));
+    RichText::new(TextSpan::empty().style(base).children(parts))
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis)
+        .into()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,7 +194,7 @@ impl ProjectChoice {
 impl Entry {
     pub fn section(&self) -> u8 {
         match self.action {
-            Action::OpenRecent(_) => 1,
+            Action::OpenRecent(_) | Action::OpenMessage(_) => 1,
             Action::OpenProject(_) => 2,
             _ => 0,
         }
@@ -149,7 +208,7 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
         return actions
             .iter()
             .filter(|item| {
-                if matches!(item.action, Action::OpenProject(_)) {
+                if matches!(item.action, Action::OpenProject(_) | Action::OpenMessage(_)) {
                     return false;
                 }
                 if let Action::OpenRecent(_) = item.action {
@@ -173,7 +232,9 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
                 entry.search,
                 entry.subtitle.as_deref().unwrap_or_default().to_lowercase()
             );
-            if !words.iter().all(|word| phrases.contains(word)) {
+            if !matches!(entry.action, Action::OpenMessage(_))
+                && !words.iter().all(|word| phrases.contains(word))
+            {
                 return None;
             }
             let rank = if title == query {
@@ -194,7 +255,7 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
         .into_iter()
         .map(|(_, entry)| entry)
         .filter(|entry| {
-            if matches!(entry.action, Action::OpenRecent(_)) {
+            if matches!(entry.action, Action::OpenRecent(_) | Action::OpenMessage(_)) {
                 if threads == SEARCH_THREAD_LIMIT {
                     return false;
                 }
@@ -205,12 +266,27 @@ pub fn filtered(actions: &[Entry], query: &str) -> Vec<Entry> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selection {
+    First,
+    None,
+    Action(Action),
+}
+
+fn selected_index(selection: Selection, choices: &[Entry]) -> Option<usize> {
+    match selection {
+        Selection::First => (!choices.is_empty()).then_some(0),
+        Selection::None => None,
+        Selection::Action(wanted) => choices.iter().position(|row| row.action == wanted),
+    }
+}
+
 #[derive(Clone)]
 pub struct RootPalette {
     pub edit: TextEditingController,
     pub focus: FocusNode,
     pub query: Signal<String>,
-    pub selected: Signal<Option<usize>>,
+    selected: Signal<Selection>,
     pub recent: Signal<Vec<RecentChoice>>,
     pub projects: Signal<Vec<ProjectChoice>>,
     pub scroll: ScrollController,
@@ -225,7 +301,7 @@ impl RootPalette {
             edit: TextEditingController::new(),
             focus: FocusNode::new(),
             query: Signal::new(String::new()),
-            selected: Signal::new(Some(0)),
+            selected: Signal::new(Selection::First),
             recent: Signal::new(Vec::new()),
             projects: Signal::new(Vec::new()),
             scroll: ScrollController::new(),
@@ -264,6 +340,18 @@ impl RootPalette {
         }
     }
 
+    pub fn selected_index(&self, choices: &[Entry]) -> Option<usize> {
+        selected_index(self.selected.get(), choices)
+    }
+
+    pub fn select(&self, index: Option<usize>, choices: &[Entry]) {
+        self.selected.set(
+            index
+                .and_then(|index| choices.get(index))
+                .map_or(Selection::None, |choice| Selection::Action(choice.action)),
+        );
+    }
+
     pub fn reveal(&self, target: usize, entries: &[Entry], viewport: f32) {
         let mut previous = None;
         let mut top = 8.0;
@@ -290,7 +378,7 @@ impl RootPalette {
     pub fn changed(&self, text: &str) {
         self.query.set(text.to_owned());
         self.scroll.jump_to(0.0);
-        self.selected.set(Some(0));
+        self.selected.set(Selection::First);
     }
 
     pub fn remember_root(&self, from_root: bool) {
@@ -311,12 +399,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_late_message_hit_cannot_retarget_an_explicit_keyboard_selection() {
+        let original = entry(Action::NewProject, "New project", "folder", "");
+        let incoming = entry(
+            Action::OpenMessage(uuid::Uuid::from_u128(1)),
+            "Message",
+            "message-square",
+            "",
+        );
+        let chosen = Selection::Action(original.action);
+        assert_eq!(selected_index(chosen, &[original.clone()]), Some(0));
+        assert_eq!(
+            selected_index(chosen, &[incoming.clone(), original]),
+            Some(1)
+        );
+        assert_eq!(selected_index(chosen, &[incoming]), None);
+    }
+
+    #[test]
     fn typed_thread_search_is_not_limited_to_the_twelve_recent_entries() {
         let choices = (0..24)
             .map(|index| {
                 RecentChoice {
                     id: uuid::Uuid::from_u128(index as u128 + 1),
                     active: index == 0,
+                    workspace: butler::threads::Workspace::Scratch,
                     title: if index == 22 {
                         "Older migration thread".into()
                     } else {
