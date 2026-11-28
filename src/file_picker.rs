@@ -2,6 +2,7 @@
 //! T3 v0.1.11: ProjectFilePicker.tsx and FilePreviewPanel.tsx.
 use crate::{
     empty_workspace::{INK, MUTED, PAGE, RULE, label, space},
+    file_resize::{Bounds, Separator},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -99,6 +100,8 @@ struct FileViewport {
     reveal_positioned: Rc<Cell<bool>>,
 }
 
+type PaneScope = (PathBuf, Option<uuid::Uuid>);
+
 #[derive(Clone)]
 pub struct Files {
     edit: TextEditingController,
@@ -117,6 +120,9 @@ pub struct Files {
     image_zoom: Signal<Vec<(FileKey, f32)>>,
     explorers: Rc<RefCell<std::collections::HashMap<PathBuf, crate::file_explorer::Explorer>>>,
     explorer_profile: Option<butler::profile::Profile>,
+    widths: Signal<butler::profile::FilePaneWidths>,
+    panel_resize: Separator<PaneScope>,
+    explorer_resize: Separator<()>,
     show_explorer: Signal<bool>,
     wrap_overrides: Signal<Vec<(PathBuf, bool)>>,
     editors: Rc<RefCell<std::collections::HashMap<(PathBuf, PathBuf), crate::file_editor::Editor>>>,
@@ -135,6 +141,10 @@ impl Files {
             .as_ref()
             .and_then(|profile| profile.file_explorer_open().ok())
             .unwrap_or(true);
+        let widths = explorer_profile
+            .as_ref()
+            .and_then(|profile| profile.file_pane_widths().ok())
+            .unwrap_or_default();
         Self {
             edit: TextEditingController::new(),
             focus: FocusNode::new(),
@@ -152,6 +162,9 @@ impl Files {
             image_zoom: Signal::new(Vec::new()),
             explorers: Default::default(),
             explorer_profile,
+            widths: Signal::new(widths),
+            panel_resize: Separator::new(),
+            explorer_resize: Separator::new(),
             show_explorer: Signal::new(show_explorer),
             wrap_overrides: Signal::new(Vec::new()),
             editors: Default::default(),
@@ -511,8 +524,67 @@ impl Files {
         {
             editor.flush();
         }
+        if !tabs
+            .iter()
+            .any(|tab| tab.key.in_scope(&key.root, key.thread))
+        {
+            self.panel_resize.cancel();
+            self.explorer_resize.cancel();
+        }
         self.opened.set(tabs);
         self.selected_files.set(selected);
+    }
+
+    fn save_widths(&self, widths: butler::profile::FilePaneWidths) {
+        if let Some(profile) = self.explorer_profile.as_ref()
+            && let Err(error) = profile.save_file_pane_widths(&widths)
+        {
+            eprintln!("Could not save file pane width: {error}");
+        }
+        self.widths.set(widths);
+    }
+
+    pub fn panel_shell(
+        &self,
+        root: &Path,
+        project: &str,
+        thread: Option<uuid::Uuid>,
+        viewport: f32,
+        sidebar: bool,
+    ) -> Option<Widget> {
+        let scope = (root.to_owned(), thread);
+        let bounds = Bounds::panel(viewport, sidebar);
+        let ordinary = bounds.choose(self.widths.get().get_panel(root, thread));
+        let width = self.panel_resize.width(&scope, ordinary, bounds);
+        let panel = self.panel(root, project, thread, width)?;
+        let saved = self.clone();
+        let handle = self.panel_resize.widget(
+            scope,
+            "Resize file panel",
+            width,
+            bounds,
+            move |(root, thread), width| {
+                let mut sizes = saved.widths.get();
+                sizes.set_panel(root, thread, width);
+                saved.save_widths(sizes);
+            },
+        );
+        Some(
+            Container::new()
+                .width(width)
+                .child(
+                    Stack::new(vec![
+                        panel,
+                        Positioned::new(handle)
+                            .left(0.0)
+                            .top(0.0)
+                            .bottom(0.0)
+                            .into(),
+                    ])
+                    .fit(incular::widgets::StackFit::Expand),
+                )
+                .into(),
+        )
     }
 
     pub fn panel(
@@ -598,6 +670,7 @@ impl Files {
         let visible = self.show_explorer.get();
         let toggle_explorer = self.show_explorer.clone();
         let explorer_profile = self.explorer_profile.clone();
+        let explorer_resize = self.explorer_resize.clone();
         let breadcrumb_title = format!("{project}  ›  {}", location.replace('/', "  ›  "));
         let wrap = self
             .wrap_overrides
@@ -678,6 +751,9 @@ impl Files {
                     )
                     .on_click(move || {
                         let shown = !toggle_explorer.get();
+                        if !shown {
+                            explorer_resize.cancel();
+                        }
                         if let Some(profile) = explorer_profile.as_ref()
                             && let Err(error) = profile.save_file_explorer_open(shown)
                         {
@@ -798,11 +874,25 @@ impl Files {
         {
             let state = self.clone();
             let root = root.to_owned();
-            let explorer_width = (width - 256.0).clamp(160.0, 560.0).min(256.0);
+            let bounds = Bounds::explorer(width);
+            let ordinary = bounds.choose(self.widths.get().explorer);
+            let explorer_width = self.explorer_resize.width(&(), ordinary, bounds);
+            let saved = self.clone();
+            let handle = self.explorer_resize.widget(
+                (),
+                "Resize file explorer",
+                explorer_width,
+                bounds,
+                move |(), width| {
+                    let mut sizes = saved.widths.get();
+                    sizes.explorer = Some(width);
+                    saved.save_widths(sizes);
+                },
+            );
             let explorer_view = explorer.view(project, &active.key.path, move |path| {
                 state.open_path(root.clone(), thread, path, None);
             });
-            Widget::from(
+            let columns = Widget::from(
                 Row::new(vec![
                     Widget::from(Expanded::new(body)),
                     Container::new()
@@ -815,7 +905,17 @@ impl Files {
                         .into(),
                 ])
                 .cross_axis_alignment(CrossAxisAlignment::Stretch),
-            )
+            );
+            Stack::new(vec![
+                columns,
+                Positioned::new(handle)
+                    .right(explorer_width - 4.0)
+                    .top(0.0)
+                    .bottom(0.0)
+                    .into(),
+            ])
+            .fit(incular::widgets::StackFit::Expand)
+            .into()
         } else {
             body
         };
@@ -1611,14 +1711,6 @@ fn preview_label(value: &str, size: f32, color: Color) -> Widget {
 }
 fn center_message(message: &str) -> Widget {
     Center::new(label(message, 14.0, FontWeight::W400, MUTED)).into()
-}
-
-/// T3's inline panel starts at 540px, reserving at least 360px for
-/// its sibling chat column and capped at 70% of the full viewport.
-pub fn inline_width(viewport: f32, sidebar: bool) -> f32 {
-    let available = (viewport - if sidebar { 255.0 } else { 0.0 }).max(1.0);
-    let cap = (viewport * 0.7).floor().min(available - 360.0).max(360.0);
-    540.0_f32.min(cap).min(available)
 }
 
 #[cfg(test)]

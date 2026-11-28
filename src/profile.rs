@@ -17,6 +17,61 @@ pub struct Profile {
     directory: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FilePaneWidth {
+    pub root: PathBuf,
+    pub thread: Option<uuid::Uuid>,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FilePaneWidths {
+    pub explorer: Option<f32>,
+    pub panels: Vec<FilePaneWidth>,
+}
+
+impl FilePaneWidths {
+    const MAX_SCOPES: usize = 128;
+    const STORAGE_LIMIT: usize = 256 * 1024;
+
+    fn valid_width(width: f32) -> bool {
+        width.is_finite() && (1.0..=20_000.0).contains(&width)
+    }
+
+    fn valid(&self) -> bool {
+        self.explorer.is_none_or(Self::valid_width)
+            && self.panels.len() <= Self::MAX_SCOPES
+            && self
+                .panels
+                .iter()
+                .all(|row| row.root.is_absolute() && Self::valid_width(row.width))
+    }
+
+    pub fn get_panel(&self, root: &Path, thread: Option<uuid::Uuid>) -> Option<f32> {
+        self.panels
+            .iter()
+            .rev()
+            .find(|row| row.root == root && row.thread == thread)
+            .map(|row| row.width)
+    }
+
+    pub fn set_panel(&mut self, root: PathBuf, thread: Option<uuid::Uuid>, width: f32) {
+        if !root.is_absolute() || !Self::valid_width(width) {
+            return;
+        }
+        self.panels
+            .retain(|row| row.root != root || row.thread != thread);
+        self.panels.push(FilePaneWidth {
+            root,
+            thread,
+            width,
+        });
+        if self.panels.len() > Self::MAX_SCOPES {
+            self.panels.drain(..(self.panels.len() - Self::MAX_SCOPES));
+        }
+    }
+}
+
 fn valid_base_directory(value: &str) -> bool {
     value.len() <= BASE_DIRECTORY_LIMIT && !value.contains(['\0', '\r', '\n'])
 }
@@ -187,6 +242,45 @@ impl Profile {
 
     pub fn save_file_explorer_open(&self, open: bool) -> io::Result<()> {
         self.write_setting("file-explorer-open", if open { b"1" } else { b"0" })
+    }
+
+    pub fn file_pane_widths(&self) -> io::Result<FilePaneWidths> {
+        let file = match File::open(self.directory.join("file-pane-widths.json")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(FilePaneWidths::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(FilePaneWidths::STORAGE_LIMIT as u64 + 1)
+            .read_to_end(&mut data)?;
+        let widths = if data.len() <= FilePaneWidths::STORAGE_LIMIT {
+            serde_json::from_slice::<FilePaneWidths>(&data)
+                .ok()
+                .filter(FilePaneWidths::valid)
+        } else {
+            None
+        };
+        widths
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid file pane widths."))
+    }
+
+    pub fn save_file_pane_widths(&self, values: &FilePaneWidths) -> io::Result<()> {
+        if !values.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid file pane widths.",
+            ));
+        }
+        let data = serde_json::to_vec(values)?;
+        if data.len() > FilePaneWidths::STORAGE_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "File pane widths exceed the storage limit.",
+            ));
+        }
+        self.write_setting("file-pane-widths.json", &data)
     }
 
     fn write_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {

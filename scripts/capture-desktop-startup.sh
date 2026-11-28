@@ -257,7 +257,12 @@ capture_one() (
         echo 'Optional native PNG preview did not verify' >&2
       fi
     fi
-    if ! capture_native_file_editor "$window" "$runtime"; then
+    touch "$out/butler-file-resize-unverified" || return 1
+    if capture_native_file_editor "$window" "$runtime"; then
+      if ! capture_native_file_resize "$window" "$runtime"; then
+        echo 'Optional native resize did not verify' >&2
+      fi
+    else
       echo 'Optional native workspace editor did not verify' >&2
     fi
     return "$preview_done"
@@ -2163,8 +2168,15 @@ capture_native_file_editor() {
   xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+p || return 1
   await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'editor-check' || return 1
-  await_project_phrase "$window" "$prefix-filtered.png" "$rows" 'editor-check.txt' 11 >/dev/null || return 1
-  palette_text "$prefix-filtered.png" "$input" editor-check || return 1
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-filtered.png" || return 1
+    if palette_text "$prefix-filtered.png" "$input" editor-check &&
+       settings_phrase "$prefix-filtered.png" "$rows" 'editor-check.txt' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.35
+  done
+  (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
   await_project_phrase "$window" "$prefix-before.png" "$right" "$original" 11 >/dev/null || return 1
   butler_file_breadcrumb "$prefix-before.png" 'src/editor-check.txt'  || return 1
@@ -2181,6 +2193,61 @@ capture_native_file_editor() {
   await_project_phrase "$window" "$prefix-saved.png" "$right" "$expected" 11 >/dev/null || return 1
   butler_file_breadcrumb "$prefix-saved.png" 'src/editor-check.txt'  || return 1
   printf '%s\n' 'Verified real X11 keyboard typing and autosave to the named disposable file; the saved bytes exactly match the screenshot text.' >"$notes" || return 1
+  rm -f -- "$marker"
+}
+
+file_panel_settings_match() {
+  local settings=$1 root=$2 outer=$3
+  python3 - "$settings" "$root" "$outer" <<'PYTHON'
+import json
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+try:
+    values = json.loads(path.read_text(encoding="utf-8"))
+except (OSError, json.JSONDecodeError):
+    sys.exit(1)
+expected = [] if sys.argv[3] == "none" else [
+    {"root": sys.argv[2], "thread": None, "width": float(sys.argv[3])},
+]
+sys.exit(0 if values == {"explorer": 272.0, "panels": expected} else 1)
+PYTHON
+}
+
+capture_native_file_resize() {
+  local window=$1 runtime=$2 tick prefix="$out/butler-file-resize"
+  local marker="$out/butler-file-resize-unverified" root="$runtime/project"
+  local prefs="$runtime/state/butler/file-pane-widths.json"
+  touch "$marker" || return 1
+  [[ "$runtime" == "$tmp/butler-file-preview" && ! -e "$prefs" && ! -L "$prefs" ]] || return 1
+  butler_file_breadcrumb "$out/butler-file-editor-saved.png" 'src/editor-check.txt' || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1026 320 click 1 key --clearmodifiers Left || return 1
+  for ((tick=0; tick<15; tick++)); do
+    if file_panel_settings_match "$prefs" "$root" none; then break; fi
+    sleep 0.2
+  done
+  (( tick < 15 )) || return 1
+  xdotool mousemove 1390 890 || return 1
+  "${capture[@]}" -window "$window" "$prefix-keyboard.png" || return 1
+  # The outer edge has not changed, so drag the real four-pixel target.
+  xdotool windowfocus "$window" mousemove --window "$window" 742 320 mousedown 1 || return 1
+  xdotool mousemove --window "$window" 725 320 || return 1
+  sleep 0.15
+  xdotool mousemove --window "$window" 710 320 || return 1
+  sleep 0.15
+  if ! file_panel_settings_match "$prefs" "$root" none; then
+    xdotool mouseup 1 || true
+    return 1
+  fi
+  xdotool mouseup 1 || return 1
+  for ((tick=0; tick<15; tick++)); do
+    if file_panel_settings_match "$prefs" "$root" 572; then break; fi
+    sleep 0.2
+  done
+  (( tick < 15 )) || return 1
+  xdotool mousemove 1390 890 || return 1
+  "${capture[@]}" -window "$window" "$prefix-drag.png" || return 1
+  printf '%s\n' 'Verified native keyboard resize to 272px and independent pointer resize to 572px. Outer width is saved only on release.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -2888,7 +2955,8 @@ capture_one butler "$butler"
 butler_rc=$?
 set -e
 compare_frames() {
-  local first=$1 second=$2 stem=$3 rc=0
+  local first=$1 second=$2 stem=$3 region=${4:-} rc=0
+  local reference="$out/$first.png" native="$out/$second.png"
   local frame dimensions
   for frame in "$first" "$second"; do
     dimensions=$("${identify[@]}" -format '%wx%h' "$out/$frame.png") || return 1
@@ -2897,7 +2965,13 @@ compare_frames() {
       return 1
     fi
   done
-  "${compare[@]}" -metric AE "$out/$first.png" "$out/$second.png" \
+  if [[ -n "$region" ]]; then
+    reference="$out/$stem-reference-pane.png"
+    native="$out/$stem-butler-pane.png"
+    "${transform[@]}" "$out/$first.png" -crop "$region" +repage "$reference" || return 1
+    "${transform[@]}" "$out/$second.png" -crop "$region" +repage "$native" || return 1
+  fi
+  "${compare[@]}" -metric AE "$reference" "$native" \
     "$out/$stem-diff.png" 2>"$out/$stem-differing-pixels.txt" || rc=$?
   if (( rc > 1 )); then
     cat "$out/$stem-differing-pixels.txt" >&2
@@ -3043,7 +3117,7 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   if verify_reference_file_preview; then
     touch "$out/file-preview-pair-unverified"
     if [[ ! -e "$out/butler-file-preview-unverified" && -f "$out/butler-file-preview-opened.png" ]] &&
-       compare_frames t3-file-preview-opened butler-file-preview-opened file-preview-opened; then
+       compare_frames t3-file-preview-opened butler-file-preview-opened file-preview-opened '540x800+740+0'; then
       rm -f -- "$out/file-preview-pair-unverified"
     fi
   else

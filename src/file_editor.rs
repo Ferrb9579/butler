@@ -197,7 +197,8 @@ impl Editor {
         let (geometry, flat_width) = {
             let session = self.queue.borrow();
             let draft = session.draft();
-            let geometry = gutter_geometry(draft, wrap.then_some(text_width));
+            let geometry =
+                gutter_geometry(draft, wrap.then_some((text_width - CARET_INSET).max(1.0)));
             let requested = if wrap {
                 text_width
             } else {
@@ -235,6 +236,7 @@ impl Editor {
                 .min_lines(Some(1))
                 .max_lines(None)
                 .cursor_color(INK)
+                .cursor_width(CARET_WIDTH)
                 .autocorrect(false)
                 .enable_suggestions(false)
                 .style(monospace(13.0).color(INK)),
@@ -364,6 +366,11 @@ impl Editor {
 }
 
 const GUTTER: f32 = 40.0;
+const CARET_WIDTH: f32 = 2.0;
+// RenderEditable, like Flutter, reserves the explicit caret width and
+// a 1px following gap before it breaks lines. The gutter must measure
+// that content width, not the outer editable viewport width.
+const CARET_INSET: f32 = CARET_WIDTH + 1.0;
 
 fn monospace(size: f32) -> TextStyle {
     TextStyle::new()
@@ -381,7 +388,7 @@ fn unwrapped_width(text: &str, viewport: f32) -> f32 {
         0.0,
         f32::INFINITY,
     )
-    .map_or(viewport, |width| viewport.max(width.ceil() + 2.0))
+    .map_or(viewport, |width| viewport.max(width.ceil() + CARET_INSET))
 }
 
 struct GutterGeometry {

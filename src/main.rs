@@ -9,6 +9,8 @@ mod file_editor;
 mod file_explorer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_picker;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_resize;
 mod folder_paste;
 mod message_jump;
 mod message_search;
@@ -429,15 +431,13 @@ fn application_with_services(
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = project.as_ref().and_then(|row| {
-                    let width = file_picker::inline_width(viewport.width, show_sidebar);
-                    files
-                        .panel(
-                            &row.root,
-                            &row.title(),
-                            current.as_ref().map(|turn| turn.id),
-                            width,
-                        )
-                        .map(|panel| Widget::from(Container::new().width(width).child(panel)))
+                    files.panel_shell(
+                        &row.root,
+                        &row.title(),
+                        current.as_ref().map(|turn| turn.id),
+                        viewport.width,
+                        show_sidebar,
+                    )
                 });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let file_panel = None;
@@ -4479,7 +4479,7 @@ mod ui_tests {
         fs::create_dir_all(root.join("src")).unwrap();
         let path = root.join("src/search-notes.txt");
         let mut lines = (1..=90)
-            .map(|index| format!("Ordinary note {index}"))
+            .map(|index| format!("Ordinary search fixture line {index}"))
             .collect::<Vec<_>>();
         lines[63] = "The Prism Needle is stored on this line.".into();
         lines[67] = "A prism needlefish is not a whole-word hit.".into();
@@ -4555,9 +4555,57 @@ mod ui_tests {
             })
         };
         let (point, wrapped) = highlighted(paint.commands()).expect("highlight is painted");
+        let font = TextStyle::new()
+            .font_family("Liberation Mono")
+            .font_size(13.0)
+            .line_height_absolute(20.0);
+        let expected: Vec<u16> = incular::text::TextEngine::with_shared(|engine| {
+            engine
+                .layout("The Prism Needle", &font, None, TextAlign::Start)
+                .lines[0]
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+                .collect()
+        });
+        let actual_row = |commands: &[PaintCommand], highlight: Offset, size: Size| {
+            let mut translations = vec![Offset::ZERO];
+            for command in commands {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        translations.push(
+                            *translations.last().unwrap() + transform.transform_point(Offset::ZERO),
+                        );
+                    }
+                    PaintCommand::PopTransform => {
+                        translations.pop();
+                    }
+                    PaintCommand::GlyphRun { run, .. } if run.font_size == 13.0 => {
+                        let position = run.origin + *translations.last().unwrap();
+                        if (highlight.x..highlight.x + size.width).contains(&position.x)
+                            && (highlight.y..highlight.y + size.height).contains(&position.y)
+                            && run
+                                .glyphs
+                                .iter()
+                                .map(|glyph| glyph.id)
+                                .take(expected.len())
+                                .eq(expected.iter().copied())
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        };
         assert!(
-            (140.0..760.0).contains(&point.y),
+            (80.0..760.0).contains(&point.y),
             "highlight {point:?} must be in view"
+        );
+        assert!(
+            actual_row(paint.commands(), point, wrapped),
+            "wrapped highlight must cover the actual matched glyphs, not just a guessed row"
         );
         assert_eq!(
             wrapped,
@@ -4577,8 +4625,12 @@ mod ui_tests {
             .unwrap()
             .unwrap();
         let (point, unwrapped) = highlighted(paint.commands()).expect("unwrapped match is painted");
-        assert!((140.0..760.0).contains(&point.y));
+        assert!((80.0..760.0).contains(&point.y));
         assert_eq!(unwrapped, Size::new(284.0, 20.0));
+        assert!(
+            actual_row(paint.commands(), point, unwrapped),
+            "unwrapped highlight must still cover the actual matched glyphs"
+        );
         interact(&mut app, |sim| {
             sim.click("Close file preview").unwrap();
             assert!(sim.focus("Edit file: src/search-notes.txt").is_err());
@@ -4839,6 +4891,97 @@ mod ui_tests {
         assert_eq!(
             fs::read_to_string(root.join("root-decoy.txt")).unwrap(),
             "Should not match the filter"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_panes_resize_by_keyboard_and_pointer_and_keep_separate_preferences() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("viewport.txt");
+        fs::write(&path, "Resize fixture stays unchanged.").unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Resize Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let open = |sim: Simulation| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("viewport").unwrap();
+            let wait = |label| {
+                (0..100).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait("Open file: viewport.txt"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait("Edit file: viewport.txt"));
+        };
+        let viewport = Constraints::tight(Size::new(1280.0, 800.0));
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        app.run_window_frame_at(app.primary_window(), viewport, std::time::Instant::now())
+            .unwrap();
+        let live_profile = Profile::new(&profile);
+        let saved = live_profile.clone();
+        let scope = root.clone();
+        interact(&mut app, move |sim| {
+            open(sim.clone());
+            sim.click_at(Offset::new(1026.0, 320.0)).unwrap();
+            sim.press(Code::ArrowLeft).unwrap();
+            let changed = saved.file_pane_widths().unwrap();
+            assert_eq!(changed.explorer, Some(272.0));
+            assert_eq!(changed.get_panel(&scope, None), None);
+
+            sim.move_mouse_to(Offset::new(742.0, 320.0)).unwrap();
+            sim.mouse().down(Offset::new(742.0, 320.0)).unwrap();
+            sim.mouse().move_to(Offset::new(725.0, 320.0)).unwrap();
+            sim.mouse().move_to(Offset::new(710.0, 320.0)).unwrap();
+            assert_eq!(
+                saved.file_pane_widths().unwrap().get_panel(&scope, None),
+                None
+            );
+            sim.mouse().up(Offset::new(710.0, 320.0)).unwrap();
+            let changed = saved.file_pane_widths().unwrap();
+            assert_eq!(changed.get_panel(&scope, None), Some(572.0));
+            assert_eq!(changed.get_panel(&scope, Some(uuid::Uuid::new_v4())), None);
+            assert_eq!(changed.explorer, Some(272.0));
+        });
+        drop(app);
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        app.run_window_frame_at(app.primary_window(), viewport, std::time::Instant::now())
+            .unwrap();
+        let saved = live_profile.clone();
+        interact(&mut app, move |sim| {
+            open(sim.clone());
+            sim.click_at(Offset::new(1010.0, 320.0)).unwrap();
+            sim.press(Code::ArrowRight).unwrap();
+            assert_eq!(saved.file_pane_widths().unwrap().explorer, Some(256.0));
+        });
+        assert_eq!(
+            live_profile
+                .file_pane_widths()
+                .unwrap()
+                .get_panel(&root, None),
+            Some(572.0)
+        );
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "Resize fixture stays unchanged."
         );
     }
 
