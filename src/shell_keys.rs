@@ -11,6 +11,7 @@ type Action = Rc<dyn Fn()>;
 struct Actions {
     sidebar: Option<Action>,
     settings: Option<Action>,
+    scratch: Option<Action>,
     palette: Option<Action>,
     new_thread: Option<Action>,
     new_here: Option<Action>,
@@ -47,21 +48,23 @@ impl ShellKeys {
                     || event.repeat
                     || event.is_composing
                     || !primary
-                    || modifiers.alt()
                     || !allowed(event.code)
                 {
                     return false;
                 }
                 let action = {
                     let actions = actions.borrow();
-                    match (event.code, modifiers.shift()) {
-                        (Code::KeyB, false) => actions.sidebar.clone(),
-                        (Code::KeyB, true) => actions.thread_details.clone(),
-                        (Code::KeyF, false) => actions.find_thread.clone(),
-                        (Code::Comma, false) => actions.settings.clone(),
-                        (Code::KeyK, false) => actions.palette.clone(),
-                        (Code::KeyN, true) => actions.new_here.clone(),
-                        (Code::KeyN, false) | (Code::KeyO, true) => actions.new_thread.clone(),
+                    match (event.code, modifiers.shift(), modifiers.alt()) {
+                        (Code::KeyB, false, false) => actions.sidebar.clone(),
+                        (Code::KeyB, true, false) => actions.thread_details.clone(),
+                        (Code::KeyF, false, false) => actions.find_thread.clone(),
+                        (Code::Comma, false, false) => actions.settings.clone(),
+                        (Code::KeyK, false, false) => actions.palette.clone(),
+                        (Code::KeyN, true, false) => actions.new_here.clone(),
+                        (Code::KeyN, false, false) | (Code::KeyO, true, false) => {
+                            actions.new_thread.clone()
+                        }
+                        (Code::KeyN, false, true) => actions.scratch.clone(),
                         _ => None,
                     }
                 };
@@ -105,6 +108,17 @@ impl ShellKeys {
         let mut actions = self.actions.borrow_mut();
         actions.find_thread = find;
         actions.thread_details = details;
+    }
+
+    pub fn set_scratch(&self, scratch: Option<Action>) {
+        self.actions.borrow_mut().scratch = scratch;
+    }
+
+    pub fn run_thread_find(&self) {
+        let action = self.actions.borrow().find_thread.clone();
+        if let Some(action) = action {
+            action();
+        }
     }
 
     pub fn clear_threads(&self) {

@@ -770,7 +770,39 @@ fn application_with_services(
             let menu_scratch = scratch_open.clone();
             let menu_new = new_project.clone();
             let menu_shell = shell_keys.clone();
-            let menu_can_scratch = active_root.is_none() && projects.is_some();
+            let menu_can_scratch = projects.is_some();
+            let menu_can_find = menu_selection.get().is_some();
+            let start_scratch: Rc<dyn Fn()> = {
+                let scratch = scratch_open.clone();
+                let project = menu_active_project.clone();
+                let selected = menu_selection.clone();
+                let jump = message_jump.clone();
+                let rename = thread_title_editor.clone();
+                let store = menu_history_store.clone();
+                let rows = menu_thread_history.clone();
+                let error = menu_history_error.clone();
+                let sidebar = sidebar_search.clone();
+                Rc::new(move || {
+                    let history = store
+                        .as_ref()
+                        .map(|store| store.history(&Workspace::Scratch))
+                        .transpose();
+                    error.set(
+                        history
+                            .as_ref()
+                            .err()
+                            .map(|error| format!("Could not read scratch threads: {error}")),
+                    );
+                    rows.set(history.ok().flatten().unwrap_or_default());
+                    sidebar.reset();
+                    rename.clear();
+                    jump.set(None);
+                    selected.set(None);
+                    project.set(None);
+                    scratch.set(true);
+                })
+            };
+            shell_keys.set_scratch(menu_can_scratch.then(|| start_scratch.clone()));
             if picker.get() == Picker::Root
                 && let Some(generation) = root_palette.take_recent_request()
                 && let Some(thread_store) = menu_history_store.clone()
@@ -843,6 +875,7 @@ fn application_with_services(
                 active_name.as_deref(),
                 cx.viewport().height,
                 menu_can_scratch,
+                menu_can_find,
                 active_root.as_deref(),
                 projects.as_ref().map(|store| store.data_dir().to_owned()),
                 creating,
@@ -880,8 +913,12 @@ fn application_with_services(
                                     menu_threads.request_focus();
                                 }
                                 root_palette::Action::Scratch if menu_can_scratch => {
-                                    menu_scratch.set(true);
                                     menu_step.set(Picker::Closed);
+                                    start_scratch();
+                                }
+                                root_palette::Action::FindCurrent if menu_can_find => {
+                                    menu_step.set(Picker::Closed);
+                                    menu_shell.run_thread_find();
                                 }
                                 root_palette::Action::NewProject if projects.is_some() => {
                                     menu_new.reset();
@@ -4155,6 +4192,88 @@ mod ui_tests {
             fs::read(first.root.join("sample.txt")).unwrap(),
             b"untouched"
         );
+    }
+
+    #[test]
+    fn command_palette_find_and_scratch_share_the_real_workspace_routes() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        let registry = LocalProjects::new(&profile);
+        let project = registry.open_named(&root, "Project Working").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&profile);
+        let saved = Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(project.root.clone()),
+            prompt: "Needle search route".into(),
+            reply: "Needle appears again.".into(),
+            follow_ups: Vec::new(),
+        };
+        store.save(&saved).unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let open = || {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            sim.click("Open thread: Needle search route").unwrap();
+            open();
+            sim.type_text("find in current").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.type_into("Find in thread", "Needle").unwrap();
+            sim.focus("1/2").unwrap();
+            sim.press(Code::Escape).unwrap();
+            open();
+            sim.type_text("without a project").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("No project").unwrap();
+            sim.focus("Enable a provider in Settings to send a message")
+                .unwrap();
+            assert!(sim.focus("Needle appears again.").is_err());
+        });
+        assert_eq!(registry.list().unwrap()[0], project);
+        assert_eq!(store.load(saved.id).unwrap().unwrap(), saved);
+        assert!(!profile.join("scratch").exists());
+    }
+
+    #[test]
+    fn new_without_project_accelerator_works_from_the_title_bar() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        let registry = LocalProjects::new(&profile);
+        let project = registry.open_named(&root, "Project Working").unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.focus("Toggle main sidebar").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("n".into()), Code::KeyN)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("No project").unwrap();
+        });
+        assert_eq!(registry.list().unwrap()[0], project);
+        assert!(!profile.join("scratch").exists());
     }
 
     #[test]

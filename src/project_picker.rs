@@ -1417,6 +1417,7 @@ pub fn overlay(
     current_name: Option<&str>,
     viewport_height: f32,
     can_scratch: bool,
+    can_find: bool,
     current_project: Option<&Path>,
     project_data: Option<PathBuf>,
     creating: bool,
@@ -1445,7 +1446,8 @@ pub fn overlay(
         root.remember_root(false);
         return workspace;
     }
-    let mut actions = root_palette::entries(current_name, project_data.is_some(), can_scratch);
+    let mut actions =
+        root_palette::entries(current_name, project_data.is_some(), can_scratch, can_find);
     let root_matches = if current == Picker::Root {
         actions.extend(
             root.recent
@@ -1982,6 +1984,30 @@ pub fn overlay(
                                     "⇧⌘N"
                                 } else {
                                     "Ctrl+Shift+N"
+                                },
+                                12.0,
+                                FontWeight::W500,
+                                MUTED,
+                            ));
+                        }
+                        root_palette::Action::FindCurrent => {
+                            content.push(label(
+                                if cfg!(target_os = "macos") {
+                                    "⌘F"
+                                } else {
+                                    "Ctrl+F"
+                                },
+                                12.0,
+                                FontWeight::W500,
+                                MUTED,
+                            ));
+                        }
+                        root_palette::Action::Scratch => {
+                            content.push(label(
+                                if cfg!(target_os = "macos") {
+                                    "⌥⌘N"
+                                } else {
+                                    "Ctrl+Alt+N"
                                 },
                                 12.0,
                                 FontWeight::W500,

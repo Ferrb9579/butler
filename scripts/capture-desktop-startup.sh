@@ -1395,10 +1395,15 @@ capture_native_thread_chooser() {
   touch "$keys_marker" || return 1
   if capture_native_thread_chooser_shortcut "$window" "$prefix" "$input_crop" "$rows_crop" "$alpha" "$beta"; then
     rm -f -- "$keys_marker" || return 1
+  else
+    # This optional probe cannot leave its own modal in front of the
+    # separately marked root-palette fixture.
+    xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   fi
   local palette_marker="$out/butler-root-palette-unverified"
   touch "$palette_marker" || return 1
-  if capture_native_root_palette "$window" "$out/butler-root-palette" "$alpha"; then
+  if await_thread_draft "$window" "$prefix-before-root-palette.png" "$alpha" &&
+     capture_native_root_palette "$window" "$out/butler-root-palette" "$alpha"; then
     rm -f -- "$palette_marker" || return 1
   else
     # Never leave an unsuccessful optional dialog in front of later checks.
@@ -1412,7 +1417,7 @@ capture_native_thread_chooser() {
 }
 
 capture_native_thread_chooser_shortcut() {
-  local window=$1 prefix=$2 input_crop=$3 rows_crop=$4 alpha=$5 beta=$6
+  local window=$1 prefix=$2 input_crop=$3 rows_crop=$4 alpha=$5 beta=$6 frame tick
   # The shell shortcut is window-wide. Type immediately into the awakened
   # chooser; do not click an input or press Enter. Escape must not switch.
   xdotool windowfocus "$window" key --clearmodifiers ctrl+n || return 1
@@ -1420,8 +1425,20 @@ capture_native_thread_chooser_shortcut() {
   await_project_phrase "$window" "$prefix-shortcut.png" "$rows_crop" "$alpha" 11 >/dev/null || return 1
   settings_phrase "$prefix-shortcut.png" "$rows_crop" "$beta" 11 >/dev/null || return 1
   xdotool type --clearmodifiers BETA || return 1
-  await_project_phrase "$window" "$prefix-shortcut-filtered.png" "$rows_crop" "$beta" 11 >/dev/null || return 1
-  ! settings_phrase "$prefix-shortcut-filtered.png" "$rows_crop" "$alpha" 11 >/dev/null || return 1
+  frame="$prefix-shortcut-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if project_literal "$frame" "$input_crop" BETA 7 &&
+       settings_phrase "$frame" "$rows_crop" "$beta" 11 >/dev/null &&
+       ! settings_phrase "$frame" "$rows_crop" "$alpha" 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  if (( tick == 15 )); then
+    echo 'New thread shortcut did not settle on the exact BETA query and sole Beta result' >&2
+    return 1
+  fi
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   await_thread_draft "$window" "$prefix-shortcut-cancelled.png" "$alpha" || return 1
 }
@@ -1434,17 +1451,29 @@ capture_native_root_palette() {
   await_project_phrase "$window" "$prefix-open.png" "$input_crop" 'Search commands, projects, and threads' 7 >/dev/null || return 1
   settings_phrase "$prefix-open.png" "$row_crop" 'New project' 11 >/dev/null || return 1
   xdotool type --clearmodifiers 'clone remote' || return 1
-  await_project_phrase "$window" "$prefix-filtered.png" "$row_crop" 'Add project' 11 >/dev/null || return 1
-  project_literal "$prefix-filtered.png" "$input_crop" 'clone remote' 7 || return 1
-  ! settings_phrase "$prefix-filtered.png" "$row_crop" 'New project' 11 >/dev/null || return 1
+  await_root_clone_action "$window" "$prefix-filtered.png" "$input_crop" "$row_crop" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
   await_project_phrase "$window" "$prefix-sources.png" "$row_crop" 'Local folder' 11 >/dev/null || return 1
   xdotool windowfocus "$window" mousemove --window "$window" 376 106 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
-  await_project_phrase "$window" "$prefix-back.png" "$row_crop" 'Add project' 11 >/dev/null || return 1
-  project_literal "$prefix-back.png" "$input_crop" 'clone remote' 7 || return 1
+  await_root_clone_action "$window" "$prefix-back.png" "$input_crop" "$row_crop" || return 1
   xdotool windowfocus "$window" key --clearmodifiers ctrl+k || return 1
   await_thread_draft "$window" "$prefix-closed.png" "$current" || return 1
+}
+
+await_root_clone_action() {
+  local window=$1 frame=$2 input=$3 rows=$4 tick
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if project_literal "$frame" "$input" 'clone remote' 7 &&
+       settings_phrase "$frame" "$rows" 'Add project' 11 >/dev/null &&
+       ! settings_phrase "$frame" "$rows" 'New project' 11 >/dev/null; then
+      return 0
+    fi
+    sleep 0.4
+  done
+  echo "Root palette did not settle on the exact clone remote query and Add project action" >&2
+  return 1
 }
 
 verify_native_thread_chooser() {

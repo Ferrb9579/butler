@@ -9,6 +9,7 @@ pub enum Action {
     Scratch,
     NewProject,
     AddProject,
+    FindCurrent,
     OpenRecent(uuid::Uuid),
 }
 
@@ -31,7 +32,12 @@ fn entry(action: Action, title: &str, icon: &'static str, search: &'static str) 
     }
 }
 
-pub fn entries(project: Option<&str>, can_add: bool, can_scratch: bool) -> Vec<Entry> {
+pub fn entries(
+    project: Option<&str>,
+    can_add: bool,
+    can_scratch: bool,
+    can_find: bool,
+) -> Vec<Entry> {
     let mut actions = Vec::new();
     if let Some(project) = project {
         actions.push(entry(
@@ -53,6 +59,14 @@ pub fn entries(project: Option<&str>, can_add: bool, can_scratch: bool) -> Vec<E
             "New thread without a project",
             "message-square-dashed",
             "new thread no project without project none chat",
+        ));
+    }
+    if can_find {
+        actions.push(entry(
+            Action::FindCurrent,
+            "Find in current thread",
+            "text-search",
+            "find search messages plans",
         ));
     }
     if can_add {
@@ -223,7 +237,7 @@ mod tests {
 
     #[test]
     fn root_palette_only_offers_supported_actions_and_ranks_title_matches_first() {
-        let actions = entries(Some("Alpha"), true, false);
+        let actions = entries(Some("Alpha"), true, false, false);
         assert_eq!(
             filtered(&actions, "new project")[0].action,
             Action::NewProject
