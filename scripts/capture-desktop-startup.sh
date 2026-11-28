@@ -36,7 +36,7 @@ capture_one() (
   local log="$out/$name.log"
   mkdir -p -m 700 "$runtime"/{config,cache,data,state,run}
   if [[ "$name" == t3-thread-find || "$name" == t3-compact-details || "$name" == t3-branch-details ||
-        "$name" == t3-markdown-find ]]; then
+        "$name" == t3-markdown-find || "$name" == t3-file-preview ]]; then
     # The upstream release smoke launches the pinned executable directly and
     # opens the thread by its DOM row. Use that known-good navigation only
     # for this optional fixture, then keep the actual Electron window alive
@@ -112,7 +112,7 @@ capture_one() (
   elif [[ "$name" == butler-file-preview ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'File Preview Fixture'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
-          "$name" == *-markdown-find ]]; then
+          "$name" == *-markdown-find || "$name" == t3-file-preview ]]; then
     local thread_title='Release launch check'
     local thread_app=${name%%-*}
     if [[ "$thread_app" == butler ]]; then thread_title='Does the release open'; fi
@@ -240,6 +240,8 @@ capture_one() (
     fi
   elif [[ "$name" == butler-root-depth ]]; then
     capture_native_root_depth "$window"
+  elif [[ "$name" == t3-file-preview ]]; then
+    capture_reference_file_preview "$window"
   elif [[ "$name" == butler-file-preview ]]; then
     capture_native_file_preview "$window" || return 1
     if capture_native_content_search "$window"; then
@@ -248,6 +250,9 @@ capture_one() (
       fi
     else
       echo 'Optional native content search did not verify' >&2
+    fi
+    if ! capture_native_png_preview "$window"; then
+      echo 'Optional native PNG preview did not verify' >&2
     fi
   elif [[ "$name" == t3-thread-find || "$name" == butler-thread-find ]]; then
     capture_native_thread_find "$window" "${name%-thread-find}" "$thread_title" "$ready"
@@ -1892,6 +1897,54 @@ capture_native_root_depth() {
   capture_native_root_message "$window" butler-root-depth-message
 }
 
+capture_reference_file_preview() {
+  local window=$1 prefix="$out/t3-file-preview" frame tick
+  local input='488x40+386+84' results='516x148+369+133' right='545x314+720+38'
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'project-note' || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" 'project-note' &&
+       settings_phrase "$frame" "$results" 'project-note.txt' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-opened.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null || return 1
+  settings_phrase "$prefix-opened.png" "$right" 'Second fixture line' 11 >/dev/null
+}
+
+verify_reference_file_preview() (
+  local name='t3-file-preview' marker="$out/t3-file-preview-unverified"
+  local runtime="$tmp/t3-file-preview" known_root='/tmp/t3-launch-check-workspace'
+  local source="${CAPTURE_THREAD_FIND_DB:-}" code before after
+  touch "$marker" || return 1
+  [[ -f "$source" && ! -e "$known_root" && ! -L "$known_root" ]] || return 1
+  mkdir -p -m 700 "$runtime/t3-code/userdata" "$runtime/home" || return 1
+  cp -- "$source" "$runtime/t3-code/userdata/statev2.sqlite" || return 1
+  printf '%s  %s
+' 'e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'     "$runtime/t3-code/userdata/statev2.sqlite" | sha256sum --check --status || return 1
+  mkdir -m 700 -- "$known_root" || return 1
+  trap 'rm -rf -- /tmp/t3-launch-check-workspace' EXIT
+  mkdir -m 700 -- "$known_root/src" || return 1
+  printf '%s
+' 'Pocket compass from the saved file' 'Second fixture line' >"$known_root/src/project-note.txt" || return 1
+  printf '%s
+' 'This is a decoy, not a match' >"$known_root/decoy.txt" || return 1
+  before=$(sha256sum -- "$known_root/src/project-note.txt" "$known_root/decoy.txt") || return 1
+  set +e
+  HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false     T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0     CAPTURE_PROFILE="$name" capture_one "$name" "$t3/t3code"
+  code=$?
+  set -e
+  after=$(sha256sum -- "$known_root/src/project-note.txt" "$known_root/decoy.txt") || return 1
+  (( code == 0 )) && [[ "$before" == "$after" ]] || return 1
+  rm -f -- "$marker"
+)
+
 capture_native_file_preview() {
   local window=$1 prefix="$out/butler-file-preview" frame tick
   local input='488x40+386+84' results='516x132+369+133' right='390x180+857+45'
@@ -1919,6 +1972,30 @@ capture_native_file_preview() {
   ! settings_phrase "$prefix-closed.png" "$right" 'Pocket compass from the saved file' 11 >/dev/null
 }
 
+file_line_revealed() {
+  local frame=$1 path=$2 line=$3 phrase=$4 coords x y first second
+  settings_phrase "$frame" '420x34+841+36' "$path" 11 >/dev/null || return 1
+  read -r first second _ <<<"$phrase"
+  coords=$(settings_phrase "$frame" '402x690+878+76' "$first $second" 11) || return 1
+  read -r x y <<<"$coords"
+  (( y >= 85 && y <= 760 )) || return 1
+  # Sparse OCR can split one code row into several groups. The prefix
+  # locates it; single-line OCR then requires the full excerpt and number.
+  settings_phrase "$frame" "425x22+846+$((y - 11))" "$line $phrase" 7 >/dev/null
+}
+
+await_file_line_reveal() {
+  local window=$1 frame=$2 path=$3 line=$4 phrase=$5 tick
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if file_line_revealed "$frame" "$path" "$line" "$phrase"; then return 0; fi
+    sleep 0.4
+  done
+  printf 'Could not verify %s:%s in the live right pane
+' "$path" "$line" >&2
+  return 1
+}
+
 capture_native_content_search() {
   local window=$1 prefix="$out/butler-content-search" frame tick
   local input='398x36+386+87' results='518x121+370+130' right='390x190+857+45'
@@ -1939,9 +2016,7 @@ capture_native_content_search() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-opened.png" "$right" 'Hidden quartz marks the exact line' 11 >/dev/null || return 1
-  settings_phrase "$prefix-opened.png" '420x34+841+36' 'src/search-notes.txt' 11 >/dev/null || return 1
-  settings_phrase "$prefix-opened.png" '50x150+843+80' 64 11 >/dev/null || return 1
+  await_file_line_reveal "$window" "$prefix-opened.png" 'src/search-notes.txt' 64 'Hidden quartz marks the exact line' || return 1
   rm -f -- "$marker"
 }
 
@@ -1967,11 +2042,50 @@ capture_native_file_tabs() {
   await_project_phrase "$window" "$prefix-two.png" "$panes" 'Pocket compass from the saved file' 11 >/dev/null || return 1
   settings_phrase "$prefix-two.png" "$header" 'project-note.txt' 11 >/dev/null || return 1
   click_project_control "$window" "$prefix-switch.png" "$header" 'search-notes.txt' 11 || return 1
-  await_project_phrase "$window" "$prefix-restored-line.png" "$panes" 'Hidden quartz marks the exact line' 11 >/dev/null || return 1
+  await_file_line_reveal "$window" "$prefix-restored-line.png" 'src/search-notes.txt' 64 'Hidden quartz marks the exact line' || return 1
   xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-remaining.png" "$panes" 'Pocket compass from the saved file' 11 >/dev/null || return 1
   ! settings_phrase "$prefix-remaining.png" "$header" 'search-notes.txt' 11 >/dev/null || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_png_preview() {
+  local window=$1 prefix="$out/butler-png-preview" frame tick
+  local input='488x40+386+84' rows='516x140+369+130' toolbar='140x40+838+67'
+  local marker="$out/butler-png-preview-unverified"
+  touch "$marker" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
+  await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
+  xdotool type --clearmodifiers 'letterbox' || return 1
+  frame="$prefix-filtered.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if palette_text "$frame" "$input" letterbox &&
+       settings_phrase "$frame" "$rows" 'letterbox.png' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+  frame="$prefix-fit.png"
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if "${transform[@]}" "$frame" -crop "$toolbar" +repage -resize 400% -colorspace gray png:- |
+         tesseract stdin stdout --psm 7 2>/dev/null | grep -qE '160[[:space:]]*[x×X][[:space:]]*96' &&
+       "${transform[@]}" "$frame" -crop '320x320+896+270' +repage -format %c histogram:info:- |
+         grep -qiE 'rgb\(181,29,89\)|#B51D59'; then
+      break
+    fi
+    sleep 0.4
+  done
+  (( tick < 15 )) || return 1
+  # Native 1280px fixture: 448px pane, 12px padding, 28+40+28px
+  # toolbar controls separated by 4px. The plus center is x=1190.
+  xdotool windowfocus "$window" mousemove --window "$window" 1190 94 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_text "$window" "$prefix-zoom.png" '125[[:space:]]*%' '63x33+1117+80' || return 1
   rm -f -- "$marker"
 }
 
@@ -1998,12 +2112,23 @@ title	"File Preview Fixture"
     if (( i == 64 )); then printf '%s\n' 'Hidden quartz marks the exact line.'
     else printf 'Ordinary search fixture line %d\n' "$i"; fi
   done >"$root/src/search-notes.txt"
-  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
+  python3 - "$root/letterbox.png" <<'PYTHON'
+import pathlib
+import struct
+import sys
+import zlib
+def block(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+header = block(b"IHDR", struct.pack(">IIBBBBB", 160, 96, 8, 6, 0, 0, 0))
+pixels = (bytes((0,)) + bytes((181, 29, 89, 255)) * 160) * 96
+pathlib.Path(sys.argv[1]).write_bytes(bytes((137,80,78,71,13,10,26,10)) + header + block(b"IDAT",zlib.compress(pixels)) + block(b"IEND",b""))
+PYTHON
+  before=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$profile/local-projects") || return 1
   set +e
   GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler"
   rc=$?
   set -e
-  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/decoy.txt" "$profile/local-projects") || return 1
+  after=$(sha256sum -- "$root/src/project-note.txt" "$root/src/search-notes.txt" "$root/letterbox.png" "$root/decoy.txt" "$profile/local-projects") || return 1
   (( rc == 0 )) && [[ "$before" == "$after" && ! -e "$profile/scratch" ]] || return 1
   rm -f -- "$marker" || return 1
   echo 'Verified native file filtering, read-only text preview and close with unchanged fixture files.' | tee -a "$notes"
@@ -2818,6 +2943,15 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   fi
   if ! verify_native_file_preview; then
     echo 'Optional native file preview did not complete; see its unverified marker' >&2
+  fi
+  if verify_reference_file_preview; then
+    touch "$out/file-preview-pair-unverified"
+    if [[ ! -e "$out/butler-file-preview-unverified" && -f "$out/butler-file-preview-opened.png" ]] &&
+       compare_frames t3-file-preview-opened butler-file-preview-opened file-preview-opened; then
+      rm -f -- "$out/file-preview-pair-unverified"
+    fi
+  else
+    echo 'Optional paired T3 file preview did not complete; see its unverified marker' >&2
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

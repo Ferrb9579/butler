@@ -4534,6 +4534,85 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn png_file_preview_renders_real_pixels_and_keeps_its_zoom_controls() {
+        use incular::rendering::PaintCommand;
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let mut bytes = Vec::new();
+        let pixels = [181, 29, 89, 255].repeat(32 * 16);
+        {
+            let mut png = png::Encoder::new(&mut bytes, 32, 16);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+        let path = root.join("letterbox.png");
+        fs::write(&path, &bytes).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Picture Fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("letterbox").unwrap();
+            let wait_for = |label| {
+                (0..70).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait_for("Open file: letterbox.png"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for("Image preview: letterbox.png"));
+            sim.focus("32 × 16").unwrap();
+            sim.focus("100%").unwrap();
+            sim.click("Zoom in").unwrap();
+            sim.focus("125%").unwrap();
+            sim.click("Zoom out").unwrap();
+            sim.focus("100%").unwrap();
+            sim.click("Fit image").unwrap();
+            sim.focus("100%").unwrap();
+        });
+        let window = app.active_window_ids()[0];
+        let (list, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(list.commands().iter().any(|command| matches!(
+            command, PaintCommand::Image { image, destination, .. }
+                if image.decoded().pixels().as_ref() == pixels.as_slice()
+                && destination.size == Size::new(32.0, 16.0)
+        )));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn workspace_file_tabs_switch_and_close_without_losing_the_other_file() {
         use std::{thread, time::Duration};
         let tmp = Fixture::new();

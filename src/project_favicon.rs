@@ -133,11 +133,32 @@ struct Bitmap {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn decode_png(bytes: &[u8], expected: Option<(u32, u32)>) -> Option<Bitmap> {
-    if !bytes.starts_with(PNG_MAGIC) || bytes.len() > MAX_BYTES {
+    decode_png_bounded(bytes, expected, MAX_BYTES, MAX_SIDE, 1024 * 1024)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn workspace_png(root: &Path, relative: &Path) -> std::io::Result<(ImageHandle, u32, u32)> {
+    let bytes = butler::project_file_views::read_png(root, relative)?;
+    let bitmap = decode_png_bounded(&bytes, None, 16 * 1024 * 1024, 4096, 64 * 1024 * 1024)
+        .ok_or_else(|| std::io::Error::other("Unable to load workspace image."))?;
+    let handle = ImageHandle::from_rgba8(bitmap.width, bitmap.height, bitmap.pixels)
+        .map_err(|_| std::io::Error::other("Unable to display workspace image."))?;
+    Ok((handle, bitmap.width, bitmap.height))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn decode_png_bounded(
+    bytes: &[u8],
+    expected: Option<(u32, u32)>,
+    max_bytes: usize,
+    max_side: u32,
+    limit: usize,
+) -> Option<Bitmap> {
+    if !bytes.starts_with(PNG_MAGIC) || bytes.len() > max_bytes {
         return None;
     }
     let mut decoder =
-        png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: 1024 * 1024 });
+        png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: limit });
     // Untrusted repository comments and ICC payloads need not be inflated.
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
@@ -146,8 +167,8 @@ fn decode_png(bytes: &[u8], expected: Option<(u32, u32)>) -> Option<Bitmap> {
     let (width, height) = (header.width, header.height);
     if width == 0
         || height == 0
-        || width > MAX_SIDE
-        || height > MAX_SIDE
+        || width > max_side
+        || height > max_side
         || expected.is_some_and(|size| size != (width, height))
     {
         return None;

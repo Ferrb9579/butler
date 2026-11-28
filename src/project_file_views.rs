@@ -14,7 +14,7 @@ pub struct Preview {
     pub truncated: bool,
 }
 
-fn invalid_path() -> io::Error {
+pub(crate) fn invalid_path() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "Select a regular file in the open project.",
@@ -357,6 +357,39 @@ pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
         byte_length: metadata.len(),
         truncated,
     })
+}
+
+/// Reads a selected static image through the same workspace descriptor chain.
+pub fn read_png(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
+    use rustix::fs::{self, Mode, OFlags};
+    use std::io::Read;
+    const MAX: usize = 16 * 1024 * 1024;
+    let (directory, leaf) = anchored_target(root, relative)?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = std::fs::File::from(fs::openat(&directory, leaf, flags, Mode::empty())?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid_path());
+    }
+    if metadata.len() > MAX as u64 {
+        return Err(io::Error::other("Image exceeds the preview size limit."));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX {
+        return Err(io::Error::other("Image exceeds the preview size limit."));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn anchored_target<'a>(
+    root: &Path,
+    relative: &'a Path,
+) -> io::Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr)> {
+    let relative = normal_parts(relative)?;
+    let (leaf, ancestors) = relative.split_last().ok_or_else(invalid_path)?;
+    let directory = descend(root_descriptor(root)?, ancestors.iter().copied())?;
+    Ok((directory, *leaf))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

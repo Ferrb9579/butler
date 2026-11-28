@@ -25,8 +25,21 @@ enum Loading<T> {
 
 #[derive(Clone, PartialEq)]
 struct TextView {
-    lines: Rc<Vec<String>>,
+    lines: Vec<String>,
     truncated: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct PictureView {
+    image: incular::image::ImageHandle,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, PartialEq)]
+enum PaneContent {
+    Text(TextView),
+    Picture(PictureView),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -54,7 +67,7 @@ struct OpenedFile {
     key: FileKey,
     id: u64,
     line: Option<usize>,
-    body: Loading<TextView>,
+    body: Loading<PaneContent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +108,7 @@ pub struct Files {
     opened: Signal<Vec<Rc<OpenedFile>>>,
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, ScrollController>>>,
+    image_zoom: Signal<Vec<(FileKey, f32)>>,
     from_root: Rc<Cell<bool>>,
     mode: Rc<Cell<Mode>>,
     root: Rc<RefCell<Option<PathBuf>>>,
@@ -120,6 +134,7 @@ impl Files {
             opened: Signal::new(Vec::new()),
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
+            image_zoom: Signal::new(Vec::new()),
             from_root: Default::default(),
             mode: Rc::new(Cell::new(Mode::Names)),
             root: Default::default(),
@@ -185,28 +200,43 @@ impl Files {
             let store = self.clone();
             let read = key.clone();
             cx.spawn_blocking(
-                move || project_file_views::read_text(&read.root, &read.path),
+                move || {
+                    if read
+                        .path
+                        .extension()
+                        .and_then(|kind| kind.to_str())
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("png"))
+                    {
+                        let (image, width, height) =
+                            crate::project_favicon::workspace_png(&read.root, &read.path)?;
+                        Ok::<_, std::io::Error>(PaneContent::Picture(PictureView {
+                            image,
+                            width,
+                            height,
+                        }))
+                    } else {
+                        let preview = project_file_views::read_text(&read.root, &read.path)?;
+                        let mut lines = preview.text.lines().map(str::to_owned).collect::<Vec<_>>();
+                        if preview.text.ends_with('\n') {
+                            lines.push(String::new());
+                        }
+                        Ok(PaneContent::Text(TextView {
+                            lines,
+                            truncated: preview.truncated,
+                        }))
+                    }
+                },
                 move |result, _| {
                     let mut tabs = store.opened.get();
                     let Some(at) = tabs
                         .iter()
                         .position(|file| file.key == key && file.id == id)
                     else {
-                        // Closing or reopening the same tab invalidates its old read.
+                        // Closing or reopening invalidates this read.
                         return;
                     };
                     let body = match result {
-                        Ok(Ok(preview)) => {
-                            let mut lines =
-                                preview.text.lines().map(str::to_owned).collect::<Vec<_>>();
-                            if preview.text.ends_with('\n') {
-                                lines.push(String::new());
-                            }
-                            Loading::Ready(Rc::new(TextView {
-                                lines: Rc::new(lines),
-                                truncated: preview.truncated,
-                            }))
-                        }
+                        Ok(Ok(content)) => Loading::Ready(Rc::new(content)),
                         Ok(Err(error)) => {
                             Loading::Failed(format!("Could not preview file: {error}"))
                         }
@@ -398,6 +428,9 @@ impl Files {
             .borrow_mut()
             .retain(|waiting| &waiting.key != key);
         self.preview_scrolls.borrow_mut().remove(key);
+        let mut zoom = self.image_zoom.get();
+        zoom.retain(|(old, _)| old != key);
+        self.image_zoom.set(zoom);
         self.opened.set(tabs);
         self.selected_files.set(selected);
     }
@@ -489,73 +522,79 @@ impl Files {
         let body = match &active.body {
             Loading::Pending => center_message("Loading file…"),
             Loading::Failed(reason) => center_message(reason.as_str()),
-            Loading::Ready(preview) if preview.lines.is_empty() => {
-                center_message("This file is empty.")
-            }
-            Loading::Ready(preview) => {
-                let line_data = preview.lines.clone();
-                let lines = line_data.len();
-                let target = active.line;
-                let content = ListView::builder(lines, move |index| {
-                    Container::new()
-                        .height(20.0)
-                        .color(if target == Some(index + 1) {
-                            Color::rgba(254, 249, 195, 255)
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .child(
-                            Row::new(vec![
-                                Widget::from(
-                                    Container::new()
-                                        .width(54.0)
-                                        .alignment(Alignment::CENTER_RIGHT)
-                                        .padding(EdgeInsets::from_ltrb(0.0, 0.0, 12.0, 0.0))
-                                        .child(
-                                            Text::new((index + 1).to_string()).style(
+            Loading::Ready(content) => match content.as_ref() {
+                PaneContent::Picture(image) => self.picture(&active.key, image.clone()),
+                PaneContent::Text(preview) if preview.lines.is_empty() => {
+                    center_message("This file is empty.")
+                }
+                PaneContent::Text(preview) => {
+                    let file = content.clone();
+                    let lines = preview.lines.len();
+                    let target = active.line;
+                    let content = ListView::builder(lines, move |index| {
+                        let PaneContent::Text(preview) = file.as_ref() else {
+                            unreachable!()
+                        };
+                        Container::new()
+                            .height(20.0)
+                            .color(if target == Some(index + 1) {
+                                Color::rgba(254, 249, 195, 255)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .child(
+                                Row::new(vec![
+                                    Widget::from(
+                                        Container::new()
+                                            .width(54.0)
+                                            .alignment(Alignment::CENTER_RIGHT)
+                                            .padding(EdgeInsets::from_ltrb(0.0, 0.0, 12.0, 0.0))
+                                            .child(
+                                                Text::new((index + 1).to_string()).style(
+                                                    TextStyle::new()
+                                                        .font_family("Liberation Mono")
+                                                        .font_size(12.0)
+                                                        .color(MUTED),
+                                                ),
+                                            ),
+                                    ),
+                                    Expanded::new(
+                                        Text::new(preview.lines[index].as_str())
+                                            .max_lines(Some(1))
+                                            .overflow(TextOverflow::Ellipsis)
+                                            .style(
                                                 TextStyle::new()
                                                     .font_family("Liberation Mono")
-                                                    .font_size(12.0)
-                                                    .color(MUTED),
+                                                    .font_size(13.0)
+                                                    .line_height_absolute(20.0)
+                                                    .color(INK),
                                             ),
-                                        ),
-                                ),
-                                Expanded::new(
-                                    Text::new(line_data[index].as_str())
-                                        .max_lines(Some(1))
-                                        .overflow(TextOverflow::Ellipsis)
-                                        .style(
-                                            TextStyle::new()
-                                                .font_family("Liberation Mono")
-                                                .font_size(13.0)
-                                                .line_height_absolute(20.0)
-                                                .color(INK),
-                                        ),
-                                )
-                                .into(),
-                            ])
-                            .cross_axis_alignment(CrossAxisAlignment::Center),
-                        )
-                })
-                .item_extent(20.0)
-                .controller(
-                    self.preview_scrolls
-                        .borrow()
-                        .get(&active.key)
-                        .cloned()
-                        .unwrap_or_default(),
-                );
-                if preview.truncated {
-                    Column::new(vec![
-                        label("Showing the first 1 MiB", 12.0, FontWeight::W500, MUTED),
-                        Expanded::new(content).into(),
-                    ])
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .into()
-                } else {
-                    content.into()
+                                    )
+                                    .into(),
+                                ])
+                                .cross_axis_alignment(CrossAxisAlignment::Center),
+                            )
+                    })
+                    .item_extent(20.0)
+                    .controller(
+                        self.preview_scrolls
+                            .borrow()
+                            .get(&active.key)
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                    if preview.truncated {
+                        Column::new(vec![
+                            label("Showing the first 1 MiB", 12.0, FontWeight::W500, MUTED),
+                            Expanded::new(content).into(),
+                        ])
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                        .into()
+                    } else {
+                        content.into()
+                    }
                 }
-            }
+            },
         };
         Some(
             Container::new()
@@ -572,6 +611,101 @@ impl Files {
                 )
                 .into(),
         )
+    }
+
+    fn picture(&self, file: &FileKey, picture: PictureView) -> Widget {
+        use incular::widgets::internal::ExplicitSemantics;
+        let scale_override = self
+            .image_zoom
+            .get()
+            .into_iter()
+            .find_map(|(key, ratio)| (&key == file).then_some(ratio));
+        let target = file.clone();
+        let controls = self.clone();
+        LayoutBuilder::new(move |_, constraints| {
+            let width = constraints.max_width().max(1.0);
+            let height = (constraints.max_height() - 40.0).max(1.0);
+            let natural_width = picture.width as f32;
+            let natural_height = picture.height as f32;
+            let fit = 1.0_f32
+                .min((width - 32.0).max(1.0) / natural_width)
+                .min((height - 32.0).max(1.0) / natural_height);
+            let scale = scale_override.unwrap_or(fit);
+            let change = |label_name: &'static str,
+                          name: &'static str,
+                          next: Option<f32>,
+                          enabled: bool|
+             -> Widget {
+                let state = controls.clone();
+                let target = target.clone();
+                Button::with_child(label_name, icon(name, 14.0, MUTED))
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(28.0, 28.0))
+                            .padding(EdgeInsets::ZERO),
+                    )
+                    .enabled(enabled)
+                    .on_click(move || {
+                        let mut all = state.image_zoom.get();
+                        all.retain(|(key, _)| key != &target);
+                        if let Some(next) = next {
+                            all.push((target.clone(), next.clamp(0.05, 8.0)));
+                        }
+                        state.image_zoom.set(all);
+                    })
+                    .into()
+            };
+            let size_label = format!("{} × {}", picture.width, picture.height);
+            let toolbar = Container::new()
+                .height(40.0)
+                .padding(EdgeInsets::symmetric(12.0, 0.0))
+                .child(
+                    Row::new(vec![
+                        Expanded::new(label(&size_label, 12.0, FontWeight::W400, MUTED)).into(),
+                        change("Zoom out", "minus", Some(scale / 1.25), scale > 0.05),
+                        Container::new()
+                            .width(40.0)
+                            .alignment(Alignment::CENTER)
+                            .child(label(
+                                &format!("{:.0}%", scale * 100.0),
+                                12.0,
+                                FontWeight::W400,
+                                MUTED,
+                            ))
+                            .into(),
+                        change("Zoom in", "plus", Some(scale * 1.25), scale < 8.0),
+                        change("Fit image", "scan", None, true),
+                        change("Actual image size", "maximize", Some(1.0), true),
+                    ])
+                    .spacing(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                );
+            let image_width = natural_width * scale;
+            let image_height = natural_height * scale;
+            let image = Widget::from(
+                Image::new(picture.image.clone())
+                    .width(image_width)
+                    .height(image_height)
+                    .fit(BoxFit::Contain),
+            )
+            .semantics(
+                ExplicitSemantics::new(SemanticRole::Image)
+                    .label(format!("Image preview: {}", target.path.display())),
+            );
+            let surface = Container::new()
+                .width(width.max(image_width + 32.0))
+                .height(height.max(image_height + 32.0))
+                .alignment(Alignment::CENTER)
+                .child(image);
+            let view = SingleChildScrollView::new(
+                SingleChildScrollView::new(surface).scroll_direction(Axis::Horizontal),
+            );
+            Column::new(vec![toolbar.into(), divider(), Expanded::new(view).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+        })
+        .into()
     }
 
     fn content_overlay(
