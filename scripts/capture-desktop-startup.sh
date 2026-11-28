@@ -1369,11 +1369,31 @@ capture_native_thread_chooser() {
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
   xdotool mousemove 1390 890 || return 1
   await_thread_draft "$window" "$prefix-selected.png" "$alpha" || return 1
+  local keys_marker="$out/butler-thread-chooser-shortcut-unverified"
+  touch "$keys_marker" || return 1
+  if capture_native_thread_chooser_shortcut "$window" "$prefix" "$input_crop" "$rows_crop" "$alpha" "$beta"; then
+    rm -f -- "$keys_marker" || return 1
+  fi
   [[ "$(cat -- "$profile/local-projects")" == "$(thread_chooser_registry "$runtime" Alpha Beta)" ]] &&
     [[ ! -e "$profile/threads" && ! -e "$profile/scratch" ]] || {
       echo 'Draft rendered, but saved projects (order/titles) or no-send state did not match' >&2
       return 1
     }
+}
+
+capture_native_thread_chooser_shortcut() {
+  local window=$1 prefix=$2 input_crop=$3 rows_crop=$4 alpha=$5 beta=$6
+  # The shell shortcut is window-wide. Type immediately into the awakened
+  # chooser; do not click an input or press Enter. Escape must not switch.
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+n || return 1
+  await_project_phrase "$window" "$prefix-shortcut.png" "$input_crop" "New thread in" 7 >/dev/null || return 1
+  await_project_phrase "$window" "$prefix-shortcut.png" "$rows_crop" "$alpha" 11 >/dev/null || return 1
+  settings_phrase "$prefix-shortcut.png" "$rows_crop" "$beta" 11 >/dev/null || return 1
+  xdotool type --clearmodifiers BETA || return 1
+  await_project_phrase "$window" "$prefix-shortcut-filtered.png" "$rows_crop" "$beta" 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-shortcut-filtered.png" "$rows_crop" "$alpha" 11 >/dev/null || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  await_thread_draft "$window" "$prefix-shortcut-cancelled.png" "$alpha" || return 1
 }
 
 verify_native_thread_chooser() {
@@ -1386,6 +1406,7 @@ verify_native_thread_chooser() {
     'Native X11 New thread chooser, with two untouched local fixtures seeded in a fresh profile.' \
     'Starts on Project Beta; both named rows must render; ALPHA must filter to Project Alpha without switching until clicked.' \
     'The selected project must open an unsent draft with its provider gate, become most recent, and preserve both display titles.' \
+    'Ctrl+N must reopen the chooser, focus typing a different filter, and Escape must preserve the selected project.' \
     'No provider, message or remote project action is used. If the unverified marker exists, all frames are diagnostic only.' \
     >"$notes"
   mkdir -p -m 700 "$profile" "$runtime/fixtures"/{draft-alpha-fixture,draft-beta-fixture}

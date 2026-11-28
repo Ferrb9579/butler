@@ -167,6 +167,7 @@ mod new_project_tests {
 #[derive(Clone)]
 pub struct ThreadProjects {
     query: TextEditingController,
+    focus: FocusNode,
     filter: Signal<String>,
     choices: Signal<Vec<LocalProject>>,
 }
@@ -175,6 +176,7 @@ impl ThreadProjects {
     pub fn new() -> Self {
         Self {
             query: TextEditingController::new(),
+            focus: FocusNode::new(),
             filter: Signal::new(String::new()),
             choices: Signal::new(Vec::new()),
         }
@@ -184,6 +186,10 @@ impl ThreadProjects {
         self.query.clear();
         self.filter.set(String::new());
         self.choices.set(choices);
+    }
+
+    pub fn request_focus(&self) {
+        self.focus.request_focus();
     }
 
     fn matching(&self, query: &str) -> Vec<LocalProject> {
@@ -1647,6 +1653,8 @@ pub fn overlay(
                 let submit = submit.clone();
                 Expanded::new(
                     EditableText::new(thread_projects.query.clone())
+                        .focus_node(thread_projects.focus.clone())
+                        .autofocus(true)
                         .placeholder("New thread in...")
                         .placeholder_color(MUTED)
                         .style(crate::typography::interface().font_size(15.0).color(INK))

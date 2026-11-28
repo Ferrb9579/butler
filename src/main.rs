@@ -13,6 +13,7 @@ mod project_picker;
 mod provider_settings;
 mod saved_composer;
 mod settings_icons;
+mod shell_keys;
 mod sidebar_search;
 mod thread_details;
 mod thread_find;
@@ -187,6 +188,7 @@ fn application_with_services(
     .resolve()
     .route;
     let route = Signal::new(initial_route);
+    let shell_keys = shell_keys::ShellKeys::default();
     let error = Signal::new(completed.err().map(|error| error.to_string()));
     let agents_open = Signal::new(true);
     let scratch_open = Signal::new(false);
@@ -197,6 +199,14 @@ fn application_with_services(
         ..options
     };
     let app = Application::new_with_options(options, move |cx| {
+        let command_route = route.clone();
+        let command_settings = settings_open.clone();
+        let command_picker = picker.clone();
+        shell_keys.install(cx, move || {
+            command_route.get() != Route::Welcome
+                && !command_settings.get()
+                && command_picker.get() == Picker::Closed
+        });
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
             let error_signal = error.clone();
@@ -368,6 +378,36 @@ fn application_with_services(
                 });
                 let menu_find = open_find.clone();
                 let panel_settings = settings_open.clone();
+                let can_start_local = project.is_some();
+                let choose_new = move || {
+                    let choices = choose_store
+                        .as_ref()
+                        .and_then(|store| store.list().ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|project| project.root.is_dir())
+                        .collect::<Vec<_>>();
+                    if choices.len() > 1 {
+                        choose_project.begin(choices);
+                        choose_error.set(None);
+                        choose_step.set(Picker::ThreadProjects);
+                        choose_project.request_focus();
+                    } else {
+                        rename_on_new.clear();
+                        jump_on_new.set(None);
+                        new_draft.set(None);
+                    }
+                };
+                let start_here = move || {
+                    rename_here.clear();
+                    here_jump.set(None);
+                    here_draft.set(None);
+                };
+
+                shell_keys.set_threads(
+                    choose_new.clone(),
+                    can_start_local.then(|| start_here.clone()),
+                );
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -447,29 +487,8 @@ fn application_with_services(
                             }
                         }
                     },
-                    move || {
-                        let choices = choose_store
-                            .as_ref()
-                            .and_then(|store| store.list().ok())
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|project| project.root.is_dir())
-                            .collect::<Vec<_>>();
-                        if choices.len() > 1 {
-                            choose_project.begin(choices);
-                            choose_error.set(None);
-                            choose_step.set(Picker::ThreadProjects);
-                        } else {
-                            rename_on_new.clear();
-                            jump_on_new.set(None);
-                            new_draft.set(None);
-                        }
-                    },
-                    move || {
-                        rename_here.clear();
-                        here_jump.set(None);
-                        here_draft.set(None);
-                    },
+                    choose_new.clone(),
+                    start_here.clone(),
                     move || {
                         settings_navigation.open_providers();
                         settings_open.set(true);
@@ -539,6 +558,7 @@ fn application_with_services(
                     workspace
                 }
             } else {
+                shell_keys.clear_threads();
                 details_visibility.present(None);
                 workspace_branch.poll(cx, None);
                 match resolve_landing(&[], true, profile.is_some()) {
@@ -587,6 +607,15 @@ fn application_with_services(
                     }
                 }
             };
+            shell_keys.set_sidebar(toggle.clone());
+            shell_keys.set_settings({
+                let route = settings_navigation.clone();
+                let open = settings_open.clone();
+                move || {
+                    route.open_providers();
+                    open.set(true);
+                }
+            });
             let button = ui::Button::with_child(
                 "Toggle main sidebar",
                 settings_icons::icon(
@@ -622,18 +651,7 @@ fn application_with_services(
                 workspace,
                 Positioned::new(button).left(13.0).top(6.0).into(),
             ]);
-            let modifier = if cfg!(target_os = "macos") {
-                Modifiers::META
-            } else {
-                Modifiers::CONTROL
-            };
-            let workspace = CallbackShortcuts::new(workspace)
-                .shortcut(
-                    SingleActivator::new(KeyboardKey::Character("b".into()), modifier)
-                        .with_repeats(false),
-                    toggle,
-                )
-                .into();
+            let workspace: Widget = workspace.into();
             let active_root = active_project.get().map(|project| project.root.clone());
             let active_project = active_project.clone();
             let step = picker.clone();
@@ -2578,9 +2596,26 @@ mod ui_tests {
             sim.focus("Open provider settings").unwrap();
             assert_eq!(before.list().unwrap()[0].title(), "Project Beta");
             sim.click("Open thread: Beta memory").unwrap();
-            sim.click("New thread").unwrap();
-            sim.focus("New thread in...").unwrap();
-            sim.type_text("ALPHA").unwrap();
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("N".into()), Code::KeyN)
+                .unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open provider settings").unwrap();
+            assert_eq!(before.list().unwrap()[0].title(), "Project Beta");
+
+            sim.click("Open thread: Beta memory").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("n".into()), Code::KeyN)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("ALPHA").unwrap(); // The new chooser focuses its editor.
             sim.focus("New thread in Project Alpha").unwrap();
             assert!(sim.focus("New thread in Project Removed").is_err());
             assert_eq!(before.list().unwrap()[0].title(), "Project Beta");
@@ -3783,6 +3818,13 @@ mod ui_tests {
             sim.key_up(modifier).unwrap();
             assert!(sim.focus("Settings").is_err());
             sim.focus("Add project").unwrap();
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character(",".into()), Code::Comma)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.focus("Back to workspace").unwrap();
+            sim.click("Back to workspace").unwrap();
+            assert!(sim.focus("Settings").is_err());
         });
         assert!(!prefs.sidebar_open().unwrap());
         drop(app);
