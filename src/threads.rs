@@ -93,6 +93,30 @@ pub struct ArchivedThread {
     pub archived_at_millis: u64,
     /// Older record versions did not capture an original creation time.
     pub created_at_millis: Option<u64>,
+    archive_version: Option<Uuid>,
+}
+
+impl ArchivedThread {
+    fn from_record(stored: &StoredConversation) -> Option<Self> {
+        Some(Self {
+            thread: RecentThread {
+                summary: ThreadSummary {
+                    id: stored.conversation.id,
+                    title: stored.display_title(),
+                },
+                workspace: stored.conversation.workspace.clone(),
+            },
+            archived_at_millis: stored.archived_at_millis?,
+            created_at_millis: stored.created_at_millis,
+            archive_version: stored.archive_version,
+        })
+    }
+}
+
+enum ArchiveExpectation<'a> {
+    Any,
+    Version(Uuid),
+    Listed(&'a ArchivedThread),
 }
 
 /// A short-lived Undo can only restore the exact archive operation from
@@ -184,7 +208,7 @@ impl ThreadStore {
     /// An identical retry neither changes the archive timestamp nor bumps
     /// recent activity in the restored workspace.
     pub fn set_archived(&self, id: Uuid, workspace: &Workspace, archived: bool) -> io::Result<()> {
-        self.change_archive(id, workspace, archived, None)
+        self.change_archive(id, workspace, archived, ArchiveExpectation::Any)
             .map(|_| ())
     }
 
@@ -194,12 +218,29 @@ impl ThreadStore {
         id: Uuid,
         workspace: &Workspace,
     ) -> io::Result<Option<ArchiveReceipt>> {
-        self.change_archive(id, workspace, true, None)
+        self.change_archive(id, workspace, true, ArchiveExpectation::Any)
     }
 
     pub fn undo_archive(&self, receipt: &ArchiveReceipt) -> io::Result<()> {
-        self.change_archive(receipt.id, &receipt.workspace, false, Some(receipt.version))
-            .map(|_| ())
+        self.change_archive(
+            receipt.id,
+            &receipt.workspace,
+            false,
+            ArchiveExpectation::Version(receipt.version),
+        )
+        .map(|_| ())
+    }
+
+    /// Restore only the archive shown in the settings list. A stale row must
+    /// not re-open a later archive from another window using the same profile.
+    pub fn restore_archived_snapshot(&self, row: &ArchivedThread) -> io::Result<()> {
+        self.change_archive(
+            row.thread.summary.id,
+            &row.thread.workspace,
+            false,
+            ArchiveExpectation::Listed(row),
+        )
+        .map(|_| ())
     }
 
     fn change_archive(
@@ -207,7 +248,7 @@ impl ThreadStore {
         id: Uuid,
         workspace: &Workspace,
         archived: bool,
-        expected_version: Option<Uuid>,
+        expectation: ArchiveExpectation<'_>,
     ) -> io::Result<Option<ArchiveReceipt>> {
         let _lock = self.lock(id)?;
         let mut stored = self
@@ -219,9 +260,16 @@ impl ThreadStore {
                     "Thread not found in this workspace.",
                 )
             })?;
-        if let Some(version) = expected_version
-            && (stored.archived_at_millis.is_none() || stored.archive_version != Some(version))
-        {
+        let matches = match expectation {
+            ArchiveExpectation::Any => true,
+            ArchiveExpectation::Version(version) => {
+                stored.archived_at_millis.is_some() && stored.archive_version == Some(version)
+            }
+            ArchiveExpectation::Listed(row) => {
+                ArchivedThread::from_record(&stored).as_ref() == Some(row)
+            }
+        };
+        if !matches {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "This archive has already been restored or replaced.",
@@ -259,19 +307,8 @@ impl ThreadStore {
         for (_, id) in self.listed_records()? {
             match self.load_record(id) {
                 Ok(Some(stored)) if workspaces.contains(&stored.conversation.workspace) => {
-                    if let Some(archived_at_millis) = stored.archived_at_millis {
-                        let summary = ThreadSummary {
-                            id,
-                            title: stored.display_title(),
-                        };
-                        result.push(ArchivedThread {
-                            thread: RecentThread {
-                                summary,
-                                workspace: stored.conversation.workspace,
-                            },
-                            archived_at_millis,
-                            created_at_millis: stored.created_at_millis,
-                        });
+                    if let Some(row) = ArchivedThread::from_record(&stored) {
+                        result.push(row);
                     }
                 }
                 Ok(_) => {}
@@ -699,12 +736,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let old_row = store
+            .archived(std::slice::from_ref(&workspace))
+            .unwrap()
+            .remove(0);
         store.set_archived(original.id, &workspace, false).unwrap();
         let latest = store
             .archive_with_undo(original.id, &workspace)
             .unwrap()
             .unwrap();
         assert_ne!(prior, latest);
+        assert_eq!(
+            store
+                .restore_archived_snapshot(&old_row)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists,
+        );
         assert_eq!(
             store.undo_archive(&prior).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists

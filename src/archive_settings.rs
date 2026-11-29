@@ -8,9 +8,13 @@ use butler::{
     projects::LocalProjects,
     threads::{ArchivedThread, ThreadStore, Workspace},
 };
-use incular::{prelude::*, widgets::RawTooltip};
+use incular::{image::ImageHandle, prelude::*, runtime::BuildContext, widgets::RawTooltip};
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     io,
+    path::PathBuf,
+    rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,12 +31,23 @@ struct Group {
     rows: Vec<ArchivedThread>,
 }
 
+#[derive(Default)]
+struct ViewState {
+    groups: Vec<Group>,
+    marks: BTreeMap<PathBuf, ImageHandle>,
+    error: Option<String>,
+    settled: Option<u64>,
+    busy: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct Archive {
     store: Option<ThreadStore>,
     projects: Option<LocalProjects>,
-    groups: Signal<Vec<Group>>,
-    error: Signal<Option<String>>,
+    state: Rc<RefCell<ViewState>>,
+    request: Signal<u64>,
+    changed: Signal<u64>,
+    action_error: Signal<Option<String>>,
 }
 
 impl Archive {
@@ -40,17 +55,21 @@ impl Archive {
         Self {
             store,
             projects,
-            groups: Signal::new(Vec::new()),
-            error: Signal::new(None),
+            state: Rc::default(),
+            request: Signal::new(0),
+            changed: Signal::new(0),
+            action_error: Signal::new(None),
         }
     }
 
-    fn snapshot(&self) -> io::Result<Vec<Group>> {
-        let Some(store) = &self.store else {
+    fn snapshot(
+        store: Option<ThreadStore>,
+        projects: Option<LocalProjects>,
+    ) -> io::Result<Vec<Group>> {
+        let Some(store) = &store else {
             return Ok(Vec::new());
         };
-        let local = self
-            .projects
+        let local = projects
             .as_ref()
             .map(LocalProjects::list)
             .transpose()?
@@ -84,16 +103,92 @@ impl Archive {
         Ok(groups)
     }
 
+    fn snapshot_with_marks(
+        store: Option<ThreadStore>,
+        projects: Option<LocalProjects>,
+    ) -> io::Result<(Vec<Group>, BTreeMap<PathBuf, ImageHandle>)> {
+        let groups = Self::snapshot(store, projects)?;
+        let marks = groups
+            .iter()
+            .filter_map(|group| match &group.workspace {
+                Workspace::Local(root) => {
+                    crate::project_favicon::bitmap(root).map(|mark| (root.clone(), mark))
+                }
+                Workspace::Scratch => None,
+            })
+            .collect();
+        Ok((groups, marks))
+    }
+
     pub fn refresh(&self) {
-        match self.snapshot() {
-            Ok(groups) => {
-                self.groups.set(groups);
-                self.error.set(None);
-            }
-            Err(error) => {
-                self.groups.set(Vec::new());
-                self.error.set(Some(error.to_string()));
-            }
+        self.action_error.set(None);
+        self.request.set(self.request.get().wrapping_add(1));
+    }
+
+    pub fn poll(&self, cx: &BuildContext) {
+        self.changed.get();
+        let request = self.request.get();
+        let mut state = self.state.borrow_mut();
+        let settled = state.settled == Some(request);
+        // The owning app runtime outlives settings pages. Keep one worker
+        // active and publish only if it still matches the current request.
+        if !settled && state.busy.is_none() {
+            let store = self.store.clone();
+            let projects = self.projects.clone();
+            let owned = self.clone();
+            state.busy = Some(request);
+            let _ = cx.spawn_blocking(
+                move || Self::snapshot_with_marks(store, projects),
+                move |result, _| {
+                    let mut state = owned.state.borrow_mut();
+                    if state.busy == Some(request) {
+                        state.busy = None;
+                    }
+                    if owned.request.get() == request {
+                        let result = result
+                            .map_err(|_| "Could not read local archive.".into())
+                            .and_then(|result| result.map_err(|error| error.to_string()));
+                        match result {
+                            Ok((groups, marks)) => {
+                                state.groups = groups;
+                                state.marks = marks;
+                                state.error = None;
+                            }
+                            Err(error) => {
+                                state.groups.clear();
+                                state.marks.clear();
+                                state.error = Some(error);
+                            }
+                        }
+                        state.settled = Some(request);
+                    }
+                    drop(state);
+                    owned.changed.set(owned.changed.get().wrapping_add(1));
+                },
+            );
+        }
+    }
+
+    fn loaded(
+        &self,
+    ) -> (
+        Vec<Group>,
+        BTreeMap<PathBuf, ImageHandle>,
+        Option<String>,
+        bool,
+    ) {
+        self.changed.get();
+        let request = self.request.get();
+        let state = self.state.borrow();
+        if state.settled == Some(request) {
+            (
+                state.groups.clone(),
+                state.marks.clone(),
+                state.error.clone().or_else(|| self.action_error.get()),
+                false,
+            )
+        } else {
+            (Vec::new(), BTreeMap::new(), None, true)
         }
     }
 
@@ -106,16 +201,17 @@ impl Archive {
             .store
             .as_ref()
             .ok_or_else(|| io::Error::other("No local profile."))
-            .and_then(|store| {
-                store.set_archived(thread.thread.summary.id, &thread.thread.workspace, false)
-            });
+            .and_then(|store| store.restore_archived_snapshot(thread));
         match result {
             Ok(()) => {
                 self.refresh();
                 refresh_active_history(thread.thread.summary.id, &thread.thread.workspace);
             }
             Err(error) => {
-                self.error
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    self.refresh();
+                }
+                self.action_error
                     .set(Some(format!("Failed to unarchive thread: {error}")));
             }
         }
@@ -125,8 +221,7 @@ impl Archive {
         &self,
         refresh_active_history: impl Fn(uuid::Uuid, &Workspace) + Clone + 'static,
     ) -> Widget {
-        let groups = self.groups.get();
-        let error = self.error.get();
+        let (groups, marks, error, loading) = self.loaded();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -140,20 +235,32 @@ impl Archive {
                 // available row content. Section headings share its inset.
                 let pad = if width >= 600.0 { 16.0 } else { 12.0 };
                 if groups.is_empty() {
-                    let title = if error.is_some() {
+                    let title = if loading {
+                        "Loading archived threads"
+                    } else if error.is_some() {
                         "Could not load archived threads"
                     } else {
                         "No archived threads"
                     };
-                    let description = error
-                        .as_deref()
-                        .unwrap_or("Archived threads will appear here.");
-                    let heading = Row::new([
-                        icon("archive", 14.0, MUTED),
-                        text(title, 14.0, 20.0, FontWeight::W500, INK),
-                    ])
-                    .spacing(8.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center);
+                    let default = if loading {
+                        "Checking connected environments."
+                    } else {
+                        "Archived threads will appear here."
+                    };
+                    let description = error.as_deref().unwrap_or(default);
+                    let glyph = if loading {
+                        icon("loader-circle", 14.0, MUTED)
+                            .animate()
+                            .ms(1000)
+                            .rotate(0.0, 1.0)
+                            .repeat(AnimateRepeat::Loop)
+                            .into()
+                    } else {
+                        icon("archive", 14.0, MUTED)
+                    };
+                    let heading = Row::new([glyph, text(title, 14.0, 20.0, FontWeight::W500, INK)])
+                        .spacing(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center);
                     return section(
                         "Archived threads",
                         None,
@@ -206,9 +313,11 @@ impl Archive {
                         ));
                     }
                     let mark = match &group.workspace {
-                        Workspace::Local(_) => {
-                            crate::project_icon_view::project_mark(&group.title, None, 16.0)
-                        }
+                        Workspace::Local(root) => crate::project_icon_view::project_mark(
+                            &group.title,
+                            marks.get(root),
+                            16.0,
+                        ),
                         Workspace::Scratch => icon("folder", 16.0, MUTED),
                     };
                     sections.push(section(&group.title, Some(mark), rows, pad));
@@ -313,5 +422,72 @@ fn elapsed(now: u64, date: u64) -> String {
         60..3600 => format!("{}m ago", elapsed / 60),
         3600..86400 => format!("{}h ago", elapsed / 3600),
         _ => format!("{}d ago", elapsed / 86_400),
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use butler::threads::Conversation;
+    use std::fs;
+    use uuid::Uuid;
+
+    #[test]
+    fn snapshot_decodes_only_the_registered_archived_group_favicon() {
+        let root = std::env::temp_dir().join(format!("butler-archive-marks-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temporary = Temp(root);
+        let visible = temporary.0.join("Shown");
+        let active_only = temporary.0.join("Not in archive");
+        let foreign = temporary.0.join("Not registered");
+        let state = temporary.0.join("profile");
+        let projects = LocalProjects::new(&state);
+        let threads = ThreadStore::new(&state);
+        let pixels = [24, 108, 159, 255, 223, 122, 119, 255];
+        let mut image = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut image, 2, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixels).unwrap();
+        }
+        for folder in [&visible, &active_only, &foreign] {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("favicon.png"), &image).unwrap();
+        }
+        projects
+            .open_named(&visible, "Named archive group")
+            .unwrap();
+        projects.open(&active_only).unwrap();
+        for folder in [&visible, &active_only, &foreign] {
+            let turn = Conversation {
+                id: Uuid::new_v4(),
+                workspace: Workspace::Local(folder.clone()),
+                prompt: "Synthetic fixture".into(),
+                reply: "Never changed".into(),
+                follow_ups: vec![],
+            };
+            threads.save(&turn).unwrap();
+            if folder != &active_only {
+                threads
+                    .archive_with_undo(turn.id, &turn.workspace)
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        let (groups, marks) = Archive::snapshot_with_marks(Some(threads), Some(projects)).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "Named archive group");
+        assert_eq!(groups[0].workspace, Workspace::Local(visible.clone()));
+        assert_eq!(marks.len(), 1);
+        let icon = marks.get(&visible).unwrap().decoded();
+        assert_eq!((icon.width(), icon.height()), (2, 1));
+        assert_eq!(icon.pixels().as_ref(), pixels);
     }
 }

@@ -1690,6 +1690,7 @@ fn application_with_services(
             };
             if settings_open.get() {
                 let settings_open = settings_open.clone();
+                settings_navigation.poll(cx);
                 provider_settings::overlay(
                     desktop,
                     &device,
@@ -3891,6 +3892,17 @@ mod ui_tests {
             sim.scroll(Offset::new(0.0, 320.0)).unwrap();
             sim.focus("Archive").unwrap();
             sim.press(Code::Enter).unwrap();
+            assert!(
+                (0..120).any(|_| {
+                    if sim.focus("Unarchive An archive candidate").is_ok() {
+                        true
+                    } else {
+                        thread::sleep(Duration::from_millis(5));
+                        false
+                    }
+                }),
+                "the asynchronous archive snapshot did not deliver the archived record"
+            );
             sim.click("Unarchive An archive candidate").unwrap();
             assert!(sim.focus("Unarchive An archive candidate").is_err());
             sim.click("Back to workspace").unwrap();
@@ -4754,7 +4766,8 @@ mod ui_tests {
                 (0..180).any(|_| {
                     let shown = match breakdown_rows() {
                         [Some(mocks), Some(docs), Some(total), None, None, None] => {
-                            mocks.origin.x == docs.origin.x
+                            mocks.origin.y >= p.y + 20.0
+                                && mocks.origin.x == docs.origin.x
                                 && docs.origin.x == total.origin.x
                                 && (docs.origin.y - mocks.origin.y - 20.0).abs() < 0.5
                                 && (total.origin.y - docs.origin.y - 25.0).abs() < 0.5

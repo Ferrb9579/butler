@@ -276,6 +276,12 @@ impl Navigation {
         self.navigate(section);
     }
 
+    pub fn poll(&self, cx: &incular::runtime::BuildContext) {
+        if self.section.get() == Section::Archive {
+            self.archive.poll(cx);
+        }
+    }
+
     fn navigate(&self, section: Section) {
         if self.section.get() != section {
             if section == Section::Archive {

@@ -4193,11 +4193,15 @@ capture_native_branch_totals() {
 }
 
 breakdown_counts_in_frame() {
-  local frame=$1 pane=$2 docs total dx dy tx ty x w n digits
+  local frame=$1 pane=$2 anchor_y=$3 docs total dx dy tx ty x w n digits
   docs=$(settings_phrase "$frame" "$pane" 'Docs' 11) || return 1
   total=$(settings_phrase "$frame" "$pane" 'Total' 11) || return 1
   read -r dx dy <<<"$docs"; read -r tx ty <<<"$total"
+  # The paired archived reference places Docs 33 px below the ink center
+  # of Changes. The old Butler popup started at the row center (+18 to
+  # the Docs line), so opening alone did not establish placement parity.
   (( dx >= 1007 && dx <= 1190 && tx >= dx - 7 && tx <= dx + 7 &&
+     dy >= anchor_y + 27 && dy <= anchor_y + 43 &&
      ty >= dy + 19 && ty <= dy + 32 )) || return 1
   for n in "$dy" "$ty"; do
     x=$((dx + 15)); w=$((1268 - x))
@@ -4223,7 +4227,7 @@ capture_native_branch_breakdown() {
   xdotool windowfocus "$window" mousemove --window "$window" 1238 "$y" || return 1
   for ((tick=0; tick<11; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
-    if breakdown_counts_in_frame "$prefix-open.png" "$pane" &&
+    if breakdown_counts_in_frame "$prefix-open.png" "$pane" "$y" &&
        ! settings_phrase "$prefix-open.png" "$pane" 'Code' 11 >/dev/null &&
        ! settings_phrase "$prefix-open.png" "$pane" 'Tests' 11 >/dev/null &&
        ! settings_phrase "$prefix-open.png" "$pane" 'Mocks' 11 >/dev/null &&
@@ -4240,7 +4244,7 @@ capture_native_branch_breakdown() {
     sleep 0.25
   done
   (( tick < 9 )) || return 1
-  printf '%s\n' 'Hover exposed only Docs +3/-1 and Total +3/-1, then dismissed while preserving the Details total.' >"$prefix-notes.txt" || return 1
+  printf '%s\n' 'Hover placed Docs +3/-1 and Total +3/-1 below the trigger edge, then dismissed while preserving the Details total.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -4720,7 +4724,7 @@ verify_native_branch_details() {
        cmp -s -- "$out/t3-branch-breakdown-notes.txt" "$out/butler-branch-breakdown-notes.txt" &&
        compare_frames t3-branch-breakdown-open butler-branch-breakdown-open branch-breakdown-open '288x338+987+70'; then
       rm -f -- "$out/branch-breakdown-pair-unverified" || return 1
-      echo 'Details breakdown: only Docs +3/-1 and Total +3/-1 in the hover popup for both apps.' >>"$notes"
+      echo 'Details breakdown: both apps verified Docs +3/-1 and Total +3/-1 in a popup below the trigger edge, then dismissal.' >>"$notes"
     fi
   fi
   if [[ ! -e "$out/t3-committed-review-unverified" && ! -e "$out/butler-committed-review-unverified" ]] &&

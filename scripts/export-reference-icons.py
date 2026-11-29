@@ -30,7 +30,7 @@ archive archive-restore archive-x arrow-down arrow-left arrow-right arrow-up bot
 chart-no-axes-column check chevron-down chevron-right chevron-up chevrons-down-up chevrons-up-down circle-alert
 circle-dot cloud cloud-download cloud-upload code-xml columns-2 copy corner-left-up external-link eye eye-off file file-diff file-search flask-conical flask-conical-off folder
 folder-git-2 folder-plus folder-tree git-branch git-branch-plus git-commit-horizontal git-pull-request-arrow globe
-info key-round keyboard lightbulb link maximize minus list-filter list-tree lock lock-open log-in message-square message-square-dashed message-square-warning
+info key-round keyboard lightbulb link maximize minus list-filter list-tree loader-circle lock lock-open log-in message-square message-square-dashed message-square-warning
 message-square-text messages-square mic monitor octagon-alert palette pilcrow panel-left panel-left-close panels-top-left paperclip pencil plus
 refresh-cw rows-3 scan search server settings settings-2 shield-check shield-off
 smartphone snap-shot square-menu square-pen terminal text-search trash-2 triangle-alert undo-2 text-wrap wrench x

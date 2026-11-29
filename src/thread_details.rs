@@ -11,7 +11,8 @@ use incular::{
     widgets::{
         BackdropFilter, HitTestBehavior, Listener, MenuController, RawMenuAnchor,
         RawMenuAnchorGroup, RawTooltip, RawTooltipController, RawTooltipTriggerMode,
-        TapRegionGroupId, TransientDismissPolicy, internal::ExplicitSemantics,
+        TapRegionGroupId, TooltipPositionContext, TransientDismissPolicy,
+        internal::ExplicitSemantics,
     },
 };
 use std::{
@@ -918,6 +919,7 @@ impl LocalDetails {
                         .trigger_mode(RawTooltipTriggerMode::Manual)
                         .prefer_below(true)
                         .vertical_offset(4.0)
+                        .position_delegate(change_breakdown_position)
                         .enable_tap_to_dismiss(false)
                         .into()
                 } else {
@@ -977,6 +979,47 @@ impl LocalDetails {
         )
         .semantics(ExplicitSemantics::new(SemanticRole::Text).label(format!("Branch: {branch}")))
     }
+}
+
+// T3 Base UI uses the trigger rectangle's edge (not its center point)
+// for sideOffset, with a five-pixel collision inset. The raw tooltip's
+// position delegate exposes both sizes, so no framework override is needed.
+fn change_breakdown_position(context: TooltipPositionContext) -> Offset {
+    let TooltipPositionContext {
+        target,
+        target_size,
+        tooltip_size,
+        overlay_size,
+        prefer_below,
+        vertical_offset,
+    } = context;
+    let margin = 5.0;
+    let bottom = (overlay_size.height - margin - tooltip_size.height).max(margin);
+    let right = (overlay_size.width - margin - tooltip_size.width).max(margin);
+    let below = target.y + target_size.height / 2.0 + vertical_offset;
+    let above = target.y - target_size.height / 2.0 - vertical_offset - tooltip_size.height;
+    let y = match (below <= bottom, above >= margin) {
+        (true, true) => {
+            if prefer_below {
+                below
+            } else {
+                above
+            }
+        }
+        (true, false) => below,
+        (false, true) => above,
+        (false, false) => {
+            if below - bottom < margin - above {
+                below
+            } else {
+                above
+            }
+        }
+    };
+    Offset::new(
+        (target.x - tooltip_size.width / 2.0).clamp(margin, right),
+        y.clamp(margin, bottom),
+    )
 }
 
 fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
@@ -1122,6 +1165,26 @@ fn changes_count(sign: char, value: u64) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_breakdown_uses_the_trigger_edge_and_flips_inside_the_viewport() {
+        let wide = TooltipPositionContext {
+            target: Offset::new(1128.0, 210.0),
+            target_size: Size::new(260.0, 32.0),
+            tooltip_size: Size::new(106.0, 55.0),
+            overlay_size: Size::new(1280.0, 800.0),
+            prefer_below: true,
+            vertical_offset: 4.0,
+        };
+        assert_eq!(change_breakdown_position(wide), Offset::new(1075.0, 230.0));
+        assert_eq!(
+            change_breakdown_position(TooltipPositionContext {
+                target: Offset::new(1268.0, 775.0),
+                ..wide
+            }),
+            Offset::new(1169.0, 700.0)
+        );
+    }
 
     #[test]
     fn desktop_layout_reserves_the_lane_and_moves_below_find() {
