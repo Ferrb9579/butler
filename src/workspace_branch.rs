@@ -443,6 +443,44 @@ mod local {
         }
     }
 
+    // The pinned T3 review index will not restage files that the user
+    // explicitly deleted from the index, even if a disk copy still exists.
+    // Compare only immutable HEAD and the real index; no working-file
+    // conversion, nested Git, write, diff driver or pager is needed.
+    fn staged_deletions(
+        git: &Path,
+        directory: &File,
+        head: &str,
+        paths: &[&OsStr],
+    ) -> Option<std::collections::BTreeSet<Vec<u8>>> {
+        if !full_oid(head) {
+            return None;
+        }
+        let switches = [
+            "-c",
+            "diff.relative=false",
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "--diff-filter=D",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            head,
+            "--",
+        ];
+        let mut args: Vec<_> = switches.into_iter().map(OsStr::new).collect();
+        args.extend_from_slice(paths);
+        let raw = run_with_limit(git, directory, &args, DIFF_STAT_LIMIT, DIFF_TIMEOUT)?;
+        Some(
+            crate::review_index::parse_untracked(&raw)?
+                .into_iter()
+                .collect(),
+        )
+    }
+
     pub(super) fn review_worktree_changes(
         git: &Path,
         root: &Path,
@@ -453,6 +491,7 @@ mod local {
         let plan = review_worktree_plan(git, root, scope, base)?;
         let directory = worktree(git, root)?;
         let trust_mode = trust_executable_bit(git, &directory)?;
+        let removed_from_index = staged_deletions(git, &directory, &plan.head, &[])?;
         let mut files = Vec::new();
         let mut omitted = 0;
         let started = std::time::Instant::now();
@@ -503,6 +542,7 @@ mod local {
                     (!trust_mode).then_some(candidate.indexed_mode == Some(0o100755)),
                     cached.as_ref().and_then(|cache| cache.get(i)).cloned(),
                     stored.as_ref(),
+                    removed_from_index.contains(path),
                 ) else {
                     omitted += 1;
                     continue;
@@ -530,6 +570,7 @@ mod local {
         }
         if read_head(git, &directory)? != plan.head
             || trust_executable_bit(git, &directory)? != trust_mode
+            || staged_deletions(git, &directory, &plan.head, &[])? != removed_from_index
         {
             return None;
         }
@@ -552,7 +593,7 @@ mod local {
         if read_head(git, &directory)? != head {
             return None;
         }
-        let value = review_worktree_file(git, root, baseline, path)?;
+        let value = review_worktree_file_at_head(git, root, baseline, head, path)?;
         let patch = crate::review_worktree_patch::working_patch(&value).ok()?;
         if read_head(git, &directory)? != head {
             return None;
@@ -564,6 +605,18 @@ mod local {
         git: &Path,
         root: &Path,
         base_oid: &str,
+        path: &[u8],
+    ) -> Option<crate::review_index::FileComparison> {
+        let directory = worktree(git, root)?;
+        let head = read_head(git, &directory)?;
+        review_worktree_file_at_head(git, root, base_oid, &head, path)
+    }
+
+    fn review_worktree_file_at_head(
+        git: &Path,
+        root: &Path,
+        base_oid: &str,
+        head: &str,
         path: &[u8],
     ) -> Option<crate::review_index::FileComparison> {
         if !full_oid(base_oid)
@@ -602,6 +655,19 @@ mod local {
             [entry] if entry.path == path && entry.stage == 0 && entry.mode == 0o100755 => true,
             _ => return None,
         };
+        let deleted = || {
+            if before.is_empty() {
+                let paths = staged_deletions(git, &directory, head, &[&literal])?;
+                match paths.len() {
+                    0 => Some(false),
+                    1 if paths.contains(path) => Some(true),
+                    _ => None,
+                }
+            } else {
+                Some(false)
+            }
+        };
+        let removed = deleted()?;
         let file = file_from_tree(
             git,
             &directory,
@@ -611,8 +677,12 @@ mod local {
             (!trust_mode).then_some(executable),
             None,
             None,
+            removed,
         )?;
-        (read_index()? == before && trust_executable_bit(git, &directory)? == trust_mode)
+        (read_head(git, &directory)? == head
+            && read_index()? == before
+            && trust_executable_bit(git, &directory)? == trust_mode
+            && deleted()? == removed)
             .then_some(file)
     }
 
@@ -625,6 +695,7 @@ mod local {
         override_executable: Option<bool>,
         attributes: Option<crate::review_index::ReviewAttributes>,
         stored: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+        deleted_from_index: bool,
     ) -> Option<crate::review_index::FileComparison> {
         use crate::review_index::{FileComparison, FileVersion};
         use std::os::unix::fs::PermissionsExt;
@@ -655,32 +726,36 @@ mod local {
             None
         };
         let relative = Path::new(OsStr::from_bytes(path));
-        let working = match crate::project_file_views::open_regular_file(root, relative) {
-            Ok((file, len)) => {
-                if len > DIFF_FILE_LIMIT as u64 {
-                    return None;
+        let working = if deleted_from_index {
+            None
+        } else {
+            match crate::project_file_views::open_regular_file(root, relative) {
+                Ok((file, len)) => {
+                    if len > DIFF_FILE_LIMIT as u64 {
+                        return None;
+                    }
+                    let before = file.metadata().ok()?;
+                    let mut bytes = Vec::with_capacity(len as usize);
+                    (&file)
+                        .take(DIFF_FILE_LIMIT as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    let after = file.metadata().ok()?;
+                    if bytes.len() as u64 != len
+                        || after.len() != len
+                        || before.modified().ok()? != after.modified().ok()?
+                    {
+                        return None;
+                    }
+                    Some(FileVersion {
+                        executable: override_executable
+                            .unwrap_or_else(|| after.permissions().mode() & 0o100 != 0),
+                        bytes,
+                    })
                 }
-                let before = file.metadata().ok()?;
-                let mut bytes = Vec::with_capacity(len as usize);
-                (&file)
-                    .take(DIFF_FILE_LIMIT as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                let after = file.metadata().ok()?;
-                if bytes.len() as u64 != len
-                    || after.len() != len
-                    || before.modified().ok()? != after.modified().ok()?
-                {
-                    return None;
-                }
-                Some(FileVersion {
-                    executable: override_executable
-                        .unwrap_or_else(|| after.permissions().mode() & 0o100 != 0),
-                    bytes,
-                })
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return None,
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return None,
         };
         let attributes = match attributes {
             Some(value) => value,
@@ -1741,6 +1816,64 @@ mod local {
                     added: 2,
                     removed: 2
                 }
+            );
+        }
+
+        #[test]
+        fn cached_deletion_does_not_readd_the_existing_working_file() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join("kept"), b"base\n").unwrap();
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Base"]);
+            let directory = worktree(git, root).unwrap();
+            let base = read_head(git, &directory).unwrap();
+            fs::write(root.join("remove.txt"), b"old recorded line\n").unwrap();
+            fixture_git(root, &["add", "--", "remove.txt"]);
+            fixture_git(root, &["commit", "-m", "Extra file"]);
+            let head = read_head(git, &directory).unwrap();
+            fixture_git(root, &["rm", "--cached", "--", "remove.txt"]);
+            fs::write(root.join("remove.txt"), b"retained disk copy\n").unwrap();
+            fs::write(root.join("untracked.txt"), b"new draft\n").unwrap();
+            let uncommitted =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(uncommitted.omitted, 0);
+            assert_eq!(
+                uncommitted
+                    .files
+                    .iter()
+                    .map(|row| (&row.path[..], row.change))
+                    .collect::<Vec<_>>(),
+                [
+                    (
+                        b"remove.txt".as_slice(),
+                        crate::diff_metadata::ChangeType::Deleted
+                    ),
+                    (
+                        b"untracked.txt".as_slice(),
+                        crate::diff_metadata::ChangeType::New
+                    ),
+                ]
+            );
+            let changes =
+                review_worktree_changes(git, root, WorkingScope::Changes, Some(&base)).unwrap();
+            assert_eq!(changes.files.len(), 1);
+            assert_eq!(changes.files[0].path, b"untracked.txt");
+            let patch = working_review_patch(git, root, &head, &head, b"remove.txt").unwrap();
+            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
+            assert_eq!(parsed.hunks[0].lines[0].text, b"old recorded line");
+            assert_eq!(
+                parsed.hunks[0].lines[0].kind,
+                crate::review_patch::LineKind::Deletion
+            );
+            assert_eq!(
+                fs::read(root.join("remove.txt")).unwrap(),
+                b"retained disk copy\n"
             );
         }
 

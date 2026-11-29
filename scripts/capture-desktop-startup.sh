@@ -4000,7 +4000,11 @@ capture_native_branch_details() {
 # Both archived review panes in run 46232953481 paint them at y112 and
 # y132, but whole-pane OCR loses Butler's text against saturated diff colors.
 committed_review_lines() {
-  local frame=$1 row_y=$2 offset delta y
+  local frame=$1 row_y=$2 pane=$3 offset delta y
+  if settings_phrase "$frame" "$pane" 'Vermilion before review' 11 >/dev/null &&
+     settings_phrase "$frame" "$pane" 'Turquoise after review' 11 >/dev/null; then
+    return 0
+  fi
   for delta in 0 -2 2 -4 4; do
     offset=$((row_y + delta))
     (( offset >= 68 && offset <= 196 )) || continue
@@ -4053,12 +4057,16 @@ capture_native_committed_review() {
   xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
-    if settings_phrase "$prefix-expanded.png" "$pane" 'Vermilion before review' 11 >/dev/null &&
-       settings_phrase "$prefix-expanded.png" "$pane" 'Turquoise after review' 11 >/dev/null; then break; fi
-    if committed_review_lines "$prefix-expanded.png" "$y"; then break; fi
+    if committed_review_lines "$prefix-expanded.png" "$y" "$pane"; then break; fi
     sleep 0.30
   done
   (( tick < 14 )) || return 1
+  # StyledDiffCodeView fades a newly mounted diff over 200 ms. Move off
+  # the file's collapse control, then prove the settled, unhovered frame.
+  xdotool mousemove --window "$window" 1200 470 || return 1
+  sleep 0.30
+  "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
+  committed_review_lines "$prefix-expanded.png" "$y" "$pane" || return 1
   printf '%s\n' 'Opened the named commit, expanded its exact file and read both committed line versions.' > "$prefix-notes.txt" || return 1
   rm -f -- "$marker" || return 1
   if ! capture_native_worktree_review "$window" "$app"; then
