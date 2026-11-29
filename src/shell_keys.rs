@@ -25,6 +25,7 @@ struct Actions {
     modal_dismiss: Option<Rc<dyn Fn() -> bool>>,
     thread_details: Option<Action>,
     diff_toggle: Option<Rc<dyn Fn() -> bool>>,
+    right_panel_close: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
 }
 
@@ -41,6 +42,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "thread.undo" => Some(Code::KeyZ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "diff.toggle" => Some(Code::KeyD),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "rightPanel.close" => Some(Code::KeyW),
         _ => None,
     }
 }
@@ -184,9 +187,16 @@ impl ShellKeys {
                         return true;
                     }
                 }
-                if command == Some("diff.toggle") {
-                    let toggle = actions.borrow().diff_toggle.clone();
-                    return toggle.is_some_and(|toggle| toggle());
+                if matches!(command, Some("diff.toggle" | "rightPanel.close")) {
+                    let route = {
+                        let actions = actions.borrow();
+                        if command == Some("diff.toggle") {
+                            actions.diff_toggle.clone()
+                        } else {
+                            actions.right_panel_close.clone()
+                        }
+                    };
+                    return route.is_some_and(|run| run());
                 }
                 let action = {
                     let actions = actions.borrow();
@@ -264,6 +274,11 @@ impl ShellKeys {
         self.actions.borrow_mut().diff_toggle = action;
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_right_panel_close(&self, action: Option<Rc<dyn Fn() -> bool>>) {
+        self.actions.borrow_mut().right_panel_close = action;
+    }
+
     pub fn set_thread_view(&self, find: Option<Action>, details: Option<Action>) {
         let mut actions = self.actions.borrow_mut();
         actions.find_thread = find;
@@ -304,6 +319,7 @@ impl ShellKeys {
         actions.find_thread = None;
         actions.thread_details = None;
         actions.diff_toggle = None;
+        actions.right_panel_close = None;
     }
 }
 

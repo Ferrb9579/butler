@@ -703,6 +703,37 @@ fn application_with_services(
                         )
                         .or(file_panel)
                 };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                shell_keys.set_right_panel_close(project.as_ref().map(|project| {
+                    let expected_root = project.root.clone();
+                    let current_thread = current.as_ref().map(|turn| turn.id);
+                    let active = active_project.clone();
+                    let selected = selected_thread.clone();
+                    let review = diff_panel.clone();
+                    let file_views = files.clone();
+                    let close: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                        if !active
+                            .get()
+                            .is_some_and(|project| project.root == expected_root)
+                        {
+                            return false;
+                        }
+                        let selection = selected.get();
+                        if selection.as_ref().map(|turn| turn.id) != current_thread {
+                            return false;
+                        }
+                        // A Diff surface covers a file preview while visible.
+                        // Close only the layer the user sees at the moment.
+                        if let Some(turn) = selection
+                            && turn.workspace == Workspace::Local(expected_root.clone())
+                            && review.close_for(turn.id, &expected_root)
+                        {
+                            return true;
+                        }
+                        file_views.close_selected(&expected_root, current_thread)
+                    });
+                    close
+                }));
                 let archive_workspace = target.clone();
                 let archive_store = history_store.clone();
                 let archive_project = active_project.clone();
@@ -7240,6 +7271,79 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn right_panel_close_shortcut_closes_remapped_review_without_closing_the_thread() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("Tabbed Review Fixture");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), b"ref: refs/heads/fixture\n").unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        fs::write(
+            profile.keybinding_config_path(),
+            br#"[{"command":"rightPanel.close","key":"mod+f8","when":"isDesktop"}]"#,
+        )
+        .unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Right panel shortcut fixture".into(),
+                reply: "Keep this conversation.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application_with_services(
+            Some(state),
+            Some(tmp.0.clone()),
+            "Fixture".into(),
+            clone_runner::clone_https,
+            branch_lookup::Lookup::with_probe(|_| None),
+            Some(diff_panel::ReviewServices::default()),
+        )
+        .unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let chord = |key, code| {
+                sim.key_down(primary).unwrap();
+                sim.press_key(key, code).unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            let close = || chord(KeyboardKey::Named(NamedKey::F8), Code::F8);
+            let wait_for = |label: &str| {
+                assert!(
+                    (0..100).any(|_| {
+                        if sim.focus(label).is_ok() {
+                            true
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "surface not ready: {label}"
+                );
+            };
+            close();
+            sim.click("Open thread: Right panel shortcut fixture")
+                .unwrap();
+            chord(KeyboardKey::Character("d".into()), Code::KeyD);
+            wait_for("Close diff");
+            chord(KeyboardKey::Character("w".into()), Code::KeyW);
+            wait_for("Close diff");
+            close();
+            assert!(sim.focus("Close diff").is_err());
+            close();
+            wait_for("Keep this conversation.");
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn workspace_file_tabs_switch_and_close_without_losing_the_other_file() {
         use std::{thread, time::Duration};
         let tmp = Fixture::new();
@@ -7287,7 +7391,10 @@ mod ui_tests {
             sim.focus("Show file: beta.txt").unwrap();
             sim.click("Show file: alpha.txt").unwrap();
             sim.focus("Edit file: alpha.txt").unwrap();
-            sim.click("Close file preview").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("w".into()), Code::KeyW)
+                .unwrap();
+            sim.key_up(primary).unwrap();
             sim.focus("Edit file: beta.txt").unwrap();
             assert!(sim.focus("Show file: alpha.txt").is_err());
             sim.click("Close file preview").unwrap();

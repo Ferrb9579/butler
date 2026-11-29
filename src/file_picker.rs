@@ -795,6 +795,24 @@ impl Files {
         self.selected_files.set(selected);
     }
 
+    /// Match the active right-surface close button, rather than closing
+    /// hidden tabs or a file selected in another thread/project.
+    pub fn close_selected(&self, root: &Path, thread: Option<uuid::Uuid>) -> bool {
+        let Some(file) = self
+            .selected_files
+            .get()
+            .into_iter()
+            .find(|file| file.in_scope(root, thread))
+        else {
+            return false;
+        };
+        if !self.opened.get().iter().any(|tab| tab.key == file) {
+            return false;
+        }
+        self.close_file(&file);
+        true
+    }
+
     fn close_file(&self, key: &FileKey) {
         self.large_files.borrow_mut().remove(key);
         let mut tabs = self.opened.get();
