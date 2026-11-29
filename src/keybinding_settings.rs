@@ -481,6 +481,38 @@ mod tests {
     }
 
     #[test]
+    fn all_pinned_default_chords_compile_and_have_no_settings_conflict_warnings() {
+        use butler::keybindings::{Rule, conflicts};
+
+        let rows: Vec<_> = generated::DEFAULTS
+            .iter()
+            .map(|row| {
+                let rule = Rule::compile(
+                    row.command,
+                    row.key,
+                    (!row.when.is_empty()).then_some(row.when),
+                )
+                .unwrap_or_else(|| panic!("invalid pinned row: {}", row.command));
+                assert_eq!(rule.shortcut.input(), row.key);
+                (row, rule.shortcut)
+            })
+            .collect();
+        assert_eq!(rows.len(), 88);
+        for (i, (a, ak)) in rows.iter().enumerate() {
+            for (b, bk) in &rows[i + 1..] {
+                for mac in [false, true] {
+                    assert!(
+                        !conflicts(ak, a.when, bk, b.when, mac),
+                        "unexpected built-in conflict: {} vs {} (Mac: {mac})",
+                        a.command,
+                        b.command
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pinned_offline_keybindings_filter_command_title_key_when_or_source() {
         assert_eq!(catalog("").count(), 88);
         assert_eq!(
