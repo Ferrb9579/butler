@@ -321,3 +321,65 @@ test("Archive modal geometry keeps fractional boxes but excludes DOM and text", 
   footer.querySelectorAll = () => [cancel];
   assert.equal(await readArchiveConfirmationGeometry(modal), null);
 });
+
+test("Keybindings editor audit accepts only the unsaved form and bounded style fields", async () => {
+  const { readEditorStyles } = require("./reference-keybindings-editor.cjs");
+  const title = { ...element(), textContent: "New keybinding" };
+  const arrow = element({ color: "rgb(113, 113, 123)" });
+  const trigger = element({ "border-radius": "8px", padding: "injected-secret" }, {
+    '[data-slot="select-icon"]': arrow,
+  });
+  const keyControl = element({ opacity: "0.64", "background-color": "transparent" });
+  const key = {
+    ...element({ "font-size": "14px", "background-color": 'url("file:///secret")' }),
+    closest: (selector) => selector === '[data-slot="input-control"]' ? keyControl : null,
+    value: "Never include typed content",
+  };
+  const save = { ...element(), textContent: "Save", disabled: true, getAttribute: () => null };
+  const button = (name) => ({
+    ...element(),
+    getAttribute: (attribute) => attribute === "aria-label" ? name : null,
+  });
+  const draft = {
+    ...element({ "row-gap": "12px", "background-color": "color(srgb 1 1 1 / 0.5)" }, {
+      h3: title,
+      '[data-slot="select-trigger"]': trigger,
+      "input[data-keybinding-capture]": key,
+    }),
+    firstElementChild: element({ "column-gap": "32px" }),
+    querySelectorAll: (selector) => selector === "button" ? [
+      save, button("Edit when clause for new keybinding"), button("Cancel new keybinding"),
+    ] : [],
+  };
+  const item = element({ "padding-inline-start": "8px" });
+  const list = element({ "max-height": "288px" }, { '[data-slot="select-item"]': item });
+  const popup = element({}, { '[data-slot="select-list"]': list });
+  const locator = (target) => ({
+    evaluate(fn, stage) {
+      const original = global.getComputedStyle;
+      global.getComputedStyle = (node) => ({
+        getPropertyValue: (key) => node.style[key] ?? "",
+      });
+      try {
+        return Promise.resolve(fn(target, stage));
+      } finally {
+        global.getComputedStyle = original;
+      }
+    },
+  });
+  const captured = await readEditorStyles(locator(draft), "draft");
+  assert.deepEqual(captured.row.rect, [13.125, 24.25, 160, 66]);
+  assert.equal(captured.rowLayout.css["column-gap"], "32px");
+  assert.equal(captured.command.css["border-radius"], "8px");
+  assert.equal(captured.chevron.css.color, "rgb(113, 113, 123)");
+  assert.equal(captured.key.css["font-size"], "14px");
+  assert.equal(captured.key.css["background-color"], undefined);
+  const json = JSON.stringify(captured);
+  for (const forbidden of ["Never include", "ignored-private-field", "New keybinding", "injected-secret", "file:///"]) {
+    assert.equal(json.includes(forbidden), false);
+  }
+  assert.equal((await readEditorStyles(locator(popup), "command")).list.css["max-height"], "288px");
+  assert.equal(await readEditorStyles(locator(draft), "unknown"), null);
+  save.disabled = false;
+  assert.equal(await readEditorStyles(locator(draft), "draft"), null);
+});

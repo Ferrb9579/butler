@@ -359,6 +359,9 @@ capture_one() (
     if [[ "$name" == butler-archive-panel ]]; then
       capture_native_keybindings_catalog "$window" ||
         printf '%s\n' 'Butler: optional disconnected Keybindings catalog did not verify' >&2
+    else
+      capture_reference_keybindings_editor "$ready" ||
+        printf '%s\n' 'T3: optional connected Keybindings editor did not verify' >&2
     fi
   fi
 )
@@ -942,6 +945,22 @@ capture_native_populated_archive() {
   printf '%s
 ' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No archive mutation was executed.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
+}
+
+# The connected reference is separate from Butler's disconnected catalog.
+# Only the disposable Electron fixture can navigate to the unsaved editor.
+capture_reference_keybindings_editor() {
+  local ready=$1 prefix="$out/t3-keybindings-editor" tick
+  [[ -s "$ready" ]] || return 1
+  touch "$prefix-unverified" "$ready.keybindings-editor" || return 1
+  for ((tick=0; tick<28; tick++)); do
+    if [[ -s "$prefix-geometry.json" && -s "$prefix-draft.png" && -s "$prefix-command.png" ]]; then
+      rm -f -- "$prefix-unverified"
+      return 0
+    fi
+    sleep 0.35
+  done
+  return 1
 }
 
 # Butler-only smoke capture. T3's packaged local backend can grant write

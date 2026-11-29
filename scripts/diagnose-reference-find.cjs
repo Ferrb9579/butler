@@ -6,6 +6,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
+const { captureReferenceKeybindingsEditor } = require("./reference-keybindings-editor.cjs");
 
 // Only these synthetic file states may request renderer measurements. Keep
 // all live text, paths, DOM, URLs and environment data out of the artifact.
@@ -400,8 +401,9 @@ async function main() {
       fs.writeFileSync(`${ready}.tmp`, `${pid} ${xid}\n`, { mode: 0o600, flag: "wx" });
       fs.renameSync(`${ready}.tmp`, ready);
       app.once("close", onStop);
-      const expires = Date.now() + 45_000;
+      const expires = Date.now() + 65_000;
       let focusProbed = false;
+      let keybindingsProbed = false;
       while (!stop.signal.aborted && Date.now() < expires) {
         if (!focusProbed && fs.existsSync(`${ready}.archive-confirmation-focus`)) {
           focusProbed = true;
@@ -419,6 +421,11 @@ async function main() {
               fs.renameSync(temporary, format);
             } catch {}
           }
+        }
+        if (!keybindingsProbed && fs.existsSync(`${ready}.keybindings-editor`)) {
+          keybindingsProbed = true;
+          const prefix = path.join(path.dirname(process.argv[3]), "t3-keybindings-editor");
+          await captureReferenceKeybindingsEditor(page, prefix);
         }
         await delay(150);
       }
