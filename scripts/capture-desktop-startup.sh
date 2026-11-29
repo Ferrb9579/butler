@@ -3916,10 +3916,13 @@ branch_fixture_snapshot() {
   commit=$(branch_fixture_git "$home" -C "$repo" rev-parse --verify 'HEAD^{commit}') || return 1
   status=$(branch_fixture_git "$home" -C "$repo" status --porcelain=v1 --untracked-files=all) || return 1
   remotes=$(branch_fixture_git "$home" -C "$repo" remote) || return 1
-  [[ "$top" == "$repo" && "$ref" == "refs/heads/$branch" && -z "$status" && -z "$remotes" ]] || return 1
+  [[ "$top" == "$repo" && "$ref" == "refs/heads/$branch" &&
+      "$status" == '?? working-review.txt' && -z "$remotes" ]] || return 1
+  [[ $(cat -- "$repo/working-review.txt") == 'Golden working draft' ]] || return 1
   # A missing upstream is expected; nothing should query a remote.
   if branch_fixture_git "$home" -C "$repo" rev-parse --verify '@{upstream}' >/dev/null 2>&1; then return 1; fi
   printf '%s\n' "$commit"
+  (cd -- "$repo" && sha256sum -- working-review.txt) || return 1
 }
 
 point_t3_branch_fixture_at_repo() {
@@ -4032,6 +4035,37 @@ capture_native_committed_review() {
   done
   (( tick < 14 )) || return 1
   printf '%s\n' 'Opened the named commit, expanded its exact file and read both committed line versions.' > "$prefix-notes.txt" || return 1
+  rm -f -- "$marker" || return 1
+  if ! capture_native_worktree_review "$window" "$app"; then
+    echo "$app: optional Uncommitted fixture did not verify" >&2
+  fi
+  return 0
+}
+
+capture_native_worktree_review() {
+  local window=$1 app=$2 prefix="$out/$2-working-review" marker="$out/$2-working-review-unverified"
+  local header='520x100+740+0' pane='534x280+742+32' coords x y tick
+  touch "$marker" || return 1
+  click_project_control "$window" "$prefix-scope.png" "$header" 'Amber review checkpoint' 11 || return 1
+  click_project_control "$window" "$prefix-select.png" "$pane" 'Uncommitted' 11 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-listed.png" || return 1
+    if settings_phrase "$prefix-listed.png" "$header" 'Uncommitted' 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-listed.png" "$pane" 'working-review.txt' 11); then break; fi
+    sleep 0.30
+  done
+  ((tick < 14)) || return 1
+  read -r x y <<<"$coords"
+  ((x >= 770 && x <= 1095 && y >= 70 && y <= 196)) || return 1
+  if [[ "$app" == t3 ]]; then x=758; else x=764; fi
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
+    if settings_phrase "$prefix-expanded.png" "$pane" 'Golden working draft' 11 >/dev/null; then break; fi
+    sleep 0.30
+  done
+  ((tick < 14)) || return 1
+  printf '%s\n' 'Uncommitted listed and expanded the exact untracked fixture against HEAD.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -4040,10 +4074,11 @@ verify_native_branch_details() {
   local branch='copperleaf' fixture_sha='e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'
   local notes="$out/branch-details-capture-notes.txt"
   touch "$out/t3-branch-details-unverified" "$out/butler-branch-details-unverified" \
-    "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" || return 1
+    "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" \
+    "$out/working-review-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
-    "The disposable repository uses actual refs/heads/$branch, one change from main and no upstream or remotes." \
+    "The disposable repository uses actual refs/heads/$branch, one change from main, one immutable untracked fixture, and no upstream or remotes." \
     "Pinned T3 v0.1.11 source SQLite SHA256: $fixture_sha. Only its copied project path is set." \
     'The original non-repository reference is the negative control. No menu, branch mutation, provider, or project action is used.' \
     >"$notes" || return 1
@@ -4062,6 +4097,7 @@ verify_native_branch_details() {
   branch_fixture_git "$git_home" -C "$repo" add -- review-note.txt || return 1
   branch_fixture_git "$git_home" -C "$repo" -c user.name='Native Fixture' -c user.email='fixture@example.invalid' \
     commit --quiet --no-gpg-sign -m 'Amber review checkpoint' || return 1
+  printf '%s\n' 'Golden working draft' >"$repo/working-review.txt" || return 1
   fingerprint=$(branch_fixture_snapshot "$git_home" "$repo" "$branch") || return 1
   for app in t3 butler; do
     local control="$out/$app-thread-find-transcript.png"
@@ -4114,6 +4150,11 @@ verify_native_branch_details() {
      cmp -s -- "$out/t3-committed-review-notes.txt" "$out/butler-committed-review-notes.txt" &&
      compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-review-expanded '530x259+744+40'; then
     rm -f -- "$out/committed-review-pair-unverified" || return 1
+  fi
+  if [[ ! -e "$out/t3-working-review-unverified" && ! -e "$out/butler-working-review-unverified" ]] &&
+     cmp -s -- "$out/t3-working-review-notes.txt" "$out/butler-working-review-notes.txt" &&
+     compare_frames t3-working-review-expanded butler-working-review-expanded working-review-expanded '530x259+744+40'; then
+    rm -f -- "$out/working-review-pair-unverified" || return 1
   fi
 }
 

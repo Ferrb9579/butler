@@ -1,4 +1,4 @@
-//! Committed review surface for a saved, registered project thread.
+//! Committed and working-tree review surface for a saved, registered project thread.
 //! Scope changes invalidate in-flight work before making it visible.
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette};
@@ -6,15 +6,22 @@ use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
+    diff_metadata::DiffFileStat,
     diff_selection::{DiffSelection, DiffSelections},
     profile::Profile,
+    review_index::WorktreeSummary,
     review_patch::{DiffLayout, parse_file_patch},
     threads::{Conversation, Workspace},
     workspace_branch::{
-        CommitDiff, ReviewCommitList, commit_file_patch, review_commits, review_range,
+        CommitDiff, ReviewCommitList, WorkingReview, WorkingScope, commit_file_patch,
+        review_commits, review_range, review_worktree_changes, working_review_patch,
     },
 };
-use incular::{prelude::*, runtime::BuildContext, widgets::internal::ExplicitSemantics};
+use incular::{
+    prelude::*,
+    runtime::BuildContext,
+    widgets::{MenuController, RawMenuAnchor, internal::ExplicitSemantics},
+};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -39,6 +46,23 @@ struct HistoryKey {
 struct PatchKey {
     owner: Owner,
     sha: String,
+    path: Vec<u8>,
+    request: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WorktreeKey {
+    owner: Owner,
+    scope: WorkingScope,
+    base: Option<String>,
+    request: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct WorkingPatchKey {
+    owner: Owner,
+    head: String,
+    baseline: String,
     path: Vec<u8>,
     request: u64,
 }
@@ -140,6 +164,9 @@ pub struct Pane {
     history: Lookup<HistoryKey, ReviewCommitList>,
     metadata: CommitLookup,
     patch: Lookup<PatchKey, Vec<u8>>,
+    worktree: Lookup<WorktreeKey, WorkingReview>,
+    working_patch: Lookup<WorkingPatchKey, Vec<u8>>,
+    scopes: MenuController,
 }
 
 impl Pane {
@@ -163,6 +190,9 @@ impl Pane {
             history: Lookup::default(),
             metadata: CommitLookup::default(),
             patch: Lookup::default(),
+            worktree: Lookup::default(),
+            working_patch: Lookup::default(),
+            scopes: MenuController::new(),
         }
     }
 
@@ -216,6 +246,102 @@ impl Pane {
             .into()
     }
 
+    fn select_working_scope(&self, thread: Uuid, scope: WorkingScope) {
+        let mut selection = self.selection.get();
+        match scope {
+            WorkingScope::Changes => selection.select_changes(thread),
+            WorkingScope::Uncommitted => selection.select_uncommitted(thread),
+        }
+        if let Some(profile) = &self.profile
+            && let Err(error) = profile.save_diff_selections(&selection)
+        {
+            eprintln!("Could not save diff selection: {error}");
+        }
+        self.selection.set(selection);
+        self.expanded.set(None);
+        self.select_commit.set(false);
+        self.request.set(self.request.get().wrapping_add(1));
+    }
+
+    fn scope_switcher(&self, thread: Uuid, title: Widget) -> Widget {
+        let menu = self.scopes.clone();
+        let control = Button::with_child(
+            "Diff scope",
+            Row::new([
+                Widget::from(Expanded::new(title)),
+                icon("chevron-down", 14.0, MUTED),
+            ])
+            .spacing(4.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(24.0)
+                .padding(EdgeInsets::symmetric(6.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT),
+        )
+        .on_click(move || {
+            if menu.is_open() {
+                menu.close();
+            } else {
+                menu.open(None);
+            }
+        });
+        let pane = self.clone();
+        let close = self.scopes.clone();
+        RawMenuAnchor::new(self.scopes.clone(), move |_, bounds| {
+            let rows = [
+                (WorkingScope::Changes, "Changes"),
+                (WorkingScope::Uncommitted, "Uncommitted"),
+            ]
+            .into_iter()
+            .map(|(scope, title)| {
+                let close = close.clone();
+                let panel = pane.clone();
+                Button::new(title)
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .height(28.0)
+                            .alignment(Alignment::CENTER_LEFT),
+                    )
+                    .on_click(move || {
+                        close.close();
+                        panel.select_working_scope(thread, scope);
+                    })
+                    .into()
+            })
+            .collect::<Vec<Widget>>();
+            let popup = Container::new()
+                .width(160.0)
+                .padding(EdgeInsets::all(4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(WHITE)
+                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                        .border_radius(BorderRadius::circular(8.0)),
+                )
+                .child(
+                    Column::new(rows)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                );
+            let dismissed = close.clone();
+            let popup = TapRegion::new(popup)
+                .group_id(bounds.tap_region_group_id.clone())
+                .on_tap_outside(move |_| dismissed.close());
+            Stack::new([Positioned::new(popup)
+                .left(bounds.anchor_rect.origin.x)
+                .top(bounds.anchor_rect.origin.y + bounds.anchor_rect.size.height + 4.0)
+                .width(160.0)])
+            .into()
+        })
+        .child(control)
+        .into()
+    }
+
     pub fn open(&self, thread: Uuid, root: PathBuf) {
         self.select_commit.set(false);
         self.expanded.set(None);
@@ -224,6 +350,7 @@ impl Pane {
     }
 
     pub fn close(&self) {
+        self.scopes.close();
         self.owner.set(None);
         self.select_commit.set(false);
         self.expanded.set(None);
@@ -287,6 +414,46 @@ impl Pane {
             commit_file_patch(&key.owner.root, &commit?, &key.path, false)
         });
 
+        let worktree_key = owner.as_ref().and_then(|owner| {
+            if picking {
+                return None;
+            }
+            let kind = match scope {
+                DiffSelection::Changes { .. } => WorkingScope::Changes,
+                DiffSelection::Uncommitted => WorkingScope::Uncommitted,
+                _ => return None,
+            };
+            Some(WorktreeKey {
+                owner: owner.clone(),
+                scope: kind,
+                base: options.base_ref(owner.thread).map(str::to_owned),
+                request,
+            })
+        });
+        let input = worktree_key.clone();
+        let worktree = self.worktree.poll(cx, worktree_key, move || {
+            let key = input?;
+            review_worktree_changes(&key.owner.root, key.scope, key.base.as_deref())
+        });
+        let working_patch_key = match (&owner, &worktree, &expanded) {
+            (Some(owner), Query::Done(Some(review)), Some((baseline, path)))
+                if *baseline == review.baseline =>
+            {
+                Some(WorkingPatchKey {
+                    owner: owner.clone(),
+                    head: review.head.clone(),
+                    baseline: baseline.clone(),
+                    path: path.clone(),
+                    request,
+                })
+            }
+            _ => None,
+        };
+        let input = working_patch_key.clone();
+        let working_patch = self.working_patch.poll(cx, working_patch_key, move || {
+            let key = input?;
+            working_review_patch(&key.owner.root, &key.head, &key.baseline, &key.path)
+        });
         let owner = owner?;
         let close = self.clone();
         let picker = self.clone();
@@ -301,6 +468,7 @@ impl Pane {
         let title = match &meta {
             Load::Ready(diff) if !diff.subject.is_empty() => diff.subject.as_str(),
             _ if matches!(scope, DiffSelection::Commit { .. }) => "Commit",
+            _ if matches!(scope, DiffSelection::Uncommitted) => "Uncommitted",
             _ => "Changes",
         };
         // The reference right pane keeps the surface tab in the 40px
@@ -358,11 +526,7 @@ impl Pane {
                 ),
             )
         };
-        let scope_title = Container::new()
-            .height(24.0)
-            .padding(EdgeInsets::symmetric(6.0, 0.0))
-            .alignment(Alignment::CENTER_LEFT)
-            .child(title);
+        let scope_title = self.scope_switcher(owner.thread, title.into());
         let totals = match &meta {
             Load::Ready(diff) => diff.files().ok().map(|files| {
                 files.iter().fold((0u64, 0u64), |(a, d), file| {
@@ -372,7 +536,22 @@ impl Pane {
                     )
                 })
             }),
-            _ => None,
+            _ => match &worktree {
+                Query::Done(Some(review)) if review.omitted == 0 => Some(review.files.iter().fold(
+                    (0u64, 0u64),
+                    |(adds, removes), row| {
+                        if let WorktreeSummary::Text { added, removed } = row.summary {
+                            (
+                                adds.saturating_add(added as u64),
+                                removes.saturating_add(removed as u64),
+                            )
+                        } else {
+                            (adds, removes)
+                        }
+                    },
+                )),
+                _ => None,
+            },
         };
         let mut controls = Vec::<Widget>::from([Expanded::new(scope_title).into()]);
         if let Some(sha) = short_sha {
@@ -391,6 +570,20 @@ impl Pane {
                 )
                 .on_click(move || {
                     picker.select_commit.set(!picker.select_commit.get());
+                })
+                .into(),
+        );
+        let refresh = self.clone();
+        controls.push(
+            Button::with_child("Refresh diff", icon("refresh-cw", 14.0, MUTED))
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(26.0, 26.0))
+                        .padding(EdgeInsets::ZERO),
+                )
+                .on_click(move || {
+                    refresh.request.set(refresh.request.get().wrapping_add(1));
                 })
                 .into(),
         );
@@ -449,9 +642,14 @@ impl Pane {
             }
         } else {
             match meta {
-                Load::Hidden => message(
-                    "Working-tree review is not available yet. Select a commit to inspect its changes.",
-                ),
+                Load::Hidden => match worktree {
+                    Query::Loading => message("Loading changes…"),
+                    Query::Done(Some(review)) => {
+                        self.working_files(&review, expanded.as_ref(), working_patch, open_path)
+                    }
+                    Query::Done(None) => message("Could not read this working tree."),
+                    Query::Hidden => message("This diff scope is not available yet."),
+                },
                 Load::Waiting => message("Loading commit…"),
                 Load::Unavailable => message("Could not read this commit."),
                 Load::Ready(diff) => {
@@ -515,65 +713,123 @@ impl Pane {
                 move || on_open(&path),
             ));
             if is_expanded {
-                match &patch {
-                    Query::Done(Some(bytes)) => match parse_file_patch(bytes) {
-                        Ok(patch) if patch.binary => rows.push(message("Binary file changed.")),
-                        Ok(patch)
-                            if patch
-                                .hunks
-                                .iter()
-                                .map(|hunk| hunk.lines.len())
-                                .sum::<usize>()
-                                > 2_500 =>
-                        {
-                            rows.push(message("This patch exceeds the line display limit."));
-                        }
-                        Ok(patch) => {
-                            if let Some(mode) = patch.mode_change {
-                                rows.push(message(&format!("{:06o} → {:06o}", mode.old, mode.new)));
-                            }
-                            let max_line = patch
-                                .hunks
-                                .iter()
-                                .map(|h| {
-                                    h.old_start
-                                        .saturating_add(h.old_count.saturating_sub(1))
-                                        .max(
-                                            h.new_start
-                                                .saturating_add(h.new_count.saturating_sub(1)),
-                                        )
-                                })
-                                .max()
-                                .unwrap_or(1);
-                            for hunk in &patch.hunks {
-                                let draw = match layout {
-                                    DiffLayout::Stacked => diff_panel_view::stacked_hunk,
-                                    DiffLayout::Split => diff_panel_view::split_hunk,
-                                };
-                                rows.push(draw(
-                                    hunk,
-                                    max_line.max(1).ilog10() + 1,
-                                    true,
-                                    DiffPalette {
-                                        surface: WHITE,
-                                        text: INK,
-                                        gutter_text: MUTED,
-                                        addition: Color::rgba(0, 188, 125, 255),
-                                        deletion: Color::rgba(251, 44, 54, 255),
-                                    },
-                                ));
-                            }
-                        }
-                        Err(_) => rows.push(message("Could not read this patch.")),
-                    },
-                    Query::Done(None) => rows.push(message("Could not read this patch.")),
-                    _ => rows.push(message("Loading diff…")),
-                }
+                Self::render_patch(&patch, layout, &mut rows);
             }
         }
         Column::new(rows)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
+    }
+
+    fn working_files(
+        &self,
+        review: &WorkingReview,
+        expanded: Option<&(String, Vec<u8>)>,
+        patch: Query<Vec<u8>>,
+        open: Rc<dyn Fn(&[u8])>,
+    ) -> Widget {
+        let mut rows = Vec::new();
+        if review.omitted != 0 {
+            rows.push(message(&format!(
+                "{} paths could not be reviewed. The changes shown are incomplete.",
+                review.omitted
+            )));
+        }
+        if review.files.is_empty() && rows.is_empty() {
+            return message("No net changes in this selection.");
+        }
+        let layout = self.layout.get();
+        for row in &review.files {
+            let path = row.path.clone();
+            let (additions, deletions) = match row.summary {
+                WorktreeSummary::Text { added, removed } => (added as u64, removed as u64),
+                _ => (0, 0),
+            };
+            let file = DiffFileStat {
+                path: &row.path,
+                previous_path: None,
+                change: Some(row.change),
+                additions,
+                deletions,
+                binary: row.summary == WorktreeSummary::Binary,
+            };
+            let is_open =
+                expanded.is_some_and(|(id, path)| id == &review.baseline && path == &row.path);
+            let next = (review.baseline.clone(), path.clone());
+            let expand = self.expanded.clone();
+            let open = open.clone();
+            rows.push(diff_panel_view::file_header(
+                &file,
+                is_open,
+                move || {
+                    expand.set((!is_open).then_some(next.clone()));
+                },
+                move || open(&path),
+            ));
+            if is_open {
+                Self::render_patch(&patch, layout, &mut rows);
+            }
+        }
+        Column::new(rows)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+    }
+
+    fn render_patch(patch: &Query<Vec<u8>>, layout: DiffLayout, rows: &mut Vec<Widget>) {
+        match patch {
+            Query::Done(Some(bytes)) if bytes.is_empty() => {
+                rows.push(message("No patch available for this selection."))
+            }
+            Query::Done(Some(bytes)) => match parse_file_patch(bytes) {
+                Ok(patch) if patch.binary => rows.push(message("Binary file changed.")),
+                Ok(patch)
+                    if patch
+                        .hunks
+                        .iter()
+                        .map(|hunk| hunk.lines.len())
+                        .sum::<usize>()
+                        > 2_500 =>
+                {
+                    rows.push(message("This patch exceeds the line display limit."));
+                }
+                Ok(patch) => {
+                    if let Some(mode) = patch.mode_change {
+                        rows.push(message(&format!("{:06o} → {:06o}", mode.old, mode.new)));
+                    }
+                    let max_line = patch
+                        .hunks
+                        .iter()
+                        .map(|h| {
+                            h.old_start
+                                .saturating_add(h.old_count.saturating_sub(1))
+                                .max(h.new_start.saturating_add(h.new_count.saturating_sub(1)))
+                        })
+                        .max()
+                        .unwrap_or(1);
+                    for hunk in &patch.hunks {
+                        let draw = match layout {
+                            DiffLayout::Stacked => diff_panel_view::stacked_hunk,
+                            DiffLayout::Split => diff_panel_view::split_hunk,
+                        };
+                        rows.push(draw(
+                            hunk,
+                            max_line.max(1).ilog10() + 1,
+                            true,
+                            DiffPalette {
+                                surface: WHITE,
+                                text: INK,
+                                gutter_text: MUTED,
+                                addition: Color::rgba(0, 188, 125, 255),
+                                deletion: Color::rgba(251, 44, 54, 255),
+                            },
+                        ));
+                    }
+                }
+                Err(_) => rows.push(message("Could not read this patch.")),
+            },
+            Query::Done(None) => rows.push(message("Could not read this patch.")),
+            _ => rows.push(message("Loading diff…")),
+        }
     }
 }
 

@@ -186,6 +186,104 @@ pub fn review_worktree_file(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkingScope {
+    Changes,
+    Uncommitted,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeReviewPlan {
+    pub compare_to: String,
+    pub head: String,
+    pub candidates:
+        std::collections::BTreeMap<Vec<u8>, crate::review_worktree_candidates::Candidate>,
+}
+
+/// Capture the comparison baseline and Git candidate paths without fetching
+/// or changing the real index or worktree. No file contents are read here.
+pub fn review_worktree_plan(
+    root: &Path,
+    scope: WorkingScope,
+    base: Option<&str>,
+) -> Option<WorktreeReviewPlan> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::review_worktree_plan(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+            scope,
+            base,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, scope, base);
+        None
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkingFileRow {
+    pub path: Vec<u8>,
+    pub summary: crate::review_index::WorktreeSummary,
+    pub change: crate::diff_metadata::ChangeType,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkingReview {
+    pub head: String,
+    pub baseline: String,
+    pub files: Vec<WorkingFileRow>,
+    pub omitted: usize,
+}
+
+/// Build a bounded review from this registered checkout. Unsupported and
+/// remaining paths are counted explicitly, never reported as clean.
+pub fn review_worktree_changes(
+    root: &Path,
+    scope: WorkingScope,
+    base: Option<&str>,
+) -> Option<WorkingReview> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::review_worktree_changes(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+            scope,
+            base,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, scope, base);
+        None
+    }
+}
+
+pub fn working_review_patch(
+    root: &Path,
+    head: &str,
+    baseline: &str,
+    path: &[u8],
+) -> Option<Vec<u8>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::working_review_patch(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+            head,
+            baseline,
+            path,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, head, baseline, path);
+        None
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local {
     use super::*;
@@ -246,10 +344,17 @@ mod local {
         git: &Path,
         root: &Path,
     ) -> Option<crate::review_index::WorktreeInventory> {
-        use crate::review_index::{WorktreeInventory, parse_index, parse_untracked};
         let directory = worktree(git, root)?;
+        inventory_from_dir(git, &directory)
+    }
+
+    fn inventory_from_dir(
+        git: &Path,
+        directory: &File,
+    ) -> Option<crate::review_index::WorktreeInventory> {
+        use crate::review_index::{WorktreeInventory, parse_index, parse_untracked};
         let read =
-            |args: &[&str]| run_with_limit(git, &directory, args, DIFF_STAT_LIMIT, DIFF_TIMEOUT);
+            |args: &[&str]| run_with_limit(git, directory, args, DIFF_STAT_LIMIT, DIFF_TIMEOUT);
         let index_args = ["ls-files", "-z", "--stage", "--"];
         let first = read(&index_args)?;
         let untracked = read(&["ls-files", "-z", "--others", "--exclude-standard", "--"])?;
@@ -260,6 +365,147 @@ mod local {
             index: parse_index(&first)?,
             untracked: parse_untracked(&untracked)?,
         })
+    }
+
+    pub(super) fn review_worktree_plan(
+        git: &Path,
+        root: &Path,
+        scope: WorkingScope,
+        base: Option<&str>,
+    ) -> Option<WorktreeReviewPlan> {
+        use crate::review_worktree_candidates::{parse_tree, review_candidates};
+        let directory = worktree(git, root)?;
+        let head_read = || {
+            output_line(run(
+                git,
+                &directory,
+                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            )?)
+        };
+        let head = head_read()?;
+        if !full_oid(&head) {
+            return None;
+        }
+        let compare_to = match scope {
+            WorkingScope::Changes => {
+                let range = review_range(git, root, base)?;
+                if range.head != head {
+                    return None;
+                }
+                range.merge_base
+            }
+            WorkingScope::Uncommitted => head.clone(),
+        };
+        let records = run_with_limit(
+            git,
+            &directory,
+            &["ls-tree", "--full-tree", "-r", "-z", &compare_to, "--"],
+            DIFF_STAT_LIMIT,
+            DIFF_TIMEOUT,
+        )?;
+        let inventory = inventory_from_dir(git, &directory)?;
+        if head_read()? != head {
+            return None;
+        }
+        let candidates = review_candidates(parse_tree(&records)?, inventory)?;
+        Some(WorktreeReviewPlan {
+            compare_to,
+            head,
+            candidates,
+        })
+    }
+
+    fn read_head(git: &Path, directory: &File) -> Option<String> {
+        let head = output_line(run(
+            git,
+            directory,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )?)?;
+        full_oid(&head).then_some(head)
+    }
+
+    pub(super) fn review_worktree_changes(
+        git: &Path,
+        root: &Path,
+        scope: WorkingScope,
+        base: Option<&str>,
+    ) -> Option<WorkingReview> {
+        use crate::{diff_metadata::ChangeType, review_index::WorktreeSummary};
+        let plan = review_worktree_plan(git, root, scope, base)?;
+        let directory = worktree(git, root)?;
+        let mut files = Vec::new();
+        let mut omitted = 0;
+        let started = std::time::Instant::now();
+        let total = plan.candidates.len();
+        for (i, (path, candidate)) in plan.candidates.into_iter().enumerate() {
+            if i >= 512 || started.elapsed() >= Duration::from_secs(8) {
+                omitted += total - i;
+                break;
+            }
+            let regular = |mode| matches!(mode, 0o100644 | 0o100755);
+            if candidate.conflict_stages != 0
+                || candidate.nested_repository
+                || candidate
+                    .baseline
+                    .as_ref()
+                    .is_some_and(|old| !regular(old.mode))
+                || candidate.indexed_mode.is_some_and(|mode| !regular(mode))
+            {
+                omitted += 1;
+                continue;
+            }
+            let Some(comparison) = review_worktree_file(git, root, &plan.compare_to, &path) else {
+                omitted += 1;
+                continue;
+            };
+            let Ok(summary) = comparison.change_summary() else {
+                omitted += 1;
+                continue;
+            };
+            if summary == WorktreeSummary::Unchanged {
+                continue;
+            }
+            let change = if comparison.committed.is_none() {
+                ChangeType::New
+            } else if comparison.working.is_none() {
+                ChangeType::Deleted
+            } else {
+                ChangeType::Change
+            };
+            files.push(WorkingFileRow {
+                path,
+                summary,
+                change,
+            });
+        }
+        if read_head(git, &directory)? != plan.head {
+            return None;
+        }
+        Some(WorkingReview {
+            head: plan.head,
+            baseline: plan.compare_to,
+            files,
+            omitted,
+        })
+    }
+
+    pub(super) fn working_review_patch(
+        git: &Path,
+        root: &Path,
+        head: &str,
+        baseline: &str,
+        path: &[u8],
+    ) -> Option<Vec<u8>> {
+        let directory = worktree(git, root)?;
+        if read_head(git, &directory)? != head {
+            return None;
+        }
+        let value = review_worktree_file(git, root, baseline, path)?;
+        let patch = crate::review_worktree_patch::working_patch(&value).ok()?;
+        if read_head(git, &directory)? != head {
+            return None;
+        }
+        Some(patch)
     }
 
     pub(super) fn review_worktree_file(
@@ -1025,6 +1271,48 @@ mod local {
             assert_eq!(inventory.untracked, vec![b"untracked".to_vec()]);
             assert_eq!(fs::read(&index_path).unwrap(), index);
 
+            let plan = review_worktree_plan(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(plan.compare_to, merged);
+            assert_eq!(
+                plan.candidates[b"renamed".as_slice()].indexed_mode,
+                Some(0o100644)
+            );
+            assert!(plan.candidates[b"untracked".as_slice()].untracked);
+            let range =
+                review_worktree_plan(git, root, WorkingScope::Changes, Some(&first)).unwrap();
+            assert_eq!(range.compare_to, first);
+            assert!(range.candidates[b"same".as_slice()].baseline.is_some());
+            assert!(range.candidates[b"renamed".as_slice()].baseline.is_none());
+            let changes =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(changes.omitted, 0);
+            let row = changes
+                .files
+                .iter()
+                .find(|row| row.path == b"renamed")
+                .unwrap();
+            assert_eq!(
+                row.summary,
+                crate::review_index::WorktreeSummary::Text {
+                    added: 1,
+                    removed: 1
+                }
+            );
+            assert!(
+                changes
+                    .files
+                    .iter()
+                    .any(|row| row.path == b"untracked" && row.change == ChangeType::New)
+            );
+            let patch =
+                working_review_patch(git, root, &changes.head, &changes.baseline, b"renamed")
+                    .unwrap();
+            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
+            assert_eq!(parsed.hunks[0].lines[0].text, b"base");
+            assert_eq!(parsed.hunks[0].lines[1].text, b"dirty worktree");
+            assert!(
+                working_review_patch(git, root, &first, &changes.baseline, b"renamed").is_none()
+            );
             let versions = review_worktree_file(git, root, &merged, b"renamed").unwrap();
             assert_eq!(versions.committed.unwrap().bytes, b"base\n");
             assert_eq!(versions.working.unwrap().bytes, b"dirty worktree\n");

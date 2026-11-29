@@ -3596,6 +3596,9 @@ mod ui_tests {
             "{tab}, {actions}"
         );
         interact(&mut app, |sim| {
+            sim.click("Diff scope").unwrap();
+            sim.click("Uncommitted").unwrap();
+            sim.focus("Refresh diff").unwrap();
             sim.click("Split diff view").unwrap();
             sim.click("Commits").unwrap();
             sim.click("Close diff").unwrap();
@@ -3606,6 +3609,16 @@ mod ui_tests {
             b"ref: refs/heads/review\n"
         );
         assert!(!folder.join(".git/index").exists());
+        let thread = ThreadStore::new(&state)
+            .history(&Workspace::Local(folder.canonicalize().unwrap()))
+            .unwrap();
+        assert_eq!(
+            Profile::new(&state)
+                .diff_selections()
+                .unwrap()
+                .selected(thread[0].id),
+            butler::diff_selection::DiffSelection::Uncommitted
+        );
         assert_eq!(
             Profile::new(&state).diff_layout().unwrap(),
             butler::review_patch::DiffLayout::Split
