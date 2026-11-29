@@ -1947,14 +1947,7 @@ impl Pane {
             } else {
                 width
             };
-            Stack::new([
-                content,
-                Positioned::new(self.find.bar(found, lane_width, unsupported))
-                    .right(6.0)
-                    .top(6.0)
-                    .into(),
-            ])
-            .into()
+            self.find.overlay(content, found, lane_width, unsupported)
         } else {
             content
         };

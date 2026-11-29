@@ -167,7 +167,27 @@ impl Find {
         key
     }
 
-    pub fn bar(&self, total: usize, pane_width: f32, unsupported: bool) -> Widget {
+    pub fn overlay(
+        &self,
+        content: Widget,
+        total: usize,
+        pane_width: f32,
+        unsupported: bool,
+    ) -> Widget {
+        // In the pinned 1280px capture the CodeView anchor precedes
+        // Pierre's 16px inset by 24px. The control wrapper itself includes
+        // another 10px for its close affordance across the card corner.
+        Stack::new([
+            content,
+            Positioned::new(self.bar(total, pane_width, unsupported))
+                .right(6.0)
+                .top(30.0)
+                .into(),
+        ])
+        .into()
+    }
+
+    fn bar(&self, total: usize, pane_width: f32, unsupported: bool) -> Widget {
         if self.pending_focus.replace(false) {
             let field = self.field.clone();
             let state = self.state.clone();
@@ -278,7 +298,9 @@ impl Find {
         );
         let input = Widget::from(
             Container::new()
-                .height(26.0)
+                // Reference input is a 24px line plus browser block
+                // padding and the 1px border on both sides.
+                .height(28.0)
                 .padding(EdgeInsets::only(6.0, 0.0, 4.0, 0.0))
                 .decoration(
                     BoxDecoration::new()
@@ -421,13 +443,16 @@ fn control(
     let view = Widget::stateful_builder(state.revision(), move |_| {
         let now = state.state();
         let _ = state.take_ink_events();
-        let (extent, radius, size) = if close {
-            (20.0, 10.0, 16.0)
+        let (extent, radius) = if close {
+            (20.0, 10.0)
         } else if toggle.is_some() {
-            (20.0, 4.0, 14.0)
+            (20.0, 4.0)
         } else {
-            (24.0, 4.0, 16.0)
+            (24.0, 4.0)
         };
+        // SearchPanelWidget2.js CSS sets svg width and height to 12px,
+        // overriding the sizes in its generated SVG presentation attributes.
+        let size = 12.0;
         let fg = if close {
             FIND_CARD
         } else if toggle == Some(true) {
@@ -490,4 +515,60 @@ fn control(
                 ..Default::default()
             }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounted_review_find_uses_the_measured_codeview_anchor_before_the_inset() {
+        let search = Find::new();
+        let mut app = incular::runtime::Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                search.overlay(Container::new().color(PAGE).into(), 2, 538.0, false),
+            )
+            .into()
+        })
+        .unwrap();
+        app.run_window_frame_at(
+            app.primary_window(),
+            Constraints::tight(Size::new(538.0, 300.0)),
+            std::time::Instant::now(),
+        )
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut work = tree.roots().to_vec();
+            let mut field = None;
+            let mut count = None;
+            while let Some(id) = work.pop() {
+                if let Some(node) = tree.node(id) {
+                    match node.label.as_deref() {
+                        Some("Search diff") => field = Some(node.bounds),
+                        Some("1 of 2") => count = Some(node.bounds),
+                        _ => {}
+                    }
+                    work.extend(node.children.iter().copied());
+                }
+            }
+            send.send((field, count)).unwrap();
+        });
+        app.process_runtime_work();
+        let (Some(field), Some(counter)) = receive.try_recv().unwrap() else {
+            panic!("search field and live count must be accessible");
+        };
+        assert!((43.0..=47.0).contains(&field.origin.y), "{field:?}");
+        assert!((field.size.height - 26.0).abs() <= 2.0, "{field:?}");
+        assert!(
+            counter.origin.x > field.origin.x + field.size.width,
+            "{field:?}, {counter:?}"
+        );
+        assert!(
+            (counter.origin.y - field.origin.y).abs() <= 6.0,
+            "{field:?}, {counter:?}"
+        );
+    }
 }

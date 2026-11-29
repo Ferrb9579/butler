@@ -4168,13 +4168,62 @@ capture_native_committed_review() {
   return 0
 }
 
+review_find_count() {
+  local frame=$1 expected=$2 count query
+  # Both pieces must be on the one measured toolbar row. Whole-pane OCR
+  # split the small counter even when the two applications got the count right.
+  count=$("${transform[@]}" "$frame" -crop '54x24+1148+126' +repage -filter point -resize 600% -colorspace gray png:- |
+    tesseract stdin stdout --psm 7 -c 'tessedit_char_whitelist=0123456789of' 2>/dev/null | tr -d '[:space:]')
+  [[ "$count" == "${expected}of2" ]] || return 1
+  query=$("${transform[@]}" "$frame" -crop '75x24+951+126' +repage -filter point -resize 600% -colorspace gray png:- |
+    tesseract stdin stdout --psm 7 -c 'tessedit_char_whitelist=reviw' 2>/dev/null | tr -d '[:space:]')
+  [[ "$query" == review ]]
+}
+
+review_find_highlights() {
+  local frame=$1 expected=$2
+  "${transform[@]}" "$frame" -crop '36x37+904+113' +repage -alpha off -depth 8 RGB:- |
+    python3 -c '
+import sys
+b = sys.stdin.buffer.read()
+if len(b) != 36 * 37 * 3:
+    sys.exit(1)
+def counts(x0, y0, y1):
+    blue, orange = 0, 0
+    for y in range(y0, y1):
+        for x in range(x0, 35):
+            i = (y * 36 + x) * 3
+            r, g, c = b[i:i+3]
+            blue += 110 <= r <= 180 and 175 <= g <= 228 and c >= 225 and c-g >= 12
+            orange += r >= 213 and 155 <= g <= 220 and 95 <= c <= 175 and r-g > 20 and g-c > 25
+    return blue, orange
+a, d = counts(12, 0, 17), counts(6, 19, 37)
+expected = sys.argv[1]
+ok = (a[0] >= 60 and a[1] < 12 and d[0] < 12 and d[1] >= 60) if expected == "1" else (
+    a[0] < 12 and a[1] >= 60 and d[0] >= 60 and d[1] < 12) if expected == "2" else max(a + d) < 12
+sys.exit(0 if ok else 1)
+' "$expected"
+}
+
+await_review_find_state() {
+  local window=$1 frame=$2 expected=$3 tick
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if review_find_count "$frame" "$expected" && review_find_highlights "$frame" "$expected"; then
+      return 0
+    fi
+    sleep 0.23
+  done
+  return 1
+}
+
 capture_native_diff_find() {
   local window=$1 app=$2 prefix="$out/$2-committed-find"
-  local marker="$out/$2-committed-find-unverified" pane='530x241+744+75'
-  local body='260x165+774+93' coords x y tick
+  local marker="$out/$2-committed-find-unverified" body='260x165+774+93'
+  local coords x y tick
   touch "$marker" || return 1
   cp -- "$out/$app-committed-review-expanded.png" "$prefix-before.png" || return 1
-  ! settings_phrase "$prefix-before.png" "$pane" '1 of 2' 11 >/dev/null || return 1
+  ! review_find_count "$prefix-before.png" 1 && review_find_highlights "$prefix-before.png" closed || return 1
   coords=$(settings_phrase "$prefix-before.png" "$body" 'Vermilion before review' 11) ||
     coords=$(settings_phrase "$prefix-before.png" "$body" 'Vermilion before review' 6 red 400%) || return 1
   read -r x y <<<"$coords"
@@ -4182,20 +4231,22 @@ capture_native_diff_find() {
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 key --clearmodifiers ctrl+f || return 1
   sleep 0.25
   xdotool type --clearmodifiers --delay 40 'review' || return 1
-  await_project_phrase "$window" "$prefix-first.png" "$pane" '1 of 2' 11 >/dev/null || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_review_find_state "$window" "$prefix-first.png" 1 || return 1
   xdotool key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-next.png" "$pane" '2 of 2' 11 >/dev/null || return 1
+  await_review_find_state "$window" "$prefix-next.png" 2 || return 1
   xdotool key --clearmodifiers Return || return 1
-  await_project_phrase "$window" "$prefix-wrap.png" "$pane" '1 of 2' 11 >/dev/null || return 1
+  await_review_find_state "$window" "$prefix-wrap.png" 1 || return 1
   xdotool key --clearmodifiers Escape || return 1
   for ((tick=0; tick<9; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-closed.png" || return 1
-    if ! settings_phrase "$prefix-closed.png" "$pane" '1 of 2' 11 >/dev/null &&
-       settings_phrase "$prefix-closed.png" "$body" 'Vermilion before review' 6 >/dev/null; then break; fi
+    if ! review_find_count "$prefix-closed.png" 1 &&
+       review_find_highlights "$prefix-closed.png" closed &&
+       committed_review_lines "$prefix-closed.png" 94 "$body"; then break; fi
     sleep 0.23
   done
   (( tick < 9 )) || return 1
-  printf '%s\n' 'Real Diff Find found the shared fixture word twice, advanced, wrapped and closed on Escape.' >"$prefix-notes.txt" || return 1
+  printf '%s\n' 'Real Diff Find verified the exact input, counter, first and second highlight, wrap and Escape.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -4389,7 +4440,9 @@ verify_native_branch_details() {
     "$out/t3-committed-context-unverified" "$out/butler-committed-context-unverified" \
     "$out/t3-committed-hover-unverified" "$out/butler-committed-hover-unverified" \
     "$out/t3-branch-totals-unverified" "$out/butler-branch-totals-unverified" \
-    "$out/branch-totals-pair-unverified" "$out/committed-toolbar-pair-unverified" || return 1
+    "$out/branch-totals-pair-unverified" "$out/committed-toolbar-pair-unverified" \
+    "$out/committed-find-pair-unverified" "$out/t3-committed-find-unverified" \
+    "$out/butler-committed-find-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
@@ -4476,6 +4529,19 @@ verify_native_branch_details() {
        compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-toolbar '539x28+741+40'; then
       rm -f -- "$out/committed-toolbar-pair-unverified" || return 1
       echo 'Committed toolbar: no debug overflow stripes in either verified frame.' >>"$notes"
+    fi
+    if [[ ! -e "$out/t3-committed-find-unverified" && ! -e "$out/butler-committed-find-unverified" ]] &&
+       cmp -s -- "$out/t3-committed-find-notes.txt" "$out/butler-committed-find-notes.txt"; then
+      local step paired_find=true
+      for step in first next wrap closed; do
+        if ! compare_frames "t3-committed-find-$step" "butler-committed-find-$step" "committed-find-$step" '539x220+741+80'; then
+          paired_find=false
+        fi
+      done
+      if [[ "$paired_find" == true ]]; then
+        rm -f -- "$out/committed-find-pair-unverified" || return 1
+        echo 'Committed native Find: both panes verified exact query, counter, active-row highlight, navigation and close.' >>"$notes"
+      fi
     fi
     if review_word_pixels "$out/t3-committed-review-expanded.png" >"$out/t3-committed-review-word-marks.json" &&
        review_word_pixels "$out/butler-committed-review-expanded.png" >"$out/butler-committed-review-word-marks.json" &&
