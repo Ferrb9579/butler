@@ -1952,19 +1952,24 @@ capture_native_root_depth() {
 }
 
 short_fixture_file_contents_visible() {
-  local frame=$1 path body
+  local frame=$1 path body crop
   path=$(
     "${transform[@]}" "$frame" -crop '275x34+742+36' +repage -resize 400% -colorspace gray png:- |
       tesseract stdin stdout --psm 7 2>/dev/null
   ) || return 1
   [[ "$path" == *'Launch Check'* && "$path" == *'src'* && "$path" == *'project-note.txt'* ]] || return 1
-  body=$(
-    "${transform[@]}" "$frame" -crop '282x68+742+83' +repage -resize 400% -colorspace gray png:- |
-      tesseract stdin stdout --psm 6 2>/dev/null |
-      tr '\n' ' ' | awk '{$1=$1; print}'
-  ) || return 1
-  # With the reference explorer open, logical line 1 wraps across two visual rows.
-  [[ "${body,,}" == '1 pocket compass from the saved file 2 second fixture line'* ]]
+  # Keep the exact ordered text and gutter markers. A second measured
+  # crop includes the top of Butler's first glyphs and excludes the empty
+  # final row, whose line number distracted OCR in the wider crop.
+  for crop in '282x68+742+83' '276x59+746+80'; do
+    body=$(
+      "${transform[@]}" "$frame" -crop "$crop" +repage -resize 400% -colorspace gray png:- |
+        tesseract stdin stdout --psm 6 2>/dev/null |
+        tr '\n' ' ' | awk '{$1=$1; print}'
+    ) || continue
+    if [[ "${body,,}" == '1 pocket compass from the saved file 2 second fixture line'* ]]; then return 0; fi
+  done
+  return 1
 }
 
 capture_reference_file_preview() {
