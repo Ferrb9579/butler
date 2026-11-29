@@ -3895,8 +3895,22 @@ mod ui_tests {
             sim.focus("Change comparison target. Currently origin/stable")
                 .unwrap();
             assert!(sim.focus("Commits").is_err());
-            sim.click("Diff scope: Changes").unwrap();
-            sim.click("Uncommitted").unwrap();
+            sim.click_at(Offset::new(785.0, 53.0)).unwrap();
+            sim.move_mouse_to(Offset::new(786.0, 203.0)).unwrap();
+            assert!(
+                (0..90).any(|_| {
+                    if sim.focus("Amber scope fixture 1111111").is_ok() {
+                        true
+                    } else {
+                        thread::sleep(Duration::from_millis(6));
+                        false
+                    }
+                }),
+                "real pointer hover must open the Commits submenu"
+            );
+            sim.move_mouse_to(Offset::new(783.0, 116.0)).unwrap();
+            assert!(sim.focus("Amber scope fixture 1111111").is_err());
+            sim.click_at(Offset::new(785.0, 117.0)).unwrap();
             sim.focus("Refresh diff").unwrap();
             sim.click("Split diff view").unwrap();
             sim.click("Diff scope: Uncommitted").unwrap();

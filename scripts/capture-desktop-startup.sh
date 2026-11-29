@@ -4069,7 +4069,22 @@ capture_native_committed_review() {
   if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" scopeMenu || true; fi
   read -r x y <<<"$coords"
   xdotool mousemove --window "$window" "$x" "$y" || return 1
-  coords=$(await_project_phrase "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11) || return 1
+  local hover_marker="$out/$app-committed-hover-unverified" activation=hover
+  touch "$hover_marker" || return 1
+  if coords=$(await_project_phrase "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11); then
+    rm -f -- "$hover_marker" || return 1
+  else
+    # Both applications support explicitly activating Commits too. Preserve
+    # the unanswered hover result while independently testing the click.
+    cp -- "$prefix-list.png" "$prefix-hover.png" || return 1
+    coords=$(settings_phrase "$prefix-hover.png" '175x40+743+181' 'Commits' 11) || return 1
+    read -r x y <<<"$coords"
+    (( x >= 750 && x <= 880 && y >= 185 && y <= 220 )) || return 1
+    xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+    coords=$(await_project_phrase "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11) || return 1
+    activation=click
+  fi
+  printf 'commit_submenu_activation=%s\n' "$activation" >"$prefix-menu-activation.txt" || return 1
   if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" commitMenu || true; fi
   read -r x y <<<"$coords"
   xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
@@ -4167,7 +4182,12 @@ capture_native_worktree_review() {
   fi
   read -r x y <<<"$coords"
   (( x >= 744 && x <= 1032 && y >= 40 && y <= 70 )) || return 1
-  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  # An earlier optional commit probe can stop with the popup still open.
+  # Do not toggle that known-open popup shut before trying Uncommitted.
+  local awake_scope="320x150+$((x - 26))+70"
+  if ! settings_phrase "$prefix-scope.png" "$awake_scope" 'Uncommitted' 11 >/dev/null; then
+    xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  fi
   click_project_control "$window" "$prefix-select.png" "$pane" 'Uncommitted' 11 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-listed.png" || return 1
@@ -4278,7 +4298,8 @@ verify_native_branch_details() {
     "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" \
     "$out/working-review-pair-unverified" "$out/working-multiple-pair-unverified" \
     "$out/committed-review-word-marks-unverified" "$out/committed-context-pair-unverified" \
-    "$out/t3-committed-context-unverified" "$out/butler-committed-context-unverified" || return 1
+    "$out/t3-committed-context-unverified" "$out/butler-committed-context-unverified" \
+    "$out/t3-committed-hover-unverified" "$out/butler-committed-hover-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
