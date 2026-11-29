@@ -1994,7 +1994,19 @@ capture_native_file_breadcrumb() {
       "$app" == butler && "$root" == "$tmp/butler-file-preview/project" ]] || return 1
   touch "$prefix-unverified" || return 1
   before=$(sha256sum "$source") || return 1
-  coords=$(settings_phrase "$out/$app-file-preview-opened.png" '260x29+750+39' src 11) || return 1
+  local live="$prefix-start.png"
+  # The basic Butler preview control intentionally closes its pane before
+  # returning. Exercise this route only from a freshly verified live pane.
+  if [[ "$app" == butler ]]; then
+    capture_media_file "$window" project-note.txt project-note "$prefix-reopen" || return 1
+  fi
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$live" || return 1
+    if short_fixture_file_contents_visible "$live" &&
+       coords=$(settings_phrase "$live" '260x29+750+39' src 11); then break; fi
+    sleep 0.25
+  done
+  (( tick < 12 )) || return 1
   read -r x y <<<"$coords"
   (( x >= 788 && x <= 975 && y >= 44 && y <= 71 )) || return 1
   # The reference's 16px arrow sits immediately after the 12px "src" label.
@@ -3234,7 +3246,19 @@ capture_native_markdown_file_link() {
     sleep 0.35
   done
   (( tick < 16 )) || return 1
-  if [[ "$mode" == explicit ]]; then request_reference_file_style fileChip; fi
+  if [[ "$mode" == explicit ]]; then
+    # Keep both states to determine whether a pixel delta really belongs
+    # to the chip or came from a different pointer left by a prior fixture.
+    xdotool mousemove 1390 890 || return 1
+    sleep 0.23
+    "${capture[@]}" -window "$window" "$prefix-chip-rest.png" || return 1
+    read -r x y <<<"$coords"
+    (( x >= 746 && x <= 1016 && y >= 76 && y <= 231 )) || return 1
+    xdotool mousemove --window "$window" "$x" "$y" || return 1
+    sleep 0.23
+    "${capture[@]}" -window "$window" "$prefix-chip.png" || return 1
+    request_reference_file_style fileChip
+  fi
   if [[ "$mode" == implicit ]]; then
     read -r x y <<<"$prose"
     expected='See `src/search-notes.txt:64`.'

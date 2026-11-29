@@ -323,3 +323,6 @@
 - Breadcrumb folder menus now match numeric, case- and accent-insensitive collation for the corresponding locale, with folders first. A Unicode/numeric check covers mixed case, accents and non-Latin names; desktop locale resolution has not been compared across all platforms.
 - The first native multirow attempt left T3's old selection in place because the new drag started inside it. Butler's captured clipboard contained both intended rows, but that is not a paired result. The fixture now clears the selection outside the table and seeds the clipboard before measuring the new drag. The native hover tooltip still needs its own verification.
 - Repinned the lockfile to the latest-checked Incular GitHub master `c9015509b1245c6dec996dd454fa93880c36449c`.
+- Kept the markdown Copy table tooltip anchored while the copy icon and caption update. The pointer-driven app test checks the actual “Copied” glyphs above the control for the prescribed hover interval, then confirms the default caption returns.
+- Gave Markdown file links the reference’s label-only hover underline and added separate native capture states for rest and hover. The breadcrumb screenshot now explicitly reopens the fixture after its earlier close test. These changes still need a paired native run.
+- Updated the tested Incular Git pin to `fb492d28477ac7b29f412ba8ee7cf27626f0bbc2`.

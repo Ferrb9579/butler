@@ -608,13 +608,13 @@ fn table_copy_menu(
     let markdown = butler::file_markdown_clipboard::table_copy_markdown(source);
     let csv = butler::file_markdown_clipboard::table_copy_csv(source);
     let trigger_status = feedback.clone();
+    let popup_status = feedback.clone();
     let trigger = Builder::new(move |_| {
         let copied = trigger_status.copied.get();
         let open = open.clone();
         let initial = initial.clone();
-        let label = if copied { "Copied" } else { "Copy table" };
-        let button = Button::with_child(
-            label,
+        Button::with_child(
+            if copied { "Copied" } else { "Copy table" },
             crate::settings_icons::icon(if copied { "check" } else { "copy" }, 12.0, MUTED),
         )
         .style(
@@ -627,8 +627,19 @@ fn table_copy_menu(
         .on_click(move || {
             initial.set(None);
             open.open(None);
-        });
-        incular::widgets::RawTooltip::with_builder(button, move || {
+        })
+        .into()
+    });
+    // The icon and popup caption can change while the pointer stays over
+    // the same anchor. Retain the tooltip's hover session across that change.
+    let trigger = incular::widgets::RawTooltip::with_builder(trigger, move || {
+        let status = popup_status.clone();
+        Builder::new(move |_| {
+            let label = if status.copied.get() {
+                "Copied"
+            } else {
+                "Copy table"
+            };
             Container::new()
                 .padding(EdgeInsets::symmetric(8.0, 4.0))
                 .decoration(
@@ -649,15 +660,15 @@ fn table_copy_menu(
                 )
                 .into()
         })
-        .trigger_mode(incular::widgets::RawTooltipTriggerMode::Manual)
-        .wait_duration(std::time::Duration::from_millis(600))
-        .prefer_below(false)
-        .vertical_offset(16.0)
-        .ignore_pointer(true)
-        .enable_tap_to_dismiss(false)
-        .exclude_from_semantics(true)
         .into()
-    });
+    })
+    .trigger_mode(incular::widgets::RawTooltipTriggerMode::Manual)
+    .wait_duration(std::time::Duration::from_millis(600))
+    .prefer_below(false)
+    .vertical_offset(16.0)
+    .ignore_pointer(true)
+    .enable_tap_to_dismiss(false)
+    .exclude_from_semantics(true);
     let trigger = Focus::new(trigger)
         .node(keyboard.trigger.clone())
         .include_semantics(false)
@@ -1322,15 +1333,42 @@ fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext
         std::path::Path::new(link.target.basename()),
         size,
     );
-    let caption = Text::new(&label)
-        .soft_wrap(false)
-        .max_lines(Some(1))
-        .overflow(TextOverflow::Ellipsis)
-        .style(
-            css_text(size, size * 1.18)
-                .font_weight(FontWeight::W500)
-                .color(ink),
-        );
+    let hovered = Signal::new(false);
+    let paint_hover = hovered.clone();
+    let caption_label = label.clone();
+    let caption_style = css_text(size, size * 1.18)
+        .font_weight(FontWeight::W500)
+        .color(ink);
+    let caption = Builder::new(move |_| {
+        let caption = Text::new(&caption_label)
+            .soft_wrap(false)
+            .max_lines(Some(1))
+            .overflow(TextOverflow::Ellipsis)
+            .style(caption_style.clone());
+        if paint_hover.get() {
+            // ContextChipLabel uses a 1px stripe at a 0.2em offset from
+            // the label baseline; the adjacent file icon isn't underlined.
+            let mut metrics = incular::text::TextPainter::with_span(
+                TextSpan::new(&caption_label).style(caption_style.clone()),
+                TextDirection::Ltr,
+            );
+            if metrics.layout(0.0, f32::INFINITY).is_ok()
+                && let Ok(baseline) = metrics.alphabetic_baseline()
+            {
+                return Stack::new([
+                    Widget::from(caption),
+                    Positioned::new(Container::new().height(1.0).color(ink))
+                        .left(0.0)
+                        .right(0.0)
+                        .top(baseline + size * 0.2)
+                        .into(),
+                ])
+                .clip_behavior(incular::config::Clip::None)
+                .into();
+            }
+        }
+        caption.into()
+    });
     let row = Row::new([
         icon,
         SizedBox::new().width(size * 0.2).into(),
@@ -1372,9 +1410,16 @@ fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext
             KeyEventResult::Ignored
         }
     });
+    let entered = hovered.clone();
     let content = MouseRegion::new(content)
         .cursor(MouseCursor::Click)
-        .opaque(false);
+        .opaque(false)
+        .on_enter(move |_| {
+            entered.set(true);
+        })
+        .on_exit(move |_| {
+            hovered.set(false);
+        });
     incular::widgets::Semantics::new(content)
         .container(true)
         .role(SemanticRole::Link)

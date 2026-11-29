@@ -6228,6 +6228,7 @@ mod ui_tests {
             let semantics = runtime.tree().semantics();
             let mut ids = semantics.roots().to_vec();
             let mut headers = std::collections::BTreeMap::new();
+            let mut copy_button = None;
             while let Some(id) = ids.pop() {
                 let Some(node) = semantics.node(id) else {
                     continue;
@@ -6237,12 +6238,21 @@ mod ui_tests {
                 {
                     headers.insert(label.clone(), node.bounds.origin);
                 }
+                if node.role == SemanticRole::Button && node.label.as_deref() == Some("Copy table")
+                {
+                    copy_button = Some(node.bounds);
+                }
                 ids.extend(node.children.iter().copied());
             }
-            send.send(headers).unwrap();
+            send.send((headers, copy_button)).unwrap();
         });
         app.process_runtime_work();
-        let headers = receive.try_recv().unwrap();
+        let (headers, copy_button) = receive.try_recv().unwrap();
+        let copy_button = copy_button.expect("visible table copy button");
+        let hover_point = Offset::new(
+            copy_button.origin.x + copy_button.size.width * 0.5,
+            copy_button.origin.y + copy_button.size.height * 0.5,
+        );
         assert!((headers["Count"].y - headers["Name"].y).abs() < 0.5);
         assert!(headers["Count"].x - headers["Name"].x >= 65.0);
         for (keyboard, action, expected) in [
@@ -6297,6 +6307,7 @@ mod ui_tests {
             );
         }
         interact(&mut app, |sim| {
+            sim.move_mouse_to(Offset::new(700.0, 220.0)).unwrap();
             sim.focus("Copied")
                 .or_else(|_| sim.focus("Copy table"))
                 .unwrap();
@@ -6335,7 +6346,68 @@ mod ui_tests {
                 "successful clipboard write should display Copied"
             );
         });
-        thread::sleep(Duration::from_millis(1250));
+        interact(&mut app, move |sim| sim.move_mouse_to(hover_point).unwrap());
+        thread::sleep(Duration::from_millis(680));
+        let window = app.primary_window();
+        app.process_runtime_work();
+        let (paint, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            app.transient_surfaces(window)
+                .iter()
+                .any(|surface| surface.role == TransientRole::Tooltip),
+            "the approved hover interval must present the Copied tooltip, not just update the button label"
+        );
+
+        let expected = incular::text::TextEngine::with_shared(|engine| {
+            engine
+                .layout(
+                    "Copied",
+                    &crate::typography::interface().font_size(12.0),
+                    None,
+                    TextAlign::Start,
+                )
+                .lines[0]
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+                .collect::<Vec<_>>()
+        });
+        let mut transforms = vec![incular::core::Transform::IDENTITY];
+        assert!(
+            paint.commands().iter().any(|command| match command {
+                incular::rendering::PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                    false
+                }
+                incular::rendering::PaintCommand::PopTransform => {
+                    transforms.pop();
+                    false
+                }
+                incular::rendering::PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
+                    let at = transforms.last().unwrap().transform_point(run.origin);
+                    (hover_point.x - 70.0..hover_point.x + 20.0).contains(&at.x)
+                        && (hover_point.y - 56.0..hover_point.y).contains(&at.y)
+                        && run
+                            .glyphs
+                            .iter()
+                            .map(|glyph| glyph.id)
+                            .eq(expected.iter().copied())
+                }
+                _ => false,
+            }),
+            "the temporary message must actually paint the expected Copied caption above the trigger"
+        );
+        interact(&mut app, |sim| {
+            sim.move_mouse_to(Offset::new(700.0, 220.0)).unwrap()
+        });
+        thread::sleep(Duration::from_millis(580));
         interact(&mut app, |sim| {
             assert!(
                 sim.focus("Copy table").is_ok(),
@@ -6487,6 +6559,60 @@ mod ui_tests {
         assert!(
             leading_ink && trailing_ink,
             "ordinary dark prose must paint on both sides of a file chip, rect {bounds_chip:?}, leading {leading_ink}, trailing {trailing_ink}, glyphs {nearby:?}"
+        );
+        let has_hover_underline = |app: &mut Application| {
+            app.process_runtime_work();
+            let (display, _) = app
+                .run_window_frame_at(window, bounds, Instant::now())
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![incular::core::Transform::IDENTITY];
+            display.commands().iter().any(|command| match command {
+                incular::rendering::PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                    false
+                }
+                incular::rendering::PaintCommand::PopTransform => {
+                    transforms.pop();
+                    false
+                }
+                incular::rendering::PaintCommand::RRect {
+                    rrect,
+                    brush: incular::rendering::Brush::Solid(color),
+                } if *color == Color::rgba(0, 109, 128, 255) => {
+                    let at = transforms
+                        .last()
+                        .unwrap()
+                        .transform_point(rrect.rect.origin);
+                    rrect.rect.size.height == 1.0
+                        && rrect.rect.size.width > 50.0
+                        && (chip_left + 10.0..chip_right).contains(&at.x)
+                        && (bounds_chip.origin.y..bounds_chip.origin.y + 24.0).contains(&at.y)
+                }
+                _ => false,
+            })
+        };
+        assert!(
+            !has_hover_underline(&mut app),
+            "resting chip is not visibly underlined"
+        );
+        interact(&mut app, move |sim| {
+            sim.move_mouse_to(Offset::new(
+                bounds_chip.origin.x + bounds_chip.size.width / 2.0,
+                bounds_chip.origin.y + bounds_chip.size.height / 2.0,
+            ))
+            .unwrap()
+        });
+        assert!(
+            has_hover_underline(&mut app),
+            "actual pointer hover underlines the label, not the icon"
+        );
+        interact(&mut app, |sim| {
+            sim.move_mouse_to(Offset::new(700.0, 220.0)).unwrap()
+        });
+        assert!(
+            !has_hover_underline(&mut app),
+            "underline leaves with the pointer"
         );
         let point = Offset::new(
             bounds_chip.origin.x - 12.0,
