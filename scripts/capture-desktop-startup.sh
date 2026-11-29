@@ -2012,6 +2012,7 @@ PYTHON
     '> irrelevant' >"$root/src/table-selection.md" || return 1
   printf '%s\n' 'See [search-notes.txt](./search-notes.txt#L64).' \
     >"$root/src/link-guide.md" || return 1
+  printf '%s\n' 'Run `cargo test` with ``a`b``.' >"$root/src/inline-style.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2104,7 +2105,7 @@ butler_file_breadcrumb() {
 }
 
 file_line_revealed() {
-  local frame=$1 path=$2 line=$3 phrase=$4 coords= x y first second actual band
+  local frame=$1 path=$2 line=$3 phrase=$4 coords= x y first second actual band dy
   butler_file_breadcrumb "$frame" "$path" || return 1
   read -r first second _ <<<"$phrase"
   # sparse OCR loses contrast on broad windows with few lines. Scan
@@ -2117,12 +2118,19 @@ file_line_revealed() {
   (( y >= 85 && y <= 760 )) || return 1
   # The explorer leaves 284px for text, so one logical line can use two
   # visual rows. Require its number and words in order across both.
-  actual=$(
-    "${transform[@]}" "$frame" -crop "280x49+742+$((y - 10))" +repage -resize 400% -colorspace gray png:- |
-      tesseract stdin stdout --psm 6 2>/dev/null |
-      tr '\n' ' ' | awk '{$1=$1; print}'
-  ) || return 1
-  [[ "$actual" == "$line $phrase" || "$actual" == "$line $phrase "* || "$actual" == "$line $phrase." || "$actual" == "$line $phrase. "* ]]
+  # An OCR bbox may include the insertion caret and move the band down a
+  # few pixels, making the following row bleed into the wrapped line.
+  for dy in 0 -3 3; do
+    actual=$(
+      "${transform[@]}" "$frame" -crop "280x49+742+$((y - 10 + dy))" +repage -resize 400% -colorspace gray png:- |
+        tesseract stdin stdout --psm 6 2>/dev/null |
+        tr '\n' ' ' | awk '{$1=$1; print}'
+    ) || return 1
+    actual=${actual,,}
+    local wanted="$line ${phrase,,}"
+    if [[ "$actual" == "$wanted" || "$actual" == "$wanted "* || "$actual" == "$wanted." || "$actual" == "$wanted. "* ]]; then return 0; fi
+  done
+  return 1
 }
 
 await_file_line_reveal() {
@@ -2507,7 +2515,8 @@ capture_native_file_markdown() {
     "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" \
     "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" \
     "$out/$2-file-markdown-table-menu-unverified" \
-    "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" || return 1
+    "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" \
+    "$out/$2-file-markdown-inline-code-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2548,6 +2557,9 @@ capture_native_file_markdown() {
   fi
   if ! capture_native_markdown_table_selection "$window" "$2" "$3"; then
     echo "Optional $2 cross-cell selection did not capture both live table cells" >&2
+  fi
+  if ! capture_native_markdown_inline_code "$window" "$2" "$3"; then
+    echo "Optional $2 plain inline code did not verify both clipboard flavors" >&2
   fi
   if ! capture_native_markdown_file_link "$window" "$2" "$3"; then
     echo "Optional $2 Markdown file link did not verify its exact line reveal" >&2
@@ -2842,12 +2854,72 @@ import pathlib
 import re
 import sys
 text, html = (pathlib.Path(filename).read_bytes().decode("utf-8") for filename in sys.argv[1:])
-assert re.search(r"ph?a", text, re.I) and re.search(r"Be", text, re.I)
-assert "<table" in html.lower() or "<td" in html.lower()
-print(json.dumps({"raw_selection": text, "markdown_separator": bool(re.search(r"^\|\s*:?---", text, re.M)),
-                  "html_table_wrapper": bool(re.search(r"<table[\s>]", html, re.I))}))
+assert text == "phaBe", repr(text)
+assert "<td>pha</td>" in html and "text-align: right;" in html and ">Be</td>" in html, repr(html)
+assert not re.search(r"<(?:table|thead|tbody|tr)[\s>]", html, re.I), repr(html)
+print(json.dumps({"raw_selection": text, "markdown_separator": False, "html_table_wrapper": False}))
 PYTHON
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_markdown_inline_code() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-inline-code"
+  local file="$root/src/inline-style.md" marker="$prefix-unverified" tick coords x y
+  local expected='Run `cargo test` with ``a`b``.'
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  capture_media_file "$window" inline-style.md inline-style "$prefix" || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-rendered.png" || return 1
+    if settings_phrase "$prefix-rendered.png" '280x31+743+38' inline-style.md 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-rendered.png" '270x155+746+76' Run 11); then break; fi
+    sleep 0.35
+  done
+  (( tick < 16 )) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 746 && x <= 1016 && y >= 76 && y <= 231 )) || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 \
+    key --clearmodifiers ctrl+a ctrl+c || return 1
+  for ((tick=0; tick<10; tick++)); do
+    if timeout 3s xclip -selection clipboard -out >"$prefix-clipboard.txt" 2>/dev/null &&
+       cmp -s -- "$prefix-clipboard.txt" <(printf '%s' "$expected"); then break; fi
+    sleep 0.25
+  done
+  (( tick < 10 )) || return 1
+  timeout 3s xclip -selection clipboard -target text/html -out >"$prefix-clipboard.html" 2>/dev/null || return 1
+  python3 - "$prefix-clipboard.html" <<'PYTHON' || return 1
+from html.parser import HTMLParser
+from pathlib import Path
+import sys
+
+class Codes(HTMLParser):
+    active = False
+    def __init__(self):
+        super().__init__()
+        self.values = []
+    def handle_starttag(self, tag, attrs):
+        if tag == "code":
+            self.active = True
+            self.values.append("")
+    def handle_endtag(self, tag):
+        if tag == "code":
+            self.active = False
+    def handle_data(self, data):
+        if self.active:
+            self.values[-1] += data
+
+parser = Codes()
+parser.feed(Path(sys.argv[1]).read_text())
+assert parser.values == ["cargo test", "a`b"], parser.values
+PYTHON
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  printf '%s\n' 'Copied complete rendered Markdown and two actual HTML code elements; original source unchanged.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -2865,6 +2937,7 @@ capture_native_markdown_file_link() {
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-chip.png" || return 1
     if settings_phrase "$prefix-chip.png" '280x31+743+38' link-guide.md 11 >/dev/null &&
+       settings_phrase "$prefix-chip.png" '270x155+746+76' See 11 >/dev/null &&
        coords=$(settings_phrase "$prefix-chip.png" '270x155+746+76' search-notes.txt 11); then break; fi
     sleep 0.35
   done

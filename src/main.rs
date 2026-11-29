@@ -5824,7 +5824,7 @@ mod ui_tests {
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
         let sample = root.join("sample.md");
-        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\n> Quoted preview.\r\n\r\n***\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n";
+        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\n> Quoted preview.\r\n\r\n***\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n\r\nRun `cargo test` with ``a`b``.\r\n";
         fs::write(&sample, source).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Markdown fixture")
@@ -5864,6 +5864,7 @@ mod ui_tests {
                 assert!(wait_for("Folded paragraph text."));
                 assert!(wait_for("Quoted preview."));
                 assert!(wait_for("Styled bold and italic beside strike."));
+                assert!(wait_for("Run cargo test with a`b."));
                 assert!(sim.focus("Edit file: sample.md").is_err());
                 if !reopen {
                     sim.click("Folded paragraph text.").unwrap();
@@ -5938,12 +5939,13 @@ mod ui_tests {
                 assert!(html.starts_with("<meta charset=\"utf-8\"><h2>Rendered heading</h2>"));
                 assert!(html.contains("<blockquote><p>Quoted preview.</p></blockquote><hr>"));
                 assert!(html.contains("<strong>bold</strong> and <em>italic</em>"));
+                assert!(html.contains("<p>Run <code>cargo test</code> with <code>a`b</code>.</p>"));
                 assert!(!html.contains("/manual/start/"));
                 let inset = quoted.unwrap() - ordinary.unwrap();
                 assert!((inset - 14.8).abs() < 0.25, "quote inset: {inset}");
                 assert_eq!(
                     copied.as_ref(),
-                    "## Rendered heading\n\nFolded\r\nparagraph text.\n\n> Quoted preview.\n\n---\n\nStyled **bold** and *italic* beside ~~strike~~.",
+                    "## Rendered heading\n\nFolded\r\nparagraph text.\n\n> Quoted preview.\n\n---\n\nStyled **bold** and *italic* beside ~~strike~~.\n\nRun `cargo test` with ``a`b``.",
                 );
             }
             assert_eq!(fs::read_to_string(&sample).unwrap(), source);
@@ -6223,6 +6225,54 @@ mod ui_tests {
         });
         app.process_runtime_work();
         let bounds_chip = receive.try_recv().unwrap();
+        let (list, _) = app
+            .run_window_frame_at(window, bounds, Instant::now())
+            .unwrap()
+            .unwrap();
+        let mut transforms = vec![incular::core::Transform::IDENTITY];
+        let mut leading_ink = false;
+        let mut trailing_ink = false;
+        let mut nearby = Vec::new();
+        let chip_left = bounds_chip.origin.x;
+        let chip_right = chip_left + bounds_chip.size.width;
+        for command in list.commands() {
+            match command {
+                incular::rendering::PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                }
+                incular::rendering::PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                incular::rendering::PaintCommand::GlyphRun { run, color } => {
+                    for glyph in run.glyphs.iter() {
+                        let at = transforms.last().unwrap().transform_point(Offset::new(
+                            run.origin.x + glyph.offset.x,
+                            run.origin.y - glyph.offset.y,
+                        ));
+                        if (chip_left - 70.0..chip_right + 70.0).contains(&at.x)
+                            && (bounds_chip.origin.y - 20.0..bounds_chip.origin.y + 45.0)
+                                .contains(&at.y)
+                        {
+                            nearby.push((at, *color, run.font_size));
+                        }
+                        if *color == crate::empty_workspace::INK
+                            && run.font_size == 14.0
+                            && (bounds_chip.origin.y - 3.0
+                                ..bounds_chip.origin.y + bounds_chip.size.height + 3.0)
+                                .contains(&at.y)
+                        {
+                            leading_ink |= (chip_left - 70.0..chip_left - 1.0).contains(&at.x);
+                            trailing_ink |= (chip_right..chip_right + 70.0).contains(&at.x);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            leading_ink && trailing_ink,
+            "ordinary dark prose must paint on both sides of a file chip, rect {bounds_chip:?}, leading {leading_ink}, trailing {trailing_ink}, glyphs {nearby:?}"
+        );
         let point = Offset::new(
             bounds_chip.origin.x - 12.0,
             bounds_chip.origin.y + bounds_chip.size.height / 2.0,

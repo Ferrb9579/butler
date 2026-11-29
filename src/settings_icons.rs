@@ -251,6 +251,27 @@ pub fn file_preview_tab_icon(file: &std::path::Path, size: f32, tint: Color) -> 
     paint_tree_icon(kind, size, color, false)
 }
 
+/// T3's light ContextChip palette solves the mention/document accents against
+/// painted canvas, surface, raised surface and message surface at contrast 5.
+/// Ordinary Pierre glyphs retain their own stroke; document glyphs use the
+/// ContextChip's --document-icon-stroke instead.
+pub fn markdown_file_chip_artwork(file: &std::path::Path, size: f32) -> (Widget, Color) {
+    let kind = tree_kind(file);
+    let rgb = match kind {
+        "t3-pdf" => [179, 55, 57],
+        "t3-word" => [0, 102, 171],
+        "t3-spreadsheet" => [17, 115, 47],
+        "t3-slides" => [155, 79, 0],
+        "t3-epub" => [107, 81, 187],
+        _ => {
+            let ink = Color::rgba(0, 109, 128, 255);
+            return (file_preview_tab_icon(file, size, ink), ink);
+        }
+    };
+    let ink = Color::rgba(rgb[0], rgb[1], rgb[2], 255);
+    (paint_tree_icon(kind, size, ink, false), ink)
+}
+
 struct Brand {
     view_box: Rect,
     rule: FillRule,
@@ -777,6 +798,23 @@ const CURSOR_PATH: &[Segment] = &[
 #[cfg(test)]
 mod pierre_tests {
     use super::*;
+
+    #[test]
+    fn default_markdown_chip_uses_reference_mention_or_document_ink() {
+        for (name, expected) in [
+            ("note.txt", Color::rgba(0, 109, 128, 255)),
+            ("Paper.PDF", Color::rgba(179, 55, 57, 255)),
+            ("letter.docx", Color::rgba(0, 102, 171, 255)),
+            ("sheet.csv", Color::rgba(17, 115, 47, 255)),
+            ("deck.pptx", Color::rgba(155, 79, 0, 255)),
+            ("read.epub", Color::rgba(107, 81, 187, 255)),
+        ] {
+            assert_eq!(
+                markdown_file_chip_artwork(std::path::Path::new(name), 14.0).1,
+                expected
+            );
+        }
+    }
     use incular::{
         prelude::{Constraints, Directionality, TextDirection},
         rendering::{Brush, PaintCommand},

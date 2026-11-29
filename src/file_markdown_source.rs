@@ -99,6 +99,7 @@ pub struct InlineStyle {
     pub strong: bool,
     pub emphasis: bool,
     pub struck: bool,
+    pub code: bool,
 }
 
 impl InlineStyle {
@@ -116,6 +117,7 @@ impl InlineStyle {
                 struck: true,
                 ..self
             },
+            InlineFormat::Code => Self { code: true, ..self },
         }
     }
 }
@@ -125,6 +127,7 @@ pub enum InlineFormat {
     Strong,
     Emphasis,
     Strikethrough,
+    Code,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -514,6 +517,26 @@ fn inline_event(block: &mut BlockBuilder, event: Event<'_>, raw: &str) -> Option
             }
             block.push_text(&text);
         }
+        Event::Code(code) => {
+            let token = code.trim();
+            // Leave possible implicit file chips on the source route. T3
+            // only treats a no-position token as a path when it has a
+            // separator; ordinary dotted identifiers stay monospace.
+            let position = token.rsplit_once(':').is_some_and(|(prefix, tail)| {
+                !prefix.is_empty() && !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit())
+            });
+            let possible_chip = !token.contains('`')
+                && (!token.chars().any(char::is_whitespace)
+                    || token.starts_with('/')
+                    || token.as_bytes().get(1) == Some(&b':'))
+                && (token.contains(['/', '\\']) || position);
+            if possible_chip || code.chars().any(|c| c.is_control() && c != '\t') {
+                return None;
+            }
+            block.push_style(InlineFormat::Code);
+            block.push_text(&code);
+            block.pop_style(InlineFormat::Code)?;
+        }
         Event::SoftBreak => block.push_soft_break(raw),
         Event::HardBreak => block.push_hard_break(),
         _ => return None,
@@ -522,9 +545,8 @@ fn inline_event(block: &mut BlockBuilder, event: Event<'_>, raw: &str) -> Option
 }
 
 /// Render supported full documents, rather than silently dropping markup.
-/// This pass supports headings and paragraphs with normal, bold, italic,
-/// and struck text, plus flat lists with optional task markers. Links, custom tags and unsupported
-/// block or inline content remain source-only.
+/// An unsupported Markdown construct keeps the whole document in source view
+/// rather than silently removing tokens or guessing at file destinations.
 pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
     if text.len() > 1024 * 1024 {
         return None;
@@ -707,7 +729,7 @@ mod tests {
             ]),
         );
         for input in [
-            "Plain `inline code`",
+            "Possible file `src/inline.rs:42`",
             "[click](https://example.com)",
             "<img src=x>",
             "https://example.com",
@@ -868,6 +890,21 @@ mod tests {
         );
         assert_eq!(chips[1].text, format!("Read next {FILE_CHIP_PLACEHOLDER}"));
         assert!(preview_blocks("[web](https://example.test)").is_none());
+    }
+
+    #[test]
+    fn only_plain_inline_code_enters_the_selectable_projection() {
+        let blocks = preview_blocks("Before **`cargo test`** and `` a`b ``.").unwrap();
+        let [PreviewBlock::Paragraph(runs)] = blocks.as_slice() else {
+            panic!("one paragraph");
+        };
+        let code = runs.iter().filter(|run| run.style.code).collect::<Vec<_>>();
+        assert_eq!(code[0].text, "cargo test");
+        assert!(code[0].style.strong);
+        assert_eq!(code[1].text, "a`b");
+        assert!(preview_blocks("Try `./notes.md` before continuing.").is_none());
+        assert!(preview_blocks("Try `notes.md:23` before continuing.").is_none());
+        assert!(preview_blocks("Try `object.property` before continuing.").is_some());
     }
 
     #[test]

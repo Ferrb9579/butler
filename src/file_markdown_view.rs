@@ -988,7 +988,7 @@ fn inline_text(runs: &[InlineRun], base: TextStyle, links: &LinkContext) -> Widg
                     .unwrap_or_default();
                 if !prefix.is_empty() {
                     spans.push(InlineSpan::from(
-                        TextSpan::new(prefix).style(run_style(run)),
+                        TextSpan::new(prefix).style(run_style(run, base.size)),
                     ));
                 }
                 let id = index as u64 + 1;
@@ -998,11 +998,13 @@ fn inline_text(runs: &[InlineRun], base: TextStyle, links: &LinkContext) -> Widg
                 children.push((id, file_link_chip(link, &base, links)));
             } else {
                 spans.push(InlineSpan::from(
-                    TextSpan::new(&run.text).style(run_style(run)),
+                    TextSpan::new(&run.text).style(run_style(run, base.size)),
                 ));
             }
         }
-        let mut text = Text::rich(TextSpan::empty().style(base).children(spans));
+        // Text.rich inherits the paragraph style via the actual Text
+        // widget, not from an otherwise empty child span.
+        let mut text = Text::rich(TextSpan::empty().children(spans)).style(base);
         for (id, child) in children {
             text = text.inline_child(id, child);
         }
@@ -1020,13 +1022,10 @@ fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext
     let label = link.target.chip_label();
     let target = link.target.resolve(&context.markdown_file);
     // The source chip is unfilled, uses a 1em file icon and 0.2em spacing.
-    // Final theme contrast and native glyph placement require paired capture.
-    let ink = Color::rgba(0, 111, 160, 255);
     let size = base.size;
-    let icon = crate::settings_icons::file_preview_tab_icon(
+    let (icon, ink) = crate::settings_icons::markdown_file_chip_artwork(
         std::path::Path::new(link.target.basename()),
         size,
-        ink,
     );
     let caption = Text::new(&label)
         .soft_wrap(false)
@@ -1078,6 +1077,9 @@ fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext
             KeyEventResult::Ignored
         }
     });
+    let content = MouseRegion::new(content)
+        .cursor(MouseCursor::Click)
+        .opaque(false);
     incular::widgets::Semantics::new(content)
         .container(true)
         .role(SemanticRole::Link)
@@ -1088,7 +1090,7 @@ fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext
         .into()
 }
 
-fn run_style(run: &InlineRun) -> TextStyle {
+fn run_style(run: &InlineRun, base_size: f32) -> TextStyle {
     let mut style = TextStyle::new();
     if run.style.strong {
         style = style.font_weight(FontWeight::W700);
@@ -1099,13 +1101,28 @@ fn run_style(run: &InlineRun) -> TextStyle {
     if run.style.struck {
         style = style.decoration(TextDecoration::LINE_THROUGH);
     }
+    if run.style.code {
+        let family = if cfg!(target_os = "macos") {
+            "Menlo"
+        } else if cfg!(target_os = "windows") {
+            "Consolas"
+        } else {
+            "Liberation Mono"
+        };
+        style = style
+            .font_family(family)
+            .font_size(base_size * 0.85)
+            .color(Color::rgba(24, 24, 27, 255))
+            .background_color(Color::rgba(229, 229, 230, 255));
+    }
     style
 }
 
 fn inline_span(runs: &[InlineRun], base: TextStyle) -> TextSpan {
+    let base_size = base.size;
     let spans = runs
         .iter()
-        .map(|run| TextSpan::new(&run.text).style(run_style(run)));
+        .map(|run| TextSpan::new(&run.text).style(run_style(run, base_size)));
     TextSpan::empty().style(base).children(spans)
 }
 

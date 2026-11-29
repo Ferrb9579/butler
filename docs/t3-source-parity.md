@@ -391,3 +391,19 @@ that message. Older records and cross-project indexing are still unported.
   The initial route rejects host/network destinations and parent traversal
   outside the workspace; open-in-external-editor, menu/tooltip behavior,
   table-cell chips and native link metrics remain separate checks.
+- `ChatMarkdown.tsx:1542–1559`, `index.css:2158–2174` and
+  `markdown-clipboard.ts:48–58,320–325`: ordinary inline code stays
+  selectable, uses the monospace (0.85em) run and low-contrast
+  background, and is re-serialized with its minimum enclosing
+  backtick fence in copied Markdown and a code element in HTML.
+  A range entirely within one code token does not copy its wrapper.
+  Absolute or otherwise path-shaped code is kept on the source route
+  until implicit workspace chips are implemented. Plain code spans do not change the source bytes.
+  The exact 4 px background radius, 0.1em/0.35em padding and cloned
+  border geometry across wrapped lines remain native visual checks.
+- `MarkdownFileLink.tsx:333`, `ContextChip.tsx:8–17`,
+  `themePalette.ts:738–770` and `contextChipAccents.ts:6–23`:
+  ordinary file-link labels use the default light mention accent rather
+  than the attachment-file accent. PDF, Word, spreadsheet, slide and
+  EPUB choose their own contrast-solved text/document stroke; the
+  separately colored ordinary Pierre icons keep their source colors.

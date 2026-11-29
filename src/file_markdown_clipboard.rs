@@ -128,11 +128,34 @@ fn wrap_markdown(text: String, marker: &str) -> String {
     format!("{}{marker}{inner}{marker}{}", &text[..left], &text[right..])
 }
 
+fn wrap_inline_code(code: &str) -> String {
+    let mut longest = 0;
+    let mut current = 0;
+    for byte in code.bytes() {
+        if byte == b'`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    let space_edges =
+        code.starts_with(' ') && code.ends_with(' ') && code.bytes().any(|b| b != b' ');
+    let pad = if space_edges || code.starts_with('`') || code.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{code}{pad}{fence}")
+}
+
 fn span_tokens(tag: InlineFormat) -> (&'static str, &'static str) {
     match tag {
         InlineFormat::Strong => ("strong", "**"),
         InlineFormat::Emphasis => ("em", "*"),
         InlineFormat::Strikethrough => ("del", "~~"),
+        InlineFormat::Code => ("code", ""),
     }
 }
 
@@ -150,7 +173,11 @@ impl Fragment {
 
     fn wrap_inline(mut self, style: InlineFormat) -> Self {
         let (tag, marker) = span_tokens(style);
-        self.text = wrap_markdown(self.text, marker);
+        self.text = if style == InlineFormat::Code {
+            wrap_inline_code(&self.text)
+        } else {
+            wrap_markdown(self.text, marker)
+        };
         self.html = format!("<{tag}>{}</{tag}>", self.html);
         self
     }
@@ -193,7 +220,13 @@ fn inline_fragment(runs: &[InlineRun]) -> Fragment {
         } else {
             let raw = raw_slice(run, 0..run.text.len());
             Fragment {
-                text: prose(&raw),
+                // A copied fragment inside a shared CODE ancestor has
+                // that wrapper removed, like Range.cloneContents.
+                text: if run.path.iter().any(|(_, tag)| *tag == InlineFormat::Code) {
+                    raw
+                } else {
+                    prose(&raw)
+                },
                 html: html_run(run),
             }
         };
@@ -742,6 +775,46 @@ fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
     }
 }
 
+fn same_table_row_selection(
+    table: &PreviewTable,
+    row: &[Vec<InlineRun>],
+    header: bool,
+    range: &Range<usize>,
+) -> Option<Payload> {
+    let mut offset = 0;
+    let mut copied = 0;
+    let mut fragment = Fragment::default();
+    let tag = if header { "th" } else { "td" };
+    for (column, cell) in row.iter().enumerate() {
+        let length = runs_len(cell);
+        if range.start >= offset && range.end <= offset + length {
+            return inline_selection(cell, &(range.start - offset..range.end - offset));
+        }
+        if let Some(selected) = relative_range(range, offset, length) {
+            let clipped = clip_runs(cell, &selected);
+            let included = runs_len(&clipped);
+            if included != selected.len() {
+                return None;
+            }
+            copied += included;
+            let cell = inline_fragment(&clipped);
+            fragment.text.push_str(&cell.text);
+            let align = match table.alignment[column] {
+                ColumnAlign::Start => "",
+                ColumnAlign::Left => r#" style="text-align: left;""#,
+                ColumnAlign::Center => r#" style="text-align: center;""#,
+                ColumnAlign::Right => r#" style="text-align: right;""#,
+            };
+            let _ = write!(fragment.html, "<{tag}{align}>{}</{tag}>", cell.html);
+        }
+        offset += length;
+    }
+    (copied == range.len()).then_some(())?;
+    // A browser Range wholly across a single row clones only the cells.
+    // T3 serializes those contents without a table wrapper or separators.
+    payload_from_fragment(fragment)
+}
+
 fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
     match block {
         PreviewBlock::Paragraph(runs) | PreviewBlock::Heading { runs, .. } => {
@@ -810,10 +883,15 @@ fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
         }
         PreviewBlock::Table(table) => {
             let mut offset = 0;
-            for cell in table_rows(table).flatten() {
-                let length = runs_len(cell);
+            for (index, row) in table_rows(table).enumerate() {
+                let length = row.iter().map(|runs| runs_len(runs)).sum::<usize>();
                 if range.start >= offset && range.end <= offset + length {
-                    return inline_selection(cell, &(range.start - offset..range.end - offset));
+                    return same_table_row_selection(
+                        table,
+                        row,
+                        index == 0,
+                        &(range.start - offset..range.end - offset),
+                    );
                 }
                 offset += length;
             }
@@ -884,6 +962,51 @@ mod tests {
             full_document(&hard).unwrap().html,
             "<meta charset=\"utf-8\"><p>Hard<br>Break</p>"
         );
+    }
+
+    #[test]
+    fn selection_inside_one_body_row_copies_cells_without_inventing_a_table() {
+        let blocks =
+            preview_blocks("| Name | Value |\n| --- | ---: |\n| Alpha | Beta |\n> irrelevant")
+                .unwrap();
+        let selected = range_selection(&blocks, 11..16).unwrap();
+        assert_eq!(selected.text, "phaBe");
+        assert_eq!(
+            selected.html,
+            r#"<meta charset="utf-8"><td>pha</td><td style="text-align: right;">Be</td>"#,
+        );
+        assert_eq!(range_selection(&blocks, 11..14).unwrap().text, "pha");
+        assert!(
+            full_document(&blocks)
+                .unwrap()
+                .text
+                .contains("| --- | ---: |")
+        );
+    }
+
+    #[test]
+    fn literal_inline_code_uses_minimal_fences_and_respects_selection_scope() {
+        let blocks = preview_blocks("Run **`cargo test`** with `` a`b `` and `<tag>`.").unwrap();
+        let whole = full_document(&blocks).unwrap();
+        assert_eq!(whole.text, "Run **`cargo test`** with ``a`b`` and `<tag>`.");
+        assert!(
+            whole
+                .html
+                .contains("<strong><code>cargo test</code></strong>")
+        );
+        assert!(whole.html.contains("<code>&lt;tag&gt;</code>"));
+        let inside = range_selection(&blocks, 10..14).unwrap();
+        assert_eq!(inside.text, "test");
+        assert!(!inside.html.contains("<code>"));
+        let crossing = range_selection(&blocks, 2..9).unwrap();
+        assert_eq!(crossing.text, "n **`cargo`**");
+        assert!(
+            crossing
+                .html
+                .contains("<strong><code>cargo</code></strong>")
+        );
+        assert_eq!(wrap_inline_code(" spaced "), "`  spaced  `");
+        assert_eq!(wrap_inline_code("`x"), "`` `x ``");
     }
 
     #[test]
