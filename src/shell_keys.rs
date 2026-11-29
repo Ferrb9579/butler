@@ -29,24 +29,22 @@ struct Actions {
 /// Only the presently implemented app commands can claim a chord. The
 /// remaining reference commands stay visible in Settings but cannot swallow
 /// input in the existing workspace.
+fn shell_route_code(command: &str) -> Option<Code> {
+    match command {
+        "sidebar.toggle" | "threadPanel.toggle" => Some(Code::KeyB),
+        "chat.find" | "projectSearch.toggle" => Some(Code::KeyF),
+        "commandPalette.toggle" => Some(Code::KeyK),
+        "filePicker.toggle" => Some(Code::KeyP),
+        "chat.newLocal" | "chat.new" | "chat.newWithoutProject" => Some(Code::KeyN),
+        "thread.undo" => Some(Code::KeyZ),
+        _ => None,
+    }
+}
+
 fn shell_default_bindings() -> Vec<Rule> {
     defaults()
         .into_iter()
-        .filter(|rule| {
-            matches!(
-                rule.command.as_str(),
-                "sidebar.toggle"
-                    | "threadPanel.toggle"
-                    | "chat.find"
-                    | "commandPalette.toggle"
-                    | "filePicker.toggle"
-                    | "projectSearch.toggle"
-                    | "chat.newLocal"
-                    | "chat.new"
-                    | "chat.newWithoutProject"
-                    | "thread.undo"
-            )
-        })
+        .filter(|rule| shell_route_code(&rule.command).is_some())
         .collect()
 }
 
@@ -55,21 +53,38 @@ pub struct ShellKeys {
     actions: Rc<RefCell<Actions>>,
     installed: Rc<Cell<bool>>,
     subscription: Rc<RefCell<Option<incular::core::HardwareKeySubscription>>>,
+    bindings: Rc<Vec<Rule>>,
 }
 
 impl ShellKeys {
+    pub fn new(profile: Option<&butler::profile::Profile>) -> Self {
+        let defaults = shell_default_bindings();
+        let bindings = profile
+            .and_then(|profile| {
+                profile
+                    .keybinding_snapshot(&defaults, &|command| shell_route_code(command).is_some())
+                    .ok()
+            })
+            .map(|snapshot| snapshot.rules)
+            .unwrap_or(defaults);
+        Self {
+            bindings: Rc::new(bindings),
+            ..Self::default()
+        }
+    }
+
     pub fn install(&self, cx: &BuildContext, allowed: impl Fn(Code) -> bool + 'static) {
         if self.installed.replace(true) {
             return;
         }
         let actions = self.actions.clone();
         let slot = self.subscription.clone();
+        let bindings = self.bindings.clone();
         cx.spawn_into(async {}, move |result, runtime| {
             if result.is_err() {
                 return;
             }
             let held_archive_undo = Cell::new(None);
-            let defaults = shell_default_bindings();
             let listener = runtime.add_hardware_key_handler(move |event| {
                 let modifiers = event.modifiers;
                 let primary = if cfg!(target_os = "macos") {
@@ -83,14 +98,31 @@ impl ShellKeys {
                     }
                     return false;
                 }
-                if event.is_composing || !allowed(event.code) {
+                let plain_escape = event.code == Code::Escape
+                    && !modifiers.meta()
+                    && !modifiers.ctrl()
+                    && !modifiers.alt()
+                    && !modifiers.shift();
+                let settings_accelerator =
+                    primary && event.code == Code::Comma && !modifiers.shift() && !modifiers.alt();
+                if event.is_composing {
+                    return false;
+                }
+                let command = if plain_escape || settings_accelerator {
+                    None
+                } else {
+                    resolve_native(&bindings, event, cfg!(target_os = "macos"), &|condition| {
+                        condition == "isDesktop"
+                    })
+                };
+                // The legacy gate is a window/page guard, not a binding.
+                // Remapping a command preserves its existing route policy.
+                if !allowed(command.and_then(shell_route_code).unwrap_or(event.code)) {
                     return false;
                 }
                 if event.repeat {
                     return Some(event.code) == held_archive_undo.get();
                 }
-                let command =
-                    resolve_native(&defaults, event, cfg!(target_os = "macos"), &|_| false);
                 let modifier_only = matches!(
                     event.code,
                     Code::AltLeft
@@ -111,12 +143,7 @@ impl ShellKeys {
                         return true;
                     }
                 }
-                if event.code == Code::Escape
-                    && !modifiers.meta()
-                    && !modifiers.ctrl()
-                    && !modifiers.alt()
-                    && !modifiers.shift()
-                {
+                if plain_escape {
                     let modal = actions.borrow().modal_dismiss.clone();
                     if modal.is_some_and(|modal| modal()) {
                         return true;
@@ -131,10 +158,8 @@ impl ShellKeys {
                     }
                     return false;
                 }
-                if !primary {
-                    return false;
-                }
-                if !modifiers.alt()
+                if primary
+                    && !modifiers.alt()
                     && (event.code == Code::KeyG || event.code == Code::KeyF && !modifiers.shift())
                 {
                     let search = actions.borrow().review_find.clone();
@@ -144,7 +169,7 @@ impl ShellKeys {
                 }
                 let action = {
                     let actions = actions.borrow();
-                    if event.code == Code::Comma && !modifiers.shift() && !modifiers.alt() {
+                    if settings_accelerator {
                         // T3 desktop's Settings menu accelerator is outside
                         // its editable command registry.
                         actions.settings.clone()
@@ -261,6 +286,36 @@ mod tests {
 
     #[test]
     fn pinned_sidebar_action_uses_the_logical_letter_in_the_mounted_workspace() {
+        probe_sidebar(
+            None,
+            (KeyboardKey::Character("a".into()), Code::KeyB),
+            (KeyboardKey::Character("b".into()), Code::KeyA),
+        );
+    }
+
+    #[test]
+    fn startup_loads_the_saved_sidebar_binding_instead_of_the_default() {
+        probe_sidebar(
+            Some(r#"[{"command":"sidebar.toggle","key":"mod+f9","when":"isDesktop"}]"#),
+            (KeyboardKey::Character("b".into()), Code::KeyB),
+            (KeyboardKey::Named(NamedKey::F9), Code::F9),
+        );
+    }
+
+    #[test]
+    fn malformed_binding_file_leaves_default_shortcuts_active() {
+        probe_sidebar(
+            Some("{ not even an array"),
+            (KeyboardKey::Named(NamedKey::F9), Code::F9),
+            (KeyboardKey::Character("b".into()), Code::KeyB),
+        );
+    }
+
+    fn probe_sidebar(
+        config: Option<&str>,
+        nonactivating: (KeyboardKey, Code),
+        activating: (KeyboardKey, Code),
+    ) {
         use butler::profile::Profile;
         use std::{
             fs,
@@ -282,6 +337,9 @@ mod tests {
         let path = temp.0.join("profile");
         let profile = Profile::new(&path);
         profile.complete_onboarding().unwrap();
+        if let Some(config) = config {
+            fs::write(path.join("keybindings.json"), config).unwrap();
+        }
         let mut app =
             crate::application(Some(path), Some(temp.0.clone()), "Fixture".into()).unwrap();
         let simulation = app.simulation();
@@ -300,17 +358,14 @@ mod tests {
             } else {
                 Code::ControlLeft
             };
-            let chord = |text: &str, code| {
+            let chord = |(key, code): (KeyboardKey, Code)| {
                 simulation.key_down(modifier).unwrap();
-                simulation
-                    .press_key(KeyboardKey::Character(text.into()), code)
-                    .unwrap();
+                simulation.press_key(key, code).unwrap();
                 simulation.key_up(modifier).unwrap();
             };
-            // A non-QWERTY input reports different physical and logical keys.
-            chord("a", Code::KeyB);
+            chord(nonactivating);
             simulation.focus("Settings").unwrap();
-            chord("b", Code::KeyA);
+            chord(activating);
             assert!(simulation.focus("Settings").is_err());
             simulation.focus("Add project").unwrap();
         });

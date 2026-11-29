@@ -260,7 +260,7 @@ fn application_with_services(
     .resolve()
     .route;
     let route = Signal::new(initial_route);
-    let shell_keys = shell_keys::ShellKeys::default();
+    let shell_keys = shell_keys::ShellKeys::new(profile.as_ref());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_review_find({
         let review = diff_panel.clone();
