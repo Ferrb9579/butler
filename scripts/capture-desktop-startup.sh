@@ -591,6 +591,52 @@ capture_archive_project_menu() {
   return 1
 }
 
+# The mouse/Escape check left the verified scope trigger focused. Exercise
+# native keyboard-only selection and reset in the same synthetic profile.
+# Only the non-destructive scope menu is used; verify both rows before Return.
+capture_archive_project_keyboard() {
+  local window=$1 app=$2 start=$3 tick phase key expect got
+  local all_row='101x26+499+151' project_row='110x23+525+187'
+  local chip='130x30+493+110' content='920x400+300+102'
+  local stem="$out/$2-archive-project-keyboard"
+  touch "$stem-unverified" || return 1
+  settings_phrase "$start" "$chip" 'All projects' 7 gray 400% >/dev/null || return 1
+  for phase in selected restored; do
+    if [[ "$phase" == selected ]]; then key=Up; expect='Launch Check'
+    else key=Down; expect='All projects'; fi
+    xdotool windowfocus "$window" key --clearmodifiers "$key" || return 1
+    got=0
+    for ((tick=0; tick<6; tick++)); do
+      "${capture[@]}" -window "$window" "$stem-$phase-menu.png" || return 1
+      if settings_phrase "$stem-$phase-menu.png" "$all_row" 'All projects' 7 gray 400% >/dev/null &&
+         settings_phrase "$stem-$phase-menu.png" "$project_row" 'Launch Check' 7 gray 400% >/dev/null; then
+        got=1
+        break
+      fi
+      sleep 0.22
+    done
+    if (( ! got )); then
+      xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+      return 1
+    fi
+    xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+    got=0
+    for ((tick=0; tick<6; tick++)); do
+      "${capture[@]}" -window "$window" "$stem-$phase.png" || return 1
+      if settings_phrase "$stem-$phase.png" "$chip" "$expect" 7 gray 400% >/dev/null &&
+         ! settings_phrase "$stem-$phase.png" "$all_row" 'All projects' 7 gray 400% >/dev/null &&
+         ! settings_phrase "$stem-$phase.png" "$project_row" 'Launch Check' 7 gray 400% >/dev/null &&
+         settings_phrase "$stem-$phase.png" "$content" 'Release launch check' 11 >/dev/null; then
+        got=1
+        break
+      fi
+      sleep 0.22
+    done
+    (( got )) || return 1
+  done
+  rm -f -- "$stem-unverified"
+}
+
 # Read-only proof against the synthetic copied profile. Do not activate Confirm.
 # The exact fixture row and color-verified destructive glyph identify the
 # icon-only action. Never click a guessed position or activate Confirm.
@@ -779,6 +825,11 @@ capture_native_populated_archive() {
     cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
     capture_archive_project_menu "$window" "$app" "$prefix-open.png" ||
       printf '%s: optional Archive project menu did not verify\n' "$app" >&2
+  fi
+  if [[ -f "$out/$app-archive-project-menu-closed.png" &&
+        ! -e "$out/$app-archive-project-menu-unverified" ]]; then
+    capture_archive_project_keyboard "$window" "$app" "$out/$app-archive-project-menu-closed.png" ||
+      printf '%s: optional Archive project keyboard flow did not verify\n' "$app" >&2
   fi
   if [[ "$app" == t3 && -f "$out/t3-archive-project-menu-closed.png" &&
         ! -e "$out/t3-archive-project-menu-unverified" ]]; then

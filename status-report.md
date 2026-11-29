@@ -509,3 +509,9 @@
 
 - Native T3 Code Project scope showed the two options and a prominent drop shadow that Butler lacked. The short popup now uses the source 288px contents plus 8px padding and 2px border (298px outer), includes the 2px vertical border allowance, and paints the reference foreground color on the selected check.
 - Both short and searchable popups now translate the source 0px/16px offset, 40px blur, -18px spread and 55% black shadow without painting it through the glass. A mounted test verifies the exact shadow shape on the short popup and that Escape closes it; the search and scope-selection tests still pass. Native raster comparison and full keyboard/radio semantics remain open.
+
+### 2026-11-29: Archive scope keyboard and radio semantics
+
+- Verified T3's exact Base UI 1.9.0 implementation against the pinned lockfile integrity. The short picker puts focus on the popup for a pointer open, on the first/last option for keyboard ArrowDown/ArrowUp open, and follows the highlighted item without changing the checked scope. Butler now follows that behavior, wraps the arrows, handles Home/End/Enter/Space, and returns to the trigger when dismissed.
+- Short options expose a single checked or unchecked `MenuItemRadio` under a named menu. A mounted test follows real pointer entry/exit, ArrowUp/Down, Home/End, confirmation after keyboard selection, Shift+Tab, and accessibility Activate. No archived thread mutation is used; project and environment scope mouse and searchable tests remain intact.
+- A bounded optional Linux capture verifies the same two menu labels before accepting any Return, switches to the one synthetic Project scope via ArrowUp, then restores All projects via ArrowDown. Validated successful and unsafe-missing-label mock paths. Actual new native evidence is pending. Typeahead and detailed forward Tab/focus-out parity are still open.

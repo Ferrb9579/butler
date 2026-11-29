@@ -421,7 +421,7 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
+fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths() {
     use incular::core::{KeyboardEvent, KeyboardKey, NamedKey};
     let tmp = Fixture::new();
     let state = tmp.0.join("profile");
@@ -452,7 +452,7 @@ fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
         .unwrap();
     }
     let mut runtime = app.into_runtime();
-    let has_menu_button = |runtime: &incular::runtime::Runtime| {
+    let menu_item_point = |runtime: &incular::runtime::Runtime| {
         let semantics = runtime.tree().semantics();
         let mut pending = semantics.roots().to_vec();
         while let Some(id) = pending.pop() {
@@ -460,19 +460,38 @@ fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
                 continue;
             };
             // The workspace behind Settings can have a same-name text node.
-            // Only the named button in the popup's own region proves it is open.
+            // Only the named radio item in the popup's own region proves it is open.
             if node.label.as_deref() == Some("Menu fixture only")
-                && node.role == incular::prelude::SemanticRole::Button
+                && node.role == incular::prelude::SemanticRole::MenuItemRadio
                 && (415.0..800.0).contains(&node.bounds.origin.x)
                 && (110.0..410.0).contains(&node.bounds.origin.y)
             {
-                return true;
+                return Some(Offset::new(
+                    node.bounds.origin.x + node.bounds.size.width / 2.0,
+                    node.bounds.origin.y + node.bounds.size.height / 2.0,
+                ));
             }
             pending.extend(node.children.iter().copied());
         }
-        false
+        None
     };
+    let has_menu_button = |runtime: &incular::runtime::Runtime| menu_item_point(runtime).is_some();
     assert!(has_menu_button(&runtime));
+    let focus_label = |runtime: &incular::runtime::Runtime| {
+        runtime.focused_element().and_then(|id| runtime.tree().focus_node_at(id))
+            .and_then(|node| node.debug_label())
+    };
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu"));
+    let second_row = menu_item_point(&runtime).unwrap();
+    for (position, expected) in [(second_row, "scope-menu-item-1"), (Offset::new(50.0, 780.0), "scope-menu")] {
+        let _ = runtime.handle_input(incular::core::InputEvent::Pointer {
+            phase: incular::core::PointerPhase::Move, position,
+        });
+        for _ in 0..3 {
+            runtime.run_frame(Constraints::tight(viewport)).unwrap();
+        }
+        assert_eq!(focus_label(&runtime).as_deref(), Some(expected));
+    }
     let (paint, _) = runtime.run_frame(Constraints::tight(viewport)).unwrap();
     assert!(paint.commands().iter().any(|command| matches!(
         command,
@@ -486,6 +505,73 @@ fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
     let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, Code::Escape));
     runtime.run_frame(Constraints::tight(viewport)).unwrap();
     assert!(!has_menu_button(&runtime));
+
+    let press = |runtime: &mut incular::runtime::Runtime, key, code| {
+        let key = KeyboardKey::Named(key);
+        assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(key.clone(), code)),
+            "{code:?} was not routed to the scope menu");
+        let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, code));
+        for _ in 0..3 {
+            runtime.run_frame(Constraints::tight(viewport)).unwrap();
+        }
+    };
+    // After a pointer open and Escape, the same trigger accepts the T3
+    // menu's ArrowUp open, which focuses the last item (not the checked one).
+    press(&mut runtime, NamedKey::ArrowUp, Code::ArrowUp);
+    assert!(has_menu_button(&runtime));
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-1"));
+    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-0"));
+    press(&mut runtime, NamedKey::End, Code::End);
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-1"));
+    press(&mut runtime, NamedKey::Home, Code::Home);
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-0"));
+    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    press(&mut runtime, NamedKey::Enter, Code::Enter);
+    assert!(!has_menu_button(&runtime));
+    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-0"));
+    // Navigation changed focus but only activation changed the filter.
+    let semantics = runtime.tree().semantics();
+    let mut pending = semantics.roots().to_vec();
+    let mut checked = Vec::new();
+    let mut labelled_menu_seen = false;
+    let mut all = None;
+    while let Some(id) = pending.pop() {
+        let Some(node) = semantics.node(id) else { continue };
+        if node.role == incular::prelude::SemanticRole::Menu && node.label.as_deref() == Some("Project scope") {
+            labelled_menu_seen = true;
+        }
+        if node.role == incular::prelude::SemanticRole::MenuItemRadio {
+            use incular::semantics::CheckedState;
+            match node.state.checked {
+                Some(CheckedState::Checked) => checked.push(node.label.as_deref()),
+                Some(CheckedState::Unchecked) if node.label.as_deref() == Some("All projects") => {
+                    all = Some(id);
+                }
+                _ => {}
+            }
+        }
+        pending.extend(node.children.iter().copied());
+    }
+    assert!(labelled_menu_seen);
+    assert_eq!(checked, [Some("Menu fixture only")]);
+    assert!(runtime.dispatch_semantic_action(all.expect("unchecked All projects"), SemanticAction::Activate));
+    runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    assert!(!has_menu_button(&runtime));
+
+    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    let tab = KeyboardKey::Named(NamedKey::Tab);
+    let down = KeyboardEvent {
+        modifiers: incular::core::Modifiers::SHIFT,
+        ..KeyboardEvent::key_down(tab.clone(), Code::Tab)
+    };
+    assert!(runtime.dispatch_keyboard_event(down));
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(tab, Code::Tab));
+    runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    assert!(!has_menu_button(&runtime));
+    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    assert!(has_menu_button(&runtime));
 }
 
 #[cfg(target_os = "linux")]

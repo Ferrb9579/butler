@@ -21,7 +21,7 @@ use incular::{
     },
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     io,
     path::PathBuf,
@@ -1113,6 +1113,70 @@ fn scope_header(
         .into()
 }
 
+/// The short SettingsScopeSentence uses Base UI Menu, not Combobox. Keep
+/// its actual focus on the menu (pointer) or the highlighted item (keyboard).
+#[derive(Clone)]
+struct ScopeMenuFocus {
+    popup: FocusNode,
+    rows: Rc<Vec<FocusNode>>,
+    active: Signal<Option<usize>>,
+    pointer: Rc<Cell<bool>>,
+}
+
+impl ScopeMenuFocus {
+    fn new(count: usize) -> Self {
+        let named = |name: String| {
+            let node = FocusNode::new();
+            node.set_debug_label(Some(name.into()));
+            node
+        };
+        Self {
+            popup: named("scope-menu".into()),
+            rows: Rc::new(
+                (0..count)
+                    .map(|index| named(format!("scope-menu-item-{index}")))
+                    .collect(),
+            ),
+            active: Signal::new(None),
+            pointer: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn signal_pointer(&self, index: usize) {
+        self.pointer.set(true);
+        if self.active.get() != Some(index) {
+            self.request(Some(index));
+        }
+    }
+
+    fn release_pointer(&self, index: usize) {
+        if self.pointer.get() && self.active.get() == Some(index) {
+            self.request(None);
+        }
+    }
+
+    fn request(&self, index: Option<usize>) {
+        self.active.set(index);
+        if let Some(row) = index.and_then(|index| self.rows.get(index)) {
+            row.request_focus();
+        } else {
+            self.popup.request_focus();
+        }
+    }
+
+    fn activation_index(&self, key: Code) -> Option<usize> {
+        let last = self.rows.len().checked_sub(1)?;
+        let active = self.active.get();
+        match key {
+            Code::ArrowDown => Some(active.filter(|i| *i < last).map_or(0, |i| i + 1)),
+            Code::ArrowUp => Some(active.filter(|i| *i > 0).map_or(last, |i| i - 1)),
+            Code::Home => Some(0),
+            Code::End => Some(last),
+            _ => None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scope_menu(
     session: MenuSession,
@@ -1140,7 +1204,13 @@ fn scope_menu(
         INK,
     ));
     items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
+    let searchable = options.len().saturating_sub(1) > 6;
+    let short = (!searchable).then(|| ScopeMenuFocus::new(options.len()));
+    let pointer_open = short.clone();
+    let keyboard_open = short.clone();
+    let opened = short.clone();
     let toggle = session.controller.clone();
+    let trigger_keys = session.controller.clone();
     let trigger_focus = session.trigger_focus.clone();
     let trigger = Button::with_child(
         format!("{axis}: {caption}"),
@@ -1166,17 +1236,44 @@ fn scope_menu(
         if toggle.is_open() {
             toggle.close();
         } else {
+            if let Some(short) = pointer_open.as_ref() {
+                short.pointer.set(true);
+                short.active.set(None);
+            }
             toggle.open(None);
         }
     });
     let trigger = Focus::new(trigger)
         .node(trigger_focus.clone())
         .skip_traversal(true)
-        .include_semantics(false);
+        .include_semantics(false)
+        .on_key_event(move |_, event| {
+            use incular::gestures::KeyEventResult;
+            let Some(short) = keyboard_open.as_ref() else {
+                return KeyEventResult::Ignored;
+            };
+            if trigger_keys.is_open()
+                || !event.state.is_down()
+                || event.repeat
+                || event.is_composing
+                || !event.modifiers.is_empty()
+            {
+                return KeyEventResult::Ignored;
+            }
+            let index = match event.code {
+                Code::ArrowDown | Code::Enter | Code::NumpadEnter | Code::Space => Some(0),
+                Code::ArrowUp => short.rows.len().checked_sub(1),
+                _ => return KeyEventResult::Ignored,
+            };
+            short.pointer.set(false);
+            short.active.set(index);
+            trigger_keys.open(None);
+            KeyEventResult::Handled
+        });
     let choose = Rc::new(on_select);
     let close = session.controller.clone();
     let reset = session.clone();
-    let searchable = options.len().saturating_sub(1) > 6;
+    let return_to_trigger = trigger_focus.clone();
     RawMenuAnchor::new(session.controller.clone(), move |_, layout| {
         // ComboboxSearchInput and ComboboxPopup in the pinned T3 source.
         const SEARCH_HEADER: f32 = 43.0;
@@ -1197,7 +1294,7 @@ fn scope_menu(
         let active = if searchable {
             Some(session.active.get())
         } else {
-            None
+            short.as_ref().and_then(|short| short.active.get())
         };
         let mut matching = Vec::new();
         for (index, option) in options.iter().enumerate() {
@@ -1246,34 +1343,96 @@ fn scope_menu(
                 || option.title.clone(),
                 |detail| format!("{}, {detail}", option.title),
             );
-            rows.push(Widget::from(
-                Button::with_child(
-                    accessible,
-                    Row::new(items)
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .spacing(8.0)
-                        .into(),
-                )
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .background(if highlighted {
+            let selected_item = selected == Some(index);
+            let button = Button::with_child(
+                accessible.clone(),
+                Row::new(items)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .spacing(8.0)
+                    .into(),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .background(if highlighted {
+                        if searchable {
                             Color::rgba(24, 24, 27, 23)
-                        } else if selected == Some(index) {
-                            // MenuRadioItem uses 8% ink; ComboboxItem uses 6%.
-                            Color::rgba(24, 24, 27, if searchable { 15 } else { 20 })
                         } else {
-                            Color::TRANSPARENT
+                            Color::rgba(244, 244, 245, 255)
+                        }
+                    } else if selected_item {
+                        // MenuRadioItem uses 8% ink; ComboboxItem uses 6%.
+                        Color::rgba(24, 24, 27, if searchable { 15 } else { 20 })
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .height(row_height)
+                    .border_radius(4.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0)),
+            );
+            let activate = Rc::new(move || {
+                close.close();
+                choose(index);
+            });
+            let pointer = activate.clone();
+            let button = button.on_click(move || pointer());
+            let row: Widget = if let Some(short) = short.as_ref() {
+                let node = short.rows[index].clone();
+                let pointer_focus = short.clone();
+                let pointer_move = short.clone();
+                let pointer_leave = short.clone();
+                let keyboard_confirm = activate.clone();
+                let popup_item = Focus::new(
+                    MouseRegion::new(button)
+                        .on_enter(move |event| {
+                            if event.kind != incular::core::PointerDeviceKind::Touch {
+                                pointer_focus.signal_pointer(index);
+                            }
                         })
-                        .height(row_height)
-                        .border_radius(4.0)
-                        .padding(EdgeInsets::symmetric(8.0, 0.0)),
+                        .on_hover(move |event| {
+                            if event.kind != incular::core::PointerDeviceKind::Touch {
+                                pointer_move.signal_pointer(index);
+                            }
+                        })
+                        .on_exit(move |_| pointer_leave.release_pointer(index)),
                 )
-                .on_click(move || {
-                    close.close();
-                    choose(index);
-                }),
-            ));
+                .node(node.clone())
+                .skip_traversal(true)
+                .descendants_are_focusable(false)
+                .include_semantics(false)
+                .on_key_event(move |_, event| {
+                    use incular::gestures::KeyEventResult;
+                    if event.state.is_down()
+                        && !event.repeat
+                        && !event.is_composing
+                        && event.modifiers.is_empty()
+                        && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                    {
+                        keyboard_confirm();
+                        KeyEventResult::Handled
+                    } else {
+                        KeyEventResult::Ignored
+                    }
+                });
+                let semantic_focus = short.clone();
+                Semantics::new(popup_item)
+                    .container(true)
+                    .exclude_semantics(true)
+                    .role(SemanticRole::MenuItemRadio)
+                    .checked(selected_item)
+                    .label(accessible)
+                    .focusable(true)
+                    .focused(highlighted)
+                    .on_focus(move || {
+                        semantic_focus.pointer.set(false);
+                        semantic_focus.request(Some(index));
+                    })
+                    .on_tap(move || activate())
+                    .into()
+            } else {
+                button.into()
+            };
+            rows.push(row);
             total_height += row_height;
             if !searchable && index == 0 && options.len() > 1 {
                 // MenuSeparator: mx-2, my-1, h-px.
@@ -1470,6 +1629,50 @@ fn scope_menu(
             Widget::from(plate),
         ])
         .clip_behavior(incular::config::Clip::None);
+        let plate: Widget = if let Some(short) = short.as_ref() {
+            let navigation = short.clone();
+            let dismiss_with_tab = close.clone();
+            let popup = Focus::new(plate)
+                .node(short.popup.clone())
+                .skip_traversal(true)
+                .include_semantics(false)
+                .on_key_event(move |_, event| {
+                    use incular::gestures::KeyEventResult;
+                    if !event.state.is_down() || event.is_composing {
+                        return KeyEventResult::Ignored;
+                    }
+                    if event.code == Code::Tab
+                        && !event.modifiers.alt()
+                        && !event.modifiers.ctrl()
+                        && !event.modifiers.meta()
+                    {
+                        dismiss_with_tab.close();
+                        return if event.modifiers.shift() {
+                            KeyEventResult::Handled
+                        } else {
+                            KeyEventResult::Ignored
+                        };
+                    }
+                    if !event.modifiers.is_empty() {
+                        return KeyEventResult::Ignored;
+                    }
+                    if let Some(index) = navigation.activation_index(event.code) {
+                        navigation.pointer.set(false);
+                        navigation.request(Some(index));
+                        KeyEventResult::Handled
+                    } else {
+                        KeyEventResult::Ignored
+                    }
+                });
+            Semantics::new(popup)
+                .container(true)
+                .explicit_child_nodes(true)
+                .role(SemanticRole::Menu)
+                .label(axis)
+                .into()
+        } else {
+            plate.into()
+        };
         let dismiss = close.clone();
         let grouped = TapRegion::new(plate)
             .group_id(layout.tap_region_group_id.clone())
@@ -1477,7 +1680,17 @@ fn scope_menu(
         Stack::new([Positioned::new(grouped).left(x).top(y).width(width)]).into()
     })
     .use_root_overlay(true)
-    .on_close(move || reset.clear_query())
+    .on_open(move || {
+        if let Some(short) = opened.as_ref() {
+            short.request(short.active.get());
+        }
+    })
+    .on_close(move || {
+        reset.clear_query();
+        if !searchable {
+            return_to_trigger.request_focus();
+        }
+    })
     .child_focus_node(trigger_focus)
     .child(trigger)
     .into()
