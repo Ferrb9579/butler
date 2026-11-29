@@ -794,12 +794,7 @@ fn application_with_services(
                     let files = files.clone();
                     let open_files: Rc<dyn Fn()> = Rc::new(move || {
                         if file_check() {
-                            files.open_path(
-                                file_scope.root.clone(),
-                                Some(file_scope.thread),
-                                Default::default(),
-                                None,
-                            );
+                            files.open_root_folder(file_scope.root.clone(), file_scope.thread);
                         }
                     });
                     let diff_panel = diff_panel.clone();
@@ -7803,6 +7798,14 @@ mod ui_tests {
                     sim.press_key(KeyboardKey::Character("ф".into()), Code::KeyF)
                         .unwrap();
                     wait_for("Refresh workspace files");
+                    assert!(
+                        sim.focus(
+                            "Could not preview file: Select a regular file in the open project."
+                        )
+                        .is_err()
+                    );
+                    assert!(sim.focus("Show file explorer").is_err());
+                    assert!(sim.focus("Hide file explorer").is_err());
                 }
                 assert!(sim.focus("Open a surface").is_err());
             });

@@ -221,7 +221,7 @@ impl Control {
                     .into(),
             ])
             .cross_axis_alignment(CrossAxisAlignment::Center);
-            Button::with_child(title, content.into())
+            let button = Button::with_child(title, content.into())
                 .enabled(enabled)
                 .on_click(move || {
                     if let Some(run) = &action {
@@ -238,8 +238,19 @@ impl Control {
                         } else {
                             Color::TRANSPARENT
                         }),
+                );
+            if enabled {
+                button.into()
+            } else {
+                // T3's non-Git Diff row remains visible with a reason tooltip.
+                RawTooltip::new(
+                    "Diff is only available for server threads in Git repositories.",
+                    button,
                 )
+                .prefer_below(false)
+                .vertical_offset(4.0)
                 .into()
+            }
         };
         let body: Widget = Column::new([
             heading.into(),

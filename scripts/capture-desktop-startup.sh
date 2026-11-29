@@ -3009,9 +3009,12 @@ empty_launcher_files_ready() {
   # Native T3 labels the focused search near y57, above the launcher
   # heading crop. A real root fixture item also has to appear.
   { settings_phrase "$frame" '139x22+786+47' 'Search files' 7 gray 400% >/dev/null ||
-    settings_phrase "$frame" '205x28+760+43' 'Search files' 7 gray 400% >/dev/null; } &&
+    settings_phrase "$frame" '205x28+760+43' 'Search files' 7 gray 400% >/dev/null ||
+    settings_phrase "$frame" '235x36+760+80' 'Search files' 11 gray 300% >/dev/null ||
+    settings_phrase "$frame" '214x24+1064+87' 'Search files' 11 >/dev/null; } &&
     settings_phrase "$frame" '535x350+745+75' 'decoy.txt' 11 >/dev/null &&
-    ! settings_phrase "$frame" '675x740+605+60' 'Open a surface' 11 >/dev/null
+    ! settings_phrase "$frame" '675x740+605+60' 'Open a surface' 11 >/dev/null &&
+    ! settings_phrase "$frame" '315x36+740+417' 'Could not preview file' 11 >/dev/null
 }
 
 capture_empty_launcher() {

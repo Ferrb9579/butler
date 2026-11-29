@@ -614,6 +614,45 @@ impl Files {
         self
     }
 
+    /// Open the registered workspace root as a folder surface, not as a file
+    /// preview. An empty relative path has no file bytes to load.
+    pub fn open_root_folder(&self, root: PathBuf, thread: uuid::Uuid) {
+        if let Some(layout) = &self.panel_layout {
+            layout.show(&crate::right_panel_layout::Scope {
+                root: root.clone(),
+                thread,
+            });
+        }
+        let key = FileKey {
+            root,
+            thread: Some(thread),
+            path: PathBuf::new(),
+        };
+        let mut tabs = self.opened.get();
+        let existing = tabs.iter().position(|tab| tab.key == key);
+        if !existing.is_some_and(|index| tabs[index].folder_trail().is_some()) {
+            let id = self.file_generation.get().wrapping_add(1);
+            self.file_generation.set(id);
+            let tab = Rc::new(OpenedFile {
+                key: key.clone(),
+                id,
+                line: None,
+                from_markdown_link: false,
+                body: Loading::Ready(Rc::new(PaneContent::Folder(PathBuf::new()))),
+            });
+            if let Some(index) = existing {
+                tabs[index] = tab;
+            } else {
+                tabs.push(tab);
+            }
+            self.preview_scrolls
+                .borrow_mut()
+                .insert(key.clone(), FileViewport::default());
+            self.opened.set(tabs);
+        }
+        self.select_file(key);
+    }
+
     pub fn open_path(
         &self,
         root: PathBuf,
