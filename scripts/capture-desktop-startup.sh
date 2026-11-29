@@ -2649,14 +2649,16 @@ capture_large_file_search() {
 native_file_tree_src() {
   local file=$1 tree=$2 observed
   if settings_phrase "$file" "$tree" src 11; then return 0; fi
-  # The narrow fixture label was misread as “sre” in sparse OCR. Only
-  # accept the independently observed exact chevron and name in this row.
+  # Sparse OCR conflates the tiny fixture's folder label with the icon.
+  # Isolate only the exact text; separate checks still require both
+  # descendants to disappear and project-note.txt to return after reopening.
   observed=$(
-    "${transform[@]}" "$file" -crop '60x23+1049+113' +repage -resize 400% -colorspace gray png:- |
-      tesseract stdin stdout --psm 7 2>/dev/null |
+    "${transform[@]}" "$file" -crop '32x19+1062+124' +repage -resize 500% \
+      -colorspace gray -bordercolor white -border 10 png:- |
+      tesseract stdin stdout --psm 7 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyz 2>/dev/null |
       awk '{$1=$1; print}'
   ) || return 1
-  if [[ "$observed" == '> src' ]]; then printf '1077 125\n'; else return 1; fi
+  if [[ "$observed" == src ]]; then printf '1078 133\n'; else return 1; fi
 }
 
 capture_native_file_tree_bulk() {
@@ -4170,7 +4172,8 @@ capture_native_multiple_review_files() {
   coordinates=$(settings_phrase "$prefix-one.png" "$pane" 'working-review.txt' 11) || return 1
   read -r x first_y <<<"$coordinates"
   working_review_line "$prefix-one.png" "$pane" "$first_y" || return 1
-  coordinates=$(settings_phrase "$prefix-one.png" "$pane" 'zz-review-file.txt' 11) || return 1
+  coordinates=$(settings_phrase "$prefix-one.png" "$pane" 'zz-review-file.txt' 11) ||
+    coordinates=$(settings_phrase "$prefix-one.png" "$pane" 'zz-review-file.txt' 6) || return 1
   read -r x y <<<"$coordinates"
   (( x >= 770 && x <= 1095 && y > first_y && y <= 196 )) || return 1
   # The collapsed state is the negative. Never accept a second body

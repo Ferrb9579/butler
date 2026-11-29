@@ -2306,8 +2306,10 @@ mod ui_tests {
             assert_eq!(fs::read(registry).unwrap(), before);
             assert!(!target_before.exists());
             sim.click("Create & Clone").unwrap();
+            // The previous project's identical provider button can remain
+            // visible during the worker. Require the newly active project.
             for _ in 0..100 {
-                if sim.focus("Open provider settings").is_ok() {
+                if sim.focus("New thread in CaseRepo").is_ok() {
                     return;
                 }
                 thread::sleep(Duration::from_millis(10));
@@ -3896,6 +3898,7 @@ mod ui_tests {
                 follow_ups: Vec::new(),
             })
             .unwrap();
+        let saved = Profile::new(&state);
         let mut app = application_with_services(
             Some(state),
             Some(tmp.0.clone()),
@@ -3933,6 +3936,12 @@ mod ui_tests {
                 }),
                 ..Default::default()
             }),
+        )
+        .unwrap();
+        app.run_window_frame_at(
+            app.primary_window(),
+            Constraints::tight(Size::new(1280.0, 800.0)),
+            std::time::Instant::now(),
         )
         .unwrap();
         let (send, receive) = std::sync::mpsc::channel();
@@ -4042,6 +4051,24 @@ mod ui_tests {
                 }),
                 "file-tree selection must reveal the exact patch, not open or expand another file"
             );
+            assert_eq!(saved.diff_file_tree_width().unwrap(), None);
+            // Pressing on the four-pixel divider focuses it. The live drag
+            // changes the width without touching the independent preview pane.
+            let start = Offset::new(1067.0, 460.0);
+            sim.click_at(start).unwrap();
+            sim.press(Code::Home).unwrap();
+            assert_eq!(saved.diff_file_tree_width().unwrap(), Some(160.0));
+            sim.press(Code::ArrowLeft).unwrap();
+            assert_eq!(saved.diff_file_tree_width().unwrap(), Some(176.0));
+            let start = Offset::new(1106.0, 460.0);
+            let end = Offset::new(1074.0, 460.0);
+            sim.mouse().down(start).unwrap();
+            sim.mouse().move_to(Offset::new(1090.0, 460.0)).unwrap();
+            sim.mouse().move_to(end).unwrap();
+            assert_eq!(saved.diff_file_tree_width().unwrap(), Some(176.0));
+            sim.mouse().up(end).unwrap();
+            assert_eq!(saved.diff_file_tree_width().unwrap(), Some(208.0));
+            assert_eq!(saved.file_pane_widths().unwrap().explorer, None);
             sim.click("Hide file tree").unwrap();
             wait_for("Show file tree");
             assert!(sim.focus("Reveal bravo.txt in diff").is_err());

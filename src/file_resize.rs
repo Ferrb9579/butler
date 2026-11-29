@@ -1,4 +1,4 @@
-//! Local pointer/keyboard size policy for T3's two left-edge separators.
+//! Local pointer/keyboard size policy for T3's left-edge separators.
 //! Source: useResizableWidth, useResizeDrag and FileExplorerPane (v0.1.11).
 use incular::{gestures::MouseCursor, prelude::*, widgets::HitTestBehavior};
 use std::{cell::RefCell, rc::Rc};
@@ -30,6 +30,13 @@ impl Bounds {
             max,
             default: 256.0_f32.clamp(min, max),
         }
+    }
+
+    pub fn changes_explorer(row: f32) -> Self {
+        let min = 160.0;
+        let default = (row * 0.4).clamp(min, 256.0);
+        let max = (row - 256.0).max(default).clamp(min, 560.0);
+        Self { min, max, default }
     }
 
     pub fn choose(self, preferred: Option<f32>) -> f32 {
@@ -229,6 +236,23 @@ mod tests {
         assert_eq!(tree.keyboard(256.0, Code::Home), Some(160.0));
         assert_eq!(tree.keyboard(256.0, Code::End), Some(284.0));
         assert_eq!(tree.keyboard(256.0, Code::Escape), None);
+    }
+
+    #[test]
+    fn changes_files_preserve_the_responsive_default_and_code_reserve() {
+        let short = Bounds::changes_explorer(320.0);
+        assert_eq!(short.choose(None), 160.0);
+        assert_eq!(short.choose(Some(500.0)), 160.0);
+        let mid = Bounds::changes_explorer(500.0);
+        assert_eq!(mid.choose(None), 200.0);
+        assert_eq!(mid.keyboard(200.0, Code::ArrowLeft), Some(216.0));
+        assert_eq!(mid.keyboard(200.0, Code::End), Some(244.0));
+        let wide = Bounds::changes_explorer(960.0);
+        assert_eq!(wide.choose(None), 256.0);
+        assert_eq!(wide.choose(Some(600.0)), 560.0);
+        assert_eq!(wide.keyboard(560.0, Code::ArrowRight), Some(544.0));
+        assert_eq!(mid.choose(Some(544.0)), 244.0);
+        assert_eq!(wide.choose(Some(544.0)), 544.0);
     }
 
     #[test]

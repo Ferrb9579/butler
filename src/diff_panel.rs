@@ -4,6 +4,7 @@ use crate::diff_file_tree::{Entry as FileTreeEntry, RevealBridge, TreePanel};
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette};
 use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
+use crate::file_resize::{Bounds, Separator};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
@@ -396,6 +397,8 @@ pub struct Pane {
     copies: diff_panel_view::PathCopy,
     services: ReviewServices,
     file_tree: TreePanel,
+    tree_width: Signal<Option<f32>>,
+    tree_resize: Separator<()>,
 }
 
 impl Pane {
@@ -411,6 +414,9 @@ impl Pane {
             .as_ref()
             .and_then(|p| p.diff_layout().ok())
             .unwrap_or_default();
+        let tree_width = profile
+            .as_ref()
+            .and_then(|p| p.diff_file_tree_width().ok().flatten());
         Self {
             profile,
             selection: Signal::new(selection),
@@ -430,6 +436,8 @@ impl Pane {
             copies: diff_panel_view::PathCopy::new(clipboard),
             services: ReviewServices::default(),
             file_tree: TreePanel::default(),
+            tree_width: Signal::new(tree_width),
+            tree_resize: Separator::new(),
         }
     }
 
@@ -806,6 +814,7 @@ impl Pane {
     }
 
     pub fn close(&self) {
+        self.tree_resize.cancel();
         self.copies.reset();
         self.file_tree.reset_selection();
         self.scopes.close();
@@ -1145,6 +1154,7 @@ impl Pane {
         let file_tree_shown = self.file_tree.shown.get();
         if !patch_files.is_empty() {
             let tree_visibility = self.file_tree.shown.clone();
+            let tree_resize = self.tree_resize.clone();
             let tree_label = if file_tree_shown {
                 "Hide file tree"
             } else {
@@ -1163,6 +1173,7 @@ impl Pane {
                         }),
                 )
                 .on_click(move || {
+                    tree_resize.cancel();
                     tree_visibility.set(!tree_visibility.get());
                 });
             controls.push(
@@ -1208,16 +1219,35 @@ impl Pane {
                 })
                 .collect();
             let expanded = self.expanded.clone();
+            let bounds = Bounds::changes_explorer(width);
+            let ordinary = bounds.choose(self.tree_width.get());
+            let tree_width = self.tree_resize.width(&(), ordinary, bounds);
+            let saved_width = self.tree_width.clone();
+            let profile = self.profile.clone();
+            let handle = self.tree_resize.widget(
+                (),
+                "Resize Changes files",
+                tree_width,
+                bounds,
+                move |(), chosen| {
+                    saved_width.set(Some(chosen));
+                    if let Some(profile) = &profile
+                        && let Err(error) = profile.save_diff_file_tree_width(chosen)
+                    {
+                        eprintln!("Could not save Changes Files width: {error}");
+                    }
+                },
+            );
             let panel = self.file_tree.view(
                 &entries,
-                (width * 0.4).clamp(145.0, 330.0),
+                tree_width - 1.0,
                 Rc::new(move |path| {
                     expanded.update(|paths| {
                         paths.insert(path.to_vec());
                     });
                 }),
             );
-            Row::new([
+            let columns = Row::new([
                 Widget::from(Expanded::new(content)),
                 Container::new()
                     .width(1.0)
@@ -1225,7 +1255,16 @@ impl Pane {
                     .into(),
                 panel,
             ])
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch);
+            Stack::new([
+                Widget::from(columns),
+                Positioned::new(handle)
+                    .right(tree_width - 4.0)
+                    .top(0.0)
+                    .bottom(0.0)
+                    .into(),
+            ])
+            .fit(incular::widgets::StackFit::Expand)
             .into()
         } else {
             content

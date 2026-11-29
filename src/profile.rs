@@ -287,6 +287,35 @@ impl Profile {
         self.write_setting("rendered-file-markdown", if rendered { b"1" } else { b"0" })
     }
 
+    /// Independent of the preview explorer, as in t3code:diff-file-tree-width.
+    pub fn diff_file_tree_width(&self) -> io::Result<Option<f32>> {
+        let file = match File::open(self.directory.join("diff-file-tree-width")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(33).read_to_end(&mut data)?;
+        let value = (data.len() <= 32)
+            .then(|| std::str::from_utf8(&data).ok())
+            .flatten()
+            .and_then(|text| text.parse::<f32>().ok())
+            .filter(|value| (160.0..=560.0).contains(value));
+        value.map(Some).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Invalid Changes Files width.")
+        })
+    }
+
+    pub fn save_diff_file_tree_width(&self, width: f32) -> io::Result<()> {
+        if !(160.0..=560.0).contains(&width) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid Changes Files width.",
+            ));
+        }
+        self.write_setting("diff-file-tree-width", width.to_string().as_bytes())
+    }
+
     pub fn diff_layout(&self) -> io::Result<crate::review_patch::DiffLayout> {
         use crate::review_patch::DiffLayout;
         let file = match File::open(self.directory.join("diff-layout")) {
@@ -669,6 +698,32 @@ mod tests {
         );
         assert!(profile.complete_onboarding().is_err());
         assert_eq!(fs::read(profile.marker()).unwrap(), b"unknown");
+    }
+
+    #[test]
+    fn changes_files_width_is_bounded_and_separate_from_the_preview() {
+        let root = TestRoot::create();
+        let profile = Profile::new(&root.0);
+        profile
+            .save_file_pane_widths(&FilePaneWidths {
+                explorer: Some(222.0),
+                panels: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(profile.diff_file_tree_width().unwrap(), None);
+        profile.save_diff_file_tree_width(216.4).unwrap();
+        assert_eq!(
+            Profile::new(&root.0).diff_file_tree_width().unwrap(),
+            Some(216.4)
+        );
+        assert_eq!(profile.file_pane_widths().unwrap().explorer, Some(222.0));
+        assert!(profile.save_diff_file_tree_width(f32::NAN).is_err());
+        assert_eq!(profile.diff_file_tree_width().unwrap(), Some(216.4));
+        fs::write(root.0.join("diff-file-tree-width"), b"9999").unwrap();
+        assert_eq!(
+            profile.diff_file_tree_width().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
