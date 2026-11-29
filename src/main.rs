@@ -5075,8 +5075,8 @@ mod ui_tests {
         );
         assert_eq!(
             wrapped,
-            Size::new(284.0, 40.0),
-            "source uses the 540px field pane with a 256px explorer"
+            Size::new(283.0, 40.0),
+            "source uses the 540px pane minus its 1px border and 256px explorer"
         );
         interact(&mut app, |sim| {
             sim.click("Disable word wrap").unwrap();
@@ -5092,7 +5092,7 @@ mod ui_tests {
             .unwrap();
         let (point, unwrapped) = highlighted(paint.commands()).expect("unwrapped match is painted");
         assert!((80.0..760.0).contains(&point.y));
-        assert_eq!(unwrapped, Size::new(284.0, 20.0));
+        assert_eq!(unwrapped, Size::new(283.0, 20.0));
         assert!(
             actual_row(paint.commands(), point, unwrapped),
             "unwrapped highlight must still cover the actual matched glyphs"
@@ -5824,7 +5824,7 @@ mod ui_tests {
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
         let sample = root.join("sample.md");
-        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n";
+        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\n> Quoted preview.\r\n\r\n***\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n";
         fs::write(&sample, source).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Markdown fixture")
@@ -5862,6 +5862,7 @@ mod ui_tests {
                 }
                 assert!(wait_for("Show markdown source"));
                 assert!(wait_for("Folded paragraph text."));
+                assert!(wait_for("Quoted preview."));
                 assert!(wait_for("Styled bold and italic beside strike."));
                 assert!(sim.focus("Edit file: sample.md").is_err());
                 if !reopen {
@@ -5899,16 +5900,32 @@ mod ui_tests {
                         .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
                         .ok()
                         .and_then(|transfer| transfer.plain_text_value().ok().flatten());
-                    send.send(copied).unwrap();
+                    let semantics = runtime.tree().semantics();
+                    let mut nodes = semantics.roots().to_vec();
+                    let mut positions = [None; 2];
+                    while let Some(id) = nodes.pop() {
+                        let Some(node) = semantics.node(id) else {
+                            continue;
+                        };
+                        match node.label.as_deref() {
+                            Some("Folded paragraph text.") => {
+                                positions[0] = Some(node.bounds.origin.x)
+                            }
+                            Some("Quoted preview.") => positions[1] = Some(node.bounds.origin.x),
+                            _ => {}
+                        }
+                        nodes.extend(node.children.iter().copied());
+                    }
+                    send.send((copied, positions)).unwrap();
                 });
                 app.process_runtime_work();
-                let copied = receive
-                    .try_recv()
-                    .unwrap()
-                    .expect("rendered selection copied");
+                let (copied, [ordinary, quoted]) = receive.try_recv().unwrap();
+                let copied = copied.expect("rendered selection copied");
+                let inset = quoted.unwrap() - ordinary.unwrap();
+                assert!((inset - 14.8).abs() < 0.25, "quote inset: {inset}");
                 assert_eq!(
                     copied.as_ref(),
-                    "Rendered heading\n\nFolded paragraph text.\n\nStyled bold and italic beside strike.",
+                    "Rendered heading\n\nFolded paragraph text.\n\nQuoted preview.\n\nStyled bold and italic beside strike.",
                 );
             }
             assert_eq!(fs::read_to_string(&sample).unwrap(), source);
@@ -5917,6 +5934,79 @@ mod ui_tests {
                 !reopen
             );
         }
+    }
+
+    #[test]
+    fn file_markdown_mixed_list_keeps_numbering_and_replaces_only_the_task_marker() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("order.md");
+        let source = "98. Early item\n99. [x] Completed choice\n1. Final item\n";
+        fs::write(&path, source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Ordered fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("order").unwrap();
+            let wait_for = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait_for("Open file: order.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for("Show markdown source"));
+            assert!(wait_for("Early item"));
+            assert!(wait_for("Completed choice"));
+            assert!(wait_for("Final item"));
+            assert!(wait_for("Toggle task"));
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            let mut labels = Vec::new();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if let Some(label) = &node.label {
+                    labels.push((node.role, label.clone()));
+                }
+                ids.extend(node.children.iter().copied());
+            }
+            send.send(labels).unwrap();
+        });
+        app.process_runtime_work();
+        let labels = receive.try_recv().unwrap();
+        let includes = |needle: &str| labels.iter().any(|(_, label)| label.contains(needle));
+        assert!(
+            includes("98.") && includes("100.") && !includes("99."),
+            "{labels:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

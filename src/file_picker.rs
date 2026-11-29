@@ -703,7 +703,15 @@ impl Files {
         let bounds = Bounds::panel(viewport, sidebar);
         let ordinary = bounds.choose(self.widths.get().get_panel(root, thread));
         let width = self.panel_resize.width(&scope, ordinary, bounds);
-        let panel = self.panel(root, project, thread, width, draft)?;
+        // Pinned T3 PreviewPanelShell inline mode has a real 1px left
+        // border. Its width includes the border; the child is width - 1.
+        let panel = self.panel(root, project, thread, width - 1.0, draft)?;
+        let panel: Widget = Row::new([
+            Widget::from(Container::new().width(1.0).color(RULE)),
+            Expanded::new(panel).into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into();
         let saved = self.clone();
         let handle = self.panel_resize.widget(
             scope,

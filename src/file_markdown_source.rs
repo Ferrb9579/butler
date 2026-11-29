@@ -135,14 +135,23 @@ pub struct InlineRun {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewBlock {
     Paragraph(Vec<InlineRun>),
-    Heading { level: u8, runs: Vec<InlineRun> },
-    TaskList(Vec<PreviewTask>),
+    Heading {
+        level: u8,
+        runs: Vec<InlineRun>,
+    },
+    List {
+        start: Option<u64>,
+        items: Vec<PreviewListItem>,
+    },
+    Quote(Vec<Vec<InlineRun>>),
+    Rule,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreviewTask {
-    pub marker: TaskMarker,
+pub struct PreviewListItem {
+    pub marker: Option<TaskMarker>,
     pub runs: Vec<InlineRun>,
+    pub loose: bool,
 }
 
 #[derive(Default)]
@@ -198,13 +207,13 @@ impl BlockBuilder {
 }
 
 #[derive(Default)]
-struct TaskBuilder {
+struct ListItemBuilder {
     marker: Option<TaskMarker>,
     body: BlockBuilder,
     loose_paragraph: Option<bool>,
 }
 
-impl TaskBuilder {
+impl ListItemBuilder {
     fn start_paragraph(&mut self) -> Option<()> {
         if self.loose_paragraph.is_some() || !self.body.runs.is_empty() {
             return None;
@@ -225,13 +234,14 @@ impl TaskBuilder {
         (self.loose_paragraph != Some(false)).then_some(&mut self.body)
     }
 
-    fn finish(self) -> Option<PreviewTask> {
+    fn finish(self) -> Option<PreviewListItem> {
         if self.loose_paragraph == Some(true) || !self.body.styles.is_empty() {
             return None;
         }
-        Some(PreviewTask {
-            marker: self.marker?,
+        Some(PreviewListItem {
+            marker: self.marker,
             runs: self.body.runs,
+            loose: self.loose_paragraph.is_some(),
         })
     }
 }
@@ -259,7 +269,7 @@ fn inline_event(block: &mut BlockBuilder, event: Event<'_>) -> Option<()> {
 
 /// Render supported full documents, rather than silently dropping markup.
 /// This pass supports headings and paragraphs with normal, bold, italic,
-/// and struck text, plus task-only lists. Links, custom tags and unsupported
+/// and struck text, plus flat lists with optional task markers. Links, custom tags and unsupported
 /// block or inline content remain source-only.
 pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
     if text.len() > 1024 * 1024 {
@@ -281,8 +291,9 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
         | Options::ENABLE_TASKLISTS;
     let mut blocks = vec![];
     let mut pending = None::<BlockBuilder>;
-    let mut list = None::<Vec<PreviewTask>>;
-    let mut task = None::<TaskBuilder>;
+    let mut list = None::<(Option<u64>, Vec<PreviewListItem>)>;
+    let mut quote = None::<Vec<Vec<InlineRun>>>;
+    let mut task = None::<ListItemBuilder>;
     for (index, (event, range)) in Parser::new_ext(&masked, options)
         .into_offset_iter()
         .enumerate()
@@ -299,24 +310,50 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                 {
                     active.marker = Some(task_marker_at(text, range.start, checked)?);
                 }
-                Event::End(TagEnd::Item) => list.as_mut()?.push(task.take()?.finish()?),
+                Event::End(TagEnd::Item) => list.as_mut()?.1.push(task.take()?.finish()?),
                 event => inline_event(active.inline()?, event)?,
             }
         } else if list.is_some() {
             match event {
-                Event::Start(Tag::Item) => task = Some(TaskBuilder::default()),
-                Event::End(TagEnd::List(_)) => {
-                    let finished = list.take()?;
-                    if finished.is_empty() {
+                Event::Start(Tag::Item) => task = Some(ListItemBuilder::default()),
+                Event::End(TagEnd::List(ordered)) => {
+                    let (start, items) = list.take()?;
+                    if items.is_empty() || start.is_some() != ordered {
                         return None;
                     }
-                    blocks.push(PreviewBlock::TaskList(finished));
+                    blocks.push(PreviewBlock::List { start, items });
                 }
                 _ => return None,
             }
+        } else if let Some(paragraphs) = quote.as_mut() {
+            match event {
+                Event::Start(Tag::Paragraph) if pending.is_none() => {
+                    pending = Some(BlockBuilder::default());
+                }
+                Event::End(TagEnd::Paragraph) => {
+                    let PreviewBlock::Paragraph(runs) = pending.take()?.finish(0)? else {
+                        return None;
+                    };
+                    paragraphs.push(runs);
+                }
+                Event::End(TagEnd::BlockQuote(None)) if pending.is_none() => {
+                    let finished = quote.take()?;
+                    if finished.is_empty() {
+                        return None;
+                    }
+                    blocks.push(PreviewBlock::Quote(finished));
+                }
+                event => inline_event(pending.as_mut()?, event)?,
+            }
         } else {
             match event {
-                Event::Start(Tag::List(_)) if pending.is_none() => list = Some(Vec::new()),
+                Event::Rule if pending.is_none() => blocks.push(PreviewBlock::Rule),
+                Event::Start(Tag::BlockQuote(None)) if pending.is_none() => {
+                    quote = Some(Vec::new())
+                }
+                Event::Start(Tag::List(start)) if pending.is_none() => {
+                    list = Some((start, Vec::new()))
+                }
                 Event::Start(Tag::Paragraph) if pending.is_none() => {
                     pending = Some(BlockBuilder::default());
                 }
@@ -334,7 +371,8 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
             }
         }
     }
-    (pending.is_none() && list.is_none() && task.is_none() && !blocks.is_empty()).then_some(blocks)
+    (pending.is_none() && quote.is_none() && list.is_none() && task.is_none() && !blocks.is_empty())
+        .then_some(blocks)
 }
 
 #[cfg(test)]
@@ -356,7 +394,6 @@ mod tests {
             ]),
         );
         for input in [
-            "Plain\n\n- ordinary item",
             "Plain `inline code`",
             "[click](https://example.com)",
             "<img src=x>",
@@ -404,22 +441,22 @@ mod tests {
     fn task_list_projection_keeps_checked_states_original_marker_offsets_and_inline_format() {
         let text = "\u{feff}---\r\npath: /hidden/char-é\r\n---\r\n# Title\r\n\r\n- [ ] **First**\r\n\r\n- [X] Second\r\n";
         let blocks = preview_blocks(text).unwrap();
-        let PreviewBlock::TaskList(items) = &blocks[1] else {
+        let PreviewBlock::List { start: None, items } = &blocks[1] else {
             panic!("expected task list");
         };
         assert_eq!(
             items[0].marker,
-            TaskMarker {
+            Some(TaskMarker {
                 byte: text.find("[ ]").unwrap(),
                 checked: false
-            }
+            })
         );
         assert_eq!(
             items[1].marker,
-            TaskMarker {
+            Some(TaskMarker {
                 byte: text.find("[X]").unwrap(),
                 checked: true
-            }
+            })
         );
         assert_eq!(items[0].runs[0].text, "First");
         assert!(items[0].runs[0].style.strong);
@@ -427,11 +464,43 @@ mod tests {
         assert!(preview_blocks("1. [ ] Tight\n2. [x] Again\n").is_some());
         for unsupported in [
             "- [ ] Main\n  - [x] Nested",
-            "- [x] Main\n- ordinary",
             "- [ ] First paragraph\n\n  second paragraph",
         ] {
             assert!(preview_blocks(unsupported).is_none(), "{unsupported}");
         }
+    }
+
+    #[test]
+    fn quote_paragraphs_and_rules_remain_distinct_and_alerts_are_not_silently_flattened() {
+        let doc = preview_blocks("> Words continue\n> on the next line.\n>\n> A second paragraph.\n\n***\n\nAfter the rule.").unwrap();
+        assert_eq!(
+            doc,
+            [
+                PreviewBlock::Quote(vec![
+                    vec![plain("Words continue on the next line.")],
+                    vec![plain("A second paragraph.")]
+                ]),
+                PreviewBlock::Rule,
+                PreviewBlock::Paragraph(vec![plain("After the rule.")]),
+            ]
+        );
+        assert!(preview_blocks("> [!NOTE]\n> GitHub alert").is_none());
+        assert!(preview_blocks("> Nested\n> > quote").is_none());
+    }
+
+    #[test]
+    fn mixed_ordered_list_keeps_the_reference_start_and_task_offsets() {
+        let input = "98. First\n99. [x] Marked\n1. Third\n";
+        let result = preview_blocks(input).unwrap();
+        let [PreviewBlock::List { start, items }] = result.as_slice() else {
+            panic!("expected exactly one list");
+        };
+        assert_eq!(*start, Some(98));
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].runs, vec![plain("First")]);
+        assert_eq!(items[1].marker.unwrap().byte, input.find("[x]").unwrap());
+        assert_eq!(items[2].runs, vec![plain("Third")]);
+        assert!(items.iter().all(|item| !item.loose));
     }
 
     #[test]

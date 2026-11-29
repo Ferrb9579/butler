@@ -347,3 +347,15 @@ that message. Older records and cross-project indexing are still unported.
   its Markdown blocks, without changing the framework's selection default.
   The local test exercises Select All and Copy and checks the clipboard text;
   an exact native T3 clipboard comparison remains open.
+- For an inline docked preview, `PreviewPanelShell.tsx:169–208` uses a
+  1 px left border inside total width and assigns the remaining width to
+  the content. Real Linux frames showed that column absent in Butler.
+  CSS line boxes apply [even half-leading](https://www.w3.org/TR/CSS22/visudet.html#leading)
+  at the source's authored line height; Butler uses Incular's explicit even
+  distribution, without changing Flutter's default behavior globally.
+- `ChatMarkdown.tsx:359–373,1126–1163` and CSS lines `1930–1945,2006–2011,2093–2107`:
+  the ordered gutter follows the largest displayed counter, at
+  `(digits + 2)ch` for multi-digit markers. A flat mixed item uses a task
+  checkbox in place of its marker. Ordinary quotes use current-color at
+  35% on a 2 px inline-start stroke and 0.8rem inline padding. GitHub
+  alerts and nested-list marker families are separate states.

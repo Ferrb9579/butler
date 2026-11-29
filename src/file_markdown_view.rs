@@ -1,6 +1,6 @@
 //! Opt-in file Markdown surface built from the supported complete projection.
-use crate::empty_workspace::{INK, MUTED};
-use butler::file_markdown_source::{InlineRun, PreviewBlock, PreviewTask, TaskMarker};
+use crate::empty_workspace::{INK, MUTED, RULE};
+use butler::file_markdown_source::{InlineRun, PreviewBlock, PreviewListItem, TaskMarker};
 use incular::{
     prelude::*,
     widgets::{
@@ -8,7 +8,11 @@ use incular::{
         internal::{ActionPolicy, ActionSplashPolicy, ActionSurface},
     },
 };
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 pub fn supported_extension(path: &std::path::Path) -> bool {
     path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
@@ -36,13 +40,29 @@ pub fn view(
     selection
         .lists
         .borrow_mut()
-        .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::TaskList(_))));
+        .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::List { .. })));
     let mut previous = 0.0_f32;
     let rows = blocks
         .iter()
         .enumerate()
         .map(|(index, block)| {
-            if let PreviewBlock::TaskList(items) = block {
+            if matches!(block, PreviewBlock::Rule) {
+                let gap = if index == 0 { 0.0 } else { previous };
+                previous = 0.0;
+                return Container::new()
+                    .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+                    .child(Container::new().height(1.0).color(RULE))
+                    .into();
+            }
+            if let PreviewBlock::Quote(paragraphs) = block {
+                let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
+                previous = 10.4;
+                return Container::new()
+                    .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+                    .child(quote(paragraphs))
+                    .into();
+            }
+            if let PreviewBlock::List { start, items } = block {
                 let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
                 previous = 10.4;
                 let list_selection = selection
@@ -54,9 +74,13 @@ pub fn view(
                 return Container::new()
                     .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
                     .child(selection_container(
-                        task_list(items, toggle_task.clone()),
+                        markdown_list(*start, items, toggle_task.clone()),
                         list_selection,
-                        "\n",
+                        if items.iter().any(|item| item.loose) {
+                            "\n\n"
+                        } else {
+                            "\n"
+                        },
                     ))
                     .into();
             }
@@ -87,13 +111,11 @@ pub fn view(
                         true,
                     )
                 }
-                PreviewBlock::TaskList(_) => unreachable!("handled separately"),
+                PreviewBlock::List { .. } | PreviewBlock::Quote(_) | PreviewBlock::Rule => {
+                    unreachable!("handled separately")
+                }
             };
-            let style = crate::typography::interface()
-                .font_size(size)
-                .font_weight(weight)
-                .line_height_absolute(line)
-                .color(color);
+            let style = css_text(size, line).font_weight(weight).color(color);
             let text = inline_text(runs, style);
             let text = if heading {
                 text.semantics(incular::widgets::internal::ExplicitSemantics::new(
@@ -147,35 +169,148 @@ fn selection_container(
     .into()
 }
 
-fn task_list(items: &[PreviewTask], toggle: Option<TaskToggle>) -> Widget {
-    let body = crate::typography::interface()
-        .font_size(14.0)
-        .line_height_absolute(22.75)
-        .color(INK);
-    Column::new(
-        items
+fn css_text(size: f32, line: f32) -> TextStyle {
+    // CSS 2.2 §10.8.1 splits extra leading evenly above and below the glyphs.
+    // Use the framework's authored even-leading mode, not an offset nudge.
+    crate::typography::interface()
+        .font_size(size)
+        .line_height_absolute(line)
+        .leading_distribution(TextLeadingDistribution::Even)
+}
+
+fn quote(paragraphs: &[Vec<InlineRun>]) -> Widget {
+    let body = css_text(14.0, 22.75).color(INK);
+    let line = Color::rgba(INK.red, INK.green, INK.blue, 89);
+    let border = BorderDirectional::only(
+        BorderSide::NONE,
+        BorderSide::solid(line, 2.0),
+        BorderSide::NONE,
+        BorderSide::NONE,
+    );
+    let content: Widget = Column::new(
+        paragraphs
             .iter()
-            .map(|item| {
-                // Reference task checkboxes replace the 20 px list marker gutter.
-                // Their following 0.35em gap is relative to the 14px body text.
-                let mark = task_checkbox(item.marker, toggle.clone());
-                let text = inline_text(&item.runs, body.clone());
-                Row::new([
-                    Widget::from(
-                        Container::new()
-                            .padding(EdgeInsets::only(0.0, 4.875, 4.9, 0.0))
-                            .child(mark),
-                    ),
-                    Expanded::new(text).into(),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Start)
-                .into()
-            })
-            .collect::<Vec<Widget>>(),
+            .map(|runs| inline_text(runs, body.clone()))
+            .collect::<Vec<_>>(),
     )
-    .spacing(4.0)
+    .spacing(10.4)
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into();
+    Builder::new(move |cx| {
+        let padding = EdgeInsetsDirectional::only(12.8, 0.0, 0.0, 0.0)
+            .resolve(cx.text_direction().unwrap_or(TextDirection::Ltr));
+        Container::new()
+            .padding(padding)
+            .decoration(BoxDecoration::new().directional_border(border))
+            .child(content.clone())
+            .into()
+    })
     .into()
+}
+
+// T3 resolves the default "0. " marker with the current interface font.
+// Multi-digit markers use the widest decimal number's (digits + 2)ch.
+fn list_metrics() -> (f32, f32, f32) {
+    thread_local! {
+        static METRICS: Cell<Option<(f32, f32, f32)>> = const { Cell::new(None) };
+    }
+    METRICS.with(|cache| {
+        if let Some(metrics) = cache.get() {
+            return metrics;
+        }
+        crate::typography::register();
+        let face = crate::typography::interface().font_size(14.0);
+        let mut engine = incular::text::TextEngine::new();
+        let width = |engine: &mut incular::text::TextEngine, text| {
+            engine
+                .layout(text, &face, None, TextAlign::Start)
+                .lines
+                .first()
+                .map_or(0.0, |line| line.width)
+        };
+        let metrics = (
+            width(&mut engine, "0"),
+            width(&mut engine, "0. "),
+            width(&mut engine, " "),
+        );
+        cache.set(Some(metrics));
+        metrics
+    })
+}
+
+fn number_at(start: u64, index: usize) -> u64 {
+    start.saturating_add(index as u64)
+}
+
+fn marker_gutter(start: Option<u64>, count: usize, zero: f32, sample: f32) -> f32 {
+    let Some(start) = start else {
+        return 20.0;
+    };
+    let digits = number_at(start, count.saturating_sub(1)).to_string().len();
+    if digits <= 1 {
+        20.0_f32.max(sample)
+    } else {
+        (digits + 2) as f32 * zero
+    }
+}
+
+fn markdown_list(
+    start: Option<u64>,
+    items: &[PreviewListItem],
+    toggle: Option<TaskToggle>,
+) -> Widget {
+    let body = css_text(14.0, 22.75).color(INK);
+    let marker_style = body.clone().font_features("\"tnum\" 1");
+    let (zero, sample, space) = list_metrics();
+    let gutter = marker_gutter(start, items.len(), zero, sample);
+    let loose = items.iter().any(|item| item.loose);
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mark: Widget = if let Some(marker) = item.marker {
+                // In the reference, the checkbox replaces the ordinary gutter
+                // marker and is followed by its 0.35em inline margin.
+                Container::new()
+                    .padding(EdgeInsets::only(0.0, 4.875, 4.9, 0.0))
+                    .child(task_checkbox(marker, toggle.clone()))
+                    .into()
+            } else {
+                let label = start
+                    .map(|start| format!("{}.", number_at(start, index)))
+                    .unwrap_or_else(|| "•".into());
+                incular::widgets::Semantics::new(SelectionContainer::disabled(
+                    Container::new()
+                        .width(gutter)
+                        .padding(EdgeInsets::only(0.0, 0.0, space, 0.0))
+                        .child(
+                            Text::new(&label)
+                                .align(TextAlign::End)
+                                .style(marker_style.clone()),
+                        ),
+                ))
+                .container(true)
+                .label(label)
+                .into()
+            };
+            let text = inline_text(&item.runs, body.clone());
+            Widget::from(
+                Row::new([mark, Expanded::new(text).into()])
+                    .cross_axis_alignment(CrossAxisAlignment::Start),
+            )
+            .semantics(incular::widgets::internal::ExplicitSemantics::new(
+                SemanticRole::ListItem,
+            ))
+        })
+        .collect::<Vec<_>>();
+    Widget::from(
+        Column::new(rows)
+            .spacing(if loose { 10.4 } else { 4.0 })
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+    )
+    .semantics(incular::widgets::internal::ExplicitSemantics::new(
+        SemanticRole::List,
+    ))
 }
 
 fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>) -> Widget {
@@ -265,14 +400,20 @@ mod tests {
     use butler::file_markdown_source::preview_blocks;
 
     #[test]
+    fn list_gutter_uses_the_last_displayed_counter_not_literal_source_numbers() {
+        assert_eq!(marker_gutter(None, 20, 8.0, 21.0), 20.0);
+        assert_eq!(marker_gutter(Some(1), 9, 8.0, 21.0), 21.0);
+        assert_eq!(marker_gutter(Some(98), 3, 8.0, 21.0), 40.0);
+        assert_eq!(number_at(98, 2), 100);
+    }
+
+    #[test]
     fn rendered_rich_spans_inherit_metrics_and_compose_format_flags() {
         let blocks = preview_blocks("**Bold _both_** ~~strike~~ normal").unwrap();
         let PreviewBlock::Paragraph(runs) = &blocks[0] else {
             panic!("expected paragraph");
         };
-        let base = crate::typography::interface()
-            .font_size(14.0)
-            .line_height_absolute(22.75);
+        let base = css_text(14.0, 22.75);
         let ink = base.clone().color(INK);
         let painted = inline_span(runs, ink).flatten(&TextStyle::new());
         let span = |text| painted.iter().find(|run| run.text == text).unwrap();
@@ -289,6 +430,10 @@ mod tests {
             assert_eq!(run.style.family, base.family);
             assert_eq!(run.style.size, 14.0);
             assert_eq!(run.style.line_height, base.line_height);
+            assert_eq!(
+                run.style.leading_distribution,
+                Some(TextLeadingDistribution::Even)
+            );
             assert_eq!(run.style.color, INK);
         }
     }
