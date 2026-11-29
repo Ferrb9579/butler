@@ -14,9 +14,10 @@ function element(style = {}, children = {}) {
   };
 }
 
-function localPage(filename, pane) {
+function localPage(filename, pane, menus = []) {
   const crumb = {
     textContent: filename,
+    querySelector: () => null,
     closest: (selector) => selector === "[data-preview-panel-mode]" ? pane : null,
   };
   return {
@@ -25,7 +26,8 @@ function localPage(filename, pane) {
       const previousStyle = global.getComputedStyle;
       global.document = {
         querySelectorAll: (selector) =>
-          selector === '[data-current-file-crumb="true"]' ? [crumb] : [],
+          selector === '[data-current-file-crumb="true"]' ? [crumb] :
+            selector === '[data-slot="menu-popup"]' ? menus : [],
       };
       global.getComputedStyle = (node) => ({
         getPropertyValue: (key) => node.style[key] ?? "",
@@ -69,4 +71,29 @@ test("table samples come from real header and body selectors, not the other pane
   assert.equal(result.header.css.padding, "8.8px 12px");
   assert.equal(result.cell.css.padding, "7.2px 12px");
   assert.equal(result.copyButton, null);
+});
+
+
+test("breadcrumb audit requires the matching visible menu and checked synthetic file", async () => {
+  const folder = element({ padding: "4px 8px" }, { svg: element({ width: "16px" }) });
+  const checkedFile = element({ padding: "4px 8px" });
+  const popup = element({ "border-radius": "8px" }, {
+    '[data-slot="menu-item"]': folder,
+    '[data-slot="menu-radio-item"][aria-current="page"]': checkedFile,
+  });
+  const pane = element({}, {
+    '[data-surface-subheader]': element({ height: "28px" }),
+    'button[aria-label="Browse src"]': element({ height: "20px" }),
+  });
+  folder.textContent = "examples";
+  checkedFile.textContent = "a different tab.txt";
+  const name = FILE_STYLE_STATES.breadcrumbMenu;
+  assert.equal(await readFileStyles(localPage(name, pane, [popup]), "breadcrumbMenu", name), null);
+  checkedFile.textContent = name;
+  const result = await readFileStyles(localPage(name, pane, [popup]), "breadcrumbMenu", name);
+  assert.equal(result.trigger.css.height, "20px");
+  assert.equal(result.firstFolderIcon.css.width, "16px");
+  assert.equal(result.popup.css["border-radius"], "8px");
+  assert(!JSON.stringify(result).includes("examples"));
+  assert(!JSON.stringify(result).includes(name));
 });

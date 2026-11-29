@@ -2042,6 +2042,7 @@ capture_native_file_breadcrumb() {
     sleep 0.25
   done
   (( tick < 10 )) || { xdotool key Escape; return 1; }
+  if [[ "$app" == t3 ]]; then request_reference_file_style breadcrumbMenu; fi
   read -r x y <<<"$coords"
   xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
   for ((tick=0; tick<10; tick++)); do
@@ -2133,13 +2134,21 @@ breadcrumb_tooltip_text() {
     '
 }
 
+breadcrumb_tooltip_anchor() {
+  local file=$1 item=$2
+  case "$item" in
+    ancestor) settings_phrase "$file" '400x30+746+39' 'Wide ancestor' 11 ;;
+    current) settings_phrase "$file" '155x26+1031+40' 'Shared breadcrumb' 11 ;;
+    *) return 1 ;;
+  esac
+}
+
 capture_native_breadcrumb_tooltips() {
   local window=$1 app=$2 root=$3 prefix="$out/$2-file-breadcrumb-tooltips"
   local folder='Wide ancestor breadcrumb path with distinct folder suffix'
   local alpha='Shared breadcrumb name with correct sibling Alpha.txt'
   local bravo='Shared breadcrumb name with correct sibling Bravo.txt'
   local marker="$out/$2-file-breadcrumb-tooltips-unverified" before after tick x y coords
-  local crumbs='400x30+746+39'
   touch "$marker" || return 1
   before=$(cd -- "$root" && sha256sum -- "$folder/$alpha" "$folder/$bravo") || return 1
   capture_media_file "$window" "$alpha" 'sibling Alpha' "$prefix" || return 1
@@ -2147,19 +2156,19 @@ capture_native_breadcrumb_tooltips() {
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-rest.png" || return 1
     if settings_phrase "$prefix-rest.png" '275x130+747+76' 'First tooltip fixture' 11 >/dev/null &&
-       settings_phrase "$prefix-rest.png" "$crumbs" 'Wide ancestor' 11 >/dev/null &&
-       settings_phrase "$prefix-rest.png" "$crumbs" 'Shared breadcrumb' 11 >/dev/null; then break; fi
+       breadcrumb_tooltip_anchor "$prefix-rest.png" ancestor >/dev/null &&
+       breadcrumb_tooltip_anchor "$prefix-rest.png" current >/dev/null; then break; fi
     sleep 0.25
   done
   (( tick < 12 )) || return 1
-  local item target expected
+  local item expected
   for item in ancestor current; do
-    if [[ "$item" == ancestor ]]; then target='Wide ancestor'; expected="$folder"
-    else target='Shared breadcrumb'; expected="$folder/$alpha"; fi
+    if [[ "$item" == ancestor ]]; then expected="$folder"
+    else expected="$folder/$alpha"; fi
     # The suffix must be absent at rest. Finding it only after hovering
     # identifies the popup, rather than a filename visible in another tab.
     if breadcrumb_tooltip_text "$prefix-rest.png" "$expected" >/dev/null; then return 1; fi
-    coords=$(settings_phrase "$prefix-rest.png" "$crumbs" "$target" 11) || return 1
+    coords=$(breadcrumb_tooltip_anchor "$prefix-rest.png" "$item") || return 1
     read -r x y <<<"$coords"
     (( x >= 747 && x <= 1146 && y >= 41 && y <= 68 )) || return 1
     xdotool mousemove --window "$window" "$x" "$y" || return 1
@@ -2730,7 +2739,7 @@ request_reference_file_style() {
   local phase=$1 tick marker
   [[ "${CAPTURE_PROFILE:-}" == t3-file-preview && -n "${ready:-}" ]] || return 0
   case "$phase" in
-    prose|nested|table|tableMenu|code|alert|fileChip|fileReveal) ;;
+    prose|nested|table|tableMenu|code|alert|fileChip|fileReveal|breadcrumbMenu) ;;
     *) return 1 ;;
   esac
   # Exact sizes are supplementary evidence from the same live reference

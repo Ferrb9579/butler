@@ -18,6 +18,7 @@ const FILE_STYLE_STATES = Object.freeze({
   alert: "callout-tone.md",
   fileChip: "link-guide.md",
   fileReveal: "search-notes.txt",
+  breadcrumbMenu: "project-note.txt",
 });
 
 async function readFileStyles(page, kind, filename) {
@@ -61,6 +62,15 @@ async function readFileStyles(page, kind, filename) {
     const link = one(markup, ".chat-markdown-file-link");
     const popup = [...document.querySelectorAll('[data-slot="menu-popup"]')]
       .find((candidate) => candidate.textContent.includes("Copy as Markdown"));
+    const crumbBrowse = one(pane, 'button[aria-label="Browse src"]');
+    const breadcrumbMenu = kind === "breadcrumbMenu" && crumbBrowse
+      ? [...document.querySelectorAll('[data-slot="menu-popup"]')].map((menu) => ({
+          menu,
+          folder: one(menu, '[data-slot="menu-item"]'),
+          selected: one(menu, '[data-slot="menu-radio-item"][aria-current="page"]'),
+        })).find(({ folder, selected }) =>
+          folder?.textContent.trim() === "examples" && selected?.textContent.trim() === filename)
+      : null;
     const editor = pane.querySelector("diffs-container");
     const editorRoot = editor?.shadowRoot ?? editor;
     const line = one(editorRoot, '[data-file-link-reveal][data-line="64"]');
@@ -92,6 +102,17 @@ async function readFileStyles(page, kind, filename) {
         paragraph: sample(one(markup, "p")), chip: sample(link, ["--context-chip-ink"]),
         icon: sample(one(link, "svg")), label: sample(one(link, '[data-slot="context-chip-label"]')),
       },
+      breadcrumbMenu: () => breadcrumbMenu && {
+        toolbar: sample(one(pane, "[data-surface-subheader]")),
+        breadcrumbs: sample(one(pane, "[data-file-breadcrumbs]")),
+        activeCrumb: sample(one(crumb, '[aria-current="page"] span')),
+        trigger: sample(crumbBrowse),
+        popup: sample(breadcrumbMenu.menu),
+        firstFolder: sample(breadcrumbMenu.folder),
+        firstFolderIcon: sample(one(breadcrumbMenu.folder, "svg")),
+        checkedFile: sample(breadcrumbMenu.selected),
+        checkedFileIcon: sample(one(breadcrumbMenu.selected, "svg")),
+      },
       fileReveal: () => line && {
         editor: sample(editor, ["--diffs-bg", "--diffs-font-family"]),
         line: sample(line, ["--diffs-line-bg"]),
@@ -110,6 +131,7 @@ async function readFileStyles(page, kind, filename) {
       alert: ["note", "noteTitle", "warning", "warningTitle"],
       fileChip: ["paragraph", "chip", "icon", "label"],
       fileReveal: ["editor", "line"],
+      breadcrumbMenu: ["toolbar", "trigger", "popup", "firstFolder", "checkedFile"],
     };
     return result && required[kind].every((key) => result[key]) ? result : null;
   }, { kind, filename });
