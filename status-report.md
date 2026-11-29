@@ -432,3 +432,10 @@
 - Added the reference's responsive `Applying settings for … across …` header to Archive. The tested local project menu filters archived rows by registered checkout, including a selection with no archived rows, and restores all rows when reset. The environment control shows the default aggregate and the local device; remote/checkout scopes and searchable large-list keyboard behavior are not complete.
 - New native capture validation detects the real default scope labels on both apps and compares the header separately. It accepted the older original T3 Code archive capture and rejected the earlier Butler picture without scope controls. Native capture of the new header is still pending.
 - Current Incular Git pin is `584ee4381d3c920dc0d643227001b14bf80d9075`. `INCULAR-GAPS.md` records IG-018: the editor popup is pointer-operable, but an ancestor card clip drops items from the accessibility tree. The editor picker remains withheld; no workaround or framework edit.
+
+### 2026-11-29: Searchable Archive project scope and safe deletion groundwork
+
+- Matched the reference basic menu / searchable picker threshold (more than six registered projects). Test fixtures exercise search by project path and case-insensitive name, Enter selection, arrow movement, no matches, Escape from the input, and reopening with a clear query. Native visual comparison of the expanded picker remains to be captured.
+- Scope popup now uses the pinned reference glass values, search input sizes, and extracted layers icon. The editor picker remains withheld; IG-018 now cites the clipped-trigger and entirely offstage controls from an official Flutter release.
+- Added a local-only archive record deletion primitive guarded by the same archive version and workspace identity as restore. The replacement stores no transcript and blocks a delayed writer from resurrecting a deleted record. No Delete button or confirmation was wired in this commit; it cannot delete anything through the app UI.
+- Tested against Incular Git .

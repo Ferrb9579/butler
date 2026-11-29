@@ -11,8 +11,9 @@ use butler::{
 use incular::{
     image::ImageHandle,
     prelude::*,
+    rendering::{ColorFilter, ImageFilter},
     runtime::BuildContext,
-    widgets::{MenuController, RawMenuAnchor, RawTooltip, TapRegion},
+    widgets::{BackdropFilter, MenuController, RawMenuAnchor, RawTooltip, TapRegion},
 };
 use std::{
     cell::RefCell,
@@ -75,8 +76,8 @@ pub struct Archive {
     action_error: Signal<Option<String>>,
     project: Signal<Option<PathBuf>>,
     local_only: Signal<bool>,
-    project_menu: MenuController,
-    environment_menu: MenuController,
+    project_menu: MenuSession,
+    environment_menu: MenuSession,
 }
 
 impl Archive {
@@ -90,8 +91,8 @@ impl Archive {
             action_error: Signal::new(None),
             project: Signal::new(None),
             local_only: Signal::new(false),
-            project_menu: MenuController::new(),
-            environment_menu: MenuController::new(),
+            project_menu: MenuSession::new(),
+            environment_menu: MenuSession::new(),
         }
     }
 
@@ -381,9 +382,38 @@ impl Archive {
 }
 
 #[derive(Clone)]
+struct MenuSession {
+    controller: MenuController,
+    input: TextEditingController,
+    query: Signal<String>,
+    active: Signal<usize>,
+    scroll: ScrollController,
+}
+
+impl MenuSession {
+    fn new() -> Self {
+        Self {
+            controller: MenuController::new(),
+            input: TextEditingController::new(),
+            query: Signal::new(String::new()),
+            active: Signal::new(0),
+            scroll: ScrollController::new(),
+        }
+    }
+
+    fn clear_query(&self) {
+        self.input.set_text("");
+        self.query.set(String::new());
+        self.active.set(0);
+        self.scroll.jump_to(0.0);
+    }
+}
+
+#[derive(Clone)]
 struct ScopeOption {
     title: String,
     secondary: Option<String>,
+    search_key: String,
     icon: Option<Widget>,
 }
 
@@ -410,6 +440,7 @@ fn scope_header(
     let mut projects_menu = vec![ScopeOption {
         title: "All projects".into(),
         secondary: None,
+        search_key: String::new(),
         icon: None,
     }];
     let mut selected = selected_project.is_none().then_some(0);
@@ -431,6 +462,7 @@ fn scope_header(
             )),
             title,
             secondary,
+            search_key: project.root.display().to_string(),
         });
     }
     let project_signal = archive.project.clone();
@@ -438,6 +470,7 @@ fn scope_header(
         archive.project_menu.clone(),
         "Project scope",
         "Unavailable project",
+        "Search projects",
         projects_menu,
         selected,
         compact,
@@ -452,15 +485,18 @@ fn scope_header(
         archive.environment_menu.clone(),
         "Environment scope",
         "Unavailable environment",
+        "Search environments",
         vec![
             ScopeOption {
                 title: "All environments".into(),
                 secondary: None,
-                icon: None,
+                search_key: String::new(),
+                icon: Some(icon("layers", 14.0, MUTED)),
             },
             ScopeOption {
                 title: device.into(),
                 secondary: None,
+                search_key: String::new(),
                 icon: Some(icon("monitor", 14.0, MUTED)),
             },
         ],
@@ -484,10 +520,12 @@ fn scope_header(
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scope_menu(
-    controller: MenuController,
+    session: MenuSession,
     axis: &'static str,
     unavailable: &'static str,
+    search_label: &'static str,
     options: Vec<ScopeOption>,
     selected: Option<usize>,
     compact: bool,
@@ -496,7 +534,10 @@ fn scope_menu(
     let current = selected.and_then(|index| options.get(index));
     let caption = current.map_or(unavailable, |option| option.title.as_str());
     let mut items = Vec::new();
-    if let Some(glyph) = current.and_then(|option| option.icon.clone()) {
+    if let Some(glyph) = current
+        .filter(|_| selected != Some(0))
+        .and_then(|option| option.icon.clone())
+    {
         items.push(glyph);
     }
     items.push(text(
@@ -507,7 +548,7 @@ fn scope_menu(
         INK,
     ));
     items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
-    let toggle = controller.clone();
+    let toggle = session.controller.clone();
     let trigger = Button::with_child(
         format!("{axis}: {caption}"),
         Row::new(items)
@@ -529,18 +570,47 @@ fn scope_menu(
         }
     });
     let choose = Rc::new(on_select);
-    let close = controller.clone();
-    RawMenuAnchor::new(controller, move |_, layout| {
-        let width = 296.0_f32.min((layout.overlay_size.width - 32.0).max(0.0));
+    let close = session.controller.clone();
+    let reset = session.clone();
+    let searchable = options.len().saturating_sub(1) > 6;
+    RawMenuAnchor::new(session.controller.clone(), move |_, layout| {
+        // ComboboxSearchInput and ComboboxPopup in the pinned T3 source.
+        const SEARCH_HEADER: f32 = 43.0;
+        const SEARCH_INPUT: f32 = 26.0;
+        const SEARCH_MAX_HEIGHT: f32 = 368.0;
+        let ideal_width = if searchable { 320.0_f32 } else { 296.0_f32 };
+        let width = ideal_width.min((layout.overlay_size.width - 32.0).max(0.0));
         let height_per_row = if compact { 32.0 } else { 28.0 };
         let mut rows = Vec::new();
         let mut total_height = 8.0;
+        let query = if searchable {
+            session.query.get().trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let active = if searchable {
+            Some(session.active.get())
+        } else {
+            None
+        };
+        let mut matching = Vec::new();
         for (index, option) in options.iter().enumerate() {
+            let haystack = format!(
+                "{} {} {}",
+                option.title,
+                option.secondary.as_deref().unwrap_or_default(),
+                option.search_key
+            );
+            if !query.is_empty() && !haystack.to_lowercase().contains(&query) {
+                continue;
+            }
             let row_height = if option.secondary.is_some() {
                 height_per_row + 16.0
             } else {
                 height_per_row
             };
+            let highlighted = active == Some(matching.len());
+            matching.push((index, total_height - 8.0, row_height));
             let close = close.clone();
             let choose = choose.clone();
             let mut label = vec![text(
@@ -581,7 +651,13 @@ fn scope_menu(
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
-                        .background(Color::TRANSPARENT)
+                        .background(if highlighted {
+                            Color::rgba(24, 24, 27, 23)
+                        } else if searchable && selected == Some(index) {
+                            Color::rgba(24, 24, 27, 15)
+                        } else {
+                            Color::TRANSPARENT
+                        })
                         .height(row_height)
                         .border_radius(4.0)
                         .padding(EdgeInsets::symmetric(8.0, 0.0)),
@@ -592,10 +668,30 @@ fn scope_menu(
                 }),
             ));
             total_height += row_height;
-            if index == 0 && options.len() > 1 {
+            if !searchable && index == 0 && options.len() > 1 {
                 rows.push(Container::new().height(1.0).color(DIVIDER).into());
                 total_height += 1.0;
             }
+        }
+        if rows.is_empty() {
+            rows.push(
+                Container::new()
+                    .height(36.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .alignment(Alignment::CENTER)
+                    .child(text(
+                        "No matches found.",
+                        if compact { 16.0 } else { 14.0 },
+                        20.0,
+                        FontWeight::W400,
+                        MUTED,
+                    ))
+                    .into(),
+            );
+            total_height += 36.0;
+        }
+        if searchable {
+            total_height = (total_height + SEARCH_HEADER).min(SEARCH_MAX_HEIGHT);
         }
         let anchor = layout.anchor_rect;
         let available = layout.overlay_size;
@@ -617,21 +713,127 @@ fn scope_menu(
             .origin
             .x
             .clamp(16.0, (available.width - width - 16.0).max(16.0));
+        let list = SingleChildScrollView::new(
+            Column::new(rows)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .main_axis_size(MainAxisSize::Min),
+        )
+        .controller(session.scroll.clone());
+        let plate_body: Widget = if searchable {
+            let changed = session.clone();
+            let search = EditableText::new(session.input.clone())
+                .size(Size::new((width - 24.0).max(0.0), SEARCH_INPUT))
+                .style(
+                    typography::interface()
+                        .font_size(14.0)
+                        .line_height_absolute(SEARCH_INPUT)
+                        .color(INK),
+                )
+                .content_padding(EdgeInsets::from_ltrb(20.0, 0.0, 0.0, 0.0))
+                .placeholder(search_label)
+                .placeholder_color(MUTED)
+                .autofocus(true)
+                .on_changed(move |value| {
+                    changed.query.set(value.to_owned());
+                    changed.active.set(0);
+                    changed.scroll.jump_to(0.0);
+                });
+            let keys = session.clone();
+            let choose = choose.clone();
+            let search: Widget =
+                KeyboardListener::new(Widget::from(search).accessibility_label(search_label))
+                    .include_semantics(false)
+                    .on_key(move |event| {
+                        if !event.state.is_down()
+                            || event.is_composing
+                            || keys.input.composing().is_some()
+                            || event.modifiers.ctrl()
+                            || event.modifiers.meta()
+                            || event.modifiers.alt()
+                            || event.modifiers.shift()
+                        {
+                            return false;
+                        }
+                        let current = keys.active.get().min(matching.len().saturating_sub(1));
+                        let next = match event.code {
+                            Code::Escape => {
+                                keys.controller.close();
+                                return true;
+                            }
+                            Code::Enter => {
+                                if let Some(&(index, _, _)) = matching.get(current) {
+                                    keys.controller.close();
+                                    choose(index);
+                                }
+                                return true;
+                            }
+                            Code::ArrowDown if !matching.is_empty() => {
+                                (current + 1).min(matching.len() - 1)
+                            }
+                            Code::ArrowUp if !matching.is_empty() => current.saturating_sub(1),
+                            _ => return false,
+                        };
+                        keys.active.set(next);
+                        let (_, top, extent) = matching[next];
+                        let offset = keys.scroll.offset();
+                        let view = keys.scroll.viewport_extent();
+                        if top < offset {
+                            keys.scroll.jump_to(top);
+                        } else if top + extent > offset + view {
+                            keys.scroll.jump_to(top + extent - view);
+                        }
+                        true
+                    })
+                    .into();
+            let search = Container::new()
+                .height(SEARCH_HEADER)
+                .padding(EdgeInsets::from_ltrb(8.0, 9.0, 8.0, 1.0))
+                .child(Stack::new([
+                    Positioned::new(icon("search", 16.0, Color::rgba(113, 113, 123, 140)))
+                        .left(0.0)
+                        .top(6.0),
+                    Positioned::new(search)
+                        .left(0.0)
+                        .right(0.0)
+                        .top(0.0)
+                        .height(SEARCH_INPUT),
+                    Positioned::new(
+                        Container::new()
+                            .height(1.0)
+                            .color(Color::rgba(228, 228, 231, 179)),
+                    )
+                    .left(0.0)
+                    .right(0.0)
+                    .bottom(0.0),
+                ]));
+            Column::new([Widget::from(search), Expanded::new(list).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+        } else {
+            list.into()
+        };
         let plate = Container::new()
             .height(height)
             .width(width)
             .padding(EdgeInsets::all(4.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(255, 255, 255, 235))
-                    .border(Border::new(1.0, BORDER))
+                    .color(Color::rgba(255, 255, 255, 213))
+                    .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
                     .border_radius(BorderRadius::circular(8.0)),
             )
-            .child(SingleChildScrollView::new(
-                Column::new(rows)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .main_axis_size(MainAxisSize::Min),
-            ));
+            .child(plate_body);
+        let plate = ClipRRect::new(
+            8.0,
+            BackdropFilter::image_filter(
+                ImageFilter::compose(
+                    ImageFilter::color(ColorFilter::saturation(1.14)),
+                    ImageFilter::blur(12.0, 12.0),
+                ),
+                plate,
+            )
+            .expect("supported reference popup effects"),
+        );
         let dismiss = close.clone();
         let grouped = TapRegion::new(plate)
             .group_id(layout.tap_region_group_id.clone())
@@ -639,6 +841,7 @@ fn scope_menu(
         Stack::new([Positioned::new(grouped).left(x).top(y).width(width)]).into()
     })
     .use_root_overlay(true)
+    .on_close(move || reset.clear_query())
     .child(trigger)
     .into()
 }

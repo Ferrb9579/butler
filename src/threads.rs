@@ -165,6 +165,18 @@ impl ThreadStore {
                 ))
             };
         }
+        // load() intentionally hides tombstones, but a retry must not
+        // resurrect a conversation after deletion in another window.
+        match fs::symlink_metadata(self.record(turn.id)) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Thread was deleted.",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         self.write(&StoredConversation {
             conversation: turn.clone(),
             title: None,
@@ -241,6 +253,31 @@ impl ThreadStore {
             ArchiveExpectation::Listed(row),
         )
         .map(|_| ())
+    }
+
+    /// Permanently remove the exact archived conversation the user confirmed.
+    /// A transcript-free tombstone blocks delayed initial writes at the old ID.
+    /// This does not remove any worktree, project files, or provider session.
+    pub fn delete_archived_snapshot(&self, row: &ArchivedThread) -> io::Result<()> {
+        let id = row.thread.summary.id;
+        let _lock = self.lock(id)?;
+        let current = self
+            .load_record(id)?
+            .filter(|record| record.conversation.workspace == row.thread.workspace)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Thread not found in this workspace.",
+                )
+            })?;
+        if ArchivedThread::from_record(&current).as_ref() != Some(row) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "This archive has already been restored or replaced.",
+            ));
+        }
+        let tombstone = serde_json::to_vec(&(3_u8, id)).map_err(io::Error::other)?;
+        self.replace_record(id, &tombstone, None)
     }
 
     fn change_archive(
@@ -379,12 +416,21 @@ impl ThreadStore {
                 "Thread record is too large.",
             ));
         }
+        self.replace_record(stored.conversation.id, &data, modified)
+    }
+
+    fn replace_record(
+        &self,
+        id: Uuid,
+        data: &[u8],
+        modified: Option<SystemTime>,
+    ) -> io::Result<()> {
         let folder = self.folder();
-        let target = self.record(stored.conversation.id);
+        let target = self.record(id);
         let tmp = folder.join(format!(".turn-{}", Uuid::new_v4()));
         let outcome = (|| {
             let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            file.write_all(&data)?;
+            file.write_all(data)?;
             if let Some(modified) = modified {
                 file.set_modified(modified)?;
             }
@@ -428,8 +474,13 @@ impl ThreadStore {
                 "Thread record is too large.",
             ));
         }
-        let (version, stored): (u8, StoredConversation) = serde_json::from_slice(&data)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let (version, stored): (u8, StoredConversation) = match serde_json::from_slice(&data) {
+            Ok(record) => record,
+            Err(_) if serde_json::from_slice::<(u8, Uuid)>(&data).ok() == Some((3, id)) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+        };
         let turn = &stored.conversation;
         if !(version == 2 || (version == 1 && turn.follow_ups.is_empty())) || turn.id != id {
             return Err(io::Error::new(
@@ -708,6 +759,67 @@ mod tests {
             reopened.history(&thread.workspace).unwrap()[0].id,
             thread.id
         );
+    }
+
+    #[test]
+    fn deleting_only_the_confirmed_archive_blocks_stale_writes_and_keeps_project_files() {
+        let tmp = Temp::new();
+        let folder = tmp.0.join("project");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("keep.txt");
+        fs::write(&path, b"unchanged").unwrap();
+        let state = tmp.0.join("profile");
+        let store = ThreadStore::new(&state);
+        let thread = Conversation {
+            id: Uuid::new_v4(),
+            workspace: Workspace::Local(folder),
+            prompt: "Private fixture prompt".into(),
+            reply: "Private fixture reply".into(),
+            follow_ups: vec![],
+        };
+        let other = Conversation {
+            id: Uuid::new_v4(),
+            ..thread.clone()
+        };
+        store.save(&thread).unwrap();
+        store.save(&other).unwrap();
+        let workspace = std::slice::from_ref(&thread.workspace);
+        store
+            .archive_with_undo(thread.id, &thread.workspace)
+            .unwrap();
+        let stale = store.archived(workspace).unwrap().remove(0);
+        store.restore_archived_snapshot(&stale).unwrap();
+        assert!(store.delete_archived_snapshot(&stale).is_err());
+        assert_eq!(store.load_active(thread.id).unwrap(), Some(thread.clone()));
+        let receipt = store
+            .archive_with_undo(thread.id, &thread.workspace)
+            .unwrap()
+            .unwrap();
+        let current = store.archived(workspace).unwrap().remove(0);
+        assert!(store.delete_archived_snapshot(&stale).is_err());
+        store.delete_archived_snapshot(&current).unwrap();
+        let reopened = ThreadStore::new(&state);
+        assert_eq!(reopened.load(thread.id).unwrap(), None);
+        assert_eq!(reopened.load_active(thread.id).unwrap(), None);
+        assert!(reopened.archived(workspace).unwrap().is_empty());
+        assert!(reopened.save(&thread).is_err());
+        assert!(reopened.undo_archive(&receipt).is_err());
+        assert!(
+            reopened
+                .append(
+                    &thread,
+                    Exchange {
+                        prompt: "Retry".into(),
+                        reply: "Not saved".into()
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(reopened.load(other.id).unwrap(), Some(other));
+        assert_eq!(fs::read(path).unwrap(), b"unchanged");
+        let recorded: (u8, Uuid) =
+            serde_json::from_slice(&fs::read(reopened.record(thread.id)).unwrap()).unwrap();
+        assert_eq!(recorded, (3, thread.id));
     }
 
     #[test]
