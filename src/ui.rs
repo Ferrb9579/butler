@@ -270,11 +270,16 @@ impl From<Button> for Widget {
 /// normal box shadow alone also paints through a translucent fill, so give
 /// the shadow its own paint clip rather than flattening the dialog glass.
 pub(crate) struct OutsideDialog;
+pub(crate) struct OutsideMenu;
 
 pub(crate) fn outside_dialog_path(size: Size) -> Path {
+    outside_rounded_box_path(size, 16.0)
+}
+
+fn outside_rounded_box_path(size: Size, radius: f32) -> Path {
     let w = size.width;
     let h = size.height;
-    let r = 16.0_f32.min(w / 2.0).min(h / 2.0);
+    let r = radius.min(w / 2.0).min(h / 2.0);
     let k = r * 0.552_284_8;
     let mut b = Path::builder();
     // Nonzero clip: an outer clockwise contour and an inner counterclockwise hole.
@@ -314,6 +319,12 @@ pub(crate) fn outside_dialog_path(size: Size) -> Path {
 impl CustomClipper for OutsideDialog {
     fn get_clip(&self, size: Size) -> ClipShape {
         ClipShape::Path(Arc::new(outside_dialog_path(size)))
+    }
+}
+
+impl CustomClipper for OutsideMenu {
+    fn get_clip(&self, size: Size) -> ClipShape {
+        ClipShape::Path(Arc::new(outside_rounded_box_path(size, 8.0)))
     }
 }
 

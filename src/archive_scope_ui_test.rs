@@ -473,6 +473,14 @@ fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
         false
     };
     assert!(has_menu_button(&runtime));
+    let (paint, _) = runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    assert!(paint.commands().iter().any(|command| matches!(
+        command,
+        incular::rendering::PaintCommand::RRect {
+            rrect, brush: incular::rendering::Brush::Solid(color),
+        } if *color == Color::rgba(0, 0, 0, 140)
+            && rrect.rect.size == Size::new(262.0, 39.0)
+    )), "the 298x75 source popup casts its shadow from a -18px spread");
     let key = KeyboardKey::Named(NamedKey::Escape);
     assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(key.clone(), Code::Escape)));
     let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, Code::Escape));

@@ -1182,11 +1182,13 @@ fn scope_menu(
         const SEARCH_HEADER: f32 = 43.0;
         const SEARCH_INPUT: f32 = 26.0;
         const SEARCH_MAX_HEIGHT: f32 = 368.0;
-        let ideal_width = if searchable { 320.0_f32 } else { 296.0_f32 };
+        // The short popup wraps a 288px content box in 4px padding
+        // and a 1px border per side; the searchable span is border-box w-80.
+        let ideal_width = if searchable { 320.0_f32 } else { 298.0_f32 };
         let width = ideal_width.min((layout.overlay_size.width - 32.0).max(0.0));
         let height_per_row = if compact { 32.0 } else { 28.0 };
         let mut rows = Vec::new();
-        let mut total_height = 8.0;
+        let mut total_height = if searchable { 8.0 } else { 10.0 };
         let query = if searchable {
             session.query.get().trim().to_lowercase()
         } else {
@@ -1238,7 +1240,7 @@ fn scope_menu(
                 .into(),
             );
             if selected == Some(index) {
-                items.push(icon("check", 14.0, MUTED));
+                items.push(icon("check", 14.0, INK));
             }
             let accessible = option.secondary.as_ref().map_or_else(
                 || option.title.clone(),
@@ -1450,6 +1452,24 @@ fn scope_menu(
             )
             .expect("supported reference popup effects"),
         );
+        // Both MenuPopup and ComboboxPopup share this exterior shadow.
+        let shadow = Container::new().decoration(
+            BoxDecoration::new()
+                .border_radius(BorderRadius::circular(8.0))
+                .box_shadow([BoxShadow::new(
+                    Color::rgba(0, 0, 0, 140),
+                    Offset::new(0.0, 16.0),
+                    40.0,
+                    -18.0,
+                )]),
+        );
+        let shadow =
+            ClipPath::new(Path::builder().build(), shadow).custom_clipper(crate::ui::OutsideMenu);
+        let plate = Stack::new([
+            Widget::from(Positioned::fill(IgnorePointer::new(shadow))),
+            Widget::from(plate),
+        ])
+        .clip_behavior(incular::config::Clip::None);
         let dismiss = close.clone();
         let grouped = TapRegion::new(plate)
             .group_id(layout.tap_region_group_id.clone())
