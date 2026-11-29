@@ -183,14 +183,25 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
 
     let mut app = application(Some(state), Some(tmp.0.clone()), "Archive device".into()).unwrap();
     let viewport = Size::new(1280.0, 800.0);
-    interact_with_frames(&mut app, viewport, |sim| {
+    interact_with_frames(&mut app, viewport, move |sim| {
         sim.click("Open provider settings").unwrap();
         sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
         sim.scroll(Offset::new(0.0, 320.0)).unwrap();
-        sim.focus("Archive").unwrap();
-        sim.press(Code::Enter).unwrap();
+        if restore_focus {
+            sim.click("Archive").unwrap();
+        } else {
+            sim.focus("Archive").unwrap();
+            sim.press(Code::Enter).unwrap();
+        }
+        // Match the actual native pointer route: do not focus the target
+        // as a readiness probe before clicking it.
         assert!((0..120).any(|_| {
-            if sim.focus("Delete Archive delete target").is_ok() {
+            let ready = if restore_focus {
+                sim.click("Delete Archive delete target").is_ok()
+            } else {
+                sim.focus("Delete Archive delete target").is_ok()
+            };
+            if ready {
                 true
             } else {
                 thread::sleep(Duration::from_millis(5));
@@ -199,9 +210,11 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
         }));
     });
     if keyboard_confirmation {
-        interact_with_frames(&mut app, viewport, |sim| {
-            sim.click("Delete Archive delete target").unwrap();
-        });
+        if !restore_focus {
+            interact_with_frames(&mut app, viewport, |sim| {
+                sim.click("Delete Archive delete target").unwrap();
+            });
+        }
         let window = app.primary_window();
         for _ in 0..6 {
             app.run_window_frame_at(
@@ -240,9 +253,16 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
             );
         }
         if restore_focus {
-            let key = incular::core::KeyboardKey::Named(incular::core::NamedKey::Escape);
-            assert!(runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_down(key.clone(), Code::Escape)));
-            let _ = runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_up(key, Code::Escape));
+            let escape = incular::core::KeyboardKey::Named(incular::core::NamedKey::Escape);
+            for event in [
+                incular::core::KeyboardEvent::key_down(escape.clone(), Code::Escape),
+                incular::core::KeyboardEvent::key_up(escape, Code::Escape),
+            ] {
+                runtime.handle_input_at(
+                    incular::core::InputEvent::Key(event),
+                    std::time::Instant::now(),
+                );
+            }
             for _ in 0..3 {
                 runtime.run_frame(Constraints::tight(viewport)).unwrap();
             }

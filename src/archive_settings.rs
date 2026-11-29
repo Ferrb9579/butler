@@ -312,6 +312,9 @@ impl Archive {
             self.action_error.set(None);
             let cancel = FocusNode::new();
             cancel.set_debug_label(Some("archive-cancel".into()));
+            // Initial focus belongs to Cancel even when a pointer invocation
+            // leaves the previously active surface without a focus owner.
+            cancel.request_focus();
             let confirm = FocusNode::new();
             confirm.set_debug_label(Some("archive-confirm".into()));
             self.cancel_focus.set(cancel);

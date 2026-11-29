@@ -621,6 +621,12 @@ print(1126 + (left + right) // 2, base_y + (top + bottom) // 2)
 ' "$top"
 }
 
+archive_delete_cancelled_in_frame() {
+  local frame=$1
+  settings_phrase "$frame" '500x32+327+217' 'Release launch check' 7 gray 400% >/dev/null &&
+    ! settings_phrase "$frame" '530x300+375+249' 'Delete thread' 11 >/dev/null
+}
+
 capture_archive_delete_confirm_cancel() {
   local window=$1 app=$2 start=$3
   local marker="$out/$app-archive-delete-confirm-unverified"
@@ -653,13 +659,31 @@ capture_archive_delete_confirm_cancel() {
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$capture_closed" || return 1
-    if settings_phrase "$capture_closed" '920x360+300+99' 'Release launch check' 11 >/dev/null &&
-       ! settings_phrase "$capture_closed" '530x300+375+249' 'Delete thread' 11 >/dev/null; then
+    if archive_delete_cancelled_in_frame "$capture_closed"; then
       rm -f -- "$marker"
       return 0
     fi
     sleep 0.23
   done
+  # In run 46270161780 Butler's post-Escape capture was pixel-identical
+  # to the dialog. Exercise the real Cancel button separately so a keyboard
+  # regression cannot prevent collecting unrelated Archive proof.
+  local pointer="$out/$app-archive-delete-pointer-cancelled.png"
+  "${capture[@]}" -window "$window" "$pointer" || return 1
+  settings_phrase "$pointer" '530x300+375+249' 'Delete thread' 11 >/dev/null || return 1
+  point=$(settings_phrase "$pointer" '65x27+716+439' 'Cancel' 7 gray 300%) || return 1
+  read -r x y <<<"$point"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$pointer" || return 1
+    if archive_delete_cancelled_in_frame "$pointer"; then
+      touch "$out/$app-archive-delete-pointer-cancel-verified" || return 1
+      break
+    fi
+    sleep 0.23
+  done
+  # The failed Escape path remains unverified even if pointer Cancel works.
   return 1
 }
 

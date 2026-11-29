@@ -487,3 +487,8 @@
 - A retained paint test drives hover into and out of each destructive variant and checks the rendered fill and border without activating the action. Native screenshots, platform context menus, and full design parity remain pending.
 
 - In the [verified Linux artifact for da8d081](https://github.com/Ferrb9579/butler/actions/runs/46270161780), both product windows show the scope header and Delete confirmation. Header raw differences: 4,458 pixels; populated pane: 14,755. T3 closes on a real X11 Escape and its live DOM returns focus. Butler's attempted post-Escape screenshot still shows the unchanged dialog. This is an observed native behavior mismatch despite the in-process Escape test passing. Butler's subsequent project-menu probe could not get past that still-open dialog. The pair remains unverified and needs a native keyboard-path investigation; no confirmed deletion was attempted in this run.
+
+### 2026-11-29: Unfocused pointer open and separate native Cancel evidence
+
+- Reproduced the Linux discrepancy by opening Archive and its Delete confirmation by pointer with no programmatic readiness focus. Initial focus was missing, while the earlier focused-button scenario passed. The AlertDialog now makes the reference's explicit default action focus request through its Cancel FocusNode. The mounted pointer-open test uses normal key input and verifies initial Cancel, Escape without deletion, original-trigger restoration, and a keyboard re-open.
+- The desktop capture still flags a failed Escape even if clicking Cancel succeeds. It captures the independently verified Cancel button and checks that the row remains, then can collect the project menu without a possibly stale alert. Native verification of this exact revision is pending.
