@@ -7598,6 +7598,97 @@ mod ui_tests {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mounted_empty_launcher_paints_the_reference_split_background() {
+        use incular::core::Transform;
+        use incular::rendering::{Brush, PaintCommand};
+
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("launcher-project");
+        fs::create_dir(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Painted launcher fixture".into(),
+                reply: "A saved chat beside the launcher.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Open thread: Painted launcher fixture").unwrap();
+            sim.focus("A saved chat beside the launcher.").unwrap();
+        });
+        let window = app.primary_window();
+        let fills = |app: &mut Application| {
+            app.process_runtime_work();
+            let (display, _) = app
+                .run_window_frame_at(
+                    window,
+                    Constraints::tight(Size::new(1280.0, 800.0)),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![Transform::IDENTITY];
+            let mut pane = Vec::new();
+            for command in display.commands() {
+                let (rect, color) = match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                        continue;
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                        continue;
+                    }
+                    PaintCommand::Rect { rect, color } => (*rect, *color),
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } => (rrect.rect, *color),
+                    _ => continue,
+                };
+                let origin = transforms.last().unwrap().transform_point(rect.origin);
+                if origin.x >= 739.0 && rect.size.width == 540.0 && rect.size.height >= 740.0 {
+                    pane.push((origin, color));
+                }
+            }
+            pane
+        };
+        assert!(
+            fills(&mut app).is_empty(),
+            "closed launcher has no split fill"
+        );
+        let toggle = |sim: Simulation| {
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+        };
+        interact(&mut app, toggle);
+        let painted = fills(&mut app);
+        assert_eq!(
+            painted.len(),
+            1,
+            "open launcher fills the whole split: {painted:?}"
+        );
+        assert_eq!(painted[0].0.x, 740.0);
+        assert_eq!(painted[0].1, Color::rgba(252, 252, 252, 255));
+        interact(&mut app, toggle);
+        assert!(
+            fills(&mut app).is_empty(),
+            "hidden launcher has no split fill"
+        );
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn empty_right_panel_launcher_routes_only_available_actions() {
