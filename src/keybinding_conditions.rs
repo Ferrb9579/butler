@@ -98,6 +98,26 @@ fn operator(node: &When) -> Option<Operator> {
     }
 }
 
+pub fn visible_group(node: &When) -> Option<(Operator, Vec<&When>)> {
+    fn flatten<'a>(node: &'a When, mode: Operator, target: &mut Vec<&'a When>) {
+        match (mode, node) {
+            (Operator::And, When::And(left, right)) | (Operator::Or, When::Or(left, right)) => {
+                flatten(left, mode, target);
+                flatten(right, mode, target);
+            }
+            (_, node) => target.push(node),
+        }
+    }
+    let operator = operator(node)?;
+    let mut result = Vec::new();
+    flatten(node, operator, &mut result);
+    Some((operator, result))
+}
+
+pub fn visible_leaf(node: &When) -> Option<(&str, bool)> {
+    condition(node)
+}
+
 fn condition(node: &When) -> Option<(&str, bool)> {
     match node {
         When::Name(name) => Some((name, false)),

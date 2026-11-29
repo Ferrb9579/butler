@@ -1181,6 +1181,111 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn owned_desktop_when_visual_builder_writes_negate_group_and_operator() {
+        use butler::profile::Profile;
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(
+            std::env::temp_dir().join(format!("butler-visual-conditions-{}", uuid::Uuid::new_v4())),
+        );
+        let profile = Profile::new(&temp.0);
+        profile.complete_onboarding().unwrap();
+        let mut app =
+            crate::application(Some(temp.0.clone()), Some(temp.0.clone()), "Fixture".into())
+                .unwrap();
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || {
+            let until = |name: &str| {
+                assert!(
+                    (0..120).any(|_| {
+                        if simulation.focus(name).is_ok() {
+                            true
+                        } else {
+                            thread::sleep(Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "could not focus {name}"
+                );
+            };
+            until("Settings");
+            simulation.click("Settings").unwrap();
+            simulation.click("Keybindings").unwrap();
+            simulation
+                .type_into("Search keybindings", "sidebar.toggle")
+                .unwrap();
+            let condition = "Edit when clause for Sidebar: Toggle";
+            simulation.click(condition).unwrap();
+            simulation
+                .type_into("When expression", "isDesktop")
+                .unwrap();
+            simulation.click("Not").unwrap();
+            simulation.click("Group").unwrap();
+            simulation.click("Boolean operator: and").unwrap();
+            simulation.click("or").unwrap();
+            simulation.click("Condition variable: isDesktop").unwrap();
+            simulation.click("previewOpen").unwrap();
+            simulation.click(condition).unwrap();
+            simulation.click("Save").unwrap();
+            let snapshot = (0..120)
+                .find_map(|_| {
+                    let result = fs::read_to_string(profile.keybinding_config_path()).ok();
+                    if result.is_none() {
+                        thread::sleep(Duration::from_millis(8));
+                    }
+                    result
+                })
+                .expect("visual condition did not persist");
+            assert!(
+                snapshot.contains(r#""when": "(!previewOpen || terminalFocus) || !terminalFocus""#),
+                "{snapshot}"
+            );
+            until("Custom");
+            simulation.click(condition).unwrap();
+            simulation.click("Clear all conditions").unwrap();
+            simulation.click(condition).unwrap();
+            simulation.click("Save").unwrap();
+            assert!(
+                (0..120).any(|_| {
+                    let cleared = fs::read_to_string(profile.keybinding_config_path())
+                        .is_ok_and(|snapshot| !snapshot.contains("previewOpen"));
+                    if !cleared {
+                        thread::sleep(Duration::from_millis(8));
+                    }
+                    cleared
+                }),
+                "clear all conditions did not persist"
+            );
+        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(Size::new(1280.0, 800.0)), now)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("visual condition fixture did not finish");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn workspace_keybindings_show_and_search_the_owned_desktop_catalog() {
         workspace_catalog_fixture(false);
     }

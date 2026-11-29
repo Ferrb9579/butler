@@ -10,6 +10,8 @@ use incular::{
     widgets::{MenuController, RawMenuAnchor},
 };
 use std::rc::Rc;
+#[path = "keybinding_condition_tree.rs"]
+mod tree;
 
 #[derive(Clone)]
 pub(super) struct ConditionEditor {
@@ -17,6 +19,7 @@ pub(super) struct ConditionEditor {
     menu: MenuController,
     condition: Signal<ConditionBuilder>,
     condition_input: TextEditingController,
+    tree: tree::Tree,
 }
 
 impl ConditionEditor {
@@ -26,6 +29,7 @@ impl ConditionEditor {
             menu: MenuController::new(),
             condition: Signal::new(ConditionBuilder::new(None)),
             condition_input: TextEditingController::new(),
+            tree: tree::Tree::default(),
         }
     }
 
@@ -124,7 +128,6 @@ impl ConditionEditor {
         let edit = self.clone();
         let add = self.clone();
         let group = self.clone();
-        let clear = self.clone();
         let button = |name, click: Rc<dyn Fn()>| -> Widget {
             Button::new(name)
                 .style(ButtonStyle::new().height(26.0))
@@ -138,10 +141,6 @@ impl ConditionEditor {
                 Rc::new(move || add.edit_condition(Some(false))),
             ),
             button("Group", Rc::new(move || group.edit_condition(Some(true)))),
-            button(
-                "Clear all conditions",
-                Rc::new(move || clear.edit_condition(None)),
-            ),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .spacing(8.0);
@@ -192,11 +191,70 @@ impl ConditionEditor {
                 MUTED,
             ));
         }
+        if let Some(value) = condition.value() {
+            let visual = self.clone();
+            items.push(self.tree.view(
+                value,
+                condition.is_valid(),
+                Rc::new(move |address, change| {
+                    visual.edit_tree(address, change);
+                }),
+            ));
+        } else if condition.is_valid() {
+            let add = self.clone();
+            let group = self.clone();
+            items.push(
+                Container::new()
+                    .padding(EdgeInsets::all(12.0))
+                    .decoration(
+                        BoxDecoration::new()
+                            .color(Color::rgba(244, 244, 245, 38))
+                            .border(Border::new(1.0, Color::rgba(228, 228, 231, 204)))
+                            .border_radius(BorderRadius::circular(6.0)),
+                    )
+                    .child(
+                        Wrap::new([
+                            button(
+                                "Condition",
+                                Rc::new(move || add.edit_condition(Some(false))),
+                            ),
+                            button("Group", Rc::new(move || group.edit_condition(Some(true)))),
+                        ])
+                        .spacing(8.0)
+                        .run_spacing(8.0),
+                    )
+                    .into(),
+            );
+        }
+        if !condition.is_valid() {
+            items.push(label(
+                "Fix the expression above to continue editing visually.",
+                12.0,
+                16.0,
+                FontWeight::W400,
+                crate::ui::DESTRUCTIVE,
+            ));
+        }
         Column::new(items)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .main_axis_size(MainAxisSize::Min)
             .spacing(8.0)
             .into()
+    }
+
+    fn edit_tree(&self, address: &[usize], change: Change) {
+        let mut condition = self.condition.get();
+        if condition.edit(address, change) {
+            self.publish_tree(condition);
+        }
+    }
+
+    fn publish_tree(&self, condition: ConditionBuilder) {
+        self.condition_input.set_text(condition.source());
+        let mut draft = self.draft.get();
+        draft.set_condition(condition.source());
+        self.draft.set(draft);
+        self.condition.set(condition);
     }
 
     fn edit_condition(&self, group: Option<bool>) {
@@ -207,11 +265,7 @@ impl ConditionEditor {
             builder.edit(&[], Change::Remove)
         };
         if changed {
-            self.condition_input.set_text(builder.source());
-            let mut draft = self.draft.get();
-            draft.set_condition(builder.source());
-            self.draft.set(draft);
-            self.condition.set(builder);
+            self.publish_tree(builder);
         }
     }
 }
