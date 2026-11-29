@@ -2006,6 +2006,8 @@ PYTHON
     >"$root/src/taskcase.md" || return 1
   printf '%s\n' '1. Parent maple' '   1. Child cedar' '      1. Leaf birch' \
     '   2. [ ] Next task' '2. Peer maple' >"$root/src/nested-layout.md" || return 1
+  printf '%s\n' '| Route | Count |' '| --- | ---: |' '| **Maple** | 12 |' \
+    '| Cedar | 3 |' >"$root/src/table-layout.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2499,7 +2501,7 @@ capture_native_file_markdown() {
   local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
   touch "$marker" "$out/$2-file-markdown-clipboard-unverified" \
     "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" \
-    "$out/$2-file-markdown-nested-unverified" || return 1
+    "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2530,6 +2532,9 @@ capture_native_file_markdown() {
   fi
   if ! capture_native_file_markdown_nested "$window" "$2" "$3"; then
     echo "Optional $2 nested Markdown pane did not verify its indentation" >&2
+  fi
+  if ! capture_native_file_markdown_table "$window" "$2" "$3"; then
+    echo "Optional $2 Markdown table pane did not verify" >&2
   fi
 }
 
@@ -2688,6 +2693,39 @@ capture_native_file_markdown_nested() {
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'Rendered the three actual nested ordered levels with increasing native indentation and visible task content; fixture bytes unchanged.' \
     >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_file_markdown_table() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-table" tick
+  local file="$root/src/table-layout.md" pane='270x275+746+76'
+  local marker="$out/$2-file-markdown-table-unverified" route count maple cedar x1 y1 x2 y2 x3 y3 x4 y4
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  capture_media_file "$window" table-layout.md table-layout "$prefix" || return 1
+  for ((tick=0; tick<18; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
+    if settings_phrase "$prefix-open.png" '280x31+743+38' table-layout.md 11 >/dev/null &&
+       route=$(settings_phrase "$prefix-open.png" "$pane" Route 11) &&
+       count=$(settings_phrase "$prefix-open.png" "$pane" Count 11) &&
+       maple=$(settings_phrase "$prefix-open.png" "$pane" Maple 11) &&
+       cedar=$(settings_phrase "$prefix-open.png" "$pane" Cedar 11); then
+      read -r x1 y1 <<<"$route"
+      read -r x2 y2 <<<"$count"
+      read -r x3 y3 <<<"$maple"
+      read -r x4 y4 <<<"$cedar"
+      if (( x2 - x1 >= 65 && y2 - y1 >= -4 && y2 - y1 <= 4 && y1 < y3 && y3 < y4 )); then break; fi
+    fi
+    sleep 0.35
+  done
+  (( tick < 18 )) || return 1
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  printf '%s\n' 'The rendered table uses two distinct header columns on one visual row, with the two data rows visible below; source bytes unchanged.'     >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -3709,6 +3747,13 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      cmp -s -- "$out/t3-file-markdown-nested-source.sha256" "$out/butler-file-markdown-nested-source.sha256" &&
      compare_frames t3-file-markdown-nested-open butler-file-markdown-nested-open file-markdown-nested '284x724+740+76'; then
     rm -f -- "$out/file-markdown-nested-pair-unverified"
+  fi
+  touch "$out/file-markdown-table-pair-unverified"
+  if [[ ! -e "$out/t3-file-markdown-table-unverified" && ! -e "$out/butler-file-markdown-table-unverified" &&
+        -f "$out/t3-file-markdown-table-notes.txt" && -f "$out/butler-file-markdown-table-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-markdown-table-source.sha256" "$out/butler-file-markdown-table-source.sha256" &&
+     compare_frames t3-file-markdown-table-open butler-file-markdown-table-open file-markdown-table '284x724+740+76'; then
+    rm -f -- "$out/file-markdown-table-pair-unverified"
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

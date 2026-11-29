@@ -1,7 +1,7 @@
 //! Byte-accurate file Markdown source utilities for the pinned T3 preview.
 //! Rendering and saving are separate so source offsets cannot be guessed
 //! from already-rendered text or changed by normalization.
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +154,117 @@ pub enum PreviewBlock {
         language: String,
         contents: String,
     },
+    Table(PreviewTable),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnAlign {
+    Start,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewTable {
+    pub alignment: Vec<ColumnAlign>,
+    pub header: Vec<Vec<InlineRun>>,
+    pub rows: Vec<Vec<Vec<InlineRun>>>,
+}
+
+#[derive(Default)]
+struct TableRowBuilder {
+    header: bool,
+    cells: Vec<Vec<InlineRun>>,
+    active: Option<BlockBuilder>,
+}
+
+struct TableBuilder {
+    alignment: Vec<ColumnAlign>,
+    header: Option<Vec<Vec<InlineRun>>>,
+    rows: Vec<Vec<Vec<InlineRun>>>,
+    active: Option<TableRowBuilder>,
+}
+
+impl TableBuilder {
+    fn new(columns: Vec<Alignment>) -> Option<Self> {
+        if columns.is_empty() || columns.len() > 64 {
+            return None;
+        }
+        let alignment = columns
+            .into_iter()
+            .map(|column| match column {
+                Alignment::None => ColumnAlign::Start,
+                Alignment::Left => ColumnAlign::Left,
+                Alignment::Center => ColumnAlign::Center,
+                Alignment::Right => ColumnAlign::Right,
+            })
+            .collect();
+        Some(Self {
+            alignment,
+            header: None,
+            rows: Vec::new(),
+            active: None,
+        })
+    }
+    fn event(&mut self, event: Event<'_>, raw: &str) -> Option<()> {
+        match event {
+            Event::Start(Tag::TableHead) if self.active.is_none() && self.header.is_none() => {
+                self.active = Some(TableRowBuilder {
+                    header: true,
+                    ..Default::default()
+                });
+            }
+            Event::Start(Tag::TableRow) if self.active.is_none() && self.header.is_some() => {
+                if self.rows.len() >= 320 {
+                    return None;
+                }
+                self.active = Some(TableRowBuilder::default());
+            }
+            Event::Start(Tag::TableCell) => {
+                let row = self.active.as_mut()?;
+                if row.active.is_some() || row.cells.len() >= self.alignment.len() {
+                    return None;
+                }
+                row.active = Some(BlockBuilder::default());
+            }
+            Event::End(TagEnd::TableCell) => {
+                let row = self.active.as_mut()?;
+                let cell = row.active.take()?;
+                if !cell.styles.is_empty() {
+                    return None;
+                }
+                row.cells.push(cell.runs);
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                let row = self.active.take()?;
+                if row.active.is_some()
+                    || row.cells.len() != self.alignment.len()
+                    || row.header != matches!(event, Event::End(TagEnd::TableHead))
+                {
+                    return None;
+                }
+                if row.header {
+                    self.header = Some(row.cells);
+                } else {
+                    self.rows.push(row.cells);
+                }
+            }
+            event => inline_event(self.active.as_mut()?.active.as_mut()?, event, raw)?,
+        }
+        Some(())
+    }
+
+    fn finish(self) -> Option<PreviewTable> {
+        if self.active.is_some() {
+            return None;
+        }
+        Some(PreviewTable {
+            alignment: self.alignment,
+            header: self.header?,
+            rows: self.rows,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +469,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
     let mut lists: Vec<ListFrame> = Vec::new();
     let mut quote = None::<Vec<Vec<InlineRun>>>;
     let mut code = None::<(String, String)>;
+    let mut table = None::<TableBuilder>;
     for (index, (event, range)) in Parser::new_ext(&masked, options)
         .into_offset_iter()
         .enumerate()
@@ -366,7 +478,13 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
             return None;
         }
         let raw = masked.get(range.clone()).unwrap_or_default();
-        if let Some((_, contents)) = code.as_mut() {
+        if let Some(active) = table.as_mut() {
+            if matches!(event, Event::End(TagEnd::Table)) {
+                blocks.push(PreviewBlock::Table(table.take()?.finish()?));
+            } else {
+                active.event(event, raw)?;
+            }
+        } else if let Some((_, contents)) = code.as_mut() {
             match event {
                 Event::Text(item) => contents.push_str(&item),
                 Event::End(TagEnd::CodeBlock) => {
@@ -446,6 +564,9 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
             }
         } else {
             match event {
+                Event::Start(Tag::Table(aligns)) if pending.is_none() => {
+                    table = Some(TableBuilder::new(aligns)?);
+                }
                 Event::Start(Tag::CodeBlock(kind)) if pending.is_none() => {
                     let language = match kind {
                         CodeBlockKind::Indented => "text".into(),
@@ -651,6 +772,22 @@ mod tests {
         assert_eq!(items[1].marker.unwrap().byte, input.find("[x]").unwrap());
         assert_eq!(items[2].runs, vec![plain("Third")]);
         assert!(items.iter().all(|item| !item.loose));
+    }
+
+    #[test]
+    fn gfm_table_projection_keeps_alignment_empty_cells_and_inline_runs() {
+        let blocks = preview_blocks("| Name | Cost | Info |\n| :--- | ---: | :---: |\n| **One** | 12 | |\n| Two | 3 | Yes |").unwrap();
+        let [PreviewBlock::Table(table)] = blocks.as_slice() else {
+            panic!("one table");
+        };
+        assert_eq!(
+            table.alignment,
+            [ColumnAlign::Left, ColumnAlign::Right, ColumnAlign::Center]
+        );
+        assert_eq!(table.header[0][0].text, "Name");
+        assert!(table.rows[0][0][0].style.strong);
+        assert!(table.rows[0][2].is_empty());
+        assert_eq!(table.rows[1][2][0].text, "Yes");
     }
 
     #[test]

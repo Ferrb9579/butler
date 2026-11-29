@@ -368,3 +368,12 @@ that message. Older records and cross-project indexing are still unported.
   only one terminal LF. Initial plain-fence support excludes language
   highlighting and custom titles, with versions and native coverage
   tracked separately in the parity matrix.
+- `MarkdownTable.tsx:16–67` and CSS lines `2274–2329`: a full-width,
+  horizontally scrollable table with aligned headers and cells, no
+  leading padding in its first column or trailing padding in its last,
+  12 px inter-column insets, and 8.8 px header/7.2 px data vertical
+  padding. Header weight is 600, cells are top-aligned and ordinary
+  column width is capped at 24rem. The Copy table button is in an
+  end-aligned non-selectable footer, with separately tested Markdown
+  and CSV menu actions. Formula cells and native scroll chrome remain
+  separate cases.

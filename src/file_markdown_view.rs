@@ -4,10 +4,15 @@ use crate::{
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::file_markdown_source::{InlineRun, PreviewBlock, PreviewListItem, TaskMarker};
+use butler::file_markdown_source::{
+    ColumnAlign, InlineRun, PreviewBlock, PreviewListItem, PreviewTable, TaskMarker,
+};
 use incular::{
     prelude::*,
-    widgets::{SelectionAreaController, SelectionContainer, SelectionContainerDelegate},
+    widgets::{
+        MenuController, RawMenuAnchor, SelectionAreaController, SelectionContainer,
+        SelectionContainerDelegate,
+    },
 };
 use std::{
     cell::{Cell, RefCell},
@@ -33,6 +38,22 @@ pub struct Selection {
     code_wrap: Rc<RefCell<std::collections::BTreeMap<usize, Signal<bool>>>>,
     task_focus: Rc<RefCell<std::collections::BTreeMap<usize, TaskFocus>>>,
     selected_root: Rc<Cell<bool>>,
+    tables: Rc<RefCell<std::collections::BTreeMap<usize, TableControls>>>,
+}
+
+#[derive(Clone)]
+struct TableControls {
+    menu: MenuController,
+    horizontal: ScrollController,
+}
+
+impl Default for TableControls {
+    fn default() -> Self {
+        Self {
+            menu: MenuController::new(),
+            horizontal: ScrollController::new(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -78,11 +99,29 @@ pub fn view(
         .task_focus
         .borrow_mut()
         .retain(|byte, _| task_offsets.contains(byte));
+    selection
+        .tables
+        .borrow_mut()
+        .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::Table(_))));
     let mut previous = 0.0_f32;
     let rows = blocks
         .iter()
         .enumerate()
         .map(|(index, block)| {
+            if let PreviewBlock::Table(table) = block {
+                let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
+                previous = 10.4;
+                let controls = selection
+                    .tables
+                    .borrow_mut()
+                    .entry(index)
+                    .or_default()
+                    .clone();
+                return Container::new()
+                    .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+                    .child(markdown_table(table, controls, clipboard.clone()))
+                    .into();
+            }
             if let PreviewBlock::PlainCode { language, contents } = block {
                 let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
                 previous = 10.4;
@@ -171,7 +210,8 @@ pub fn view(
                 PreviewBlock::List { .. }
                 | PreviewBlock::Quote(_)
                 | PreviewBlock::Rule
-                | PreviewBlock::PlainCode { .. } => {
+                | PreviewBlock::PlainCode { .. }
+                | PreviewBlock::Table(_) => {
                     unreachable!("handled separately")
                 }
             };
@@ -288,6 +328,198 @@ fn selection_container(
             .combine_selected_content_with(move |parts| parts.join(separator)),
         child,
     )
+    .into()
+}
+
+fn markdown_table(
+    source: &PreviewTable,
+    controls: TableControls,
+    clipboard: ClipboardWriter,
+) -> Widget {
+    use incular::widgets::{
+        RawScrollbar, RawScrollbarOrientation, RawScrollbarStyle, TableBorder, TableColumnWidth,
+        TableRow,
+    };
+    let columns = source.alignment.len();
+    let flow = std::iter::once(&source.header).chain(&source.rows);
+    let side = BorderSide::solid(Color::rgba(RULE.red, RULE.green, RULE.blue, 153), 1.0);
+    let border = TableBorder {
+        bottom: side,
+        horizontal_inside: side,
+        ..TableBorder::default()
+    };
+    let mut minimum = vec![0.0_f32; columns];
+    let rows = flow
+        .enumerate()
+        .map(|(row, cells)| {
+            let header = row == 0;
+            let cells = cells
+                .iter()
+                .enumerate()
+                .map(|(index, runs)| {
+                    let left = if index == 0 { 0.0 } else { 12.0 };
+                    let right = if index + 1 == columns { 0.0 } else { 12.0 };
+                    let y = if header { 8.8 } else { 7.2 };
+                    let style = css_text(14.0, 22.75).color(INK).font_weight(if header {
+                        FontWeight::W600
+                    } else {
+                        FontWeight::W400
+                    });
+                    let span = inline_span(runs, style);
+                    let mut measure =
+                        incular::text::TextPainter::with_span(span.clone(), TextDirection::Ltr);
+                    if measure.layout(0.0, f32::INFINITY).is_ok() {
+                        let intrinsic = measure.min_intrinsic_width().unwrap_or(0.0);
+                        minimum[index] = minimum[index].max((intrinsic + left + right).min(384.0));
+                    }
+                    let align = match source.alignment[index] {
+                        ColumnAlign::Start => TextAlign::Start,
+                        ColumnAlign::Left => TextAlign::Left,
+                        ColumnAlign::Center => TextAlign::Center,
+                        ColumnAlign::Right => TextAlign::Right,
+                    };
+                    let text: Widget = RichText::new(span).align(align).into();
+                    let text = if header {
+                        incular::widgets::ExcludeSemantics::new(text).into()
+                    } else {
+                        text
+                    };
+                    let cell: Widget = Container::new()
+                        .padding(EdgeInsets::only(left, y, right, y))
+                        .child(text)
+                        .into();
+                    if header {
+                        let label = runs.iter().map(|run| run.text.as_str()).collect::<String>();
+                        incular::widgets::Semantics::new(cell)
+                            .container(true)
+                            .role(SemanticRole::ColumnHeader)
+                            .label(label)
+                            .into()
+                    } else {
+                        cell
+                    }
+                })
+                .collect::<Vec<_>>();
+            TableRow::new(cells)
+        })
+        .collect::<Vec<_>>();
+    let table_width = minimum.iter().sum::<f32>();
+    let table = Table::from_rows(rows)
+        .expect("validated GFM table row lengths")
+        .default_column_width(TableColumnWidth::minimum(
+            TableColumnWidth::maximum(TableColumnWidth::Intrinsic, TableColumnWidth::Flex(1.0)),
+            TableColumnWidth::Fixed(384.0),
+        ))
+        .border(border);
+    let table: Widget = table.into();
+    let horizontal = controls.horizontal.clone();
+    let scroll = LayoutBuilder::new(move |_, bounds| {
+        let width = bounds.max_width();
+        let view = SingleChildScrollView::new(
+            Container::new()
+                .width(width.max(table_width))
+                .child(table.clone()),
+        )
+        .scroll_direction(Axis::Horizontal)
+        .controller(horizontal.clone());
+        if table_width > width {
+            let mut bar = RawScrollbar::new(horizontal.clone());
+            bar.set_style(RawScrollbarStyle {
+                thickness: 6.0,
+                radius: Some(Radius::circular(999.0)),
+                thumb_color: Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 153),
+                thumb_visibility: Some(true),
+                orientation: RawScrollbarOrientation::Bottom,
+                ..Default::default()
+            });
+            bar.with_child(view)
+        } else {
+            view.into()
+        }
+    });
+    let copy_menu = table_copy_menu(source, controls.menu, clipboard);
+    Column::new([
+        Widget::from(scroll),
+        Container::new()
+            .padding(EdgeInsets::only(0.0, 2.0, 0.0, 0.0))
+            .alignment(Alignment::CENTER_RIGHT)
+            .child(SelectionContainer::disabled(copy_menu))
+            .into(),
+    ])
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into()
+}
+
+fn table_copy_menu(
+    source: &PreviewTable,
+    menu: MenuController,
+    clipboard: ClipboardWriter,
+) -> Widget {
+    let open = menu.clone();
+    let close = menu.clone();
+    let markdown = butler::file_markdown_clipboard::table_copy_markdown(source);
+    let csv = butler::file_markdown_clipboard::table_copy_csv(source);
+    let trigger = Button::with_child(
+        "Copy table",
+        crate::settings_icons::icon("copy", 12.0, MUTED),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .fixed_size(Size::new(24.0, 24.0))
+            .padding(EdgeInsets::ZERO),
+    )
+    .on_click(move || open.open(None));
+    RawMenuAnchor::new(menu, move |_, info| {
+        const WIDTH: f32 = 148.0;
+        const HEIGHT: f32 = 62.0;
+        let option = |name: &'static str, contents: String| {
+            let close = close.clone();
+            let copy = clipboard.clone();
+            Button::new(name)
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(WIDTH - 10.0, 26.0))
+                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                        .alignment(Alignment::CENTER_LEFT)
+                        .border_radius(4.0)
+                        .text_style(css_text(13.0, 20.0)),
+                )
+                .on_click(move || {
+                    copy.write(contents.clone());
+                    close.close();
+                })
+        };
+        let panel = Container::new()
+            .width(WIDTH)
+            .height(HEIGHT)
+            .padding(EdgeInsets::all(4.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::WHITE)
+                    .border(Border::new(1.0, RULE))
+                    .border_radius(BorderRadius::all(Radius::circular(8.0))),
+            )
+            .child(Column::new([
+                Widget::from(option("Copy as Markdown", markdown.clone())),
+                option("Copy as CSV", csv.clone()).into(),
+            ]));
+        let dismiss = close.clone();
+        let panel = TapRegion::new(SelectionContainer::disabled(panel))
+            .group_id(info.tap_region_group_id.clone())
+            .on_tap_outside(move |_| dismiss.close());
+        let x = (info.anchor_rect.origin.x + info.anchor_rect.size.width - WIDTH)
+            .clamp(4.0, (info.overlay_size.width - WIDTH - 4.0).max(4.0));
+        let below = info.anchor_rect.origin.y + info.anchor_rect.size.height + 4.0;
+        let y = if below + HEIGHT + 4.0 <= info.overlay_size.height {
+            below
+        } else {
+            (info.anchor_rect.origin.y - HEIGHT - 4.0).max(4.0)
+        };
+        Stack::new([Positioned::new(panel).left(x).top(y).width(WIDTH)]).into()
+    })
+    .child(trigger)
     .into()
 }
 

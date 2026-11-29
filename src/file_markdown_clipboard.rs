@@ -1,7 +1,7 @@
 //! Clipboard projection for the supported portion of T3's rendered Markdown.
 //! Visible positions are UTF-16 document offsets, not source byte indices.
 use crate::file_markdown_source::{
-    InlineFormat, InlineRun, NestedList, PreviewBlock, PreviewListItem,
+    ColumnAlign, InlineFormat, InlineRun, NestedList, PreviewBlock, PreviewListItem, PreviewTable,
 };
 use std::{fmt::Write, ops::Range};
 
@@ -206,6 +206,7 @@ pub fn visible_utf16(blocks: &[PreviewBlock]) -> usize {
             PreviewBlock::List { items, .. } => list_units(items),
             PreviewBlock::Quote(paragraphs) => paragraphs.iter().map(|runs| runs_len(runs)).sum(),
             PreviewBlock::Rule => 0,
+            PreviewBlock::Table(table) => table_units(table),
             PreviewBlock::PlainCode { contents, .. } => {
                 code_contents(contents).encode_utf16().count()
             }
@@ -290,6 +291,111 @@ fn serialize_list(start: Option<u64>, items: &[PreviewListItem]) -> Fragment {
     result
 }
 
+fn table_rows(table: &PreviewTable) -> impl Iterator<Item = &[Vec<InlineRun>]> {
+    std::iter::once(table.header.as_slice()).chain(table.rows.iter().map(Vec::as_slice))
+}
+
+fn table_units(table: &PreviewTable) -> usize {
+    table_rows(table).flatten().map(|runs| runs_len(runs)).sum()
+}
+
+fn table_inline_markdown(text: &str) -> String {
+    let mut output = String::new();
+    let mut break_space = false;
+    for ch in text.trim().chars() {
+        if ch == '\n' {
+            if !break_space {
+                output.push(' ');
+            }
+            break_space = true;
+        } else {
+            if ch == '|' {
+                output.push('\\');
+            }
+            output.push(ch);
+            break_space = false;
+        }
+    }
+    output
+}
+
+fn serialize_table(table: &PreviewTable) -> Fragment {
+    let mut result = Fragment {
+        text: String::new(),
+        html: "<table><thead>".into(),
+    };
+    let mut lines = Vec::with_capacity(table.rows.len() + 2);
+    for (i, row) in table_rows(table).enumerate() {
+        let tag = if i == 0 { "th" } else { "td" };
+        if i == 1 {
+            result.html.push_str("<tbody>");
+        }
+        result.html.push_str("<tr>");
+        let cells = row
+            .iter()
+            .enumerate()
+            .map(|(column, runs)| {
+                let inline = inline_fragment(runs);
+                let style = match table.alignment.get(column) {
+                    Some(ColumnAlign::Left) => " style=\"text-align:left\"",
+                    Some(ColumnAlign::Center) => " style=\"text-align:center\"",
+                    Some(ColumnAlign::Right) => " style=\"text-align:right\"",
+                    _ => "",
+                };
+                let _ = write!(result.html, "<{tag}{style}>{}</{tag}>", inline.html);
+                table_inline_markdown(&inline.text)
+            })
+            .collect::<Vec<_>>();
+        result.html.push_str("</tr>");
+        lines.push(format!("| {} |", cells.join(" | ")));
+        if i == 0 {
+            result.html.push_str("</thead>");
+            let separator = table
+                .alignment
+                .iter()
+                .map(|align| match align {
+                    ColumnAlign::Center => ":---:",
+                    ColumnAlign::Right => "---:",
+                    _ => "---",
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            lines.push(format!("| {separator} |"));
+        }
+    }
+    if !table.rows.is_empty() {
+        result.html.push_str("</tbody>");
+    }
+    result.html.push_str("</table>");
+    result.text = lines.join("\n");
+    result
+}
+
+pub fn table_copy_markdown(table: &PreviewTable) -> String {
+    serialize_table(table).text
+}
+
+pub fn table_copy_csv(table: &PreviewTable) -> String {
+    let csv_cell = |runs: &[InlineRun]| {
+        let source = runs.iter().map(|run| run.text.as_str()).collect::<String>();
+        let value = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        if value.contains(['"', ',']) {
+            format!("\"{}\"", value.replace('"', "\"\""))
+        } else {
+            value
+        }
+    };
+    table_rows(table)
+        .map(|row| {
+            row.iter()
+                .map(|runs| csv_cell(runs))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn code_contents(value: &str) -> &str {
     value.strip_suffix('\n').unwrap_or(value)
 }
@@ -340,6 +446,11 @@ pub fn full_document(blocks: &[PreviewBlock]) -> Option<Payload> {
             }
             PreviewBlock::List { start, items } => {
                 let copied = serialize_list(*start, items);
+                html.push_str(&copied.html);
+                copied.text
+            }
+            PreviewBlock::Table(table) => {
+                let copied = serialize_table(table);
                 html.push_str(&copied.html);
                 copied.text
             }
@@ -474,6 +585,33 @@ fn clip_list(start: Option<u64>, items: &[PreviewListItem], range: &Range<usize>
     }
 }
 
+fn clip_table(table: &PreviewTable, range: &Range<usize>) -> PreviewTable {
+    let mut offset = 0;
+    let mut rows = table_rows(table).filter_map(|row| {
+        let mut touched = false;
+        let row = row
+            .iter()
+            .map(|cell| {
+                let length = runs_len(cell);
+                let selected = relative_range(range, offset, length);
+                offset += length;
+                if let Some(selected) = selected {
+                    touched = true;
+                    clip_runs(cell, &selected)
+                } else {
+                    vec![]
+                }
+            })
+            .collect();
+        touched.then_some(row)
+    });
+    PreviewTable {
+        alignment: table.alignment.clone(),
+        header: rows.next().unwrap_or_default(),
+        rows: rows.collect(),
+    }
+}
+
 fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
     match block {
         PreviewBlock::Paragraph(runs) => PreviewBlock::Paragraph(clip_runs(runs, range)),
@@ -513,6 +651,7 @@ fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
                 contents: format!("{contents}\n"),
             }
         }
+        PreviewBlock::Table(table) => PreviewBlock::Table(clip_table(table, range)),
         PreviewBlock::Rule => PreviewBlock::Rule,
     }
 }
@@ -583,6 +722,21 @@ fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
                 html: format!("<meta charset=\"utf-8\">{}", html_text(selected)),
             })
         }
+        PreviewBlock::Table(table) => {
+            let mut offset = 0;
+            for cell in table_rows(table).flatten() {
+                let length = runs_len(cell);
+                if range.start >= offset && range.end <= offset + length {
+                    return inline_selection(cell, &(range.start - offset..range.end - offset));
+                }
+                offset += length;
+            }
+            let selected = clip_table(table, range);
+            if table_units(&selected) != range.len() {
+                return None;
+            }
+            full_document(&[PreviewBlock::Table(selected)])
+        }
         PreviewBlock::Rule => None,
     }
 }
@@ -644,6 +798,38 @@ mod tests {
             full_document(&hard).unwrap().html,
             "<meta charset=\"utf-8\"><p>Hard<br>Break</p>"
         );
+    }
+
+    #[test]
+    fn table_menu_payloads_preserve_displayed_alignment_quotes_and_empty_cells() {
+        let blocks = preview_blocks(
+            r#"| Name | Amount |
+| --- | ---: |
+| **a,b** | 12 |
+| "Q" | |"#,
+        )
+        .unwrap();
+        let [PreviewBlock::Table(table)] = blocks.as_slice() else {
+            panic!("table");
+        };
+        assert_eq!(
+            table_copy_markdown(table),
+            r#"| Name | Amount |
+| --- | ---: |
+| **a,b** | 12 |
+| "Q" |  |"#
+        );
+        assert_eq!(
+            table_copy_csv(table),
+            "Name,Amount\n\"a,b\",12\n\"\"\"Q\"\"\","
+        );
+        assert!(
+            full_document(&blocks)
+                .unwrap()
+                .html
+                .contains("<th style=\"text-align:right\">Amount</th>")
+        );
+        assert_eq!(range_selection(&blocks, 10..13).unwrap().text, "a,b");
     }
 
     #[test]

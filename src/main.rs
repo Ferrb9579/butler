@@ -6028,6 +6028,122 @@ mod ui_tests {
     }
 
     #[test]
+    fn rendered_gfm_table_has_real_markdown_and_csv_copy_actions() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("measure.md");
+        let source = "| Name | Count |\n| --- | ---: |\n| **a,b** | 12 |\n| \"Q\" | |\n";
+        fs::write(&path, source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Table fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("measure").unwrap();
+            let wait = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait("Open file: measure.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait("Show markdown source"));
+            assert!(wait("Copy table"));
+            assert!(wait("a,b"));
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            let mut headers = std::collections::BTreeMap::new();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if node.role == SemanticRole::ColumnHeader
+                    && let Some(label) = &node.label
+                {
+                    headers.insert(label.clone(), node.bounds.origin);
+                }
+                ids.extend(node.children.iter().copied());
+            }
+            send.send(headers).unwrap();
+        });
+        app.process_runtime_work();
+        let headers = receive.try_recv().unwrap();
+        assert!((headers["Count"].y - headers["Name"].y).abs() < 0.5);
+        assert!(headers["Count"].x - headers["Name"].x >= 65.0);
+        for (keyboard, action, expected) in [
+            (
+                false,
+                "Copy as Markdown",
+                "| Name | Count |\n| --- | ---: |\n| **a,b** | 12 |\n| \"Q\" |  |",
+            ),
+            (
+                true,
+                "Copy as CSV",
+                "Name,Count\n\"a,b\",12\n\"\"\"Q\"\"\",",
+            ),
+        ] {
+            interact(&mut app, move |sim| {
+                sim.click("Copy table").unwrap();
+                if keyboard {
+                    sim.focus(action).unwrap();
+                    sim.press(Code::Enter).unwrap();
+                } else {
+                    sim.click(action).unwrap();
+                }
+            });
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let copied = runtime
+                    .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                    .unwrap()
+                    .plain_text_value()
+                    .unwrap()
+                    .unwrap();
+                send.send(copied).unwrap();
+            });
+            app.process_runtime_work();
+            assert_eq!(receive.try_recv().unwrap().as_ref(), expected);
+            let window = app.primary_window();
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(
+                !app.transient_surfaces(window)
+                    .iter()
+                    .any(|surface| surface.role == TransientRole::Menu)
+            );
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
     fn nested_file_markdown_shows_reference_marker_families_and_copies_the_tree() {
         use std::{thread, time::Duration};
         let tmp = Fixture::new();
