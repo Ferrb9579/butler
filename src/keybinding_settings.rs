@@ -371,17 +371,21 @@ fn label(
 }
 
 fn search_field(search: &Keybindings, compact: bool) -> Widget {
-    let height = if compact { 36.0 } else { 32.0 };
+    // T3 InputGroup surrounds the h-9 / h-8 native input with its own
+    // 1px rim. The inset includes the source 14px icon's inline margins
+    // and the small input's 6px leading padding, not a second gutter.
+    let input_height = if compact { 36.0 } else { 32.0 };
+    let height = input_height + 2.0;
     let edit = search.clone();
     let input = EditableText::new(search.input.clone())
         .focus_node(search.focus.clone())
         .placeholder("Search keybindings")
         .placeholder_color(MUTED)
-        .content_padding(EdgeInsets::from_ltrb(35.0, 0.0, 8.0, 0.0))
+        .content_padding(EdgeInsets::from_ltrb(27.0, 0.0, 9.0, 0.0))
         .style(
             typography::interface()
-                .font_size(14.0)
-                .line_height_absolute(height)
+                .font_size(if compact { 16.0 } else { 14.0 })
+                .line_height_absolute(if compact { 30.0 } else { 26.0 })
                 .color(INK),
         )
         .on_changed(move |query| {
@@ -409,21 +413,85 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
         .height(height)
         .decoration(
             BoxDecoration::new()
-                .color(Color::WHITE)
+                .color(Color::rgba(252, 252, 252, 255))
                 .border(Border::new(1.0, INPUT))
                 .border_radius(BorderRadius::circular(8.0)),
         )
         .child(
             Stack::new([
                 Widget::from(Positioned::fill(input)),
-                Positioned::new(IgnorePointer::new(icon("search", 14.0, MUTED)))
-                    .left(10.0)
-                    .top((height - 16.0) * 0.5)
-                    .into(),
+                Positioned::new(IgnorePointer::new(icon(
+                    "search",
+                    14.0,
+                    Color::rgba(24, 24, 27, 204),
+                )))
+                .left(9.0)
+                .top((input_height - 14.0) * 0.5)
+                .into(),
             ])
             .fit(StackFit::Expand),
         )
         .into()
+}
+
+#[cfg(test)]
+mod search_appearance_tests {
+    use super::*;
+    use incular::{
+        core::{Transform, time::Instant},
+        rendering::{Brush, PaintCommand},
+        runtime::Runtime,
+    };
+
+    #[test]
+    fn search_field_paints_reference_light_fill_inset_and_responsive_outer_height() {
+        typography::register();
+        for (compact, expected_inner, size) in [(false, 33.0, 14.0), (true, 37.0, 16.0)] {
+            let state = Keybindings::new(crate::local_keybindings::LocalKeybindings::new(None));
+            let mut runtime = Runtime::new(
+                Directionality::new(
+                    TextDirection::Ltr,
+                    Align::new(Alignment::TOP_LEFT, search_field(&state, compact)),
+                )
+                .into(),
+            )
+            .unwrap();
+            let (paint, _) = runtime
+                .run_frame_at(Constraints::tight(Size::new(300.0, 90.0)), Instant::now())
+                .unwrap();
+            assert!(paint.commands().iter().any(|draw| matches!(draw,
+                PaintCommand::RRect { rrect, brush: Brush::Solid(color) }
+                if *color == Color::rgba(252, 252, 252, 255) && rrect.rect.size.height == expected_inner
+            )));
+            let mut transforms = vec![Transform::IDENTITY];
+            let mut placeholder = None;
+            for command in paint.commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform))
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::GlyphRun { run, color }
+                        if *color == MUTED && run.font_size == size =>
+                    {
+                        if let Some(glyph) = run.glyphs.first() {
+                            placeholder = Some(
+                                transforms
+                                    .last()
+                                    .unwrap()
+                                    .transform_point(run.origin + glyph.offset),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let origin = placeholder.expect("placeholder actually painted");
+            assert!((27.75..=29.25).contains(&origin.x), "{origin:?}");
+        }
+    }
 }
 
 fn action_buttons(
