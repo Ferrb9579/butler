@@ -59,6 +59,54 @@ async function readEditorStyles(target, stage) {
   }, stage);
 }
 
+// Bounds + offset only: do not serialize labels, controls, or other DOM.
+async function readCommandScroll(list) {
+  return list.evaluate((node) => {
+    const { scrollTop, scrollHeight, clientHeight } = node;
+    if (![scrollTop, scrollHeight, clientHeight].every(Number.isFinite) ||
+        scrollTop < 0 || clientHeight <= 0 || scrollHeight <= clientHeight) return null;
+    const maximum = scrollHeight - clientHeight;
+    if (scrollTop > maximum + 1) return null;
+    return { offset: scrollTop, maximum, viewport: clientHeight };
+  });
+}
+
+async function captureCommandScroll(page, popup, prefix) {
+  const marker = prefix + "-hover-unverified";
+  fs.writeFileSync(marker, "waiting for pinned command list to reach its end\n", { mode: 0o600 });
+  const list = popup.locator('[data-slot="select-list"]');
+  const arrow = popup.locator('[data-slot="select-scroll-down-arrow"]');
+  try {
+    await arrow.waitFor({ state: "visible", timeout: 1_000 });
+    const before = await readCommandScroll(list);
+    const box = await arrow.boundingBox({ timeout: 800 });
+    if (!before || before.offset > 1 || !box ||
+        ![box.x, box.y, box.width, box.height].every(Number.isFinite) ||
+        box.width < 8 || box.height !== 24) return null;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x - 2, y);
+    await page.mouse.move(x, y);
+    const handle = await page.waitForFunction(() => {
+      const nodes = [...document.querySelectorAll('[data-slot="select-popup"] [data-slot="select-list"]')];
+      if (nodes.length !== 1) return false;
+      const node = nodes[0];
+      const maximum = node.scrollHeight - node.clientHeight;
+      return maximum > 1 && node.scrollTop >= maximum - 1;
+    }, null, { timeout: 6_500 });
+    await handle.dispose();
+    await arrow.waitFor({ state: "hidden", timeout: 500 });
+    const after = await readCommandScroll(list);
+    if (!after || after.offset < after.maximum - 1) return null;
+    await page.mouse.move(300, 95);
+    await page.screenshot({ path: prefix + "-hover-end.png", animations: "disabled", timeout: 1_600 });
+    fs.rmSync(marker);
+    return { before, after, arrowHeight: box.height };
+  } catch {
+    return null;
+  }
+}
+
 async function captureReferenceKeybindingsEditor(page, prefix) {
   const route = page.locator('[data-settings-section="/settings/keybindings"]').filter({ hasText: /^Keybindings$/ });
   const add = page.getByRole("button", { name: "Add keybinding", exact: true });
@@ -90,6 +138,8 @@ async function captureReferenceKeybindingsEditor(page, prefix) {
     await popup.waitFor({ state: "visible", timeout: 2_000 });
     await page.screenshot({ path: prefix + "-command.png", animations: "disabled", timeout: 2_000 });
     const menu = await readEditorStyles(popup, "command");
+    // This optional interaction must not hide a valid original still pair.
+    const hover = menu ? await captureCommandScroll(page, popup, prefix) : null;
     step = menu ? "cancel" : "command-geometry";
     status();
     await page.keyboard.press("Escape");
@@ -102,7 +152,7 @@ async function captureReferenceKeybindingsEditor(page, prefix) {
       return false;
     }
     const target = prefix + "-geometry.json";
-    fs.writeFileSync(target + ".tmp", JSON.stringify({ draft, command: menu }) + "\n", {
+    fs.writeFileSync(target + ".tmp", JSON.stringify({ draft, command: menu, ...(hover ? { hover } : {}) }) + "\n", {
       mode: 0o600, flag: "wx",
     });
     fs.renameSync(target + ".tmp", target);
@@ -123,4 +173,4 @@ async function captureReferenceKeybindingsEditor(page, prefix) {
   }
 }
 
-module.exports = { captureReferenceKeybindingsEditor, readEditorStyles };
+module.exports = { captureReferenceKeybindingsEditor, captureCommandScroll, readEditorStyles, readCommandScroll };

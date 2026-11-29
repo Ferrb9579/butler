@@ -953,7 +953,7 @@ capture_reference_keybindings_editor() {
   local ready=$1 prefix="$out/t3-keybindings-editor" tick
   [[ -s "$ready" ]] || return 1
   touch "$prefix-unverified" "$ready.keybindings-editor" || return 1
-  for ((tick=0; tick<48; tick++)); do
+  for ((tick=0; tick<64; tick++)); do
     if [[ -s "$prefix-geometry.json" && -s "$prefix-draft.png" && -s "$prefix-command.png" ]]; then
       rm -f -- "$prefix-unverified"
       return 0
@@ -1009,6 +1009,42 @@ capture_native_keybindings_catalog() {
   return 1
 }
 
+# Reach the end of the open scrollable list with physical mouse movement
+# over the affordance; do not select a command or click a Settings control.
+capture_native_keybindings_hover_end() {
+  local window=$1 prefix=$2 trigger_x=$3 trigger_y=$4 tick x y point last_x last_y
+  local marker="$prefix-hover-unverified" candidate="$tmp/keybindings-hover-probe.png"
+  touch "$marker" || return 1
+  # The fixture is the 1280x800 non-clamped popup. The 28 px trigger,
+  # 4 px offset, 290 px menu and 24 px hit area put its center here.
+  x=$((trigger_x + 90))
+  y=$((trigger_y + 296))
+  (( x > 670 && x < 962 && y > 625 && y < 655 )) || return 1
+  xdotool mousemove --window "$window" "$((x - 2))" "$y" || return 1
+  xdotool mousemove --window "$window" "$x" "$y" || return 1
+  # The roughly 100 selectable commands step every 40ms. The positive
+  # last-option OCR check, not the delay alone, verifies displacement.
+  for ((tick=0; tick<20; tick++)); do
+    sleep 0.25
+    "${capture[@]}" -window "$window" "$candidate" || return 1
+    if point=$(settings_phrase "$candidate" '308x280+664+366' 'Usage Period 90 days' 11); then
+      read -r last_x last_y <<<"$point"
+      # At the list end the final row center is seven pixels above the
+      # arrow center (1 px rim, 4 px list padding and 14 px half row).
+      (( last_x > 664 && last_y >= y - 11 && last_y <= y - 3 )) || continue
+      xdotool mousemove 1390 890 || return 1
+      "${capture[@]}" -window "$window" "$prefix-hover-end.png" || return 1
+      point=$(settings_phrase "$prefix-hover-end.png" '308x280+664+366' 'Usage Period 90 days' 11) || return 1
+      read -r last_x last_y <<<"$point"
+      (( last_x > 664 && last_y >= y - 11 && last_y <= y - 3 )) || return 1
+      rm -f -- "$marker"
+      return 0
+    fi
+  done
+  xdotool mousemove 1390 890 || return 1
+  return 1
+}
+
 capture_native_keybindings_editor() {
   local window=$1 prefix="$out/butler-keybindings-editor" tick point x y
   touch "$prefix-unverified" || return 1
@@ -1025,6 +1061,8 @@ capture_native_keybindings_editor() {
     "${capture[@]}" -window "$window" "$prefix-command.png" || return 1
     if settings_phrase "$prefix-command.png" '895x390+328+197' 'Appearance Cycle' 11 >/dev/null &&
        settings_phrase "$prefix-command.png" '895x390+328+197' 'Chat Find' 11 >/dev/null; then
+      capture_native_keybindings_hover_end "$window" "$prefix" "$x" "$y" ||
+        printf '%s\n' 'Butler optional keybinding picker hover verification pending' >&2
       # No command is selected and Save was never activated.
       xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
       rm -f -- "$prefix-unverified"

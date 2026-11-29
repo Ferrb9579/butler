@@ -432,3 +432,76 @@ test("reference keybinding capture uses the Settings section button and reports 
     fs.rmSync(folder, {recursive: true, force: true});
   }
 });
+
+test("command scroll evidence contains only valid viewport and offset numbers", async () => {
+  const { readCommandScroll } = require("./reference-keybindings-editor.cjs");
+  const sample = (fields) => readCommandScroll({
+    evaluate: async (read) => read({ scrollTop: 0, scrollHeight: 702, clientHeight: 288,
+      textContent: "private labels", ...fields }),
+  });
+  assert.deepEqual(await sample({}), { offset: 0, maximum: 414, viewport: 288 });
+  assert.deepEqual(await sample({ scrollTop: 414 }), { offset: 414, maximum: 414, viewport: 288 });
+  assert.equal(await sample({ scrollTop: 416 }), null);
+  assert.equal(await sample({ scrollTop: -2 }), null);
+  assert.equal(await sample({ scrollHeight: 288 }), null);
+  assert.equal(await sample({ clientHeight: 0 }), null);
+});
+
+test("command hover audit marks failures independently and never selects or saves", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { captureCommandScroll } = require("./reference-keybindings-editor.cjs");
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "butler-command-hover-"));
+  try {
+    const prefix = path.join(folder, "fixture");
+    let offset = 0;
+    const moves = [];
+    const checks = [];
+    const client = {
+      mouse: { move: async (...coords) => moves.push(coords) },
+      waitForFunction: async (predicate, _arg, options) => {
+        assert.equal(options.timeout, 6500);
+        const initialDocument = global.document;
+        global.document = { querySelectorAll: () => [{
+          scrollTop: offset, scrollHeight: 702, clientHeight: 288,
+        }] };
+        try {
+          assert.equal(predicate(), false);
+          offset = 414;
+          assert.equal(predicate(), true);
+        } finally {
+          global.document = initialDocument;
+        }
+        return { dispose: async () => checks.push("disposed") };
+      },
+      screenshot: async ({ path }) => {
+        assert.equal(path, prefix + "-hover-end.png");
+        assert.equal(fs.existsSync(prefix + "-hover-unverified"), true);
+        checks.push("screenshot");
+      },
+    };
+    const popup = { locator(selector) {
+      if (selector === '[data-slot="select-list"]') return {
+        evaluate: async (read) => read({ scrollTop: offset, scrollHeight: 702, clientHeight: 288 }),
+      };
+      assert.equal(selector, '[data-slot="select-scroll-down-arrow"]');
+      return {
+        waitFor: async ({ state }) => checks.push(state),
+        boundingBox: async () => ({ x: 662, y: 624, width: 312, height: 24 }),
+      };
+    } };
+    assert.deepEqual(await captureCommandScroll(client, popup, prefix), {
+      before: { offset: 0, maximum: 414, viewport: 288 },
+      after: { offset: 414, maximum: 414, viewport: 288 }, arrowHeight: 24,
+    });
+    assert.deepEqual(moves, [[816, 636], [818, 636], [300, 95]]);
+    assert.deepEqual(checks, ["visible", "disposed", "hidden", "screenshot"]);
+    assert.equal(fs.existsSync(prefix + "-hover-unverified"), false);
+    assert.equal(await captureCommandScroll(client, popup, prefix), null);
+    assert.equal(moves.length, 3, "do not fake a fresh command menu when already scrolled");
+    assert.equal(fs.existsSync(prefix + "-hover-unverified"), true);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
