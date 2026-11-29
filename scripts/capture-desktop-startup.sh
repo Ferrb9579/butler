@@ -247,6 +247,9 @@ capture_one() (
       if ! capture_native_file_breadcrumb_label "$window" t3; then
         echo 'Optional native t3 breadcrumb label navigation did not verify' >&2
       fi
+      if ! capture_native_breadcrumb_tooltips "$window" t3 /tmp/t3-launch-check-workspace; then
+        echo 'Optional T3 long breadcrumb tooltips did not verify' >&2
+      fi
     else
       echo 'Optional native T3 breadcrumb menu did not verify' >&2
     fi
@@ -263,6 +266,9 @@ capture_one() (
       if capture_native_file_breadcrumb "$window" butler "$runtime/project"; then
         if ! capture_native_file_breadcrumb_label "$window" butler; then
           echo 'Optional native butler breadcrumb label navigation did not verify' >&2
+        fi
+        if ! capture_native_breadcrumb_tooltips "$window" butler "$runtime/project"; then
+          echo 'Optional Butler long breadcrumb tooltips did not verify' >&2
         fi
       else
         echo 'Optional native Butler breadcrumb menu did not verify' >&2
@@ -2073,12 +2079,65 @@ capture_native_file_breadcrumb_label() {
   rm -f -- "$marker"
 }
 
+capture_native_breadcrumb_tooltips() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-breadcrumb-tooltips"
+  local folder='Wide ancestor breadcrumb path with distinct folder suffix'
+  local alpha='Shared breadcrumb name with correct sibling Alpha.txt'
+  local bravo='Shared breadcrumb name with correct sibling Bravo.txt'
+  local marker="$out/$2-file-breadcrumb-tooltips-unverified" before after tick x y coords
+  local crumbs='400x30+746+39' popup='500x115+744+0'
+  touch "$marker" || return 1
+  before=$(cd -- "$root" && sha256sum -- "$folder/$alpha" "$folder/$bravo") || return 1
+  capture_media_file "$window" "$alpha" 'sibling Alpha' "$prefix" || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-rest.png" || return 1
+    if settings_phrase "$prefix-rest.png" '275x130+747+76' 'First tooltip fixture' 11 >/dev/null &&
+       settings_phrase "$prefix-rest.png" "$crumbs" 'Wide ancestor' 11 >/dev/null &&
+       settings_phrase "$prefix-rest.png" "$crumbs" 'Shared breadcrumb' 11 >/dev/null; then break; fi
+    sleep 0.25
+  done
+  (( tick < 12 )) || return 1
+  local item target expected
+  for item in ancestor current; do
+    if [[ "$item" == ancestor ]]; then target='Wide ancestor'; expected='folder suffix'
+    else target='Shared breadcrumb'; expected='sibling Alpha.txt'; fi
+    # The suffix must be absent at rest. Finding it only after hovering
+    # identifies the popup, rather than a filename visible in another tab.
+    if settings_phrase "$prefix-rest.png" "$popup" "$expected" 11 >/dev/null; then return 1; fi
+    coords=$(settings_phrase "$prefix-rest.png" "$crumbs" "$target" 11) || return 1
+    read -r x y <<<"$coords"
+    (( x >= 747 && x <= 1146 && y >= 41 && y <= 68 )) || return 1
+    xdotool mousemove --window "$window" "$x" "$y" || return 1
+    sleep 0.65
+    for ((tick=0; tick<8; tick++)); do
+      "${capture[@]}" -window "$window" "$prefix-$item.png" || return 1
+      if settings_phrase "$prefix-$item.png" "$popup" "$expected" 11 >/dev/null; then break; fi
+      sleep 0.20
+    done
+    xdotool mousemove 1390 890 || return 1
+    (( tick < 8 )) || return 1
+    sleep 0.2
+  done
+  after=$(cd -- "$root" && sha256sum -- "$folder/$alpha" "$folder/$bravo") || return 1
+  [[ "$after" == "$before" ]] || return 1
+  printf '%s
+' 'Both truncated crumbs reveal an otherwise hidden distinct suffix on hover; fixture bytes unchanged.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 seed_preview_workspace() {
   local root=$1 i
   # Both callers own a disposable root created by this capture runtime.
   [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   [[ ! -e "$root/src" && ! -L "$root/src" ]] || return 1
   mkdir -p -m 700 "$root/src/examples" || return 1
+  local tooltip_folder="$root/Wide ancestor breadcrumb path with distinct folder suffix"
+  mkdir -m 700 -- "$tooltip_folder" || return 1
+  printf '%s
+' 'First tooltip fixture.' >"$tooltip_folder/Shared breadcrumb name with correct sibling Alpha.txt" || return 1
+  printf '%s
+' 'Second tooltip fixture.' >"$tooltip_folder/Shared breadcrumb name with correct sibling Bravo.txt" || return 1
   printf '%s\n' 'Pocket compass from the saved file' 'Second fixture line' >"$root/src/project-note.txt" || return 1
   printf '%s\n' 'This is a decoy, not a match' >"$root/decoy.txt" || return 1
   printf '%s\n' 'Unchanged nested tree fixture' >"$root/src/examples/deep-token.txt" || return 1

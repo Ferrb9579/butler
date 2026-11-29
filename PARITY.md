@@ -1,0 +1,27 @@
+# T3 Code parity checklist
+
+Butler's native reference is T3 Code v0.1.11, pinned to
+[`59651c17`](https://github.com/pingdotgg/t3code/tree/59651c1761f6c63e9b6056839067066968e6a406).
+This checklist tracks evidence by surface. A passing app test verifies the
+specific interaction it checks. A native fixture verifies the state it
+captures on Linux; it does not establish identical pixels or platform parity.
+See [status-report.md](status-report.md) for dated changes and
+[INCULAR-GAPS.md](INCULAR-GAPS.md) for verified Flutter/Incular differences.
+
+| Surface | Existing evidence | Remaining parity work |
+| --- | --- | --- |
+| Startup, project setup and sidebar | Onboarding, local import and create, reviewed local Git URL and sidebar history have app tests and native fixtures. | Native folder picker (IG-012), platform-specific dialogs, additional error and interrupted flows. |
+| New and saved threads | Synthetic saved transcripts, composer drafts, rename, search, Find and local thread details have app tests. Native captures cover representative Find and Details states. | End-to-end agent replies and tool updates, streaming/cancel, connection and device lifecycle. |
+| Command and project palettes | Keyboard navigation, recent items, local file/content search and scoped dialogs have app tests. | Audit command groups, project and environment switch behavior, all generated action menus and error cases. |
+| File surfaces | Preview, editing, media samples, Markdown, large read-only source, tab retention, explorer and breadcrumb navigation have app tests. Exact paired screenshots cover selected earlier states only; inspect each artifact's marker files. | Rerun current breadcrumb, hover and clipboard fixtures; check missing preview formats, editor controls, whole-desktop input behavior and remaining visual differences. |
+| Source control and diff views | Current local branch display and reviewed clone have app tests and native fixtures. | Branch switching, worktree management, diff panel, Git action confirmations, pull-request and issues routes. |
+| Other right-panel surfaces | File panel routes are covered above. | Terminal sessions, browser/ports, and the settings or permission prompts they require. |
+| Settings | Provider configuration and selected settings pages have app tests. | Compare the complete settings route set, theme and keyboard behavior, usage, system menus and notifications. |
+| Platforms, appearance and accessibility | Current paired fixtures are Linux X11, generally light theme at specific window sizes. | Dark theme, alternate scale and reduced-motion settings, keyboard/focus and screen-reader walkthroughs, macOS and Windows evidence. |
+
+For a closing parity claim, keep the exact commit, pinned reference, fixture,
+matched screenshot states and input/expected result together. Treat optional
+`*-unverified` markers and unavailable integrations as open items, even when
+the parent CI job succeeds. Fixtures must be disposable; do not use a live
+provider account, run untrusted file content or mutate external repositories
+to prove behavior.

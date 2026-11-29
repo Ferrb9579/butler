@@ -2,6 +2,8 @@
 
 Native Rust desktop application using Incular. The initial workspace includes a sidebar and an editable prompt.
 
+See [T3 Code parity checklist](PARITY.md) for tested surfaces and remaining work.
+
 ## Run
 
 Install Rust 1.99 or newer and the

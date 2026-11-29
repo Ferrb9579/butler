@@ -6011,6 +6011,160 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn breadcrumb_tooltip_paints_the_full_path_when_the_label_is_truncated() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let fixture = Fixture::new();
+        let root = fixture.0.join("project");
+        let profile = fixture.0.join("profile");
+        let folder = "long-breadcrumb-folder-part-with-distinctive-ending";
+        let alpha = "long-shared-breadcrumb-filename-with-tail-alpha.txt";
+        let bravo = "long-shared-breadcrumb-filename-with-tail-bravo.txt";
+        fs::create_dir_all(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join(alpha), "First tooltip fixture.").unwrap();
+        fs::write(root.join(folder).join(bravo), "Second tooltip fixture.").unwrap();
+        let relative = format!("{folder}/{alpha}");
+        LocalProjects::new(&profile)
+            .open_named(&root, "Tooltip fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile), Some(fixture.0.clone()), "Fixture".into()).unwrap();
+        let edit_name = format!("Edit file: {relative}");
+        let result_name = format!("Open file: {relative}");
+        interact(&mut app, move |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("tail-alpha").unwrap();
+            let wait_for = |name: &str| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait_for(&result_name));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for(&edit_name));
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        let ancestor = format!("Navigate to {folder}");
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            let mut bounds = [None, None];
+            while let Some(id) = ids.pop() {
+                if let Some(node) = tree.node(id) {
+                    if node.label.as_deref() == Some(ancestor.as_str()) {
+                        bounds[0] = Some(node.bounds);
+                    }
+                    if node.label.as_deref() == Some(alpha)
+                        && (33.0..75.0).contains(&node.bounds.origin.y)
+                    {
+                        bounds[1] = Some(node.bounds);
+                    }
+                    ids.extend(node.children.iter().copied());
+                }
+            }
+            send.send(bounds).unwrap();
+        });
+        app.process_runtime_work();
+        let targets = receive.try_recv().unwrap();
+        let window = app.primary_window();
+        for (index, (target, path)) in targets
+            .into_iter()
+            .zip([folder, relative.as_str()])
+            .enumerate()
+        {
+            let target = target.expect("visible breadcrumb");
+            // The actionable ancestor describes the whole 160px control;
+            // the static current label reports its 156px inner text box.
+            let minimum = if index == 0 { 159.5 } else { 155.5 };
+            assert!(
+                (minimum..160.5).contains(&target.size.width),
+                "long label is clipped at 160px: {target:?}"
+            );
+            let point = target.origin + Offset::new(70.0, target.size.height * 0.5);
+            interact(&mut app, move |sim| sim.move_mouse_to(point).unwrap());
+            thread::sleep(Duration::from_millis(680));
+            app.process_runtime_work();
+            let (draw, _) = app
+                .run_window_frame_at(
+                    window,
+                    Constraints::tight(Size::new(1280.0, 800.0)),
+                    Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let popup = app
+                .transient_surfaces(window)
+                .into_iter()
+                .find(|surface| surface.role == TransientRole::Tooltip)
+                .expect("hovered path tooltip");
+            let rect = popup.content_rect;
+            let expected = incular::text::TextEngine::with_shared(|engine| {
+                engine
+                    .layout(
+                        path,
+                        &crate::typography::interface().font_size(12.0),
+                        None,
+                        TextAlign::Start,
+                    )
+                    .lines
+                    .iter()
+                    .flat_map(|line| line.runs.iter())
+                    .flat_map(|run| run.glyphs.iter())
+                    .map(|glyph| glyph.id)
+                    .collect::<Vec<_>>()
+            });
+            let mut transforms = vec![incular::core::Transform::IDENTITY];
+            let mut actual = Vec::new();
+            for command in draw.commands() {
+                match command {
+                    incular::rendering::PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    incular::rendering::PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    incular::rendering::PaintCommand::GlyphRun { run, .. }
+                        if run.font_size == 12.0 =>
+                    {
+                        let point = transforms.last().unwrap().transform_point(run.origin);
+                        if rect.contains(point) {
+                            actual.extend(run.glyphs.iter().map(|glyph| glyph.id));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                actual
+                    .windows(expected.len())
+                    .any(|window| window == expected),
+                "tooltip paints complete relative path {path}"
+            );
+            interact(&mut app, |sim| {
+                sim.move_mouse_to(Offset::new(690.0, 230.0)).unwrap()
+            });
+            thread::sleep(Duration::from_millis(180));
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn file_markdown_renders_opt_in_and_persists_without_editing_source() {
         use std::{thread, time::Duration};
         let tmp = Fixture::new();

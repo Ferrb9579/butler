@@ -2236,13 +2236,19 @@ fn file_breadcrumbs(
                 .on_press(move || navigate(path.clone()))
                 .into()
         };
-        labels.push(
-            SizedBox::new()
-                .width(width)
-                .height(16.0)
-                .child(label)
-                .into(),
-        );
+        let path_label = if folder.as_os_str().is_empty() {
+            project.to_owned()
+        } else {
+            folder.to_string_lossy().into_owned()
+        };
+        let label = SizedBox::new()
+            .width(width)
+            .height(16.0)
+            .child(label)
+            .into();
+        labels.push(crate::file_breadcrumb_menu::path_tooltip(
+            label, path_label, false,
+        ));
     }
     let contents = Widget::from(
         Row::new(labels)

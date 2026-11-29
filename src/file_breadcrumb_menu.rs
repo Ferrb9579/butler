@@ -255,7 +255,7 @@ impl TrailMenus {
                         if entry.directory {
                             let menu = state.clone();
                             let browser = explorer.clone();
-                            rows.push(MenuRow::item(label, MenuIcon::Folder,
+                            rows.push(MenuRow::item(label, MenuIcon::Folder(path.clone()),
                                 Rc::new(move || menu.choose_directory(&browser, path.clone()))));
                         } else {
                             let invoke = open.clone();
@@ -393,7 +393,7 @@ enum MenuIcon {
     None,
     Back,
     Retry,
-    Folder,
+    Folder(PathBuf),
     File(PathBuf),
 }
 
@@ -458,7 +458,7 @@ impl MenuRow {
         .ceil();
         let graphic_lanes = match icon {
             MenuIcon::None => 0.0,
-            MenuIcon::Folder => 40.0,
+            MenuIcon::Folder(_) => 40.0,
             _ => 20.0,
         };
         width + graphic_lanes + 16.0 + PADDING_AND_BORDER
@@ -490,19 +490,22 @@ impl MenuRow {
             MenuIcon::None => {}
             MenuIcon::Back => row.push(icon("arrow-left", 16.0, MUTED)),
             MenuIcon::Retry => row.push(icon("refresh-cw", 16.0, MUTED)),
-            MenuIcon::Folder => row.push(icon("folder", 16.0, MUTED)),
+            MenuIcon::Folder(_) => row.push(icon("folder", 16.0, MUTED)),
             MenuIcon::File(path) => row.push(file_tree_file(path, 16.0, MUTED)),
         }
-        row.push(
-            Expanded::new(
-                Text::new(name.clone())
-                    .max_lines(Some(1))
-                    .overflow(TextOverflow::Ellipsis)
-                    .style(menu_text()),
-            )
-            .into(),
-        );
-        if matches!(graphic, MenuIcon::Folder) {
+        let label: Widget = Text::new(name.clone())
+            .max_lines(Some(1))
+            .overflow(TextOverflow::Ellipsis)
+            .style(menu_text())
+            .into();
+        let label = match graphic {
+            MenuIcon::Folder(path) | MenuIcon::File(path) => {
+                path_tooltip(label, path.to_string_lossy().into_owned(), true)
+            }
+            _ => label,
+        };
+        row.push(Expanded::new(label).into());
+        if matches!(graphic, MenuIcon::Folder(_)) {
             row.push(chevron());
         }
         let button = Button::with_child(
@@ -617,4 +620,82 @@ mod tests {
         assert_eq!(locale.compare("Résumé.md", "resume.md"), Ordering::Equal);
         assert_eq!(locale.compare("章2.md", "章10.md"), Ordering::Less);
     }
+
+    #[test]
+    fn row_tooltip_prefers_right_and_flips_at_the_viewport_edge() {
+        let anchor = Size::new(80.0, 24.0);
+        let tooltip = Size::new(160.0, 20.0);
+        let viewport = Size::new(840.0, 400.0);
+        assert_eq!(
+            side_tooltip_offset(Offset::new(100.0, 100.0), anchor, tooltip, viewport),
+            Offset::new(144.0, 90.0)
+        );
+        assert_eq!(
+            side_tooltip_offset(Offset::new(800.0, 9.0), anchor, tooltip, viewport),
+            Offset::new(596.0, 5.0)
+        );
+    }
+}
+
+pub(crate) fn path_tooltip(child: Widget, path_label: String, beside: bool) -> Widget {
+    use incular::widgets::{RawTooltip, RawTooltipTriggerMode};
+    let tooltip = RawTooltip::with_builder(child, move || {
+        Container::new()
+            .padding(EdgeInsets::symmetric(8.0, 4.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::WHITE)
+                    .border(Border::new(1.0, RULE))
+                    .border_radius(BorderRadius::circular(6.0))
+                    .box_shadow([BoxShadow::new(
+                        Color::rgba(0, 0, 0, 13),
+                        Offset::new(0.0, 4.0),
+                        6.0,
+                        -1.0,
+                    )]),
+            )
+            .child(ConstrainedBox::new(
+                Constraints::new(0.0, 304.0, 0.0, f32::INFINITY),
+                Text::new(&path_label).style(
+                    crate::typography::interface()
+                        .font_size(12.0)
+                        .line_height_absolute(16.5)
+                        .color(Color::rgba(24, 24, 27, 255)),
+                ),
+            ))
+            .into()
+    })
+    .trigger_mode(RawTooltipTriggerMode::Manual)
+    .wait_duration(std::time::Duration::from_millis(600))
+    .prefer_below(false)
+    .vertical_offset(12.0)
+    .ignore_pointer(true)
+    .enable_tap_to_dismiss(false)
+    .exclude_from_semantics(true);
+    if beside {
+        tooltip
+            .position_delegate(|context| {
+                side_tooltip_offset(
+                    context.target,
+                    context.target_size,
+                    context.tooltip_size,
+                    context.overlay_size,
+                )
+            })
+            .into()
+    } else {
+        tooltip.into()
+    }
+}
+
+fn side_tooltip_offset(target: Offset, anchor: Size, popup: Size, viewport: Size) -> Offset {
+    let padding = 5.0;
+    let gap = 4.0;
+    let right = target.x + anchor.width * 0.5 + gap;
+    let left = target.x - anchor.width * 0.5 - gap - popup.width;
+    let max_x = (viewport.width - padding - popup.width).max(padding);
+    let x = (if right <= max_x { right } else { left }).clamp(padding, max_x);
+    let max_y = (viewport.height - padding - popup.height).max(padding);
+    let y = (target.y - popup.height * 0.5).clamp(padding, max_y);
+    Offset::new(x, y)
 }
