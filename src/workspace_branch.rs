@@ -39,6 +39,23 @@ pub fn git_action_facts(root: &Path) -> Option<GitActionFacts> {
     }
 }
 
+/// Read the live index without refreshing it, probing worktree content,
+/// or executing any hooks or filter. This does not choose an index policy.
+pub fn staging_snapshot(root: &Path) -> Option<crate::git_partial_commit::StagingSnapshot> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::staging_snapshot(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = root;
+        None
+    }
+}
+
 /// A missing, detached, unsupported or non-UTF-8 branch has no read-only label.
 pub fn named(root: &Path) -> Option<String> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -480,6 +497,73 @@ mod local {
         let directory = worktree(git, root)?;
         let head = run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"])?;
         branch(&head)
+    }
+
+    pub(super) fn staging_snapshot(
+        git: &Path,
+        root: &Path,
+    ) -> Option<crate::git_partial_commit::StagingSnapshot> {
+        use crate::{
+            git_partial_commit::StagingSnapshot,
+            review_index::{parse_index, parse_untracked},
+        };
+        let directory = worktree(git, root)?;
+        let observe_branch = || {
+            run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"]).and_then(|raw| branch(&raw))
+        };
+        let read_index = || {
+            run_with_limit(
+                git,
+                &directory,
+                &["ls-files", "-z", "--stage", "--"],
+                DIFF_STAT_LIMIT,
+                DIFF_TIMEOUT,
+            )
+        };
+        let head = review_head(git, &directory)?;
+        let branch = observe_branch();
+        let before = read_index()?;
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--ignore-submodules=none",
+        ];
+        if full_oid(&head) {
+            args.push(&head);
+        }
+        args.push("--");
+        let staged = parse_untracked(&run_with_limit(
+            git,
+            &directory,
+            &args,
+            DIFF_STAT_LIMIT,
+            DIFF_TIMEOUT,
+        )?)?
+        .into_iter()
+        .collect();
+        let unmerged = parse_index(&before)?
+            .into_iter()
+            .filter(|entry| entry.stage != 0)
+            .map(|entry| entry.path)
+            .collect();
+        if before != read_index()?
+            || review_head(git, &directory)? != head
+            || observe_branch() != branch
+        {
+            return None;
+        }
+        Some(StagingSnapshot {
+            head,
+            branch,
+            staged,
+            unmerged,
+            index_entries: before.into(),
+        })
     }
 
     pub(super) fn action_facts(git: &Path, root: &Path) -> Option<GitActionFacts> {
@@ -2450,6 +2534,49 @@ mod local {
                 format!("Subproject commit {main}").as_bytes()
             );
             assert!(!root.join("nested").exists());
+        }
+
+        #[test]
+        fn partial_commit_preflight_reports_exact_excluded_staging_without_touching_it() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let f = Fixture::new();
+            let root = &f.0;
+            fixture_git(root, &["init", "--initial-branch=fixture", "--template="]);
+            for path in ["selected.txt", "other.txt"] {
+                fs::write(root.join(path), b"original\n").unwrap();
+            }
+            fixture_git(root, &["add", "--", "selected.txt", "other.txt"]);
+            fixture_git(root, &["commit", "-m", "Disposable preflight fixture"]);
+            for path in ["selected.txt", "other.txt"] {
+                fs::write(root.join(path), b"original staged bytes\n").unwrap();
+            }
+            fixture_git(root, &["add", "--", "selected.txt", "other.txt"]);
+            for path in ["selected.txt", "other.txt"] {
+                fs::write(root.join(path), b"later working bytes\n").unwrap();
+            }
+            let before = fs::read(root.join(".git/index")).unwrap();
+            let snapshot = staging_snapshot(git, root).unwrap();
+            let effect =
+                crate::git_partial_commit::inspect(&snapshot, [b"selected.txt".to_vec()]).unwrap();
+            assert_eq!(effect.selected_already_staged, [b"selected.txt".to_vec()]);
+            assert_eq!(effect.excluded_already_staged, [b"other.txt".to_vec()]);
+            assert!(effect.excluded_conflicts.is_empty());
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+            assert_eq!(
+                fs::read(root.join("other.txt")).unwrap(),
+                b"later working bytes\n"
+            );
+            assert!(snapshot.still_matches(&staging_snapshot(git, root).unwrap()));
+            fixture_git(root, &["add", "--", "other.txt"]);
+            let changed = staging_snapshot(git, root).unwrap();
+            assert_eq!(snapshot.staged, changed.staged);
+            assert!(
+                !snapshot.still_matches(&changed),
+                "the same staged names can contain different data"
+            );
         }
 
         #[test]

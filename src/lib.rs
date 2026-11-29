@@ -1,3 +1,4 @@
+pub mod changed_file_kind;
 pub mod clone_runner;
 pub mod clone_stage;
 pub mod diff_metadata;
@@ -7,6 +8,7 @@ pub mod file_markdown_links;
 pub mod file_markdown_source;
 pub mod git_action_state;
 pub mod git_commit_selection;
+pub mod git_partial_commit;
 pub mod landing;
 pub mod large_scroll;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

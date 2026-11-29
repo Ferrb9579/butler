@@ -97,6 +97,119 @@ pub fn menu(status: Option<Status>, busy: bool) -> Vec<MenuItem> {
     result
 }
 
+pub fn menu_disabled_reason(item: &MenuItem, status: Option<Status>, busy: bool) -> Option<String> {
+    if item.enabled {
+        return None;
+    }
+    if busy {
+        return Some("Git action in progress.".into());
+    }
+    let Some(status) = status else {
+        return Some("Git status is unavailable.".into());
+    };
+    let term = status.kind.full();
+    let reason = match item.action {
+        Action::Commit => if status.dirty {
+            "Commit is currently unavailable."
+        } else {
+            "Worktree is clean. Make changes before committing."
+        }
+        .into(),
+        Action::Push => if !status.named_ref {
+            "Detached HEAD: check out a branch before pushing."
+        } else if status.behind > 0 {
+            "Branch is behind upstream. Pull/rebase before pushing."
+        } else if !status.upstream && !status.primary_remote {
+            r#"Add an "origin" remote before pushing."#
+        } else if status.ahead == 0 {
+            "No local commits to push."
+        } else {
+            "Push is currently unavailable."
+        }
+        .into(),
+        Action::CreateRequest => {
+            if !status.named_ref {
+                format!("Detached HEAD: check out a branch before creating a {term}.")
+            } else if !status.upstream && !status.primary_remote {
+                format!(r#"Add an "origin" remote before creating a {term}."#)
+            } else if status.ahead_of_default.unwrap_or(status.ahead) == 0 {
+                format!("No local commits to include in a {term}.")
+            } else if status.behind > 0 {
+                format!("Branch is behind upstream. Pull/rebase before creating a {term}.")
+            } else {
+                format!("Create {term} is currently unavailable.")
+            }
+        }
+        _ => return None,
+    };
+    Some(reason)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DefaultBranchPrompt {
+    pub title: String,
+    pub description: String,
+    pub continue_label: String,
+}
+
+pub fn default_branch_prompt(
+    action: Action,
+    branch: &str,
+    includes_commit: bool,
+    kind: ChangeRequest,
+) -> Option<DefaultBranchPrompt> {
+    let (title, effect, continue_label) = match (action, includes_commit) {
+        (Action::Push | Action::CommitPush, true) => (
+            "Commit & push to default ref?".to_owned(),
+            format!(r#"commit and push changes on "{branch}""#),
+            format!("Commit & push to {branch}"),
+        ),
+        (Action::Push | Action::CommitPush, false) => (
+            "Push to default ref?".to_owned(),
+            format!(r#"push local commits on "{branch}""#),
+            format!("Push to {branch}"),
+        ),
+        (Action::CreateRequest | Action::CommitPushRequest, true) => (
+            format!("Commit, push & create {} from default ref?", kind.short()),
+            format!(
+                r#"commit, push, and create a {} on "{branch}""#,
+                kind.full()
+            ),
+            format!("Commit, push & create {}", kind.short()),
+        ),
+        (Action::CreateRequest | Action::CommitPushRequest, false) => (
+            format!("Push & create {} from default ref?", kind.short()),
+            format!(
+                r#"push local commits and create a {} on "{branch}""#,
+                kind.full()
+            ),
+            format!("Push & create {}", kind.short()),
+        ),
+        _ => return None,
+    };
+    Some(DefaultBranchPrompt {
+        title,
+        continue_label,
+        description: format!(
+            "This action will {effect}. You can continue on this ref or create a feature ref and run the same action there."
+        ),
+    })
+}
+
+pub fn feature_branch_disabled(action: Action, branch: &str, dirty: bool) -> Option<String> {
+    if !dirty {
+        Some(format!(
+            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ))
+    } else if matches!(action, Action::Push | Action::CreateRequest) {
+        Some(format!(
+            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn quick(status: Option<Status>, busy: bool) -> Quick {
     fn hint(label: &'static str, reason: impl Into<String>) -> Quick {
         Quick::Hint {
@@ -202,6 +315,7 @@ pub struct ChangesTotals {
     pub base: Option<String>,
     pub additions: u64,
     pub deletions: u64,
+    pub breakdown: crate::changed_file_kind::Breakdown,
 }
 
 impl ChangesTotals {
@@ -213,21 +327,21 @@ impl ChangesTotals {
             return None;
         }
         use crate::review_index::WorktreeSummary;
-        let (additions, deletions) =
-            review
-                .files
-                .iter()
-                .fold((0_u64, 0_u64), |(a, d), file| match file.summary {
-                    WorktreeSummary::Text { added, removed } => (
-                        a.saturating_add(added as u64),
-                        d.saturating_add(removed as u64),
-                    ),
-                    _ => (a, d),
-                });
+        let mut breakdown = crate::changed_file_kind::Breakdown::default();
+        let mut additions = 0_u64;
+        let mut deletions = 0_u64;
+        for file in &review.files {
+            if let WorktreeSummary::Text { added, removed } = file.summary {
+                additions = additions.saturating_add(added as u64);
+                deletions = deletions.saturating_add(removed as u64);
+                breakdown.add(&file.path, added as u64, removed as u64);
+            }
+        }
         Some(Self {
             base,
             additions,
             deletions,
+            breakdown,
         })
     }
 
@@ -488,6 +602,100 @@ mod tests {
         let empty = ChangesTotals::from_review(&review, None).unwrap();
         assert_eq!((empty.additions, empty.deletions), (0, 0));
         assert_eq!(empty.base_caption(), "Uncommitted");
+    }
+
+    #[test]
+    fn default_branch_prompt_distinguishes_commits_push_and_provider_words() {
+        let not_writing =
+            default_branch_prompt(Action::Push, "release/v1", false, ChangeRequest::Pull).unwrap();
+        assert_eq!(not_writing.title, "Push to default ref?");
+        assert_eq!(not_writing.continue_label, "Push to release/v1");
+        assert!(
+            not_writing
+                .description
+                .contains(r#"push local commits on "release/v1""#)
+        );
+        let includes_changes = default_branch_prompt(
+            Action::CommitPushRequest,
+            "main",
+            true,
+            ChangeRequest::Merge,
+        )
+        .unwrap();
+        assert_eq!(
+            includes_changes.title,
+            "Commit, push & create MR from default ref?"
+        );
+        assert!(
+            includes_changes
+                .description
+                .contains(r#"create a merge request on "main""#)
+        );
+        assert_eq!(
+            default_branch_prompt(Action::Commit, "main", true, ChangeRequest::Pull),
+            None
+        );
+        assert!(
+            feature_branch_disabled(Action::Push, "main", true)
+                .unwrap()
+                .contains("doesn't commit")
+        );
+        assert!(
+            feature_branch_disabled(Action::CommitPush, "main", false)
+                .unwrap()
+                .contains("no changes")
+        );
+        assert_eq!(
+            feature_branch_disabled(Action::CommitPush, "main", true),
+            None
+        );
+    }
+
+    #[test]
+    fn menu_reasons_respect_prerequisite_order_without_changing_capabilities() {
+        let item = MenuItem {
+            label: "Create MR".into(),
+            action: Action::CreateRequest,
+            enabled: false,
+        };
+        let detached = Status {
+            kind: ChangeRequest::Merge,
+            ..Status::default()
+        };
+        assert!(
+            menu_disabled_reason(&item, Some(detached), false)
+                .unwrap()
+                .starts_with("Detached HEAD")
+        );
+        let named = Status {
+            named_ref: true,
+            ..detached
+        };
+        assert!(
+            menu_disabled_reason(&item, Some(named), false)
+                .unwrap()
+                .contains("origin")
+        );
+        let behind = Status {
+            primary_remote: true,
+            behind: 1,
+            ..named
+        };
+        assert!(
+            menu_disabled_reason(&item, Some(behind), false)
+                .unwrap()
+                .starts_with("No local commits")
+        );
+        let previously_committed = Status { ahead: 2, ..behind };
+        assert!(
+            menu_disabled_reason(&item, Some(previously_committed), false)
+                .unwrap()
+                .contains("Pull/rebase")
+        );
+        assert_eq!(
+            menu_disabled_reason(&item, Some(previously_committed), true).as_deref(),
+            Some("Git action in progress.")
+        );
     }
 
     #[test]

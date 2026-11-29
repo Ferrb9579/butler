@@ -4361,7 +4361,6 @@ mod ui_tests {
                 });
                 receive.recv_timeout(Duration::from_millis(200)).unwrap()
             };
-            wait_for("Changes");
             assert!(
                 (0..90).any(|_| {
                     let counts = present(&["Uncommitted, 6 lines added, 1 line removed"]) == [true];
@@ -4380,7 +4379,7 @@ mod ui_tests {
                 (0..90).any(|_| {
                     let loaded = present(&[
                         "Preview only. No Git changes will be made.",
-                        "Open alpha.txt",
+                        "Open alpha.txt in editor",
                         "Commit message (optional)",
                         "Changes",
                         "disabled commit submission",
@@ -4488,14 +4487,7 @@ mod ui_tests {
             expect_review_count("No results", "case sensitivity");
             sim.click("Match Case").unwrap();
             expect_review_count("1 of 2", "restoring case-insensitive search");
-            sim.click("Close search").unwrap();
-            assert!((0..50).any(|_| {
-                let gone = present(&["Search diff"]) == [false];
-                if !gone {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                gone
-            }));
+            close_review_find();
             sim.click("Collapse alpha.txt").unwrap();
             wait_for("Expand alpha.txt");
             assert_eq!(present(exact), [false, true]);

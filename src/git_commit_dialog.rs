@@ -15,9 +15,10 @@ use incular::{prelude::*, widgets::internal::ExplicitSemantics};
 use std::rc::Rc;
 
 const BORDER: Color = Color::rgba(0, 0, 0, 13);
-const SURFACE: Color = Color::rgba(250, 250, 250, 255);
-const ADD: Color = Color::rgba(4, 120, 87, 255);
-const REMOVE: Color = Color::rgba(185, 28, 28, 255);
+// main-C7LLcwbG.css: zinc-25, emerald-500 (success), red-500 (error).
+const SURFACE: Color = Color::rgba(252, 252, 252, 255);
+const ADD: Color = Color::rgba(0, 188, 125, 255);
+const REMOVE: Color = Color::rgba(251, 44, 54, 255);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Intent {
@@ -184,27 +185,44 @@ impl Dialog {
                         ));
                     }
                     let open = open_file.clone();
-                    let name = Text::new(&display)
-                        .style(mono(if included { INK } else { MUTED }))
-                        .soft_wrap(false)
-                        .max_lines(Some(1))
-                        .overflow(TextOverflow::Ellipsis);
-                    row.push(
-                        Expanded::new(
-                            Button::with_child(format!("Open {display}"), name.into())
-                                .style(
-                                    ButtonStyle::new()
-                                        .variant(ButtonVariant::Ghost)
-                                        .height(26.0)
-                                        .padding(EdgeInsets::ZERO)
-                                        .alignment(Alignment::CENTER_LEFT),
+                    let name = start_path(display.clone(), if included { INK } else { MUTED });
+                    let detail = if included {
+                        line_count_pair(file.additions, file.deletions)
+                    } else {
+                        Text::new("Excluded")
+                            .style(mono(MUTED))
+                            .soft_wrap(false)
+                            .into()
+                    };
+                    let title = format!("Open {display} in editor");
+                    let button = Button::with_child(
+                        &title,
+                        Row::new([Widget::from(Expanded::new(name)), detail])
+                            .spacing(12.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .into(),
+                    )
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .height(26.0)
+                            .padding(EdgeInsets::ZERO)
+                            .alignment(Alignment::CENTER_LEFT),
+                    )
+                    .on_click(move || open(&path));
+                    let button = Widget::from(button).semantics(
+                        ExplicitSemantics::new(SemanticRole::Button)
+                            .label(title)
+                            .value(if included {
+                                format!(
+                                    "{} additions, {} deletions",
+                                    file.additions, file.deletions
                                 )
-                                .on_click(move || open(&path)),
-                        )
-                        .into(),
+                            } else {
+                                "Excluded".to_owned()
+                            }),
                     );
-                    row.push(line_count('+', file.additions));
-                    row.push(line_count('-', file.deletions));
+                    row.push(Expanded::new(button).into());
                     Container::new()
                         .padding(EdgeInsets::symmetric(8.0, 2.0))
                         .child(
@@ -229,13 +247,10 @@ impl Dialog {
             );
             let (added, removed) = selection.totals();
             grid.push(
-                Row::new([
-                    line_count('+', added),
-                    Widget::from(Text::new(" / ").style(mono(MUTED))),
-                    line_count('-', removed),
-                ])
-                .main_axis_alignment(MainAxisAlignment::End)
-                .into(),
+                Container::new()
+                    .alignment(Alignment::CENTER_RIGHT)
+                    .child(line_count_pair(added, removed))
+                    .into(),
             );
         }
         let summary = Container::new()
@@ -440,19 +455,61 @@ fn mono(color: Color) -> TextStyle {
         .color(color)
 }
 
-fn line_count(sign: char, count: u64) -> Widget {
-    let color = if count == 0 {
-        MUTED
-    } else if sign == '+' {
-        ADD
-    } else {
-        REMOVE
-    };
-    Text::new(format!("{sign}{}", format_count(count)))
-        .style(mono(color))
-        .soft_wrap(false)
-        .max_lines(Some(1))
+fn line_count_pair(additions: u64, deletions: u64) -> Widget {
+    let span = |text, color| TextSpan::new(text).style(mono(color));
+    RichText::new(TextSpan::empty().children([
+        span(format!("+{}", format_count(additions)), ADD),
+        span(" / ".to_owned(), MUTED),
+        span(format!("-{}", format_count(deletions)), REMOVE),
+    ]))
+    .soft_wrap(false)
+    .max_lines(Some(1))
+    .into()
+}
+
+/// Pinned StartTruncatedPath uses end-isolated path text in a start
+/// ellipsis container, retaining the repository-relative filename.
+fn start_path(path: String, color: Color) -> Widget {
+    let visible = path.clone();
+    let layout = LayoutBuilder::new(move |_, constraints| {
+        let style = mono(color);
+        let text = truncate_start(&visible, constraints.max_width(), &style);
+        Text::new(text)
+            .style(style)
+            .soft_wrap(false)
+            .max_lines(Some(1))
+            .into()
+    });
+    incular::widgets::RawTooltip::new(path, layout)
+        .prefer_below(false)
         .into()
+}
+
+fn truncate_start(path: &str, width: f32, style: &TextStyle) -> String {
+    let measure = |value: &str| {
+        incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new(value).style(style.clone()),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or(f32::INFINITY)
+    };
+    if !width.is_finite() || measure(path) <= width {
+        return path.to_owned();
+    }
+    if width <= 0.0 || measure("…") > width {
+        return String::new();
+    }
+    let offsets: Vec<_> = icu_segmenter::GraphemeClusterSegmenter::new()
+        .segment_str(path)
+        .collect();
+    let first =
+        offsets.partition_point(|&offset| measure(&format!("…{}", &path[offset..])) > width);
+    format!(
+        "…{}",
+        &path[offsets.get(first).copied().unwrap_or(path.len())..]
+    )
 }
 
 fn diagnostic_path(path: &[u8]) -> String {
@@ -575,6 +632,26 @@ mod tests {
             files.toggle(b"bravo");
         });
         assert!(dialog.intent(false).is_none());
+    }
+
+    #[test]
+    fn start_truncation_keeps_the_file_name_and_whole_graphemes() {
+        crate::typography::register();
+        let style = mono(INK);
+        let size = |text| {
+            incular::text::TextPainter::compute_max_intrinsic_width(
+                TextSpan::new(text).style(style.clone()),
+                TextDirection::Ltr,
+                0.0,
+                f32::INFINITY,
+            )
+            .unwrap()
+                + 0.1
+        };
+        let path = "a/long/parent/🧑‍💻.rs";
+        assert_eq!(truncate_start(path, size("…🧑‍💻.rs"), &style), "…🧑‍💻.rs");
+        assert_eq!(truncate_start(path, size(path), &style), path);
+        assert_eq!(truncate_start(path, 0.0, &style), "");
     }
 
     #[test]

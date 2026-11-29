@@ -42,6 +42,7 @@ pub struct Find {
     pub state: Signal<FindState>,
     pub surface_focus: FocusNode,
     control_scope: FocusScopeNode,
+    controls: [FocusNode; 6],
     editor: TextEditingController,
     field: FocusNode,
     total: Rc<Cell<usize>>,
@@ -56,6 +57,7 @@ impl Find {
             state: Signal::new(FindState::default()),
             surface_focus: FocusNode::new(),
             control_scope: FocusScopeNode::new(),
+            controls: std::array::from_fn(|_| FocusNode::new()),
             editor: TextEditingController::new(),
             field: FocusNode::new(),
             total: Rc::new(Cell::new(0)),
@@ -69,6 +71,7 @@ impl Find {
         self.surface_focus.has_focus()
             || self.control_scope.has_focus()
             || self.field.has_primary_focus()
+            || self.controls.iter().any(FocusNode::has_primary_focus)
     }
 
     pub fn activate(&self) -> bool {
@@ -213,13 +216,14 @@ impl Find {
             format!("{total} results")
         };
         let current = self.state.get().options;
-        let toggle = |title, image, pressed, change: fn(&mut FindOptions)| {
+        let toggle = |slot: usize, title, image, pressed, change: fn(&mut FindOptions)| {
             let find = self.clone();
             control(
                 title,
                 image,
                 ControlKind::Toggle(pressed),
                 true,
+                self.controls[slot].clone(),
                 move || {
                     find.state.update(|state| {
                         change(&mut state.options);
@@ -230,18 +234,20 @@ impl Find {
         };
         let options = Row::new([
             toggle(
+                0,
                 "Match Case",
                 "review-search-case",
                 current.match_case,
                 |o| o.match_case = !o.match_case,
             ),
             toggle(
+                1,
                 "Whole Word",
                 "review-search-whole-word",
                 current.whole_word,
                 |o| o.whole_word = !o.whole_word,
             ),
-            toggle("Regexp", "review-search-regex", current.regex, |o| {
+            toggle(2, "Regexp", "review-search-regex", current.regex, |o| {
                 o.regex = !o.regex
             }),
         ])
@@ -320,13 +326,14 @@ impl Find {
                         .cross_axis_alignment(CrossAxisAlignment::Center),
                 ),
         );
-        let arrow = |caption, image, past| {
+        let arrow = |slot: usize, caption, image, past| {
             let next = self.clone();
             control(
                 caption,
                 image,
                 ControlKind::Navigate,
                 total > 0,
+                self.controls[slot].clone(),
                 move || next.advance(past),
             )
         };
@@ -336,6 +343,7 @@ impl Find {
             "review-search-close",
             ControlKind::Close,
             true,
+            self.controls[5].clone(),
             move || close.dismiss(),
         );
         let color = if total > 0 { FIND_COUNTER } else { FIND_EMPTY };
@@ -360,8 +368,8 @@ impl Find {
                     ..Default::default()
                 }),
         );
-        let previous = arrow("Previous match", "review-search-arrow-up", true);
-        let next = arrow("Next match", "review-search-arrow-down", false);
+        let previous = arrow(3, "Previous match", "review-search-arrow-up", true);
+        let next = arrow(4, "Next match", "review-search-arrow-down", false);
         let navigation: Widget = Row::new([previous, next])
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .into();
@@ -431,6 +439,7 @@ fn control(
     icon: &'static str,
     kind: ControlKind,
     enabled: bool,
+    focus: FocusNode,
     press: impl Fn() + 'static,
 ) -> Widget {
     let interaction = ActionInteractionController::new();
@@ -488,7 +497,10 @@ fn control(
             .child(diff_file_icon(icon, size, fg))
             .into()
     });
-    Widget::from(
+    let activate = Rc::new(press);
+    let clicked = activate.clone();
+    let clicked_focus = focus.clone();
+    let action = Widget::from(
         ActionSurface::with_child(view)
             .label(label)
             .enabled(enabled)
@@ -503,7 +515,10 @@ fn control(
                 splash: ActionSplashPolicy::None,
                 transition_duration: Duration::from_millis(100),
             })
-            .on_press(press),
+            .on_press(move || {
+                clicked_focus.request_focus();
+                clicked();
+            }),
     )
     .semantics(
         ExplicitSemantics::new(SemanticRole::Button)
@@ -514,7 +529,27 @@ fn control(
                 has_enabled_state: true,
                 ..Default::default()
             }),
-    )
+    );
+    // The low-level press primitive does not choose a roving focus target
+    // for this CodeView toolbar. Provide it as part of the app control.
+    Focus::new(action)
+        .node(focus)
+        .skip_traversal(true)
+        .can_request_focus(enabled)
+        .include_semantics(false)
+        .on_key_event(move |node, event| {
+            if node.has_primary_focus()
+                && event.state.is_down()
+                && matches!(event.code, Code::Enter | Code::Space)
+                && !event.is_composing
+            {
+                activate();
+                KeyEventResult::Handled
+            } else {
+                KeyEventResult::Ignored
+            }
+        })
+        .into()
 }
 
 #[cfg(test)]
