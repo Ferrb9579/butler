@@ -820,10 +820,11 @@ impl Files {
             return;
         };
         tabs.remove(index);
-        let next = tabs[..index]
+        // T3 closeSurface keeps the old scoped slot if possible; if the
+        // closed tab was last it falls back to the nearest preceding tab.
+        let next = tabs[index..]
             .iter()
-            .rev()
-            .chain(tabs[index..].iter())
+            .chain(tabs[..index].iter().rev())
             .find(|file| file.key.in_scope(&key.root, key.thread))
             .map(|file| file.key.clone());
         let mut selected = self.selected_files.get();
@@ -2490,6 +2491,44 @@ fn center_message(message: &str) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_active_file_prefers_the_right_neighbor_in_its_thread() {
+        let files = Files::new(None, Default::default());
+        let root = PathBuf::from("/example/project");
+        let thread = Some(uuid::Uuid::new_v4());
+        let other = Some(uuid::Uuid::new_v4());
+        for (owner, path) in [
+            (thread, "before"),
+            (thread, "middle"),
+            (other, "unrelated"),
+            (thread, "after"),
+        ] {
+            files.open_path(root.clone(), owner, path.into(), None);
+        }
+        let selected = |owner| {
+            files
+                .selected_files
+                .get()
+                .into_iter()
+                .find(|key| key.in_scope(&root, owner))
+                .map(|key| key.path)
+        };
+        files.select_file(FileKey {
+            root: root.clone(),
+            thread,
+            path: "middle".into(),
+        });
+        assert!(files.close_selected(&root, thread));
+        assert_eq!(selected(thread), Some(PathBuf::from("after")));
+        assert_eq!(selected(other), Some(PathBuf::from("unrelated")));
+        assert!(files.close_selected(&root, thread));
+        assert_eq!(selected(thread), Some(PathBuf::from("before")));
+        assert!(files.close_selected(&root, thread));
+        assert_eq!(selected(thread), None);
+        assert!(!files.close_selected(&root, thread));
+        assert_eq!(selected(other), Some(PathBuf::from("unrelated")));
+    }
 
     #[test]
     fn a_file_tab_is_not_shown_in_another_project_or_saved_thread() {
