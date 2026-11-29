@@ -544,3 +544,8 @@
 
 - The native Commits menu capture separates hover from click; Butler's click works, but pointer hover remains unverified. A desktop-shaped mounted pointer probe reached the actual handler and opened its submenu controller. The commit item had no usable geometry until extra frames were drawn.
 - Reduced to a standalone nested RawMenuAnchor fixture and recorded IG-020: requested frames leave the action at default coordinates, and an unsolicited frame corrects it without input. The normal positive control checks the correct geometry; the opt-in scheduling regression remains red. No forced redraw or Incular source change was added.
+
+### 2026-11-29: Translate CSS shadow blur into Flutter shadow units
+
+- [Native run 46275791587](https://github.com/Ferrb9579/butler/actions/runs/46275791587) confirms the new scope shadow paints. In the fixed exterior strip, the median luminance drops 44 in Butler versus 39 in T3 Code (the earlier Butler build dropped 0). The largest residual is in the longer dark tail, not a missing shadow.
+- The popup's 40px and confirmation's 64px CSS blur are now translated to Gaussian sigma 20 and 32 respectively, following the [CSS blur rule](https://www.w3.org/TR/2024/CRD-css-backgrounds-3-20240311/#shadow-blur) and the pinned Incular/Flutter BoxShadow conversion. Colors, offsets and spread are unchanged. Mounted tests assert the emitted blur along both axes; a fresh native screenshot is still required.

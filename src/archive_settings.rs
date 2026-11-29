@@ -644,7 +644,7 @@ impl Archive {
                         .box_shadow([BoxShadow::new(
                             Color::rgba(0, 0, 0, 166),
                             Offset::new(0.0, 24.0),
-                            64.0,
+                            css_shadow_blur_radius(64.0),
                             -24.0,
                         )]),
                 );
@@ -1810,7 +1810,7 @@ fn scope_menu(
                 .box_shadow([BoxShadow::new(
                     Color::rgba(0, 0, 0, 140),
                     Offset::new(0.0, 16.0),
-                    40.0,
+                    css_shadow_blur_radius(40.0),
                     -18.0,
                 )]),
         );
@@ -1914,6 +1914,14 @@ fn scope_menu(
     .child_focus_node(trigger_focus)
     .child(trigger)
     .into()
+}
+
+// CSS box-shadow's Gaussian sigma is half its declared blur radius;
+// Flutter's (and Incular's) BoxShadow expects a radius that it then maps
+// to sigma by radius * 0.57735 + 0.5. Translate the CSS length, not its
+// numeric spelling, while keeping the source color, spread, and offset.
+fn css_shadow_blur_radius(blur_px: f32) -> f32 {
+    ((blur_px * 0.5 - 0.5) / 0.57735).max(0.0)
 }
 
 fn action_style(compact: bool) -> ButtonStyle {
@@ -2431,6 +2439,15 @@ mod tests {
                 )
             })
             .expect("the opaque 1px footer rule must not spread antialiasing to both rows");
+        assert!(
+            desktop_paint.commands().iter().any(|command| matches!(
+                command,
+                PaintCommand::PushBlur { blur, .. }
+                    if (blur.sigma_x - 32.0).abs() < 0.0001
+                        && (blur.sigma_y - 32.0).abs() < 0.0001
+            )),
+            "the 64px CSS modal shadow uses sigma 32 in both axes"
+        );
         let glass_fill = desktop_paint
             .commands()
             .iter()

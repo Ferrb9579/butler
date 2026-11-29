@@ -526,6 +526,12 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
         } if *color == Color::rgba(0, 0, 0, 140)
             && rrect.rect.size == Size::new(262.0, 39.0)
     )), "the 298x75 source popup casts its shadow from a -18px spread");
+    assert!(paint.commands().iter().any(|command| matches!(
+        command,
+        incular::rendering::PaintCommand::PushBlur { blur, .. }
+            if (blur.sigma_x - 20.0).abs() < 0.0001
+                && (blur.sigma_y - 20.0).abs() < 0.0001
+    )), "the 40px CSS scope shadow uses sigma 20 in both axes");
     let key = KeyboardKey::Named(NamedKey::Escape);
     assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(key.clone(), Code::Escape)));
     let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, Code::Escape));
