@@ -627,12 +627,55 @@ mod tests {
         let tooltip = Size::new(160.0, 20.0);
         let viewport = Size::new(840.0, 400.0);
         assert_eq!(
-            side_tooltip_offset(Offset::new(100.0, 100.0), anchor, tooltip, viewport),
+            path_tooltip_offset(
+                Offset::new(100.0, 100.0),
+                anchor,
+                tooltip,
+                viewport,
+                40.0,
+                true
+            ),
             Offset::new(144.0, 90.0)
         );
         assert_eq!(
-            side_tooltip_offset(Offset::new(800.0, 9.0), anchor, tooltip, viewport),
-            Offset::new(596.0, 5.0)
+            path_tooltip_offset(
+                Offset::new(800.0, 9.0),
+                anchor,
+                tooltip,
+                viewport,
+                40.0,
+                true
+            ),
+            Offset::new(596.0, 45.0)
+        );
+    }
+
+    #[test]
+    fn crumb_tooltip_flips_below_the_native_caption_strip() {
+        let anchor = Size::new(160.0, 16.0);
+        let popup = Size::new(320.0, 43.0);
+        let viewport = Size::new(1280.0, 800.0);
+        assert_eq!(
+            path_tooltip_offset(
+                Offset::new(924.0, 54.0),
+                anchor,
+                popup,
+                viewport,
+                40.0,
+                false
+            ),
+            Offset::new(764.0, 66.0)
+        );
+        assert_eq!(
+            path_tooltip_offset(
+                Offset::new(924.0, 130.0),
+                anchor,
+                popup,
+                viewport,
+                40.0,
+                false
+            ),
+            Offset::new(764.0, 75.0)
         );
     }
 }
@@ -655,7 +698,7 @@ pub(crate) fn path_tooltip(child: Widget, path_label: String, beside: bool) -> W
                     )]),
             )
             .child(ConstrainedBox::new(
-                Constraints::new(0.0, 304.0, 0.0, f32::INFINITY),
+                Constraints::new(0.0, 302.0, 0.0, f32::INFINITY),
                 Text::new(&path_label).style(
                     crate::typography::interface()
                         .font_size(12.0)
@@ -672,30 +715,56 @@ pub(crate) fn path_tooltip(child: Widget, path_label: String, beside: bool) -> W
     .ignore_pointer(true)
     .enable_tap_to_dismiss(false)
     .exclude_from_semantics(true);
-    if beside {
-        tooltip
-            .position_delegate(|context| {
-                side_tooltip_offset(
-                    context.target,
-                    context.target_size,
-                    context.tooltip_size,
-                    context.overlay_size,
-                )
-            })
-            .into()
-    } else {
-        tooltip.into()
-    }
+    tooltip
+        .position_delegate(move |context| {
+            path_tooltip_offset(
+                context.target,
+                context.target_size,
+                context.tooltip_size,
+                context.overlay_size,
+                if cfg!(target_os = "macos") {
+                    52.0
+                } else {
+                    40.0
+                },
+                beside,
+            )
+        })
+        .into()
 }
 
-fn side_tooltip_offset(target: Offset, anchor: Size, popup: Size, viewport: Size) -> Offset {
+fn path_tooltip_offset(
+    target: Offset,
+    anchor: Size,
+    popup: Size,
+    viewport: Size,
+    titlebar: f32,
+    beside: bool,
+) -> Offset {
+    // TooltipPopup uses a 4px distance and 5px edge clearance in addition
+    // to the reference desktop caption strip. A top tooltip flips below
+    // the crumb instead of covering the caption when it cannot fit above.
     let padding = 5.0;
     let gap = 4.0;
-    let right = target.x + anchor.width * 0.5 + gap;
-    let left = target.x - anchor.width * 0.5 - gap - popup.width;
+    let min_y = padding + titlebar;
     let max_x = (viewport.width - padding - popup.width).max(padding);
-    let x = (if right <= max_x { right } else { left }).clamp(padding, max_x);
-    let max_y = (viewport.height - padding - popup.height).max(padding);
-    let y = (target.y - popup.height * 0.5).clamp(padding, max_y);
-    Offset::new(x, y)
+    let max_y = (viewport.height - padding - popup.height).max(min_y);
+    let (x, y) = if beside {
+        let right = target.x + anchor.width * 0.5 + gap;
+        let left = target.x - anchor.width * 0.5 - gap - popup.width;
+        (
+            if right <= max_x { right } else { left },
+            target.y - popup.height * 0.5,
+        )
+    } else {
+        let above = target.y - anchor.height * 0.5 - gap - popup.height;
+        let below = target.y + anchor.height * 0.5 + gap;
+        let y = if above >= min_y || below > max_y && above - min_y >= max_y - below {
+            above
+        } else {
+            below
+        };
+        (target.x - popup.width * 0.5, y)
+    };
+    Offset::new(x.clamp(padding, max_x), y.clamp(min_y, max_y))
 }

@@ -2084,13 +2084,50 @@ capture_native_file_breadcrumb_label() {
   rm -f -- "$marker"
 }
 
+# The 320px popup wraps; unlike settings labels, this proof may continue
+# on the adjacent line, but only at the same left edge and line spacing.
+breadcrumb_tooltip_text() {
+  local file=$1 expected=$2
+  settings_ocr "$file" '520x60+744+65' 6 |
+    awk -F '\t' -v phrase="$expected" '
+      BEGIN { n = split(tolower(phrase), want, " ") }
+      $1 == 5 && $11 >= 20 && $12 != "" {
+        word = tolower($12)
+        gsub(/^[[:punct:]]+|[[:punct:]]+$/, "", word)
+        if (word == "") next
+        if (matched) {
+          # A separate gutter numeral to the left is not popup text.
+          if ($7 < left - 8) next
+          dy = $8 - line_top
+          if (dy >= 25 && dy <= 62 && $7 <= left + 12) {
+            line_top = $8
+          } else if (dy < -17 || dy > 17 || $7 + $9 > left + 915) {
+            matched = 0
+          }
+          if (matched && word == want[matched+1]) {
+            if (++matched == n) found = 1
+            next
+          }
+          matched = 0
+        }
+        if (word == want[1]) {
+          matched = 1
+          left = $7
+          line_top = $8
+          if (n == 1) found = 1
+        }
+      }
+      END { exit !found }
+    '
+}
+
 capture_native_breadcrumb_tooltips() {
   local window=$1 app=$2 root=$3 prefix="$out/$2-file-breadcrumb-tooltips"
   local folder='Wide ancestor breadcrumb path with distinct folder suffix'
   local alpha='Shared breadcrumb name with correct sibling Alpha.txt'
   local bravo='Shared breadcrumb name with correct sibling Bravo.txt'
   local marker="$out/$2-file-breadcrumb-tooltips-unverified" before after tick x y coords
-  local crumbs='400x30+746+39' popup='500x115+744+0'
+  local crumbs='400x30+746+39'
   touch "$marker" || return 1
   before=$(cd -- "$root" && sha256sum -- "$folder/$alpha" "$folder/$bravo") || return 1
   capture_media_file "$window" "$alpha" 'sibling Alpha' "$prefix" || return 1
@@ -2105,11 +2142,11 @@ capture_native_breadcrumb_tooltips() {
   (( tick < 12 )) || return 1
   local item target expected
   for item in ancestor current; do
-    if [[ "$item" == ancestor ]]; then target='Wide ancestor'; expected='folder suffix'
-    else target='Shared breadcrumb'; expected='sibling Alpha.txt'; fi
+    if [[ "$item" == ancestor ]]; then target='Wide ancestor'; expected="$folder"
+    else target='Shared breadcrumb'; expected="$folder/$alpha"; fi
     # The suffix must be absent at rest. Finding it only after hovering
     # identifies the popup, rather than a filename visible in another tab.
-    if settings_phrase "$prefix-rest.png" "$popup" "$expected" 11 >/dev/null; then return 1; fi
+    if breadcrumb_tooltip_text "$prefix-rest.png" "$expected" >/dev/null; then return 1; fi
     coords=$(settings_phrase "$prefix-rest.png" "$crumbs" "$target" 11) || return 1
     read -r x y <<<"$coords"
     (( x >= 747 && x <= 1146 && y >= 41 && y <= 68 )) || return 1
@@ -2117,7 +2154,7 @@ capture_native_breadcrumb_tooltips() {
     sleep 0.65
     for ((tick=0; tick<8; tick++)); do
       "${capture[@]}" -window "$window" "$prefix-$item.png" || return 1
-      if settings_phrase "$prefix-$item.png" "$popup" "$expected" 11 >/dev/null; then break; fi
+      if breadcrumb_tooltip_text "$prefix-$item.png" "$expected" >/dev/null; then break; fi
       sleep 0.20
     done
     xdotool mousemove 1390 890 || return 1
@@ -2126,8 +2163,9 @@ capture_native_breadcrumb_tooltips() {
   done
   after=$(cd -- "$root" && sha256sum -- "$folder/$alpha" "$folder/$bravo") || return 1
   [[ "$after" == "$before" ]] || return 1
+  printf '%s\n' "$before" >"$prefix-fixture.sha256" || return 1
   printf '%s
-' 'Both truncated crumbs reveal an otherwise hidden distinct suffix on hover; fixture bytes unchanged.' >"$prefix-notes.txt" || return 1
+' 'Both truncated crumbs reveal their exact, wrapped, otherwise hidden path on hover; fixture bytes unchanged.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -4209,6 +4247,29 @@ compare_frames() {
   printf '%s differing pixels: %s\n' "$stem" "$(cat "$out/$stem-differing-pixels.txt")"
 }
 
+compare_breadcrumb_route() {
+  local route=$1 manifest=$2 state
+  shift 2
+  local stem="file-breadcrumb$route" marker="$out/file-breadcrumb$route-pair-unverified"
+  touch "$marker" || return 1
+  if [[ -e "$out/t3-$stem-unverified" || -e "$out/butler-$stem-unverified" ||
+        ! -f "$out/t3-$stem-notes.txt" || ! -f "$out/butler-$stem-notes.txt" ]]; then
+    return 0
+  fi
+  cmp -s -- "$out/t3-$manifest" "$out/butler-$manifest" || return 0
+  local crop
+  for state in "$@"; do
+    case "$route" in
+      '') crop='490x278+744+39' ;;
+      -label) crop='540x240+740+34' ;;
+      -tooltips) crop='520x132+744+0' ;;
+      *) return 1 ;;
+    esac
+    compare_frames "t3-$stem-$state" "butler-$stem-$state" "$stem-$state" "$crop" || return 1
+  done
+  rm -f -- "$marker"
+}
+
 if (( reference_rc == 0 && butler_rc == 0 )); then
   compare_frames t3-startup butler-startup startup
   if [[ ! -e "$out/t3-landing-unverified" && -f "$out/t3-after-welcome.png" && -f "$out/butler-after-welcome.png" ]]; then
@@ -4352,6 +4413,15 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
     fi
   else
     echo 'Optional paired T3 file preview did not complete; see its unverified marker' >&2
+  fi
+  if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
+    echo 'Optional breadcrumb menu image comparison failed' >&2
+  fi
+  if ! compare_breadcrumb_route -label file-fixture.sha256 folder returned; then
+    echo 'Optional breadcrumb folder image comparison failed' >&2
+  fi
+  if ! compare_breadcrumb_route -tooltips file-breadcrumb-tooltips-fixture.sha256 rest ancestor current; then
+    echo 'Optional breadcrumb tooltip image comparison failed' >&2
   fi
   touch "$out/file-markdown-pair-unverified"
   if [[ ! -e "$out/t3-file-preview-unverified" && ! -e "$out/butler-file-preview-unverified" &&
