@@ -576,6 +576,10 @@ impl Profile {
         self.write_setting(FILE_TREE_PREFS, &data)
     }
 
+    pub fn keybinding_config_path(&self) -> PathBuf {
+        self.directory.join(KEYBINDING_CONFIG_FILE)
+    }
+
     /// Reads the profile's local keybinding file. Missing means no custom
     /// rules. A malformed document is an error (the read side may surface the
     /// error alongside the defaults; the write side must not overwrite it).
@@ -584,7 +588,7 @@ impl Profile {
         known: &impl Fn(&str) -> bool,
     ) -> io::Result<crate::keybinding_config::Document> {
         use crate::keybinding_config::Document;
-        let file = match File::open(self.directory.join(KEYBINDING_CONFIG_FILE)) {
+        let file = match File::open(self.keybinding_config_path()) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Document::from_array(Vec::new(), known));

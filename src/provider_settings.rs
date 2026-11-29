@@ -260,7 +260,7 @@ pub struct Navigation {
 impl Navigation {
     pub fn new(
         archive: crate::archive_settings::Archive,
-        profile: Option<&butler::profile::Profile>,
+        local_keys: crate::local_keybindings::LocalKeybindings,
     ) -> Self {
         Self {
             archive,
@@ -268,7 +268,7 @@ impl Navigation {
             expanded: Signal::new(None),
             sidebar_scroll: ScrollController::default(),
             license_search: about_settings::LicenseSearch::new(),
-            keybindings: keybinding_settings::Keybindings::new(profile),
+            keybindings: keybinding_settings::Keybindings::new(local_keys),
         }
     }
 

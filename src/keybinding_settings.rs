@@ -6,10 +6,9 @@ use crate::{
 };
 use butler::{
     keybinding_rows::{self, Row as BindingRow, Source},
-    keybindings::{RowData, catalog as default_rows, command_options, defaults, merge},
-    profile::Profile,
+    keybindings::{RowData, Rule, catalog as default_rows, command_options, defaults, merge},
 };
-use incular::{prelude::*, widgets::StackFit};
+use incular::{prelude::*, runtime::Memo, widgets::StackFit};
 use std::rc::Rc;
 
 #[path = "reference_keybindings_icon.rs"]
@@ -32,7 +31,7 @@ fn catalog(query: &str) -> impl Iterator<Item = &'static RowData> {
     })
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct LocalRow {
     group: &'static str,
     title: &'static str,
@@ -65,18 +64,13 @@ fn group_for_command(command: &str) -> (&'static str, usize) {
     (GROUPS[index], index)
 }
 
-fn profile_catalog(profile: &Profile) -> Option<Rc<[LocalRow]>> {
+fn profile_catalog(custom: &[Rule]) -> Option<Rc<[LocalRow]>> {
     let choices = command_options();
-    let known = |command: &str| choices.iter().any(|(id, _)| *id == command);
-    // A profile can exist while its Keybindings environment is disconnected.
-    // Only present profile-specific rules when this device actually has them.
-    let document = profile.keybinding_config(&known).ok()?;
-    let custom = document.custom_rules().cloned().collect::<Vec<_>>();
     if custom.is_empty() {
         return None;
     }
     let defaults = defaults();
-    let bindings = keybinding_rows::build(&merge(&defaults, &custom), &defaults);
+    let bindings = keybinding_rows::build(&merge(&defaults, custom), &defaults);
     let mut rows: Vec<_> = bindings
         .into_iter()
         .filter_map(|binding| {
@@ -132,16 +126,16 @@ pub(super) struct Keybindings {
     input: TextEditingController,
     query: Signal<String>,
     focus: FocusNode,
-    local: Option<Rc<[LocalRow]>>,
+    local: Memo<Option<Rc<[LocalRow]>>>,
 }
 
 impl Keybindings {
-    pub(super) fn new(profile: Option<&Profile>) -> Self {
+    pub(super) fn new(local_keys: crate::local_keybindings::LocalKeybindings) -> Self {
         Self {
             input: TextEditingController::new(),
             query: Signal::new(String::new()),
             focus: FocusNode::new(),
-            local: profile.and_then(profile_catalog),
+            local: Memo::new(move || profile_catalog(&local_keys.custom())),
         }
     }
 
@@ -153,6 +147,7 @@ impl Keybindings {
     pub(super) fn view(&self, compact: bool) -> Widget {
         let search = self.clone();
         Builder::new(move |_| {
+            let local = search.local.get();
             let pane_inset = if compact { 12.0 } else { 16.0 };
             let field = search_field(&search, compact);
             let inline_controls = action_buttons(compact);
@@ -173,7 +168,7 @@ impl Keybindings {
             let mut sections = vec![
                 section("Keybindings", vec![controls.into()], pane_inset),
                 label(
-                    if search.local.is_some() {
+                    if local.is_some() {
                         keybinding_rows::ReadOnlyReason::InsufficientScope.message()
                     } else {
                         keybinding_rows::ReadOnlyReason::Disconnected.message()
@@ -194,7 +189,7 @@ impl Keybindings {
                 title = group;
                 grouped.push(catalog_row(row, pane_inset, compact));
             };
-            if let Some(local) = &search.local {
+            if let Some(local) = &local {
                 for row in local
                     .iter()
                     .filter(|row| row.binding.matches(&query, row.title))

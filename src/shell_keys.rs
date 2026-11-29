@@ -1,5 +1,6 @@
 //! Workspace shortcuts owned by the focused desktop window, not an editor.
-use butler::keybindings::{Rule, defaults, resolve_native};
+use crate::local_keybindings::LocalKeybindings;
+use butler::keybindings::{Rule, defaults, merge, resolve_native};
 use incular::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -48,28 +49,21 @@ fn shell_default_bindings() -> Vec<Rule> {
         .collect()
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ShellKeys {
     actions: Rc<RefCell<Actions>>,
     installed: Rc<Cell<bool>>,
     subscription: Rc<RefCell<Option<incular::core::HardwareKeySubscription>>>,
-    bindings: Rc<Vec<Rule>>,
+    local_keys: LocalKeybindings,
 }
 
 impl ShellKeys {
-    pub fn new(profile: Option<&butler::profile::Profile>) -> Self {
-        let defaults = shell_default_bindings();
-        let bindings = profile
-            .and_then(|profile| {
-                profile
-                    .keybinding_snapshot(&defaults, &|command| shell_route_code(command).is_some())
-                    .ok()
-            })
-            .map(|snapshot| snapshot.rules)
-            .unwrap_or(defaults);
+    pub fn new(local_keys: LocalKeybindings) -> Self {
         Self {
-            bindings: Rc::new(bindings),
-            ..Self::default()
+            actions: Rc::default(),
+            installed: Rc::default(),
+            subscription: Rc::default(),
+            local_keys,
         }
     }
 
@@ -79,12 +73,14 @@ impl ShellKeys {
         }
         let actions = self.actions.clone();
         let slot = self.subscription.clone();
-        let bindings = self.bindings.clone();
+        let local_keys = self.local_keys.clone();
         cx.spawn_into(async {}, move |result, runtime| {
             if result.is_err() {
                 return;
             }
             let held_archive_undo = Cell::new(None);
+            let defaults = shell_default_bindings();
+            let bindings = RefCell::new(None::<(Rc<Vec<Rule>>, Rc<Vec<Rule>>)>);
             let listener = runtime.add_hardware_key_handler(move |event| {
                 let modifiers = event.modifiers;
                 let primary = if cfg!(target_os = "macos") {
@@ -108,13 +104,31 @@ impl ShellKeys {
                 if event.is_composing {
                     return false;
                 }
-                let command = if plain_escape || settings_accelerator {
+                let resolved = if plain_escape || settings_accelerator {
                     None
                 } else {
-                    resolve_native(&bindings, event, cfg!(target_os = "macos"), &|condition| {
+                    let custom = local_keys.custom_untracked();
+                    let mut bindings = bindings.borrow_mut();
+                    if let Some((cached, resolved)) = bindings.as_ref()
+                        && Rc::ptr_eq(cached, &custom)
+                    {
+                        Some(Rc::clone(resolved))
+                    } else {
+                        let supported: Vec<_> = custom
+                            .iter()
+                            .filter(|rule| shell_route_code(&rule.command).is_some())
+                            .cloned()
+                            .collect();
+                        let resolved = Rc::new(merge(&defaults, &supported));
+                        *bindings = Some((custom, Rc::clone(&resolved)));
+                        Some(resolved)
+                    }
+                };
+                let command = resolved.as_ref().and_then(|rules| {
+                    resolve_native(rules, event, cfg!(target_os = "macos"), &|condition| {
                         condition == "isDesktop"
                     })
-                };
+                });
                 // The legacy gate is a window/page guard, not a binding.
                 // Remapping a command preserves its existing route policy.
                 if !allowed(command.and_then(shell_route_code).unwrap_or(event.code)) {

@@ -42,6 +42,7 @@ mod git_commit_dialog;
 mod git_commit_session;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod large_file_pane;
+mod local_keybindings;
 mod message_jump;
 mod message_search;
 mod project_favicon;
@@ -167,9 +168,10 @@ fn application_with_services(
     let clipboard_for_rows = details_clipboard.clone();
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
     let projects = state.map(LocalProjects::new);
+    let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let settings_navigation = provider_settings::Navigation::new(
         archive_settings::Archive::new(history_store.clone(), projects.clone()),
-        profile.as_ref(),
+        local_keys.clone(),
     );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
@@ -260,7 +262,7 @@ fn application_with_services(
     .resolve()
     .route;
     let route = Signal::new(initial_route);
-    let shell_keys = shell_keys::ShellKeys::new(profile.as_ref());
+    let shell_keys = shell_keys::ShellKeys::new(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_review_find({
         let review = diff_panel.clone();
@@ -294,6 +296,7 @@ fn application_with_services(
         let command_busy = project_busy.clone();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_commit = commit_session.clone();
+        local_keys.install(cx);
         shell_keys.install(cx, move |code| {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if command_commit.is_open() {

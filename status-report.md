@@ -603,3 +603,5 @@
 ### 2026-11-29: Selectable command inventory
 
 - The deterministic pinned export now distinguishes catalog entries with factory shortcuts from all static commands selectable in the reference editor. The read-only local catalog displays saved commands without factory shortcuts using the reference label, such as Right Panel: Toggle Maximized, without registering an unimplemented action. Mounted tests verify filtering the actual profile by the saved Mod+F12 alongside a normal override. Project scripts and writable controls remain open.
+
+- Butler now observes atomic updates and deletions of the current profile's local `keybindings.json` with the pinned T3 server's 100 ms debounce. A single revalidated snapshot updates the Settings search results and the supported native shortcuts without restarting; deleting the file restores factory rules. The mounted workspace regression exercises Settings and actual key dispatch through a disposable profile, without provider or Git traffic. This is local file reload, not a connected settings editor. Add/Edit/Remove and multi-environment transport still need real grants and native verification.
