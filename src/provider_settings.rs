@@ -286,6 +286,8 @@ impl Navigation {
         self.archive.poll_mutations(cx, archive_restored);
         if visible && self.section.get() == Section::Archive {
             self.archive.poll(cx);
+        } else {
+            self.archive.pause_clock();
         }
     }
 

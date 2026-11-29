@@ -9,6 +9,8 @@ use butler::{
     threads::{ArchivedThread, ThreadStore, Workspace},
 };
 use incular::{
+    animation::scheduler::{FrameDeadlineHandle, schedule_frame_deadline},
+    core::time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     image::ImageHandle,
     prelude::*,
     rendering::{ColorFilter, ImageFilter},
@@ -24,7 +26,6 @@ use std::{
     io,
     path::PathBuf,
     rc::Rc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const INK: Color = Color::rgba(24, 24, 27, 255);
@@ -57,16 +58,21 @@ impl Snapshot {
         self.groups.retain(|group| !group.rows.is_empty());
     }
 
-    fn scoped_groups(&self, project: Option<&std::path::Path>) -> Vec<Group> {
+    fn matching_groups<'a>(
+        &'a self,
+        project: Option<&'a std::path::Path>,
+    ) -> impl Iterator<Item = &'a Group> {
         self.groups
             .iter()
-            .filter(|group| match (project, &group.workspace) {
+            .filter(move |group| match (project, &group.workspace) {
                 (None, _) => true,
                 (Some(project), Workspace::Local(root)) => project == root,
                 (Some(_), Workspace::Scratch) => false,
             })
-            .cloned()
-            .collect()
+    }
+
+    fn scoped_groups(&self, project: Option<&std::path::Path>) -> Vec<Group> {
+        self.matching_groups(project).cloned().collect()
     }
 }
 
@@ -95,6 +101,8 @@ pub struct Archive {
     store: Option<ThreadStore>,
     projects: Option<LocalProjects>,
     state: Rc<RefCell<ViewState>>,
+    clock: Rc<RefCell<Option<(u64, FrameDeadlineHandle)>>>,
+    clock_revision: Signal<u64>,
     request: Signal<u64>,
     changed: Signal<u64>,
     action_error: Signal<Option<String>>,
@@ -117,6 +125,8 @@ impl Archive {
             store,
             projects,
             state: Rc::default(),
+            clock: Rc::default(),
+            clock_revision: Signal::new(0),
             request: Signal::new(0),
             changed: Signal::new(0),
             action_error: Signal::new(None),
@@ -199,8 +209,48 @@ impl Archive {
         self.request.set(self.request.get().wrapping_add(1));
     }
 
+    pub fn pause_clock(&self) {
+        self.clock.borrow_mut().take();
+    }
+
+    fn schedule_clock_at(&self, wall_ms: u64, raw_now: Instant) {
+        self.clock_revision.get();
+        let project = self.project.get();
+        let state = self.state.borrow();
+        let wake = state
+            .snapshot
+            .matching_groups(project.as_deref())
+            .flat_map(|group| &group.rows)
+            .flat_map(|row| [Some(row.archived_at_millis), row.created_at_millis])
+            .flatten()
+            .map(|time| next_relative_update(wall_ms, time))
+            .min();
+        drop(state);
+        let mut clock = self.clock.borrow_mut();
+        if clock.as_ref().map(|(target, _)| *target) == wake {
+            return;
+        }
+        if let Some(target) = wake {
+            let owner = Rc::downgrade(&self.clock);
+            let revision = self.clock_revision.clone();
+            let delay = Duration::from_millis(target.saturating_sub(wall_ms).max(1));
+            *clock = Some((
+                target,
+                schedule_frame_deadline(raw_now + delay, move |_| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.borrow_mut().take();
+                        revision.set(revision.get().wrapping_add(1));
+                    }
+                }),
+            ));
+        } else {
+            clock.take();
+        }
+    }
+
     pub fn poll(&self, cx: &BuildContext) {
         self.changed.get();
+        self.schedule_clock_at(wall_millis(), Instant::now());
         let request = self.request.get();
         let mut state = self.state.borrow_mut();
         let settled = state.settled == Some(request);
@@ -734,11 +784,8 @@ impl Archive {
             .retain(|id, _| ids.contains(id));
         let marks = snapshot.marks;
         let projects = snapshot.projects;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|time| u64::try_from(time.as_millis()).ok())
-            .unwrap_or_default();
+        self.clock_revision.get();
+        let now = wall_millis();
         LayoutBuilder::new({
             let source = self.clone();
             move |_, constraints| {
@@ -1436,6 +1483,29 @@ fn styled_text(value: &str, size: f32, line: f32, weight: FontWeight, paint: Col
     )
 }
 
+fn wall_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| u64::try_from(time.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+// RelativeTime in the pinned reference updates only when its next displayed
+// minute, hour, or day starts. Very-future dates cap a single wait to one day.
+fn next_relative_update(now: u64, date: u64) -> u64 {
+    let elapsed = now.saturating_sub(date);
+    let unit = if elapsed < 3_600_000 {
+        60_000
+    } else if elapsed < 86_400_000 {
+        3_600_000
+    } else {
+        86_400_000
+    };
+    date.saturating_add((elapsed / unit + 1).saturating_mul(unit))
+        .min(now.saturating_add(86_400_000))
+}
+
 fn elapsed(now: u64, date: u64) -> String {
     let elapsed = now.saturating_sub(date) / 1_000;
     match elapsed {
@@ -1452,6 +1522,117 @@ mod tests {
     use butler::threads::Conversation;
     use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn realtime_archive_labels_schedule_only_the_next_visible_relative_boundary() {
+        use incular::animation::scheduler::next_scheduled_frame_deadline;
+
+        let second = 1_000;
+        let minute = 60 * second;
+        let hour = 60 * minute;
+        let day = 24 * hour;
+        let archived_at = 1_700_000_000_000;
+        assert_eq!(
+            next_relative_update(archived_at + minute - 1, archived_at),
+            archived_at + minute
+        );
+        assert_eq!(
+            next_relative_update(archived_at + hour - 1, archived_at),
+            archived_at + hour
+        );
+        assert_eq!(
+            next_relative_update(archived_at + hour, archived_at),
+            archived_at + 2 * hour
+        );
+        assert_eq!(
+            next_relative_update(archived_at + day - 1, archived_at),
+            archived_at + day
+        );
+        assert_eq!(
+            next_relative_update(archived_at + day, archived_at),
+            archived_at + 2 * day
+        );
+        assert_eq!(
+            next_relative_update(archived_at, archived_at + 10 * day),
+            archived_at + day
+        );
+        assert_eq!(elapsed(archived_at + minute - 1, archived_at), "just now");
+        assert_eq!(elapsed(archived_at + minute, archived_at), "1m ago");
+
+        let path = std::env::temp_dir().join(format!("butler-archive-clock-{}", Uuid::new_v4()));
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(path);
+        let folder = temp.0.join("Project");
+        fs::create_dir_all(&folder).unwrap();
+        let store = ThreadStore::new(temp.0.join("Profile"));
+        let record = Conversation {
+            id: Uuid::new_v4(),
+            workspace: Workspace::Local(folder),
+            prompt: "Clock fixture".into(),
+            reply: "Original content".into(),
+            follow_ups: vec![],
+        };
+        store.save(&record).unwrap();
+        store
+            .archive_with_undo(record.id, &record.workspace)
+            .unwrap()
+            .unwrap();
+        let mut row = store
+            .archived(std::slice::from_ref(&record.workspace))
+            .unwrap()
+            .pop()
+            .unwrap();
+        row.archived_at_millis = archived_at;
+        row.created_at_millis = Some(archived_at - 20 * second);
+
+        let archive = Archive::new(None, None);
+        archive.state.borrow_mut().snapshot.groups.push(Group {
+            workspace: row.thread.workspace.clone(),
+            title: "Clock fixture".into(),
+            rows: vec![row],
+        });
+        let raw = Instant::now();
+        archive.schedule_clock_at(archived_at, raw);
+        // Created reaches the minute boundary before Archived does.
+        let due = raw + Duration::from_millis(40 * second);
+        assert_eq!(next_scheduled_frame_deadline(), Some(due));
+        archive.schedule_clock_at(archived_at + 10 * second, raw + Duration::from_secs(10));
+        assert_eq!(next_scheduled_frame_deadline(), Some(due));
+
+        let watched = archive.clock_revision.clone();
+        let mut app = incular::runtime::Application::new(move |_| {
+            Directionality::new(TextDirection::Ltr, Text::new(watched.get().to_string())).into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(560.0, 720.0));
+        app.run_window_frame_at(window, bounds, due - Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(archive.clock_revision.get(), 0);
+        app.run_window_frame_at(window, bounds, due).unwrap();
+        assert_eq!(archive.clock_revision.get(), 1);
+        assert!(archive.clock.borrow().is_none());
+
+        archive.schedule_clock_at(archived_at + 40 * second, due);
+        let after = raw + Duration::from_secs(60);
+        assert_eq!(next_scheduled_frame_deadline(), Some(after));
+        archive.project.set(Some(temp.0.join("Empty scope")));
+        archive.schedule_clock_at(archived_at + 40 * second, due);
+        assert!(next_scheduled_frame_deadline().is_none());
+        archive.project.set(None);
+        archive.schedule_clock_at(archived_at + 40 * second, due);
+        assert_eq!(next_scheduled_frame_deadline(), Some(after));
+        archive.pause_clock();
+        assert!(next_scheduled_frame_deadline().is_none());
+        app.run_window_frame_at(window, bounds, after).unwrap();
+        assert_eq!(archive.clock_revision.get(), 1);
+        assert_eq!(store.load(record.id).unwrap(), Some(record));
+    }
 
     #[test]
     fn in_flight_archive_refresh_preserves_other_rows_and_newer_receipts() {
