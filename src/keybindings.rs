@@ -5,7 +5,41 @@
 //! apps/web/src/keybindings.ts at 59651c1761f6c63e9b6056839067066968e6a406.
 //! The corresponding upstream MIT notice ships with Butler.
 
+use incular::core::{Code, KeyboardEvent, Modifiers as NativeModifiers};
 use std::collections::HashSet;
+
+#[path = "reference_keybindings_generated.rs"]
+mod generated;
+
+pub struct RowData {
+    pub group: &'static str,
+    pub title: &'static str,
+    pub command: &'static str,
+    pub key: &'static str,
+    pub when: &'static str,
+    rank: usize,
+}
+
+pub fn catalog() -> &'static [RowData] {
+    generated::DEFAULTS
+}
+
+/// The UI groups and sorts commands, but dispatch must keep the T3 definition
+/// order so the last matching rule wins on any overlap of conditions.
+pub fn defaults() -> Vec<Rule> {
+    let mut rows: Vec<_> = catalog().iter().collect();
+    rows.sort_unstable_by_key(|row| row.rank);
+    rows.into_iter()
+        .map(|row| {
+            Rule::compile(
+                row.command,
+                row.key,
+                (!row.when.is_empty()).then_some(row.when),
+            )
+            .expect("the pinned default keybinding catalog compiles")
+        })
+        .collect()
+}
 
 const MAX_KEY_LENGTH: usize = 64;
 const MAX_WHEN_LENGTH: usize = 256;
@@ -259,6 +293,85 @@ pub fn resolve<'a>(
         .map(|rule| rule.command.as_str())
 }
 
+/// Boundary adapter for an Incular desktop event. Mirrors T3's
+/// packages/shared/src/keybindingMatching.ts, which distinguishes the
+/// logical letter from the physical punctuation position.
+pub fn resolve_native<'a>(
+    rules: &'a [Rule],
+    event: &KeyboardEvent,
+    mac: bool,
+    context: &impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    if !event.state.is_down() || event.is_composing {
+        return None;
+    }
+    let logical = event.key.to_string().to_lowercase();
+    let logical = if logical == "esc" { "escape" } else { &logical };
+    let letter = matches!(logical.as_bytes(), [b'a'..=b'z']);
+    if !mac
+        && event.modifiers.contains(NativeModifiers::ALT_GRAPH)
+        && !matches!(logical.as_bytes(), [b'a'..=b'z' | b'0'..=b'9'])
+    {
+        return None;
+    }
+
+    let physical = event.code.to_string();
+    let position_letter = (!letter)
+        .then(|| physical.strip_prefix("Key"))
+        .flatten()
+        .filter(|s| matches!(s.as_bytes(), [b'A'..=b'Z']))
+        .map(str::to_ascii_lowercase);
+    let zoom_plus = logical == "+" && !event.modifiers.shift() && !event.modifiers.alt();
+    let position_key = if letter || zoom_plus && !physical.starts_with("Digit") {
+        logical
+    } else {
+        punctuation(event.code).unwrap_or(logical)
+    };
+    resolve(
+        rules,
+        &[
+            logical,
+            position_letter.as_deref().unwrap_or(logical),
+            position_key,
+        ],
+        Modifiers {
+            meta: event.modifiers.meta(),
+            ctrl: event.modifiers.ctrl(),
+            shift: event.modifiers.shift(),
+            alt: event.modifiers.alt(),
+        },
+        mac,
+        context,
+    )
+}
+
+fn punctuation(code: Code) -> Option<&'static str> {
+    Some(match code {
+        Code::Backquote => "`",
+        Code::Backslash => "\\",
+        Code::BracketLeft => "[",
+        Code::BracketRight => "]",
+        Code::Comma => ",",
+        Code::Digit0 => "0",
+        Code::Digit1 => "1",
+        Code::Digit2 => "2",
+        Code::Digit3 => "3",
+        Code::Digit4 => "4",
+        Code::Digit5 => "5",
+        Code::Digit6 => "6",
+        Code::Digit7 => "7",
+        Code::Digit8 => "8",
+        Code::Digit9 => "9",
+        Code::Equal => "=",
+        Code::Minus => "-",
+        Code::Period => ".",
+        Code::Quote => "'",
+        Code::Semicolon => ";",
+        Code::Slash => "/",
+        _ => return None,
+    })
+}
+
 fn expected(rule: &Rule, mac: bool, context: &impl Fn(&str) -> bool) -> Modifiers {
     let shortcut = &rule.shortcut;
     let mut modifiers = shortcut.resolved_modifiers(mac);
@@ -295,6 +408,76 @@ pub fn conflicts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_resolver_uses_source_order_not_settings_table_order() {
+        use incular::core::NamedKey;
+        let rules = defaults();
+        assert_eq!(rules.len(), 88);
+        assert_eq!(rules[0].command, "sidebar.toggle");
+        assert_eq!(rules[63].command, "thread.jump.1");
+        assert_eq!(rules.last().unwrap().command, "usage.period.quarter");
+        let mut enter = KeyboardEvent::key_down(NamedKey::Enter, Code::Enter);
+        enter.modifiers = NativeModifiers::CONTROL;
+        let ctx = |condition: &str| {
+            matches!(
+                condition,
+                "composerFocus" | "draftThreadRoute" | "turnRunning"
+            )
+        };
+        assert_eq!(
+            resolve_native(&rules, &enter, false, &ctx),
+            Some("composer.sendBackground")
+        );
+    }
+
+    #[test]
+    fn native_key_input_respects_logical_letters_and_physical_punctuation() {
+        use incular::core::KeyboardKey;
+        let rule = |id, key| Rule::compile(id, key, None).unwrap();
+        let rules = [
+            rule("logical.a", "mod+a"),
+            rule("physical.b", "mod+b"),
+            rule("physical.bracket", "mod+["),
+            rule("literal.plus", "mod++"),
+            rule("physical.equal", "mod+="),
+            rule("physical.digit", "mod+1"),
+            rule("shifted.digit", "mod+shift+1"),
+        ];
+        let ctx = |_: &str| false;
+        let press = |logical: &str, physical, modifiers| KeyboardEvent {
+            modifiers,
+            ..KeyboardEvent::key_down(KeyboardKey::Character(logical.into()), physical)
+        };
+        let ctrl = NativeModifiers::CONTROL;
+        for (event, expected) in [
+            (press("A", Code::KeyB, ctrl), "logical.a"),
+            (press("β", Code::KeyB, ctrl), "physical.b"),
+            (press("å", Code::BracketLeft, ctrl), "physical.bracket"),
+            (press("+", Code::Equal, ctrl), "literal.plus"),
+            (press("+", Code::NumpadAdd, ctrl), "literal.plus"),
+            (press("+", Code::Digit1, ctrl), "physical.digit"),
+            (
+                press("!", Code::Digit1, ctrl | NativeModifiers::SHIFT),
+                "shifted.digit",
+            ),
+        ] {
+            assert_eq!(
+                resolve_native(&rules, &event, false, &ctx),
+                Some(expected),
+                "{event:?}"
+            );
+        }
+        let mut alt_gr = press("+", Code::Equal, ctrl | NativeModifiers::ALT_GRAPH);
+        assert_eq!(resolve_native(&rules, &alt_gr, false, &ctx), None);
+        alt_gr.key = KeyboardKey::Character("A".into());
+        assert_eq!(
+            resolve_native(&rules, &alt_gr, false, &ctx),
+            Some("logical.a")
+        );
+        alt_gr.is_composing = true;
+        assert_eq!(resolve_native(&rules, &alt_gr, false, &ctx), None);
+    }
 
     #[test]
     fn aliases_literal_plus_and_modifier_order_match_reference() {

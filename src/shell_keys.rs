@@ -1,4 +1,5 @@
 //! Workspace shortcuts owned by the focused desktop window, not an editor.
+use butler::keybindings::{Rule, defaults, resolve_native};
 use incular::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -25,6 +26,30 @@ struct Actions {
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
 }
 
+/// Only the presently implemented app commands can claim a chord. The
+/// remaining reference commands stay visible in Settings but cannot swallow
+/// input in the existing workspace.
+fn shell_default_bindings() -> Vec<Rule> {
+    defaults()
+        .into_iter()
+        .filter(|rule| {
+            matches!(
+                rule.command.as_str(),
+                "sidebar.toggle"
+                    | "threadPanel.toggle"
+                    | "chat.find"
+                    | "commandPalette.toggle"
+                    | "filePicker.toggle"
+                    | "projectSearch.toggle"
+                    | "chat.newLocal"
+                    | "chat.new"
+                    | "chat.newWithoutProject"
+                    | "thread.undo"
+            )
+        })
+        .collect()
+}
+
 #[derive(Clone, Default)]
 pub struct ShellKeys {
     actions: Rc<RefCell<Actions>>,
@@ -43,7 +68,8 @@ impl ShellKeys {
             if result.is_err() {
                 return;
             }
-            let held_archive_undo = Cell::new(false);
+            let held_archive_undo = Cell::new(None);
+            let defaults = shell_default_bindings();
             let listener = runtime.add_hardware_key_handler(move |event| {
                 let modifiers = event.modifiers;
                 let primary = if cfg!(target_os = "macos") {
@@ -52,8 +78,8 @@ impl ShellKeys {
                     modifiers.ctrl() && !modifiers.meta()
                 };
                 if !event.state.is_down() {
-                    if event.code == Code::KeyZ {
-                        held_archive_undo.set(false);
+                    if Some(event.code) == held_archive_undo.get() {
+                        held_archive_undo.set(None);
                     }
                     return false;
                 }
@@ -61,8 +87,10 @@ impl ShellKeys {
                     return false;
                 }
                 if event.repeat {
-                    return event.code == Code::KeyZ && held_archive_undo.get();
+                    return Some(event.code) == held_archive_undo.get();
                 }
+                let command =
+                    resolve_native(&defaults, event, cfg!(target_os = "macos"), &|_| false);
                 let modifier_only = matches!(
                     event.code,
                     Code::AltLeft
@@ -75,14 +103,11 @@ impl ShellKeys {
                         | Code::ShiftRight
                 );
                 if !modifier_only {
-                    held_archive_undo.set(false);
-                    let is_undo = primary
-                        && !modifiers.shift()
-                        && !modifiers.alt()
-                        && event.code == Code::KeyZ;
+                    held_archive_undo.set(None);
+                    let is_undo = command == Some("thread.undo");
                     let archive = actions.borrow().archive_undo.clone();
                     if archive.is_some_and(|archive| archive(is_undo)) {
-                        held_archive_undo.set(is_undo);
+                        held_archive_undo.set(is_undo.then_some(event.code));
                         return true;
                     }
                 }
@@ -119,20 +144,23 @@ impl ShellKeys {
                 }
                 let action = {
                     let actions = actions.borrow();
-                    match (event.code, modifiers.shift(), modifiers.alt()) {
-                        (Code::KeyB, false, false) => actions.sidebar.clone(),
-                        (Code::KeyB, true, false) => actions.thread_details.clone(),
-                        (Code::KeyF, false, false) => actions.find_thread.clone(),
-                        (Code::Comma, false, false) => actions.settings.clone(),
-                        (Code::KeyK, false, false) => actions.palette.clone(),
-                        (Code::KeyP, false, false) => actions.file_picker.clone(),
-                        (Code::KeyF, true, false) => actions.content_search.clone(),
-                        (Code::KeyN, true, false) => actions.new_here.clone(),
-                        (Code::KeyN, false, false) | (Code::KeyO, true, false) => {
-                            actions.new_thread.clone()
+                    if event.code == Code::Comma && !modifiers.shift() && !modifiers.alt() {
+                        // T3 desktop's Settings menu accelerator is outside
+                        // its editable command registry.
+                        actions.settings.clone()
+                    } else {
+                        match command {
+                            Some("sidebar.toggle") => actions.sidebar.clone(),
+                            Some("threadPanel.toggle") => actions.thread_details.clone(),
+                            Some("chat.find") => actions.find_thread.clone(),
+                            Some("commandPalette.toggle") => actions.palette.clone(),
+                            Some("filePicker.toggle") => actions.file_picker.clone(),
+                            Some("projectSearch.toggle") => actions.content_search.clone(),
+                            Some("chat.newLocal") => actions.new_here.clone(),
+                            Some("chat.new") => actions.new_thread.clone(),
+                            Some("chat.newWithoutProject") => actions.scratch.clone(),
+                            _ => None,
                         }
-                        (Code::KeyN, false, true) => actions.scratch.clone(),
-                        _ => None,
                     }
                 };
                 if let Some(action) = action {
@@ -224,5 +252,82 @@ impl ShellKeys {
         actions.new_here = None;
         actions.find_thread = None;
         actions.thread_details = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_sidebar_action_uses_the_logical_letter_in_the_mounted_workspace() {
+        use butler::profile::Profile;
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Fixture(std::env::temp_dir().join(format!(
+            "butler-keybinding-workspace-{}",
+            uuid::Uuid::new_v4()
+        )));
+        let path = temp.0.join("profile");
+        let profile = Profile::new(&path);
+        profile.complete_onboarding().unwrap();
+        let mut app =
+            crate::application(Some(path), Some(temp.0.clone()), "Fixture".into()).unwrap();
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || {
+            assert!((0..60).any(|_| {
+                if simulation.focus("Settings").is_ok() {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(4));
+                    false
+                }
+            }));
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let chord = |text: &str, code| {
+                simulation.key_down(modifier).unwrap();
+                simulation
+                    .press_key(KeyboardKey::Character(text.into()), code)
+                    .unwrap();
+                simulation.key_up(modifier).unwrap();
+            };
+            // A non-QWERTY input reports different physical and logical keys.
+            chord("a", Code::KeyB);
+            simulation.focus("Settings").unwrap();
+            chord("b", Code::KeyA);
+            assert!(simulation.focus("Settings").is_err());
+            simulation.focus("Add project").unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(Size::new(1280.0, 800.0)), now)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                assert!(!profile.sidebar_open().unwrap());
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("layout-aware shortcut UI fixture did not finish");
     }
 }

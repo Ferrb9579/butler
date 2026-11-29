@@ -4,12 +4,11 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle},
 };
+use butler::keybindings::{RowData, catalog as default_rows};
 use incular::{prelude::*, widgets::StackFit};
 
 #[path = "reference_keybindings_icon.rs"]
 mod artwork;
-#[path = "reference_keybindings_generated.rs"]
-mod generated;
 
 const INK: Color = Color::rgba(24, 24, 27, 255);
 const MUTED: Color = Color::rgba(113, 113, 123, 255);
@@ -18,17 +17,9 @@ const RULE: Color = Color::rgba(228, 228, 231, 128);
 const ROW_GRID_MIN: f32 = 512.0;
 const INPUT: Color = Color::rgba(212, 212, 216, 255);
 
-struct RowData {
-    group: &'static str,
-    title: &'static str,
-    command: &'static str,
-    key: &'static str,
-    when: &'static str,
-}
-
 fn catalog(query: &str) -> impl Iterator<Item = &'static RowData> {
     let query = query.trim().to_lowercase();
-    generated::DEFAULTS.iter().filter(move |row| {
+    default_rows().iter().filter(move |row| {
         query.is_empty()
             || [row.title, row.command, row.key, row.when, "Default"]
                 .iter()
@@ -484,7 +475,7 @@ mod tests {
     fn all_pinned_default_chords_compile_and_have_no_settings_conflict_warnings() {
         use butler::keybindings::{Rule, conflicts};
 
-        let rows: Vec<_> = generated::DEFAULTS
+        let rows: Vec<_> = default_rows()
             .iter()
             .map(|row| {
                 let rule = Rule::compile(

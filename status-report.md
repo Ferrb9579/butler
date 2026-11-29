@@ -574,3 +574,8 @@
 ### 2026-11-29: Local keybinding persistence port
 
 - Added the local profile load/edit port for the same lenient JSON accepted by T3. It accepts comments and trailing commas without altering literal text, diagnoses unknown entries, and uses a serialized atomically replaced file for edits. A malformed document serves default rules to the reader and rejects writes without changing the original bytes. Tests use disposable profiles and cover simultaneous writes, malformed documents, and preservation of unknown values. This does not enable connected settings or install the shortcut dispatcher.
+
+### 2026-11-29: Keybindings input mapping and Archive focus evidence
+
+- Added original dispatch rank to the exact reference export, separately from the UI grouping order. Adapted Incular key-down to T3’s logical letter / physical punctuation matching, including alternate layouts, AltGr, shifted digits and dedicated + keys. Butler’s implemented main-window commands now match the reference defaults from that registry; unsupported entries do not intercept typing. Loading and applying a user’s saved overrides in the window and connected editing are still open.
+- [Linux run 46278997519](https://github.com/Ferrb9579/butler/actions/runs/46278997519) now verifies the visible Archive Delete focus cycle: Cancel on open, Confirm on Tab, Cancel on Shift+Tab, Escape preserving the archived row in both apps. At the center of the lower focus edge, the exact blue spans two solid raster rows in T3 and one in Butler. The one-pixel solid-coverage difference and full modal raster are not verified as parity. Both empty Archive states rendered; the fixture now has comparable evidence, not visual parity.
