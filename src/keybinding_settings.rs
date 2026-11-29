@@ -13,7 +13,9 @@ mod generated;
 
 const INK: Color = Color::rgba(24, 24, 27, 255);
 const MUTED: Color = Color::rgba(113, 113, 123, 255);
+const CARD_BORDER: Color = Color::rgba(228, 228, 231, 153);
 const RULE: Color = Color::rgba(228, 228, 231, 128);
+const ROW_GRID_MIN: f32 = 512.0;
 const INPUT: Color = Color::rgba(212, 212, 216, 255);
 
 struct RowData {
@@ -264,7 +266,7 @@ fn group(rows: Vec<Widget>) -> Widget {
         .decoration(
             BoxDecoration::new()
                 .color(Color::rgba(255, 255, 255, 102))
-                .border(Border::new(1.0, RULE))
+                .border(Border::new(1.0, CARD_BORDER))
                 .border_radius(BorderRadius::circular(12.0)),
         )
         .child(
@@ -275,56 +277,95 @@ fn group(rows: Vec<Widget>) -> Widget {
         .into()
 }
 
-fn catalog_row(row: &RowData, inset: f32, compact: bool) -> Widget {
-    let title = Wrap::new([
-        label(row.title, 14.0, 20.0, FontWeight::W500, INK),
-        Container::new()
-            .padding(EdgeInsets::symmetric(6.0, 1.0))
-            .decoration(
-                BoxDecoration::new()
-                    .color(Color::rgba(24, 24, 27, 15))
-                    .border_radius(BorderRadius::circular(4.0)),
-            )
-            .child(label("Default", 11.0, 16.0, FontWeight::W500, MUTED))
-            .into(),
-    ])
-    .spacing(8.0);
-    let details: Widget = Column::new([
-        title.into(),
-        label(
-            format!(
-                "When  {}",
-                if row.when.is_empty() {
-                    "Always"
-                } else {
-                    row.when
-                }
-            ),
-            12.0,
-            24.0,
-            FontWeight::W400,
-            MUTED,
-        ),
-    ])
-    .main_axis_size(MainAxisSize::Min)
-    .cross_axis_alignment(CrossAxisAlignment::Start)
-    .into();
-    let keys = badges(row.key);
-    let content: Widget = if compact {
-        Column::new([details, keys])
-            .spacing(8.0)
+fn row_uses_grid(content_width: f32) -> bool {
+    content_width >= ROW_GRID_MIN
+}
+
+fn catalog_row(row: &'static RowData, inset: f32, compact: bool) -> Widget {
+    // SettingsRow's container query uses its content width (after the
+    // responsive horizontal padding), not the viewport's sm breakpoint.
+    let layout = LayoutBuilder::new(move |_, constraints| {
+        let title = label(row.title, 14.0, 20.0, FontWeight::W500, INK);
+        let details = Column::new([title, when_clause(row.when)])
+            .spacing(4.0)
             .main_axis_size(MainAxisSize::Min)
-            .cross_axis_alignment(CrossAxisAlignment::Start)
-            .into()
-    } else {
-        Row::new([Expanded::new(details).into(), keys])
-            .spacing(12.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .into()
-    };
+            .cross_axis_alignment(CrossAxisAlignment::Start);
+        let chip_inset = if row_uses_grid(constraints.max_width()) {
+            0.0
+        } else {
+            6.0
+        };
+        let keys = Container::new()
+            .padding(EdgeInsets::symmetric(
+                chip_inset,
+                if compact { 6.0 } else { 4.0 },
+            ))
+            .child(badges(row.key));
+        if row_uses_grid(constraints.max_width()) {
+            Row::new([Widget::from(Expanded::new(details)), keys.into()])
+                .spacing(32.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into()
+        } else {
+            Column::new([Widget::from(details), keys.into()])
+                .spacing(12.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .into()
+        }
+    });
     Container::new()
         .padding(EdgeInsets::symmetric(inset, 12.0))
-        .child(content)
+        .child(layout)
+        .into()
+}
+
+// The disconnected catalog wraps these in an inert region in T3. Render
+// the visible trigger without registering a clickable or focusable action.
+fn when_clause(expression: &str) -> Widget {
+    let always = expression.is_empty();
+    let text = Text::new(if always { "Always" } else { expression })
+        .style(
+            TextStyle::new()
+                .font_family("Liberation Mono")
+                .fallback_family(FontFamily::Monospace)
+                .font_size(11.0)
+                .line_height_absolute(16.0)
+                .font_weight(FontWeight::W500)
+                .color(if always { MUTED } else { INK }),
+        )
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis);
+    let trigger = Container::new()
+        .height(20.0)
+        .padding(EdgeInsets::symmetric(6.0, 0.0))
+        .child(
+            Row::new([
+                Widget::from(Flexible::new(text)),
+                icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 153)),
+            ])
+            // The Button's svg horizontal margins are -2px on both sides.
+            .spacing(2.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        );
+    Container::new()
+        .height(24.0)
+        .child(
+            Row::new([
+                label(
+                    "When",
+                    12.0,
+                    12.0,
+                    FontWeight::W400,
+                    Color::rgba(113, 113, 123, 179),
+                ),
+                Flexible::new(trigger).into(),
+            ])
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        )
         .into()
 }
 
@@ -354,15 +395,20 @@ fn badges(value: &str) -> Widget {
             };
             Container::new()
                 .height(20.0)
-                .constraints(Constraints::new(20.0, 70.0, 20.0, 20.0))
+                .constraints(Constraints::new(20.0, f32::INFINITY, 20.0, 20.0))
                 .padding(EdgeInsets::symmetric(4.0, 0.0))
-                .alignment(Alignment::CENTER)
                 .decoration(
                     BoxDecoration::new()
                         .color(Color::rgba(24, 24, 27, 18))
                         .border_radius(BorderRadius::circular(4.0)),
                 )
-                .child(label(caption, 12.0, 16.0, FontWeight::W500, MUTED))
+                .child(
+                    Align::new(
+                        Alignment::CENTER,
+                        label(caption, 12.0, 16.0, FontWeight::W500, MUTED),
+                    )
+                    .width_factor(1.0),
+                )
                 .into()
         })
         .collect::<Vec<Widget>>();
@@ -372,6 +418,67 @@ fn badges(value: &str) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_rows_use_their_content_width_for_the_grid_breakpoint() {
+        assert!(!row_uses_grid(511.99));
+        assert!(row_uses_grid(512.0));
+        assert!(row_uses_grid(640.0));
+    }
+
+    #[test]
+    fn mounted_default_row_moves_chips_at_the_inner_container_boundary() {
+        use incular::runtime::Runtime;
+
+        fn node(runtime: &Runtime, label: &str) -> Rect {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            while let Some(id) = ids.pop() {
+                let Some(node) = tree.node(id) else { continue };
+                if node.label.as_deref() == Some(label) {
+                    return node.bounds;
+                }
+                ids.extend(node.children.iter().copied());
+            }
+            panic!("missing semantic text: {label}");
+        }
+
+        let row = catalog("commandPalette.toggle").next().unwrap();
+        let root = Column::new([catalog_row(row, 16.0, false)])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch);
+        let mut runtime =
+            Runtime::new(Directionality::new(TextDirection::Ltr, root).into()).unwrap();
+        let modifier = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        };
+
+        runtime
+            .run_frame(Constraints::tight(Size::new(543.0, 160.0)))
+            .unwrap();
+        let narrow_title = node(&runtime, row.title);
+        let narrow_when = node(&runtime, "When");
+        let narrow_keys = node(&runtime, modifier);
+        assert!(narrow_keys.origin.y > narrow_when.origin.y + narrow_when.size.height);
+        assert!(
+            narrow_keys.origin.x - narrow_title.origin.x < 20.0,
+            "layout: {narrow_title:?}, {narrow_when:?}, {narrow_keys:?}"
+        );
+
+        runtime
+            .run_frame(Constraints::tight(Size::new(544.0, 160.0)))
+            .unwrap();
+        let wide_title = node(&runtime, row.title);
+        let wide_when = node(&runtime, "When");
+        let wide_keys = node(&runtime, modifier);
+        assert!(wide_title.origin.y < wide_keys.origin.y);
+        assert!(wide_keys.origin.y < wide_when.origin.y);
+        assert!(
+            wide_keys.origin.x > 470.0,
+            "layout: {wide_title:?}, {wide_when:?}, {wide_keys:?}"
+        );
+    }
 
     #[test]
     fn pinned_offline_keybindings_filter_command_title_key_when_or_source() {

@@ -528,7 +528,7 @@ capture_about_settings() {
 # This fixture is the fresh post-onboarding profile in both apps. It verifies
 # the empty Archive settings route without mutating a transcript or checkout.
 capture_archive_settings_empty() {
-  local window=$1 app=$2 prior=$3 sidebar='218x704+52+48'
+  local window=$1 app=$2 prior=$3 sidebar='218x704+52+48' tick
   local evidence="$out/$2-archive-settings-empty.png"
   local probe="$out/$2-archive-settings-empty-target.png"
   local marker="$out/$2-archive-settings-empty-unverified"
@@ -537,9 +537,18 @@ capture_archive_settings_empty() {
   ! settings_phrase "$prior" "$body" 'No archived threads' >/dev/null || return 1
   click_settings_phrase "$window" "$probe" "$sidebar" 'Archive' 180 700 || return 1
   wait_for_settings_view "$window" "$evidence" 'Archive' 'Archived threads' || return 1
-  settings_phrase "$evidence" "$body" 'No archived threads' >/dev/null || return 1
-  settings_phrase "$evidence" "$body" 'Archived threads will appear here' >/dev/null || return 1
-  rm -f -- "$marker"
+  # Both the loading body and the empty body use the same route heading.
+  # Verify the two empty-state labels together, never the interim spinner.
+  for ((tick=0; tick<10; tick++)); do
+    if settings_phrase "$evidence" "$body" 'No archived threads' >/dev/null &&
+       settings_phrase "$evidence" "$body" 'Archived threads will appear here' >/dev/null; then
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.25
+    "${capture[@]}" -window "$window" "$evidence" || return 1
+  done
+  return 1
 }
 
 archive_scope_header_in_frame() {
@@ -601,13 +610,13 @@ capture_archive_project_menu() {
 capture_archive_project_keyboard() {
   local window=$1 app=$2 start=$3 tick phase key expect got
   local all_row='101x26+499+151' project_row='110x23+525+187'
-  local chip='130x30+493+110' content='920x400+300+102'
+  local chip='130x30+493+110' all_chip='113x30+498+110' content='920x400+300+102'
   local stem="$out/$2-archive-project-keyboard"
   touch "$stem-unverified" || return 1
-  settings_phrase "$start" "$chip" 'All projects' 7 gray 400% >/dev/null || return 1
+  settings_phrase "$start" "$all_chip" 'All projects' 7 gray 400% >/dev/null || return 1
   for phase in selected restored; do
     if [[ "$phase" == selected ]]; then key=Up; expect='Launch Check'
-    else key=Down; expect='All projects'; fi
+    else key=Down; expect='All projects'; chip=$all_chip; fi
     xdotool windowfocus "$window" key --clearmodifiers "$key" || return 1
     got=0
     for ((tick=0; tick<6; tick++)); do
