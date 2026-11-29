@@ -4,11 +4,11 @@
 use incular::{
     prelude::*,
     widgets::{
-        MouseCursor,
+        ClipShape, CustomClipper, MouseCursor,
         internal::{ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface},
     },
 };
-use std::{rc::Rc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 const ACCENT: Color = Color::rgba(244, 244, 245, 255);
 const PRIMARY: Color = Color::rgba(27, 78, 216, 255);
@@ -20,6 +20,7 @@ pub enum ButtonVariant {
     Outline,
     Ghost,
     Primary,
+    Destructive,
 }
 
 #[derive(Clone)]
@@ -181,6 +182,14 @@ impl From<Button> for Widget {
                         },
                         PRIMARY,
                     ),
+                    ButtonVariant::Destructive => (
+                        if s.hovered || s.pressed {
+                            Color::rgba(233, 25, 35, 255)
+                        } else {
+                            style.background
+                        },
+                        style.background,
+                    ),
                 };
                 let decoration = BoxDecoration::new()
                     .color(fill)
@@ -230,5 +239,56 @@ impl From<Button> for Widget {
             surface = surface.on_press(move || callback());
         }
         surface.into()
+    }
+}
+
+/// CSS outer box-shadow is clipped at the unshifted border box. The
+/// normal box shadow alone also paints through a translucent fill, so give
+/// the shadow its own paint clip rather than flattening the dialog glass.
+pub(crate) struct OutsideDialog;
+
+pub(crate) fn outside_dialog_path(size: Size) -> Path {
+    let w = size.width;
+    let h = size.height;
+    let r = 16.0_f32.min(w / 2.0).min(h / 2.0);
+    let k = r * 0.552_284_8;
+    let mut b = Path::builder();
+    // Nonzero clip: an outer clockwise contour and an inner counterclockwise hole.
+    b.move_to(Offset::new(-160.0, -160.0));
+    b.line_to(Offset::new(w + 160.0, -160.0));
+    b.line_to(Offset::new(w + 160.0, h + 160.0));
+    b.line_to(Offset::new(-160.0, h + 160.0));
+    b.close();
+    b.move_to(Offset::new(r, 0.0));
+    b.cubic_to(
+        Offset::new(r - k, 0.0),
+        Offset::new(0.0, r - k),
+        Offset::new(0.0, r),
+    );
+    b.line_to(Offset::new(0.0, h - r));
+    b.cubic_to(
+        Offset::new(0.0, h - r + k),
+        Offset::new(r - k, h),
+        Offset::new(r, h),
+    );
+    b.line_to(Offset::new(w - r, h));
+    b.cubic_to(
+        Offset::new(w - r + k, h),
+        Offset::new(w, h - r + k),
+        Offset::new(w, h - r),
+    );
+    b.line_to(Offset::new(w, r));
+    b.cubic_to(
+        Offset::new(w, r - k),
+        Offset::new(w - r + k, 0.0),
+        Offset::new(w - r, 0.0),
+    );
+    b.close();
+    b.build()
+}
+
+impl CustomClipper for OutsideDialog {
+    fn get_clip(&self, size: Size) -> ClipShape {
+        ClipShape::Path(Arc::new(outside_dialog_path(size)))
     }
 }

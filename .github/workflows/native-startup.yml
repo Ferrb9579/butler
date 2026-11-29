@@ -2,7 +2,7 @@ name: Native startup capture
 
 on:
   push:
-    branches: [master]
+    branches: [master, parity/archive-confirmation-check]
     paths:
       - '.github/workflows/native-startup.yml'
       - 'Cargo.toml'

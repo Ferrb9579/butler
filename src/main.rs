@@ -1688,9 +1688,10 @@ fn application_with_services(
                     Rc::new(move || dismiss.close()),
                 )
             };
-            if settings_open.get() {
+            let show_settings = settings_open.get();
+            settings_navigation.poll(cx, show_settings);
+            if show_settings {
                 let settings_open = settings_open.clone();
-                settings_navigation.poll(cx);
                 provider_settings::overlay(
                     desktop,
                     &device,

@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { FILE_STYLE_STATES, readFileStyles, readReviewStyles } = require("./diagnose-reference-find.cjs");
+const { FILE_STYLE_STATES, readArchiveConfirmationFocus, readFileStyles, readReviewStyles } = require("./diagnose-reference-find.cjs");
 
 function element(style = {}, children = {}) {
   return {
@@ -204,4 +204,92 @@ test("breadcrumb audit requires the matching visible menu and checked synthetic 
   assert.equal(result.popup.css["border-radius"], "8px");
   assert(!JSON.stringify(result).includes("examples"));
   assert(!JSON.stringify(result).includes(name));
+});
+
+function archiveFocusPage({ breakConfirmFocus = false, wrongInitialFocus = false } = {}) {
+  const inputs = [];
+  let modalOpen = false;
+  let active = "Delete";
+  let rowExists = true;
+  const control = (name) => ({ async evaluate() {
+    if (breakConfirmFocus && name === "Confirm") throw new Error("Missing test node");
+    return active === name;
+  } });
+  const modal = {
+    async waitFor({ state }) { assert.equal(modalOpen, state === "visible"); },
+    async isVisible() { return modalOpen; },
+    getByRole(role, { name, exact }) {
+      assert.equal(role, "button");
+      assert.ok(exact);
+      assert.ok(["Cancel", "Confirm"].includes(name));
+      return control(name);
+    },
+  };
+  const remove = {
+    ...control("Delete"),
+    async isVisible() { return rowExists; },
+    async click() {
+      assert.ok(rowExists);
+      modalOpen = true;
+      active = wrongInitialFocus ? "Alert" : "Cancel";
+      inputs.push("open fixture Delete dialog");
+    },
+  };
+  return {
+    inputs,
+    async rowPresent() { return rowExists; },
+    keyboard: { async press(key) {
+      inputs.push(key);
+      if (key === "Tab") active = "Confirm";
+      else if (key === "Shift+Tab") active = "Cancel";
+      else if (key === "Escape") { modalOpen = false; active = "Delete"; }
+      else { rowExists = false; throw new Error("Unexpected activation"); }
+    } },
+    getByText(name, { exact }) {
+      assert.equal(name, "Release launch check");
+      assert.ok(exact);
+      return {
+        async waitFor({ state }) { assert.equal(state, "visible"); assert.ok(rowExists); },
+        async isVisible() { return rowExists; },
+      };
+    },
+    getByRole(role, { name, exact }) {
+      assert.ok(exact);
+      if (role === "alertdialog") {
+        assert.equal(name, 'Delete thread "Release launch check"?');
+        return modal;
+      }
+      assert.equal(role, "button");
+      assert.equal(name, "Delete Release launch check");
+      return remove;
+    },
+  };
+}
+
+test("Archive reference focus checks both tab directions and never activates Confirm", async () => {
+  const page = archiveFocusPage();
+  assert.deepEqual(await readArchiveConfirmationFocus(page), {
+    focusedAfterMount: true,
+    tabReachedConfirm: true,
+    reverseTabReachedCancel: true,
+    archivedRowPreserved: true,
+    focusRestoredToDelete: true,
+  });
+  assert.deepEqual(page.inputs, ["open fixture Delete dialog", "Tab", "Shift+Tab", "Escape"]);
+  assert.equal(await page.rowPresent(), true);
+});
+
+test("Archive reference records different initial focus instead of inferring Cancel", async () => {
+  const page = archiveFocusPage({ wrongInitialFocus: true });
+  const result = await readArchiveConfirmationFocus(page);
+  assert.equal(result.focusedAfterMount, false);
+  assert.equal(result.archivedRowPreserved, true);
+  assert.equal(page.inputs.at(-1), "Escape");
+});
+
+test("Archive reference safely dismisses a dialog when focus read fails", async () => {
+  const page = archiveFocusPage({ breakConfirmFocus: true });
+  assert.deepEqual(await readArchiveConfirmationFocus(page), { incomplete: true });
+  assert.deepEqual(page.inputs, ["open fixture Delete dialog", "Tab", "Escape"]);
+  assert.equal(await page.rowPresent(), true);
 });

@@ -246,6 +246,42 @@ async function readFileStyles(page, kind, filename) {
   }, { kind, filename });
 }
 
+// This runs only against the checksum-verified disposable Archive database.
+async function readArchiveConfirmationFocus(page) {
+  const row = page.getByText("Release launch check", { exact: true });
+  const remove = page.getByRole("button", { name: "Delete Release launch check", exact: true });
+  const modal = page.getByRole("alertdialog", {
+    name: 'Delete thread "Release launch check"?',
+    exact: true,
+  });
+  try {
+    await row.waitFor({ state: "visible", timeout: 2_000 });
+    await remove.click({ timeout: 2_000 });
+    await modal.waitFor({ state: "visible", timeout: 2_000 });
+    const cancel = modal.getByRole("button", { name: "Cancel", exact: true });
+    const confirm = modal.getByRole("button", { name: "Confirm", exact: true });
+    const focused = (locator) => locator.evaluate((element) => element === document.activeElement);
+    const focusedAfterMount = await cancel.evaluate((element) => new Promise((resolve) => {
+      // Wait for the same Base UI focus microtasks as an actual rendered dialog.
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(element === document.activeElement)));
+    }));
+    await page.keyboard.press("Tab");
+    const tabReachedConfirm = await focused(confirm);
+    await page.keyboard.press("Shift+Tab");
+    const reverseTabReachedCancel = await focused(cancel);
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden", timeout: 2_000 });
+    const archivedRowPreserved = await row.isVisible() && await remove.isVisible();
+    const focusRestoredToDelete = await focused(remove);
+    return { focusedAfterMount, tabReachedConfirm, reverseTabReachedCancel,
+      archivedRowPreserved, focusRestoredToDelete };
+  } catch {
+    // Never activate Confirm, even in a failed diagnostic.
+    if (await modal.isVisible().catch(() => false)) await page.keyboard.press("Escape").catch(() => {});
+    return { incomplete: true };
+  }
+}
+
 async function main() {
   let app;
   const stop = new AbortController();
@@ -320,7 +356,18 @@ async function main() {
       fs.renameSync(`${ready}.tmp`, ready);
       app.once("close", onStop);
       const expires = Date.now() + 45_000;
-      while (!stop.signal.aborted && Date.now() < expires) await delay(150);
+      let focusProbed = false;
+      while (!stop.signal.aborted && Date.now() < expires) {
+        if (!focusProbed && fs.existsSync(`${ready}.archive-confirmation-focus`)) {
+          focusProbed = true;
+          const focus = await readArchiveConfirmationFocus(page);
+          const target = process.argv[3].replace(/renderer-diagnostic\.json$/, "confirmation-focus.json");
+          if (target === process.argv[3]) throw new Error("Archive focus proof requires a dedicated filename");
+          fs.writeFileSync(`${target}.tmp`, JSON.stringify(focus) + "\n", { mode: 0o600, flag: "wx" });
+          fs.renameSync(`${target}.tmp`, target);
+        }
+        await delay(150);
+      }
       return;
     }
 
@@ -566,4 +613,4 @@ async function main() {
 }
 
 if (require.main === module) void main();
-module.exports = { FILE_STYLE_STATES, readFileStyles, readReviewStyles };
+module.exports = { FILE_STYLE_STATES, readArchiveConfirmationFocus, readFileStyles, readReviewStyles };

@@ -132,3 +132,189 @@ fn archive_scope_searches_more_than_six_registered_projects_and_resets_when_clos
         sim.focus("Project scope: Search Fixture Five").unwrap();
     });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn archived_thread_delete_requires_explicit_confirm_and_preserves_other_threads() {
+    archive_delete_scenario(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn archived_thread_delete_only_accepts_keyboard_confirm_after_reaching_it() {
+    archive_delete_scenario(true);
+}
+
+#[cfg(target_os = "linux")]
+fn archive_delete_scenario(keyboard_confirmation: bool) {
+    let tmp = Fixture::new();
+    let state = tmp.0.join("profile");
+    let root = tmp.0.join("Delete test project");
+    let project_file = root.join("keep.txt");
+    fs::create_dir(&root).unwrap();
+    fs::write(&project_file, b"untouched").unwrap();
+    let project = LocalProjects::new(&state).open(&root).unwrap();
+    Profile::new(&state).complete_onboarding().unwrap();
+    let store = ThreadStore::new(&state);
+    let primary = Conversation {
+        id: uuid::Uuid::new_v4(),
+        workspace: Workspace::Local(project.root),
+        prompt: "Archive delete target".into(),
+        reply: "Local-only fixture".into(),
+        follow_ups: vec![],
+    };
+    let other = Conversation {
+        id: uuid::Uuid::new_v4(),
+        prompt: "Other archived thread".into(),
+        ..primary.clone()
+    };
+    for thread in [&primary, &other] {
+        store.save(thread).unwrap();
+        store
+            .archive_with_undo(thread.id, &thread.workspace)
+            .unwrap();
+    }
+
+    let mut app = application(Some(state), Some(tmp.0.clone()), "Archive device".into()).unwrap();
+    let viewport = Size::new(1280.0, 800.0);
+    interact_with_frames(&mut app, viewport, |sim| {
+        sim.click("Open provider settings").unwrap();
+        sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 320.0)).unwrap();
+        sim.focus("Archive").unwrap();
+        sim.press(Code::Enter).unwrap();
+        assert!((0..120).any(|_| {
+            if sim.focus("Delete Archive delete target").is_ok() {
+                true
+            } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+    });
+    if keyboard_confirmation {
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Delete Archive delete target").unwrap();
+        });
+        let window = app.primary_window();
+        for _ in 0..6 {
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        }
+        let mut runtime = app.into_runtime();
+        let focused = |runtime: &incular::runtime::Runtime| {
+            runtime
+                .focused_element()
+                .and_then(|id| runtime.tree().focus_node_at(id))
+                .and_then(|node| node.debug_label())
+        };
+        assert_eq!(focused(&runtime).as_deref(), Some("archive-cancel"));
+        let resolution = runtime
+            .tree()
+            .resolve_sequential_focus(runtime.focused_element(), false);
+        assert!(format!("{resolution:?}").starts_with("Move("));
+        let tab = incular::core::KeyboardKey::Named(incular::core::NamedKey::Tab);
+        assert!(
+            runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_down(tab, Code::Tab))
+        );
+        assert_eq!(focused(&runtime).as_deref(), Some("archive-confirm"));
+        let tab = incular::core::KeyboardKey::Named(incular::core::NamedKey::Tab);
+        runtime.handle_input_at(
+            incular::core::InputEvent::Key(incular::core::KeyboardEvent::key_up(tab, Code::Tab)),
+            std::time::Instant::now(),
+        );
+        let key = incular::core::KeyboardKey::Named(incular::core::NamedKey::Enter);
+        for event in [
+            incular::core::KeyboardEvent::key_down(key.clone(), Code::Enter),
+            incular::core::KeyboardEvent::key_up(key, Code::Enter),
+        ] {
+            let _ = runtime.handle_input_at(
+                incular::core::InputEvent::Key(event),
+                std::time::Instant::now(),
+            );
+        }
+        runtime.run_frame(Constraints::tight(viewport)).unwrap();
+        let tree = runtime.tree().semantics();
+        let mut pending = tree.roots().to_vec();
+        while let Some(id) = pending.pop() {
+            let Some(item) = tree.node(id) else { continue };
+            assert_ne!(
+                item.label.as_deref(),
+                Some("Delete thread \"Archive delete target\"?"),
+                "Enter must dismiss confirmation"
+            );
+            pending.extend(item.children.iter().copied());
+        }
+        assert!((0..120).any(|_| {
+            let now = std::time::Instant::now();
+            runtime.process_runtime_work_at(now);
+            runtime.run_frame(Constraints::tight(viewport)).unwrap();
+            if store.load(primary.id).unwrap().is_none() {
+                true
+            } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+    } else {
+        let window = app.primary_window();
+        let frames = |app: &mut Application| {
+            for _ in 0..5 {
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+            }
+        };
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Delete Archive delete target").unwrap();
+            sim.move_mouse_to(Offset::new(38.0, 790.0)).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press(Code::Enter).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Confirm").is_err(), "default Enter cancels");
+            sim.focus("Delete Archive delete target").unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Delete thread \"Archive delete target\"?")
+                .unwrap();
+            assert!(sim.focus("Delete Other archived thread").is_err());
+            sim.press(Code::Escape).unwrap();
+        });
+        assert_eq!(store.load(primary.id).unwrap(), Some(primary.clone()));
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Delete Archive delete target").unwrap();
+            sim.move_mouse_to(Offset::new(38.0, 790.0)).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Confirm").unwrap();
+            assert!((0..120).any(|_| {
+                if sim.focus("Delete Other archived thread").is_ok()
+                    && sim.focus("Delete Archive delete target").is_err()
+                {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                    false
+                }
+            }));
+        });
+        assert!(store.load(primary.id).unwrap().is_none());
+    }
+    assert_eq!(store.load(other.id).unwrap(), Some(other));
+    assert_eq!(fs::read(project_file).unwrap(), b"untouched");
+}

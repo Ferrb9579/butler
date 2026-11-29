@@ -355,7 +355,7 @@ capture_one() (
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == *-archive-panel ]]; then
-    capture_native_populated_archive "$window" "${name%%-*}"
+    capture_native_populated_archive "$window" "${name%%-*}" "$ready"
   fi
 )
 
@@ -588,8 +588,87 @@ capture_archive_project_menu() {
   return 1
 }
 
+# Read-only proof against the synthetic copied profile. Do not activate Confirm.
+# The row action is icon-only; a locally rendered Delete tooltip must identify it
+# before clicking. A failed probe never guesses a click or marks the pair passed.
+capture_archive_delete_confirm_cancel() {
+  local window=$1 app=$2 start=$3
+  local marker="$out/$app-archive-delete-confirm-unverified"
+  local capture_open="$out/$app-archive-delete-confirm.png"
+  local probe="$out/$app-archive-delete-confirm-probe.png"
+  local capture_closed="$out/$app-archive-delete-cancelled.png"
+  local point unused row_y x y tick found=0
+  touch "$marker" || return 1
+  point=$(settings_phrase "$start" '920x360+300+99' 'Release launch check' 11) || return 1
+  read -r unused row_y <<<"$point"
+  [[ "$row_y" =~ ^[0-9]+$ ]] || return 1
+  y=$((row_y + 11))
+  for x in 1153 1139 1167 1177; do
+    xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" || return 1
+    sleep 0.72
+    "${capture[@]}" -window "$window" "$probe" || return 1
+    if settings_phrase "$probe" "126x104+1080+$((y - 52))" 'Delete' 11 >/dev/null; then
+      found=1
+      break
+    fi
+  done
+  (( found )) || return 1
+  xdotool click 1 mousemove 1390 890 || return 1
+  local opened=0
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$capture_open" || return 1
+    if settings_phrase "$capture_open" '530x300+375+249' 'Delete thread' 11 >/dev/null &&
+       settings_phrase "$capture_open" '530x300+375+249' 'This permanently clears conversation history for this thread' 11 >/dev/null &&
+       settings_phrase "$capture_open" '530x300+375+249' 'Cancel' 11 >/dev/null &&
+       settings_phrase "$capture_open" '530x300+375+249' 'Confirm' 11 >/dev/null; then
+      opened=1
+      break
+    fi
+    sleep 0.23
+  done
+  (( opened )) || return 1
+  xdotool key --window "$window" Escape || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$capture_closed" || return 1
+    if settings_phrase "$capture_closed" '920x360+300+99' 'Release launch check' 11 >/dev/null &&
+       ! settings_phrase "$capture_closed" '530x300+375+249' 'Delete thread' 11 >/dev/null; then
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.23
+  done
+  return 1
+}
+
+capture_reference_archive_focus() {
+  local ready=$1 tick
+  local target="$out/t3-archive-panel-confirmation-focus.json"
+  local marker="$out/t3-archive-panel-confirmation-focus-unverified"
+  [[ -s "$ready" ]] || return 1
+  touch "$marker" "$ready.archive-confirmation-focus" || return 1
+  for ((tick=0; tick<36; tick++)); do
+    if [[ -s "$target" ]]; then
+      # Keep the report even when its observations disagree with expectations.
+      python3 - "$target" <<'PYFOCUS' || return 1
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    result = json.load(handle)
+fields = {
+    "focusedAfterMount", "tabReachedConfirm", "reverseTabReachedCancel",
+    "archivedRowPreserved", "focusRestoredToDelete",
+}
+assert set(result) == fields and all(isinstance(result[name], bool) for name in fields)
+PYFOCUS
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.35
+  done
+  return 1
+}
+
 capture_native_populated_archive() {
-  local window=$1 app=$2 prefix="$out/$2-archive-panel"
+  local window=$1 app=$2 electron_ready=${3:-} prefix="$out/$2-archive-panel"
   local marker="$prefix-unverified" content='920x400+300+102'
   touch "$marker" || return 1
   click_settings_phrase "$window" "$prefix-target.png" '218x704+52+48' 'Archive' 180 700 || return 1
@@ -598,11 +677,16 @@ capture_native_populated_archive() {
   settings_phrase "$prefix-open.png" "$content" 'Archived' 11 >/dev/null || return 1
   settings_phrase "$prefix-open.png" "$content" 'Created' 11 >/dev/null || return 1
   ! settings_phrase "$prefix-open.png" "$content" 'No archived threads' 11 >/dev/null || return 1
+  if [[ "$app" == t3 ]]; then
+    capture_reference_archive_focus "$electron_ready" ||
+      printf '%s: optional Archive confirmation focus did not verify\n' "$app" >&2
+  fi
   if archive_scope_header_in_frame "$prefix-open.png"; then
     cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
     capture_archive_project_menu "$window" "$app" "$prefix-open.png" ||
       printf '%s: optional Archive project menu did not verify\n' "$app" >&2
   fi
+  capture_archive_delete_confirm_cancel "$window" "$app" "$prefix-open.png" || true
   printf '%s
 ' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No action was executed.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
