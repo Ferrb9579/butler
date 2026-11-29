@@ -10,6 +10,8 @@ const COMPLETED_V1: &[u8] = b"butler-onboarding-complete-v1\n";
 const ADD_PROJECT_BASE_FILE: &str = "add-project-base-directory";
 const CLONE_HOST_LAYOUT_FILE: &str = "clone-into-host-folders";
 const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
+const DIFF_SELECTIONS_FILE: &str = "diff-selections-v1.json";
+const DIFF_SELECTIONS_LIMIT: u64 = 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
@@ -283,6 +285,39 @@ impl Profile {
 
     pub fn save_rendered_file_markdown(&self, rendered: bool) -> io::Result<()> {
         self.write_setting("rendered-file-markdown", if rendered { b"1" } else { b"0" })
+    }
+
+    pub fn diff_selections(&self) -> io::Result<crate::diff_selection::DiffSelections> {
+        let file = match File::open(self.directory.join(DIFF_SELECTIONS_FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(DIFF_SELECTIONS_LIMIT + 1)
+            .read_to_end(&mut data)?;
+        if data.len() as u64 > DIFF_SELECTIONS_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Diff selections exceed the storage limit.",
+            ));
+        }
+        serde_json::from_slice(&data)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    pub fn save_diff_selections(
+        &self,
+        state: &crate::diff_selection::DiffSelections,
+    ) -> io::Result<()> {
+        let data = serde_json::to_vec(state)?;
+        if data.len() as u64 > DIFF_SELECTIONS_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Diff selections exceed the storage limit.",
+            ));
+        }
+        self.write_setting(DIFF_SELECTIONS_FILE, &data)
     }
 
     pub fn file_pane_widths(&self) -> io::Result<FilePaneWidths> {
@@ -602,5 +637,31 @@ mod tests {
         );
         assert!(profile.complete_onboarding().is_err());
         assert_eq!(fs::read(profile.marker()).unwrap(), b"unknown");
+    }
+
+    #[test]
+    fn diff_selections_persist_in_the_profile_and_invalid_input_is_not_a_missing_default() {
+        let root = TestRoot::create();
+        let profile = Profile::new(&root.0);
+        let thread = uuid::Uuid::from_u128(4);
+        let mut selections = profile.diff_selections().unwrap();
+        selections.select_base_ref(thread, Some("main"));
+        selections.select_uncommitted(thread);
+        profile.save_diff_selections(&selections).unwrap();
+        let saved = Profile::new(&root.0).diff_selections().unwrap();
+        assert_eq!(saved.base_ref(thread), Some("main"));
+        assert_eq!(
+            saved.selected(thread),
+            crate::diff_selection::DiffSelection::Uncommitted
+        );
+        fs::write(
+            root.0.join(DIFF_SELECTIONS_FILE),
+            b"{not a saved diff state",
+        )
+        .unwrap();
+        assert_eq!(
+            profile.diff_selections().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }
