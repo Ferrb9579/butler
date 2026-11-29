@@ -5824,7 +5824,7 @@ mod ui_tests {
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
         let sample = root.join("sample.md");
-        let source = "---\r\nprivate-label: hidden\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n";
+        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n";
         fs::write(&sample, source).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Markdown fixture")
@@ -5864,6 +5864,15 @@ mod ui_tests {
                 assert!(wait_for("Folded paragraph text."));
                 assert!(wait_for("Styled bold and italic beside strike."));
                 assert!(sim.focus("Edit file: sample.md").is_err());
+                if !reopen {
+                    sim.click("Folded paragraph text.").unwrap();
+                    sim.key_down(primary).unwrap();
+                    sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                        .unwrap();
+                    sim.press_key(KeyboardKey::Character("c".into()), Code::KeyC)
+                        .unwrap();
+                    sim.key_up(primary).unwrap();
+                }
                 if reopen {
                     sim.key_down(primary).unwrap();
                     sim.key_down(Code::ShiftLeft).unwrap();
@@ -5883,12 +5892,197 @@ mod ui_tests {
                     assert!(wait_for("Edit file: sample.md"));
                 }
             });
+            if !reopen {
+                let (send, receive) = std::sync::mpsc::channel();
+                app.dispatch(move |runtime| {
+                    let copied = runtime
+                        .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                        .ok()
+                        .and_then(|transfer| transfer.plain_text_value().ok().flatten());
+                    send.send(copied).unwrap();
+                });
+                app.process_runtime_work();
+                let copied = receive
+                    .try_recv()
+                    .unwrap()
+                    .expect("rendered selection copied");
+                assert_eq!(
+                    copied.as_ref(),
+                    "Rendered heading\n\nFolded paragraph text.\n\nStyled bold and italic beside strike.",
+                );
+            }
             assert_eq!(fs::read_to_string(&sample).unwrap(), source);
             assert_eq!(
                 Profile::new(&profile).rendered_file_markdown().unwrap(),
                 !reopen
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rendered_file_task_click_and_keyboard_save_only_the_marker() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("tasks.md");
+        let unchecked = "\u{feff}---\r\nprivate: 🧪\r\n---\r\n# Résumé\r\n\r\n- [ ] **Review pull requests**\r\n";
+        let checked = unchecked.replacen("[ ]", "[x]", 1);
+        fs::write(&path, unchecked).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Task fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+
+        for (keyboard, expected) in [(false, checked.as_str()), (true, unchecked)] {
+            let mut app =
+                application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+            let target = path.clone();
+            let expected_in_callback = expected.to_owned();
+            interact(&mut app, move |sim| {
+                let primary = if cfg!(target_os = "macos") {
+                    Code::MetaLeft
+                } else {
+                    Code::ControlLeft
+                };
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+                sim.type_text("tasks").unwrap();
+                let wait_for = |name| {
+                    (0..95).any(|_| {
+                        if sim.focus(name).is_ok() {
+                            return true;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                        false
+                    })
+                };
+                assert!(wait_for("Open file: tasks.md"));
+                sim.press(Code::Enter).unwrap();
+                assert!(wait_for("Show markdown source"));
+                assert!(wait_for("Review pull requests"));
+                assert!(wait_for("Toggle task"));
+                if keyboard {
+                    sim.press(Code::Space).unwrap();
+                } else {
+                    sim.click("Toggle task").unwrap();
+                }
+                assert_ne!(
+                    fs::read_to_string(target).unwrap(),
+                    expected_in_callback,
+                    "not a synchronous overwrite"
+                );
+            });
+            let start = Instant::now();
+            loop {
+                // Rebuild frames and poll Incular's real delayed file save.
+                interact(&mut app, |sim| {
+                    let _ = sim.focus("Toggle task");
+                });
+                if fs::read_to_string(&path).unwrap() == expected {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(4),
+                    "task edit did not reach the owner-scoped saver"
+                );
+                thread::sleep(Duration::from_millis(16));
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rendered_file_tasks_respect_the_read_only_path_and_stale_source() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let source = "# Shared fixture\r\n\r\n- [X] Approved\r\n";
+        let shared = root.join("shared.md");
+        fs::write(&shared, source).unwrap();
+        fs::hard_link(&shared, tmp.0.join("outside-link.md")).unwrap();
+        let local = root.join("owned.md");
+        fs::write(&local, source).unwrap();
+        let snapshot =
+            butler::project_file_edit::open_edit(&root, std::path::Path::new("owned.md")).unwrap();
+        let editor = crate::file_editor::Editor::new(snapshot);
+        let draft = editor.draft_text();
+        assert_eq!(draft, source.replace("\r\n", "\n"));
+        let marker = butler::file_markdown_source::task_markers(&draft)[0];
+        editor.toggle_rendered_task("# Previous view\r\n- [X] Different item", marker);
+        assert_eq!(editor.draft_text(), draft);
+        assert_eq!(editor.phase(), butler::project_file_edit::SavePhase::Clean);
+        LocalProjects::new(&profile)
+            .open_named(&root, "Task fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("shared").unwrap();
+            for _ in 0..95 {
+                if sim.focus("Open file: shared.md").is_ok() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            sim.press(Code::Enter).unwrap();
+            for _ in 0..95 {
+                if sim.focus("Approved").is_ok() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("read-only task text not displayed");
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if node.role == SemanticRole::Checkbox
+                    && node.label.as_deref() == Some("Toggle task")
+                {
+                    send.send((node.state.enabled, node.state.checked)).unwrap();
+                    return;
+                }
+                ids.extend(node.children.iter().copied());
+            }
+        });
+        app.process_runtime_work();
+        assert_eq!(receive.try_recv().unwrap(), (false, Some(true.into())));
+        assert_eq!(fs::read_to_string(&shared).unwrap(), source);
+        assert_eq!(
+            fs::read_to_string(tmp.0.join("outside-link.md")).unwrap(),
+            source
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

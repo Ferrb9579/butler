@@ -61,13 +61,15 @@ pub fn task_markers(text: &str) -> Vec<TaskMarker> {
             let Event::TaskListMarker(checked) = event else {
                 return None;
             };
-            let bytes = text.as_bytes().get(range.start..range.start + 3)?;
-            matches!(bytes, b"[ ]" | b"[x]" | b"[X]").then_some(TaskMarker {
-                byte: range.start,
-                checked,
-            })
+            task_marker_at(text, range.start, checked)
         })
         .collect()
+}
+
+fn task_marker_at(text: &str, byte: usize, checked: bool) -> Option<TaskMarker> {
+    let bytes = text.as_bytes().get(byte..byte.checked_add(3)?)?;
+    matches!((bytes, checked), (b"[ ]", false) | (b"[x]" | b"[X]", true))
+        .then_some(TaskMarker { byte, checked })
 }
 
 /// Changes a single validated marker in the original source, preserving the
@@ -134,6 +136,13 @@ pub struct InlineRun {
 pub enum PreviewBlock {
     Paragraph(Vec<InlineRun>),
     Heading { level: u8, runs: Vec<InlineRun> },
+    TaskList(Vec<PreviewTask>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewTask {
+    pub marker: TaskMarker,
+    pub runs: Vec<InlineRun>,
 }
 
 #[derive(Default)]
@@ -188,9 +197,70 @@ impl BlockBuilder {
     }
 }
 
+#[derive(Default)]
+struct TaskBuilder {
+    marker: Option<TaskMarker>,
+    body: BlockBuilder,
+    loose_paragraph: Option<bool>,
+}
+
+impl TaskBuilder {
+    fn start_paragraph(&mut self) -> Option<()> {
+        if self.loose_paragraph.is_some() || !self.body.runs.is_empty() {
+            return None;
+        }
+        self.loose_paragraph = Some(true);
+        Some(())
+    }
+
+    fn end_paragraph(&mut self) -> Option<()> {
+        if self.loose_paragraph != Some(true) || !self.body.styles.is_empty() {
+            return None;
+        }
+        self.loose_paragraph = Some(false);
+        Some(())
+    }
+
+    fn inline(&mut self) -> Option<&mut BlockBuilder> {
+        (self.loose_paragraph != Some(false)).then_some(&mut self.body)
+    }
+
+    fn finish(self) -> Option<PreviewTask> {
+        if self.loose_paragraph == Some(true) || !self.body.styles.is_empty() {
+            return None;
+        }
+        Some(PreviewTask {
+            marker: self.marker?,
+            runs: self.body.runs,
+        })
+    }
+}
+
+fn inline_event(block: &mut BlockBuilder, event: Event<'_>) -> Option<()> {
+    match event {
+        Event::Start(Tag::Strong) => block.push_style(InlineFormat::Strong),
+        Event::Start(Tag::Emphasis) => block.push_style(InlineFormat::Emphasis),
+        Event::Start(Tag::Strikethrough) => block.push_style(InlineFormat::Strikethrough),
+        Event::End(TagEnd::Strong) => block.pop_style(InlineFormat::Strong)?,
+        Event::End(TagEnd::Emphasis) => block.pop_style(InlineFormat::Emphasis)?,
+        Event::End(TagEnd::Strikethrough) => block.pop_style(InlineFormat::Strikethrough)?,
+        Event::Text(text) => {
+            if text.contains("://") || text.to_ascii_lowercase().contains("www.") {
+                return None;
+            }
+            block.push_text(&text);
+        }
+        Event::SoftBreak => block.push_text(" "),
+        Event::HardBreak => block.push_text("\n"),
+        _ => return None,
+    }
+    Some(())
+}
+
 /// Render supported full documents, rather than silently dropping markup.
 /// This pass supports headings and paragraphs with normal, bold, italic,
-/// and struck text. Links, custom tags and more complex blocks remain source-only.
+/// and struck text, plus task-only lists. Links, custom tags and unsupported
+/// block or inline content remain source-only.
 pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
     if text.len() > 1024 * 1024 {
         return None;
@@ -211,44 +281,60 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
         | Options::ENABLE_TASKLISTS;
     let mut blocks = vec![];
     let mut pending = None::<BlockBuilder>;
-    for (index, event) in Parser::new_ext(&masked, options).enumerate() {
+    let mut list = None::<Vec<PreviewTask>>;
+    let mut task = None::<TaskBuilder>;
+    for (index, (event, range)) in Parser::new_ext(&masked, options)
+        .into_offset_iter()
+        .enumerate()
+    {
         if index >= 16_384 {
             return None;
         }
-        match event {
-            Event::Start(Tag::Paragraph) if pending.is_none() => {
-                pending = Some(BlockBuilder::default())
-            }
-            Event::Start(Tag::Heading { level, .. }) if pending.is_none() => {
-                pending = Some(BlockBuilder {
-                    level: level as u8,
-                    ..Default::default()
-                });
-            }
-            Event::Start(Tag::Strong) => pending.as_mut()?.push_style(InlineFormat::Strong),
-            Event::Start(Tag::Emphasis) => pending.as_mut()?.push_style(InlineFormat::Emphasis),
-            Event::Start(Tag::Strikethrough) => {
-                pending.as_mut()?.push_style(InlineFormat::Strikethrough)
-            }
-            Event::End(TagEnd::Strong) => pending.as_mut()?.pop_style(InlineFormat::Strong)?,
-            Event::End(TagEnd::Emphasis) => pending.as_mut()?.pop_style(InlineFormat::Emphasis)?,
-            Event::End(TagEnd::Strikethrough) => {
-                pending.as_mut()?.pop_style(InlineFormat::Strikethrough)?
-            }
-            Event::Text(text) => {
-                if text.contains("://") || text.to_ascii_lowercase().contains("www.") {
-                    return None;
+        if let Some(active) = task.as_mut() {
+            match event {
+                Event::Start(Tag::Paragraph) => active.start_paragraph()?,
+                Event::End(TagEnd::Paragraph) => active.end_paragraph()?,
+                Event::TaskListMarker(checked)
+                    if active.marker.is_none() && active.body.runs.is_empty() =>
+                {
+                    active.marker = Some(task_marker_at(text, range.start, checked)?);
                 }
-                pending.as_mut()?.push_text(&text);
+                Event::End(TagEnd::Item) => list.as_mut()?.push(task.take()?.finish()?),
+                event => inline_event(active.inline()?, event)?,
             }
-            Event::SoftBreak => pending.as_mut()?.push_text(" "),
-            Event::HardBreak => pending.as_mut()?.push_text("\n"),
-            Event::End(TagEnd::Paragraph) => blocks.push(pending.take()?.finish(0)?),
-            Event::End(TagEnd::Heading(level)) => blocks.push(pending.take()?.finish(level as u8)?),
-            _ => return None,
+        } else if list.is_some() {
+            match event {
+                Event::Start(Tag::Item) => task = Some(TaskBuilder::default()),
+                Event::End(TagEnd::List(_)) => {
+                    let finished = list.take()?;
+                    if finished.is_empty() {
+                        return None;
+                    }
+                    blocks.push(PreviewBlock::TaskList(finished));
+                }
+                _ => return None,
+            }
+        } else {
+            match event {
+                Event::Start(Tag::List(_)) if pending.is_none() => list = Some(Vec::new()),
+                Event::Start(Tag::Paragraph) if pending.is_none() => {
+                    pending = Some(BlockBuilder::default());
+                }
+                Event::Start(Tag::Heading { level, .. }) if pending.is_none() => {
+                    pending = Some(BlockBuilder {
+                        level: level as u8,
+                        ..Default::default()
+                    });
+                }
+                Event::End(TagEnd::Paragraph) => blocks.push(pending.take()?.finish(0)?),
+                Event::End(TagEnd::Heading(level)) => {
+                    blocks.push(pending.take()?.finish(level as u8)?)
+                }
+                event => inline_event(pending.as_mut()?, event)?,
+            }
         }
     }
-    (pending.is_none() && !blocks.is_empty()).then_some(blocks)
+    (pending.is_none() && list.is_none() && task.is_none() && !blocks.is_empty()).then_some(blocks)
 }
 
 #[cfg(test)]
@@ -270,7 +356,7 @@ mod tests {
             ]),
         );
         for input in [
-            "Plain\n\n- [ ] item",
+            "Plain\n\n- ordinary item",
             "Plain `inline code`",
             "[click](https://example.com)",
             "<img src=x>",
@@ -312,6 +398,40 @@ mod tests {
         );
         assert!(runs.iter().any(|r| r.text == "struck" && r.style.struck));
         assert_eq!(runs.last(), Some(&plain(" end.")));
+    }
+
+    #[test]
+    fn task_list_projection_keeps_checked_states_original_marker_offsets_and_inline_format() {
+        let text = "\u{feff}---\r\npath: /hidden/char-é\r\n---\r\n# Title\r\n\r\n- [ ] **First**\r\n\r\n- [X] Second\r\n";
+        let blocks = preview_blocks(text).unwrap();
+        let PreviewBlock::TaskList(items) = &blocks[1] else {
+            panic!("expected task list");
+        };
+        assert_eq!(
+            items[0].marker,
+            TaskMarker {
+                byte: text.find("[ ]").unwrap(),
+                checked: false
+            }
+        );
+        assert_eq!(
+            items[1].marker,
+            TaskMarker {
+                byte: text.find("[X]").unwrap(),
+                checked: true
+            }
+        );
+        assert_eq!(items[0].runs[0].text, "First");
+        assert!(items[0].runs[0].style.strong);
+        assert_eq!(items[1].runs, vec![plain("Second")]);
+        assert!(preview_blocks("1. [ ] Tight\n2. [x] Again\n").is_some());
+        for unsupported in [
+            "- [ ] Main\n  - [x] Nested",
+            "- [x] Main\n- ordinary",
+            "- [ ] First paragraph\n\n  second paragraph",
+        ] {
+            assert!(preview_blocks(unsupported).is_none(), "{unsupported}");
+        }
     }
 
     #[test]

@@ -316,3 +316,34 @@ that message. Older records and cross-project indexing are still unported.
 - First local project-content route: `ProjectContentSearchDialog.tsx:104–198` maps to Ctrl/⌘+Shift+F and the Search project contents action. It shows real grouped file/line hits, case-sensitive/whole-word/regex controls, an explicit invalid-regex state, and keyboard selection. Search is debounced and cancellable; workers reopen anchored local paths, and stale results cannot open when the query/options have changed. Enter opens the real file at the selected line, including below the viewport. Current bounded local fallback scans up to 64 MiB in this view (1 MiB/file, 100 hits/file, 1000 hits total) and reports partial results when applicable. It is not the upstream FFF/ripgrep index, remote search, binary previews, editing, or complete regexp dialect parity.
 - Matched the supported local text tab behavior from `rightPanelStore.ts:916–945`: opening a second file adds its own tab and makes it active; reopening the same path selects instead of duplicating it; selecting another open tab restores its own scroll and line reveal; closing removes only that file and shows the adjacent tab. State is scoped to project and saved thread or draft and stale file reads cannot reopen a closed tab. This slice does not implement persisted layout sessions, tab drag ordering, multi-media/editor surfaces or split resizing.
 - First image preview slice for static PNG in the local file pane. Like T3 `FilePreviewPanel.tsx:184–239` and `PreviewImageContent.tsx:24–92`, this uses the real selected bytes, reports the actual dimensions, defaults to fit without upscaling and supports Zoom out/in (1.25× steps, 5%–800%), Fit image, and Actual image size. Uses exported source icons and no provider/network. Decoder input and pixel dimensions are bounded before allocation and malformed/animated PNG inputs show a real error rather than a fake image. Other formats, fullscreen dialog and context actions remain open. Native optional PNG smoke and matching plain T3/Butler text preview capture are separate.
+
+## Rendered workspace file Markdown
+
+- `apps/web/src/components/files/FilePreviewPanel.tsx:1114–1186,1569–1589`:
+  render the file only when requested; the toolbar switches between Eye and
+  Code2. Exact source reveal takes precedence until the user explicitly
+  switches back. Select-all is scoped to the rendered body, not the tree,
+  tabs, or thread. The ordinary write session handles task edits.
+- `FileMarkdownPreview.tsx` and `packages/shared/src/markdownFrontmatter.ts`:
+  an 896 px maximum content box with 24 px inline and 20 px block padding.
+  Mask an initial BOM-aware YAML fence before interpreting visible Markdown,
+  but retain original bytes and marker offsets. Butler's editor may
+  normalize line endings in its draft: render and bind task offsets to that
+  same draft and let the existing file save pipeline restore disk endings.
+- `apps/web/src/index.css:1870–1947,2025–2039,2174–2176`:
+  render 14 px text on 22.75 px line boxes, 10.4 px paragraph margins,
+  20/18/16/14 px headings at 600 with 1.3 line height, and 700 for strong.
+  Task rows replace the list marker, use a 0.35em post-checkbox margin,
+  and place 4 px between consecutive tight items. The checkbox's exact
+  platform paint still requires a paired native capture.
+- `ChatMarkdown.tsx:1173–1202` always shows checkbox state, but enables
+  user changes only when a write handler is supplied. Butler keeps this
+  read/write distinction and rejects an action whose rendered draft is stale.
+  Desktop pointer/Space and exact saved bytes are checked in-process.
+- T3 chooses document-block clipboard content. The default
+  [Flutter selection delegate](https://api.flutter.dev/flutter/widgets/MultiSelectableSelectionContainerDelegate/getSelectedContent.html)
+  concatenates adjacent fragments without inserting separators; Incular
+  agrees. Butler uses the existing per-container content policy to serialize
+  its Markdown blocks, without changing the framework's selection default.
+  The local test exercises Select All and Copy and checks the clipboard text;
+  an exact native T3 clipboard comparison remains open.

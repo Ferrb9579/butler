@@ -245,7 +245,7 @@ capture_one() (
     if ! capture_large_file_search "$window" t3; then
       echo 'Optional reference large-file search did not verify its control' >&2
     fi
-    if ! capture_native_file_markdown "$window" t3; then
+    if ! capture_native_file_markdown "$window" t3 /tmp/t3-launch-check-workspace; then
       echo 'Optional reference file Markdown route did not verify' >&2
     fi
   elif [[ "$name" == butler-file-preview ]]; then
@@ -275,7 +275,7 @@ capture_one() (
     if ! capture_native_jpeg_webp "$window"; then
       echo 'Optional native JPEG/WebP did not verify' >&2
     fi
-    if ! capture_native_file_markdown "$window" butler; then
+    if ! capture_native_file_markdown "$window" butler "$runtime/project"; then
       echo 'Optional Butler file Markdown route did not verify' >&2
     fi
     touch "$out/butler-file-resize-unverified" || return 1
@@ -2000,6 +2000,10 @@ PYTHON
   printf '%s' 'Original editing fixture' >"$root/src/editor-check.txt" || return 1
   printf '%s\r\n' '---' 'hidden: Topazine' '---' '# Plain heading' '' 'Soft' 'line joins.' \
     '' 'Second block.' >"$root/src/prose.md" || return 1
+  # Separate editable test: these bytes are verified by its own before/check/
+  # undo checks, not by the independent immutable navigation manifest.
+  { printf '\357\273\277'; printf '%s\r\n' '---' 'note: café' '---' '' '- [ ] Painted task'; } \
+    >"$root/src/taskcase.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2491,7 +2495,7 @@ file_markdown_fixture_visible() {
 capture_native_file_markdown() {
   local window=$1 prefix="$out/$2-file-markdown" tick
   local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
-  touch "$marker" || return 1
+  touch "$marker" "$out/$2-file-markdown-clipboard-unverified" "$out/$2-file-markdown-task-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2512,6 +2516,93 @@ capture_native_file_markdown() {
   done
   (( tick < 16 )) || return 1
   printf 'Verified fresh source, rendered heading and paragraphs, folded soft break, and hidden frontmatter for the same fixture file.\n' \
+    >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker" || return 1
+  if ! capture_native_file_markdown_clipboard "$window" "$2"; then
+    echo "Optional $2 rendered file clipboard did not match expected document bytes" >&2
+  fi
+  if ! capture_native_file_markdown_task "$window" "$2" "$3"; then
+    echo "Optional $2 Markdown task checkbox did not verify pointer, keyboard and disk bytes" >&2
+  fi
+}
+
+capture_native_file_markdown_clipboard() {
+  local window=$1 coords x y tick prefix="$out/$2-file-markdown"
+  local marker="$out/$2-file-markdown-clipboard-unverified"
+  local rendered="$prefix-rendered.png" clipboard="$prefix-clipboard.txt"
+  local expected=$'Plain heading\n\nSoft line joins.\n\nSecond block.'
+  coords=$(settings_phrase "$rendered" '270x200+746+76' 'Soft line joins' 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 746 && x <= 1016 && y >= 76 && y <= 276 )) || return 1
+  # Only the disposable native display is involved. Verify this action
+  # changed its clipboard, not merely a stale value left by another stage.
+  if timeout 3s xclip -selection clipboard -out 2>/dev/null |
+     cmp -s - <(printf '%s' "$expected"); then return 1; fi
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 \
+    key --clearmodifiers ctrl+a ctrl+c || return 1
+  for ((tick=0; tick<10; tick++)); do
+    if timeout 3s xclip -selection clipboard -out >"$clipboard" 2>/dev/null &&
+       cmp -s -- "$clipboard" <(printf '%s' "$expected"); then
+      printf '%s\n' 'Exact rendered heading and paragraph boundaries, with no YAML, source markers, or page chrome.' \
+        >"$prefix-clipboard-notes.txt" || return 1
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.3
+  done
+  return 1
+}
+
+capture_native_file_markdown_task() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-task" coords x y tick
+  local marker="$out/$2-file-markdown-task-unverified"
+  local file="$root/src/taskcase.md" before="$prefix-before.txt" checked="$prefix-checked.txt"
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  cp -- "$file" "$before" || return 1
+  python3 - "$before" "$checked" <<'PYTHON' || return 1
+import pathlib
+import sys
+source = pathlib.Path(sys.argv[1]).read_bytes()
+assert source.startswith(b"\xef\xbb\xbf---\r\n")
+assert source.endswith(b"- [ ] Painted task\r\n")
+assert source.count(b"[ ]") == 1
+pathlib.Path(sys.argv[2]).write_bytes(source.replace(b"[ ]", b"[x]", 1))
+PYTHON
+  capture_media_file "$window" taskcase.md taskcase "$prefix" || return 1
+  coords=
+  for ((tick=0; tick<15; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
+    if settings_phrase "$prefix-open.png" '280x31+743+38' taskcase.md 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-open.png" '270x85+746+76' 'Painted task' 11) &&
+       ! settings_phrase "$prefix-open.png" '270x85+746+76' 'note' 11 >/dev/null; then break; fi
+    sleep 0.3
+  done
+  (( tick < 15 )) && [[ -n "$coords" ]] || return 1
+  read -r x y <<<"$coords"
+  (( x >= 770 && x <= 980 && y >= 92 && y <= 145 )) || return 1
+  cmp -s -- "$before" "$file" || return 1
+  # Both panes start at 740 px in this isolated fixture, with 24 px Markdown
+  # inset. The 13 px checkbox occupies the beginning of the task's visual row.
+  xdotool windowfocus "$window" mousemove --window "$window" 770 "$y" click 1 || return 1
+  for ((tick=0; tick<18; tick++)); do
+    if cmp -s -- "$checked" "$file"; then break; fi
+    sleep 0.25
+  done
+  (( tick < 18 )) || return 1
+  "${capture[@]}" -window "$window" "$prefix-checked.png" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers space || return 1
+  for ((tick=0; tick<18; tick++)); do
+    if cmp -s -- "$before" "$file"; then break; fi
+    sleep 0.25
+  done
+  (( tick < 18 )) || return 1
+  "${capture[@]}" -window "$window" "$prefix-restored.png" || return 1
+  printf '%s\n' 'Pointer and focused Space toggled only the marker and restored every original byte, including BOM and CRLF.' \
     >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }

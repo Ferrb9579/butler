@@ -1,7 +1,14 @@
 //! Opt-in file Markdown surface built from the supported complete projection.
 use crate::empty_workspace::{INK, MUTED};
-use butler::file_markdown_source::{InlineRun, PreviewBlock};
-use incular::prelude::*;
+use butler::file_markdown_source::{InlineRun, PreviewBlock, PreviewTask, TaskMarker};
+use incular::{
+    prelude::*,
+    widgets::{
+        SelectionAreaController, SelectionContainer, SelectionContainerDelegate,
+        internal::{ActionPolicy, ActionSplashPolicy, ActionSurface},
+    },
+};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 pub fn supported_extension(path: &std::path::Path) -> bool {
     path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
@@ -11,12 +18,48 @@ pub fn supported_extension(path: &std::path::Path) -> bool {
     })
 }
 
-pub fn view(blocks: &[PreviewBlock]) -> Widget {
+pub type TaskToggle = Rc<dyn Fn(TaskMarker)>;
+
+#[derive(Clone, Default)]
+pub struct Selection {
+    focus: FocusNode,
+    area: SelectionAreaController,
+    blocks: SelectionAreaController,
+    lists: Rc<RefCell<std::collections::BTreeMap<usize, SelectionAreaController>>>,
+}
+
+pub fn view(
+    blocks: &[PreviewBlock],
+    toggle_task: Option<TaskToggle>,
+    selection: Selection,
+) -> Widget {
+    selection
+        .lists
+        .borrow_mut()
+        .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::TaskList(_))));
     let mut previous = 0.0_f32;
     let rows = blocks
         .iter()
         .enumerate()
         .map(|(index, block)| {
+            if let PreviewBlock::TaskList(items) = block {
+                let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
+                previous = 10.4;
+                let list_selection = selection
+                    .lists
+                    .borrow_mut()
+                    .entry(index)
+                    .or_default()
+                    .clone();
+                return Container::new()
+                    .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+                    .child(selection_container(
+                        task_list(items, toggle_task.clone()),
+                        list_selection,
+                        "\n",
+                    ))
+                    .into();
+            }
             // Pinned T3 ChatMarkdown typography and collapsing block margins.
             let (runs, size, line, weight, color, top, bottom, heading) = match block {
                 PreviewBlock::Paragraph(runs) => {
@@ -44,6 +87,7 @@ pub fn view(blocks: &[PreviewBlock]) -> Widget {
                         true,
                     )
                 }
+                PreviewBlock::TaskList(_) => unreachable!("handled separately"),
             };
             let style = crate::typography::interface()
                 .font_size(size)
@@ -67,7 +111,7 @@ pub fn view(blocks: &[PreviewBlock]) -> Widget {
             )
         })
         .collect::<Vec<_>>();
-    LayoutBuilder::new(move |_, bounds| {
+    let contents = LayoutBuilder::new(move |_, bounds| {
         SingleChildScrollView::new(Align::new(
             Alignment::TOP_CENTER,
             Container::new()
@@ -76,8 +120,117 @@ pub fn view(blocks: &[PreviewBlock]) -> Widget {
                 .child(Column::new(rows.clone()).cross_axis_alignment(CrossAxisAlignment::Stretch)),
         ))
         .into()
-    })
+    });
+    // T3 selects DOM blocks, not the surrounding workspace. Give the
+    // Markdown surface its own block-structured plain-text serialization;
+    // the underlying Flutter-compatible selection default stays untouched.
+    SelectableRegion::new(selection_container(
+        contents.into(),
+        selection.blocks,
+        "\n\n",
+    ))
+    .focus_node(selection.focus)
+    .controller(selection.area)
     .into()
+}
+
+fn selection_container(
+    child: Widget,
+    selection: SelectionAreaController,
+    separator: &'static str,
+) -> Widget {
+    SelectionContainer::with_delegate(
+        SelectionContainerDelegate::with_controller(selection)
+            .combine_selected_content_with(move |parts| parts.join(separator)),
+        child,
+    )
+    .into()
+}
+
+fn task_list(items: &[PreviewTask], toggle: Option<TaskToggle>) -> Widget {
+    let body = crate::typography::interface()
+        .font_size(14.0)
+        .line_height_absolute(22.75)
+        .color(INK);
+    Column::new(
+        items
+            .iter()
+            .map(|item| {
+                // Reference task checkboxes replace the 20 px list marker gutter.
+                // Their following 0.35em gap is relative to the 14px body text.
+                let mark = task_checkbox(item.marker, toggle.clone());
+                let text = inline_text(&item.runs, body.clone());
+                Row::new([
+                    Widget::from(
+                        Container::new()
+                            .padding(EdgeInsets::only(0.0, 4.875, 4.9, 0.0))
+                            .child(mark),
+                    ),
+                    Expanded::new(text).into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .into()
+            })
+            .collect::<Vec<Widget>>(),
+    )
+    .spacing(4.0)
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into()
+}
+
+fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>) -> Widget {
+    let enabled = toggle.is_some();
+    let blue = Color::rgba(0, 117, 255, 255);
+    let border = if marker.checked {
+        blue
+    } else {
+        Color::rgba(118, 118, 118, 255)
+    };
+    // T3 uses a real HTML checkbox. Geometry here is still subject to matched
+    // native capture and platform themes, not a claim about Chromium painting.
+    let check = if marker.checked {
+        crate::settings_icons::icon("check", 10.0, Color::WHITE)
+    } else {
+        SizedBox::new().width(10.0).height(10.0).into()
+    };
+    let mark = Container::new()
+        .width(13.0)
+        .height(13.0)
+        .alignment(Alignment::CENTER)
+        .decoration(
+            BoxDecoration::new()
+                .color(if marker.checked { blue } else { Color::WHITE })
+                .border(Border::new(1.0, border))
+                .border_radius(BorderRadius::all(Radius::circular(2.0))),
+        )
+        .child(check);
+    let mut surface = ActionSurface::with_child(mark)
+        .label("Toggle task")
+        .enabled(enabled)
+        .policy(ActionPolicy {
+            feedback_enabled: false,
+            splash: ActionSplashPolicy::None,
+            transition_duration: Duration::ZERO,
+        });
+    if let Some(toggle) = toggle {
+        surface = surface.on_press(move || toggle(marker));
+    }
+    let actions = enabled
+        .then_some([SemanticActionKind::Focus, SemanticActionKind::Activate])
+        .into_iter()
+        .flatten();
+    Widget::from(surface).semantics(
+        incular::widgets::internal::ExplicitSemantics::new(SemanticRole::Checkbox)
+            .label("Toggle task")
+            .state(SemanticState {
+                enabled,
+                has_enabled_state: true,
+                focusable: enabled,
+                checked: Some(marker.checked.into()),
+                ..Default::default()
+            })
+            .actions(actions),
+    )
 }
 
 fn inline_text(runs: &[InlineRun], base: TextStyle) -> Widget {

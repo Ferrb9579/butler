@@ -77,6 +77,25 @@ impl Editor {
         self.field.text()
     }
 
+    pub fn toggle_rendered_task(
+        &self,
+        expected: &str,
+        marker: butler::file_markdown_source::TaskMarker,
+    ) {
+        let current = self.draft_text();
+        // A checkbox belongs to the exact projection from which it was made.
+        // A late callback must not write its offset into a different edit.
+        if current != expected {
+            return;
+        }
+        let next =
+            butler::file_markdown_source::set_task_checked(&current, marker.byte, !marker.checked);
+        if let std::borrow::Cow::Owned(next) = next {
+            self.field.set_text(&next);
+            self.set_contents(&next);
+        }
+    }
+
     pub fn set_contents(&self, contents: &str) {
         if self.queue.borrow().draft() == contents {
             return;

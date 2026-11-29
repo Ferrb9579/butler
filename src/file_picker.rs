@@ -102,6 +102,7 @@ struct ContentScan {
 struct FileViewport {
     scroll: ScrollController,
     content_focus: FocusNode,
+    markdown_selection: crate::file_markdown_view::Selection,
     reveal_positioned: Rc<Cell<bool>>,
 }
 
@@ -586,6 +587,7 @@ impl Files {
             FileViewport {
                 scroll: ScrollController::new().with_initial_scroll_offset(offset),
                 content_focus,
+                markdown_selection: Default::default(),
                 reveal_positioned: Default::default(),
             },
         );
@@ -1033,7 +1035,27 @@ impl Files {
                     )
                 }
                 PaneContent::Text(_) if rendered => {
-                    crate::file_markdown_view::view(&markdown.expect("supported Markdown blocks"))
+                    let editor = self
+                        .editors
+                        .borrow()
+                        .get(&(active.key.root.clone(), active.key.path.clone()))
+                        .cloned();
+                    let toggle_task = editor.map(|editor| {
+                        let expected = editor.draft_text();
+                        Rc::new(move |marker| editor.toggle_rendered_task(&expected, marker))
+                            as crate::file_markdown_view::TaskToggle
+                    });
+                    let selection = self
+                        .preview_scrolls
+                        .borrow()
+                        .get(&active.key)
+                        .map(|view| view.markdown_selection.clone())
+                        .unwrap_or_default();
+                    crate::file_markdown_view::view(
+                        &markdown.expect("supported Markdown blocks"),
+                        toggle_task,
+                        selection,
+                    )
                 }
                 PaneContent::Text(_) if has_text => {
                     let editor = self
