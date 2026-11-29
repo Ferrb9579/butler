@@ -7695,12 +7695,21 @@ mod ui_tests {
                     sim.press(Code::ArrowUp).unwrap();
                     sim.press(Code::Enter).unwrap();
                     wait_for("Close diff");
+                    sim.click("Close diff").unwrap();
+                    assert!(sim.focus("Close diff").is_err());
+                    toggle();
+                    wait_for("Open a surface");
+                    // Latin D wins over physical F on a remapped layout.
+                    sim.press_key(KeyboardKey::Character("D".into()), Code::KeyF)
+                        .unwrap();
+                    wait_for("Close diff");
                 } else {
                     sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
                         .unwrap();
                     assert!(sim.focus("Close diff").is_err());
                     wait_for("Open a surface");
-                    sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                    // A Cyrillic letter falls back to the physical F key.
+                    sim.press_key(KeyboardKey::Character("ф".into()), Code::KeyF)
                         .unwrap();
                     wait_for("Refresh workspace files");
                 }

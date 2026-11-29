@@ -1,8 +1,45 @@
 //! T3 right panel presentation (per local saved thread).
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory, GeneralCategoryGroup, Script},
+};
 use incular::{prelude::*, widgets::RawTooltip};
 use std::{collections::BTreeSet, path::PathBuf, rc::Rc, sync::Arc};
 use uuid::Uuid;
+
+// T3's surfaceShortcutKey.ts preserves Latin layouts. Only strings consisting
+// of non-Latin letters or marks fall back to their physical letter key.
+fn launcher_letter(logical: &str, physical: Code, modifiers: Modifiers) -> Option<char> {
+    if modifiers.contains(Modifiers::ALT_GRAPH)
+        && !(logical.len() == 1 && logical.as_bytes()[0].is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let logical = logical.to_lowercase();
+    match logical.as_str() {
+        "f" => return Some('f'),
+        "d" => return Some('d'),
+        _ => {}
+    }
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    let scripts = CodePointMapData::<Script>::new();
+    if logical.is_empty()
+        || !logical.chars().all(|ch| {
+            let category = categories.get(ch);
+            scripts.get(ch) != Script::Latin
+                && (GeneralCategoryGroup::Letter.contains(category)
+                    || GeneralCategoryGroup::Mark.contains(category))
+        })
+    {
+        return None;
+    }
+    match physical {
+        Code::KeyF => Some('f'),
+        Code::KeyD => Some('d'),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Scope {
@@ -234,8 +271,13 @@ impl Control {
                     .filter(|(scope, _)| scope == &keys.scope)
                     .map(|(_, index)| index.min(count - 1));
                 let action = match &event.key {
-                    KeyboardKey::Character(key) if key.eq_ignore_ascii_case("f") => Some(&files),
-                    KeyboardKey::Character(key) if key.eq_ignore_ascii_case("d") => diff.as_ref(),
+                    KeyboardKey::Character(key) => {
+                        match launcher_letter(key, event.code, event.modifiers) {
+                            Some('f') => Some(&files),
+                            Some('d') => diff.as_ref(),
+                            _ => None,
+                        }
+                    }
                     KeyboardKey::Named(NamedKey::Enter) if focus.has_primary_focus() => {
                         match current {
                             Some(0) => Some(&files),
@@ -376,6 +418,30 @@ fn glyph(maximized: bool) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_key_respects_logical_latin_and_non_latin_physical_fallback() {
+        for (text, physical, modifiers, expected) in [
+            ("D", Code::KeyF, Modifiers::SHIFT, Some('d')),
+            ("f", Code::KeyD, Modifiers::empty(), Some('f')),
+            ("ф", Code::KeyF, Modifiers::empty(), Some('f')),
+            ("́", Code::KeyD, Modifiers::empty(), Some('d')),
+            ("é", Code::KeyF, Modifiers::empty(), None),
+            ("é", Code::KeyF, Modifiers::empty(), None),
+            (".", Code::KeyF, Modifiers::empty(), None),
+            ("Dead", Code::KeyF, Modifiers::empty(), None),
+            ("ф", Code::KeyF, Modifiers::ALT_GRAPH, None),
+            ("F", Code::KeyD, Modifiers::ALT_GRAPH, Some('f')),
+            ("ф", Code::Digit1, Modifiers::empty(), None),
+            ("", Code::KeyF, Modifiers::empty(), None),
+        ] {
+            assert_eq!(
+                launcher_letter(text, physical, modifiers),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
 
     #[test]
     fn opening_an_empty_launcher_is_distinct_from_hidden_or_retained_surfaces() {
