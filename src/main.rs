@@ -7638,8 +7638,25 @@ mod ui_tests {
                     .get_panel(&scope_root, Some(id)),
                 Some(556.0)
             );
-            sim.click("Restore panel size").unwrap();
+            let toggle = || {
+                sim.key_down(primary).unwrap();
+                sim.key_down(Code::AltLeft).unwrap();
+                sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                    .unwrap();
+                sim.key_up(Code::AltLeft).unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            toggle();
+            wait_for("Preserve this other chat.");
+            assert!(sim.focus("Edit file: max-pane.txt").is_err());
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("w".into()), Code::KeyW)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            toggle();
             wait_for("Maximize panel");
+            wait_for("Edit file: max-pane.txt");
+            assert!(sim.focus("Restore panel size").is_err());
             sim.click_at(Offset::new(726.0, 320.0)).unwrap();
             sim.press(Code::ArrowRight).unwrap();
             assert_eq!(
