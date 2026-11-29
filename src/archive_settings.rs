@@ -945,6 +945,7 @@ struct MenuSession {
     query: Signal<String>,
     active: Signal<usize>,
     scroll: ScrollController,
+    short_focus: Rc<RefCell<Option<ScopeMenuFocus>>>,
 }
 
 impl MenuSession {
@@ -956,7 +957,27 @@ impl MenuSession {
             query: Signal::new(String::new()),
             active: Signal::new(0),
             scroll: ScrollController::new(),
+            short_focus: Rc::default(),
         }
+    }
+
+    fn short_menu_focus(
+        &self,
+        options: &[ScopeOption],
+        searchable: bool,
+    ) -> Option<ScopeMenuFocus> {
+        let mut slot = self.short_focus.borrow_mut();
+        if searchable {
+            *slot = None;
+            return None;
+        }
+        if !slot
+            .as_ref()
+            .is_some_and(|focus| focus.same_options(options))
+        {
+            *slot = Some(ScopeMenuFocus::new(options));
+        }
+        slot.clone()
     }
 
     fn clear_query(&self) {
@@ -1113,6 +1134,68 @@ fn scope_header(
         .into()
 }
 
+/// Base UI 1.9.0 MenuRoot uses a 500ms prefix window. Track it separately
+/// from the checked scope and from the searchable selector's text field.
+#[derive(Default)]
+struct ScopeTypeahead {
+    buffer: String,
+    origin: Option<usize>,
+    matched: Option<usize>,
+    expires: Option<Instant>,
+}
+
+impl ScopeTypeahead {
+    fn typing_at(&self, now: Instant) -> bool {
+        !self.buffer.is_empty() && self.expires.is_some_and(|expires| now < expires)
+    }
+
+    fn offer(
+        &mut self,
+        options: &[String],
+        active: Option<usize>,
+        character: char,
+        now: Instant,
+    ) -> Option<usize> {
+        if options.is_empty() {
+            return None;
+        }
+        if !self.typing_at(now) {
+            self.buffer.clear();
+        }
+        if self.buffer.is_empty() {
+            self.origin = active;
+        }
+        // Base UI cycles a repeated initial unless any label begins with
+        // two equal letters (in that case the two letters form a prefix).
+        if self.buffer.chars().eq([character])
+            && !options.iter().any(|label| {
+                let mut letters = label.chars();
+                matches!(
+                    (letters.next(), letters.next()),
+                    (Some(first), Some(second))
+                        if first.to_lowercase().eq(second.to_lowercase())
+                )
+            })
+        {
+            self.buffer.clear();
+            self.origin = self.matched;
+        }
+        self.buffer.push(character);
+        self.expires = Some(now + Duration::from_millis(500));
+        let prefix = self.buffer.to_lowercase();
+        let start = self.origin.map_or(0, |index| (index + 1) % options.len());
+        let found = (0..options.len())
+            .map(|offset| (start + offset) % options.len())
+            .find(|&index| options[index].to_lowercase().starts_with(&prefix));
+        if found.is_some() {
+            self.matched = found;
+        } else if character != ' ' {
+            self.buffer.clear();
+        }
+        found
+    }
+}
+
 /// The short SettingsScopeSentence uses Base UI Menu, not Combobox. Keep
 /// its actual focus on the menu (pointer) or the highlighted item (keyboard).
 #[derive(Clone)]
@@ -1121,10 +1204,13 @@ struct ScopeMenuFocus {
     rows: Rc<Vec<FocusNode>>,
     active: Signal<Option<usize>>,
     pointer: Rc<Cell<bool>>,
+    labels: Rc<Vec<String>>,
+    option_keys: Rc<Vec<String>>,
+    typing: Rc<RefCell<ScopeTypeahead>>,
 }
 
 impl ScopeMenuFocus {
-    fn new(count: usize) -> Self {
+    fn new(options: &[ScopeOption]) -> Self {
         let named = |name: String| {
             let node = FocusNode::new();
             node.set_debug_label(Some(name.into()));
@@ -1133,12 +1219,45 @@ impl ScopeMenuFocus {
         Self {
             popup: named("scope-menu".into()),
             rows: Rc::new(
-                (0..count)
+                (0..options.len())
                     .map(|index| named(format!("scope-menu-item-{index}")))
                     .collect(),
             ),
             active: Signal::new(None),
             pointer: Rc::new(Cell::new(false)),
+            labels: Rc::new(options.iter().map(|option| option.title.clone()).collect()),
+            option_keys: Rc::new(
+                options
+                    .iter()
+                    .map(|option| option.search_key.clone())
+                    .collect(),
+            ),
+            typing: Rc::default(),
+        }
+    }
+
+    fn same_options(&self, options: &[ScopeOption]) -> bool {
+        self.labels.len() == options.len()
+            && self
+                .labels
+                .iter()
+                .zip(self.option_keys.iter())
+                .zip(options)
+                .all(|((title, key), option)| title == &option.title && key == &option.search_key)
+    }
+
+    fn reset_typing(&self) {
+        *self.typing.borrow_mut() = ScopeTypeahead::default();
+    }
+
+    fn type_character(&self, character: char, now: Instant) {
+        let candidate =
+            self.typing
+                .borrow_mut()
+                .offer(&self.labels, self.active.get(), character, now);
+        if let Some(index) = candidate {
+            self.pointer.set(false);
+            self.request(Some(index));
         }
     }
 
@@ -1205,10 +1324,13 @@ fn scope_menu(
     ));
     items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
     let searchable = options.len().saturating_sub(1) > 6;
-    let short = (!searchable).then(|| ScopeMenuFocus::new(options.len()));
+    // Archive's relative time and refresh can rebuild the scope header
+    // while a popup is open. Do not replace its focus state on such builds.
+    let short = session.short_menu_focus(&options, searchable);
     let pointer_open = short.clone();
     let keyboard_open = short.clone();
     let opened = short.clone();
+    let closed = short.clone();
     let toggle = session.controller.clone();
     let trigger_keys = session.controller.clone();
     let trigger_focus = session.trigger_focus.clone();
@@ -1382,6 +1504,7 @@ fn scope_menu(
                 let pointer_move = short.clone();
                 let pointer_leave = short.clone();
                 let keyboard_confirm = activate.clone();
+                let keyboard_typing = short.clone();
                 let popup_item = Focus::new(
                     MouseRegion::new(button)
                         .on_enter(move |event| {
@@ -1407,6 +1530,8 @@ fn scope_menu(
                         && !event.is_composing
                         && event.modifiers.is_empty()
                         && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                        && (event.code != Code::Space
+                            || !keyboard_typing.typing.borrow().typing_at(Instant::now()))
                     {
                         keyboard_confirm();
                         KeyEventResult::Handled
@@ -1653,6 +1778,24 @@ fn scope_menu(
                             KeyEventResult::Ignored
                         };
                     }
+                    if event.modifiers.ctrl() || event.modifiers.alt() || event.modifiers.meta() {
+                        return KeyEventResult::Ignored;
+                    }
+                    let now = Instant::now();
+                    let character = match &event.key {
+                        incular::core::KeyboardKey::Character(text) => {
+                            let mut chars = text.chars();
+                            chars.next().filter(|_| chars.next().is_none())
+                        }
+                        _ if event.code == Code::Space => Some(' '),
+                        _ => None,
+                    };
+                    if let Some(character) = character.filter(|c| !c.is_control()) {
+                        if character != ' ' || navigation.typing.borrow().typing_at(now) {
+                            navigation.type_character(character, now);
+                            return KeyEventResult::Handled;
+                        }
+                    }
                     if !event.modifiers.is_empty() {
                         return KeyEventResult::Ignored;
                     }
@@ -1687,7 +1830,8 @@ fn scope_menu(
     })
     .on_close(move || {
         reset.clear_query();
-        if !searchable {
+        if let Some(short) = closed.as_ref() {
+            short.reset_typing();
             return_to_trigger.request_focus();
         }
     })
@@ -2045,6 +2189,51 @@ mod tests {
         let mut replacement = Archive::snapshot_with_marks(Some(store), Some(projects)).unwrap();
         replacement.remove_exact_row(&archived_first);
         assert_eq!(replacement.scoped_groups(None)[0].rows.len(), 2);
+    }
+
+    #[test]
+    fn short_scope_menu_focus_is_stable_for_an_unchanged_snapshot() {
+        let session = MenuSession::new();
+        let mut options = [ScopeOption {
+            title: "App".into(),
+            secondary: None,
+            search_key: "/example/one".into(),
+            icon: None,
+        }];
+        let initial = session.short_menu_focus(&options, false).unwrap();
+        initial.active.set(Some(0));
+        let refreshed = session.short_menu_focus(&options, false).unwrap();
+        assert!(Rc::ptr_eq(&initial.rows, &refreshed.rows));
+        assert_eq!(refreshed.active.get(), Some(0));
+        options[0].search_key = "/example/two".into();
+        let replacement = session.short_menu_focus(&options, false).unwrap();
+        assert!(!Rc::ptr_eq(&initial.rows, &replacement.rows));
+        assert_eq!(replacement.active.get(), None);
+    }
+
+    #[test]
+    fn scope_menu_typeahead_resets_and_cycles_prefixes() {
+        let options = ["All projects", "Alpha Build", "Alpine Archive", "Blue"].map(str::to_string);
+        let now = Instant::now();
+        let tick = |ms| now + Duration::from_millis(ms);
+        let mut typing = ScopeTypeahead::default();
+        assert_eq!(typing.offer(&options, Some(0), 'A', tick(0)), Some(1));
+        assert_eq!(typing.offer(&options, Some(1), 'A', tick(30)), Some(2));
+        assert_eq!(typing.offer(&options, Some(2), 'l', tick(50)), Some(2));
+        assert_eq!(typing.offer(&options, Some(2), 'p', tick(70)), Some(2));
+        assert_eq!(typing.offer(&options, Some(2), 'h', tick(90)), Some(1));
+        assert_eq!(typing.offer(&options, Some(1), 'a', tick(110)), Some(1));
+        assert_eq!(typing.offer(&options, Some(1), ' ', tick(125)), Some(1));
+        assert_eq!(typing.offer(&options, Some(1), 'b', tick(130)), Some(1));
+        assert!(typing.typing_at(tick(629)));
+        assert!(!typing.typing_at(tick(630)));
+        assert_eq!(typing.offer(&options, Some(1), 'b', tick(650)), Some(3));
+
+        // A doubled first letter is a prefix, not a request to cycle.
+        let doubled = ["Aaron", "Alpine"].map(str::to_string);
+        let mut typing = ScopeTypeahead::default();
+        assert_eq!(typing.offer(&doubled, None, 'a', tick(0)), Some(0));
+        assert_eq!(typing.offer(&doubled, Some(0), 'a', tick(20)), Some(0));
     }
 
     #[test]

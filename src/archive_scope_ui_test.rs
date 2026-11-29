@@ -526,7 +526,18 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
     assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-1"));
     press(&mut runtime, NamedKey::Home, Code::Home);
     assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-0"));
-    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    let typed = KeyboardKey::Character("m".into());
+    assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(typed.clone(), Code::KeyM)));
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(typed, Code::KeyM));
+    for _ in 0..3 {
+        runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    }
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-1"));
+    let space = KeyboardKey::Character(" ".into());
+    assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(space.clone(), Code::Space)));
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(space, Code::Space));
+    runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    assert!(has_menu_button(&runtime), "Space must not activate while typing");
     press(&mut runtime, NamedKey::Enter, Code::Enter);
     assert!(!has_menu_button(&runtime));
     press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
