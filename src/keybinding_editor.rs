@@ -164,6 +164,7 @@ pub(super) struct Editor {
     commands: MenuController,
     command_focus: FocusNode,
     command_index: Signal<usize>,
+    command_highlight: Signal<bool>,
     command_scroll: ScrollController,
     command_prefix: Rc<RefCell<Option<(Instant, String)>>>,
     condition: ConditionEditor,
@@ -183,6 +184,7 @@ impl Editor {
             commands: MenuController::new(),
             command_focus: FocusNode::new(),
             command_index: Signal::new(0),
+            command_highlight: Signal::new(false),
             command_scroll: ScrollController::default(),
             command_prefix: Rc::default(),
         }
@@ -294,8 +296,11 @@ impl Editor {
         let item_height = if compact { 32.0 } else { 28.0 };
         let focus = self.command_focus.clone();
         let panel = RawMenuAnchor::new(self.commands.clone(), move |_, placement| {
-            let width = 322.0_f32.min((placement.overlay_size.width - 16.0).max(0.0));
-            let height = 288.0_f32.min((placement.overlay_size.height - 16.0).max(0.0));
+            // Pinned T3 renderer: desktop popup 312.59375 × 290,
+            // including a 288px scroll viewport and a 1px rim per side.
+            let natural_width: f32 = if compact { 322.0 } else { 312.59375 };
+            let width = natural_width.min((placement.overlay_size.width - 16.0).max(0.0));
+            let height = 290.0_f32.min((placement.overlay_size.height - 16.0).max(0.0));
             let x = placement
                 .anchor_rect
                 .origin
@@ -307,16 +312,19 @@ impl Editor {
             let group = placement.tap_region_group_id.clone();
             let node = Builder::new(move |_| {
                 let index = selection.command_index.get();
+                let highlight = selection.command_highlight.get();
+                let committed = selection.draft.get().command().map(str::to_owned);
                 let rows: Vec<Widget> = command_options()
                     .iter()
                     .enumerate()
-                    .map(|(i, (_, caption))| {
+                    .map(|(i, (id, caption))| {
                         let selection = selection.clone();
+                        let is_committed = committed.as_deref() == Some(*id);
                         Button::new(*caption)
                             .style(
                                 ButtonStyle::new()
                                     .variant(ButtonVariant::Ghost)
-                                    .background(if index == i {
+                                    .background(if (highlight && index == i) || is_committed {
                                         Color::rgba(244, 244, 245, 255)
                                     } else {
                                         Color::TRANSPARENT
@@ -389,6 +397,7 @@ impl Editor {
             .style(
                 ButtonStyle::new()
                     .fixed_size(Size::new(224.0, item_height))
+                    .background(Color::rgba(252, 252, 252, 255))
                     .padding(EdgeInsets::symmetric(9.0, 0.0)),
             )
             .on_click(move || {
@@ -406,6 +415,7 @@ impl Editor {
                         })
                         .unwrap_or(0);
                     toggle.command_index.set(current);
+                    toggle.command_highlight.set(false);
                     toggle.command_prefix.borrow_mut().take();
                     toggle.command_focus.request_focus();
                     toggle.commands.open(None);
@@ -422,11 +432,20 @@ impl Editor {
                             return KeyEventResult::Ignored;
                         }
                         let index = key.command_index.get();
+                        let highlighted = key.command_highlight.get();
                         let last = command_options().len() - 1;
                         let next = match event.code {
-                            Code::ArrowUp => index.checked_sub(1).unwrap_or(last),
+                            Code::ArrowUp => {
+                                if highlighted {
+                                    index.checked_sub(1).unwrap_or(last)
+                                } else {
+                                    last
+                                }
+                            }
                             Code::ArrowDown => {
-                                if index < last {
+                                if !highlighted {
+                                    0
+                                } else if index < last {
                                     index + 1
                                 } else {
                                     0
@@ -490,6 +509,7 @@ impl Editor {
                             }
                         };
                         key.command_index.set(next);
+                        key.command_highlight.set(true);
                         let offset = key.command_scroll.offset();
                         let target = next as f32 * item_height;
                         if target < offset || target > offset + 288.0 - item_height - 16.0 {
@@ -611,7 +631,7 @@ impl Editor {
         }
         Container::new()
             .padding(EdgeInsets::symmetric(inset, 12.0))
-            .color(Color::rgba(244, 244, 245, 38))
+            .color(Color::rgba(250, 250, 250, 38))
             .child(
                 Column::new(body)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)

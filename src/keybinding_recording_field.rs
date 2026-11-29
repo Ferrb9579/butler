@@ -65,6 +65,7 @@ impl RecordingField {
                     crate::ui::ButtonStyle::new()
                         .fixed_size(Size::new(176.0, if compact { 32.0 } else { 28.0 }))
                         .padding(EdgeInsets::symmetric(9.0, 0.0))
+                        .background(Color::rgba(252, 252, 252, 255))
                         .border_color(if recording {
                             Color::rgba(27, 78, 216, 255)
                         } else {

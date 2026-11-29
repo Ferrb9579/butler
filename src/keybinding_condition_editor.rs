@@ -115,13 +115,18 @@ impl ConditionEditor {
             closed.draft.set(draft);
         })
         .child(trigger);
-        Row::new([
-            label("When", 12.0, 12.0, FontWeight::W400, MUTED),
-            trigger.into(),
-        ])
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .spacing(6.0)
-        .into()
+        Container::new()
+            .height(24.0)
+            .alignment(Alignment::CENTER_LEFT)
+            .child(
+                Row::new([
+                    label("When", 12.0, 12.0, FontWeight::W400, MUTED),
+                    trigger.into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .spacing(6.0),
+            )
+            .into()
     }
 
     fn condition_panel(&self) -> Widget {

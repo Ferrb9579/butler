@@ -306,6 +306,9 @@ impl Navigation {
             self.archive.poll(cx);
         } else {
             self.archive.pause_clock();
+            if visible && self.section.get() == Section::Keybindings {
+                self.archive.poll_keybinding_scope(cx);
+            }
         }
     }
 
@@ -314,6 +317,8 @@ impl Navigation {
             self.archive.dismiss_delete();
             if section == Section::Archive {
                 self.archive.refresh();
+            } else if section == Section::Keybindings {
+                self.archive.refresh_keybinding_scope();
             }
             self.expanded.set(None);
             self.license_search.reset();
@@ -374,7 +379,16 @@ pub fn overlay(
             ),
             Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
             Section::Archive => navigation.archive.view(device.clone(), compact),
-            Section::Keybindings => navigation.keybindings.view(compact),
+            Section::Keybindings => Column::new([
+                navigation
+                    .archive
+                    .keybinding_scope_header(device.clone(), compact),
+                navigation.keybindings.view(compact),
+            ])
+            .spacing(32.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .main_axis_size(MainAxisSize::Min)
+            .into(),
             Section::About => {
                 let nav = navigation.clone();
                 about_settings::about(compact, move || nav.navigate(Section::Licenses))

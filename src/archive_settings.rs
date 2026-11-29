@@ -107,6 +107,9 @@ pub struct Archive {
     changed: Signal<u64>,
     action_error: Signal<Option<String>>,
     project: Signal<Option<PathBuf>>,
+    keybinding_scope_request: Signal<u64>,
+    keybinding_scope_started: Rc<Cell<Option<u64>>>,
+    keybinding_scope_projects: Signal<Vec<LocalProject>>,
     local_only: Signal<bool>,
     project_menu: MenuSession,
     environment_menu: MenuSession,
@@ -131,6 +134,9 @@ impl Archive {
             changed: Signal::new(0),
             action_error: Signal::new(None),
             project: Signal::new(None),
+            keybinding_scope_request: Signal::new(0),
+            keybinding_scope_started: Rc::default(),
+            keybinding_scope_projects: Signal::new(Vec::new()),
             local_only: Signal::new(false),
             project_menu: MenuSession::new(),
             environment_menu: MenuSession::new(),
@@ -207,6 +213,57 @@ impl Archive {
     pub fn refresh(&self) {
         self.action_error.set(None);
         self.request.set(self.request.get().wrapping_add(1));
+    }
+
+    /// Keybindings uses the same Settings scope axes as Archive. Its
+    /// project selector needs only the registry, not archived conversations.
+    pub(crate) fn refresh_keybinding_scope(&self) {
+        self.keybinding_scope_request
+            .set(self.keybinding_scope_request.get().wrapping_add(1));
+    }
+
+    pub(crate) fn poll_keybinding_scope(&self, cx: &BuildContext) {
+        let request = self.keybinding_scope_request.get();
+        if self.keybinding_scope_started.replace(Some(request)) == Some(request) {
+            return;
+        }
+        let registry = self.projects.clone();
+        let owned = self.clone();
+        cx.spawn_blocking(
+            move || {
+                registry
+                    .as_ref()
+                    .map(LocalProjects::list)
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+            },
+            move |result, _| {
+                if owned.keybinding_scope_request.get_untracked() == request
+                    && let Ok(Ok(projects)) = result
+                {
+                    owned.keybinding_scope_projects.set(projects);
+                }
+            },
+        );
+    }
+
+    pub(crate) fn keybinding_scope_header(&self, device: String, compact: bool) -> Widget {
+        let source = self.clone();
+        Builder::new(move |_| {
+            let projects = source.keybinding_scope_projects.get();
+            let selected = source.project.get();
+            scope_header(
+                &source,
+                &projects,
+                &BTreeMap::new(),
+                selected.as_ref(),
+                source.local_only.get(),
+                &device,
+                compact,
+                if compact { 12.0 } else { 16.0 },
+            )
+        })
+        .into()
     }
 
     pub fn pause_clock(&self) {

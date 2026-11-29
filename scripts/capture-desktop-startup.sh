@@ -358,12 +358,11 @@ capture_one() (
     if [[ "$name" == t3-archive-panel ]]; then
       capture_reference_keybindings_editor "$ready" ||
         printf '%s\n' 'T3: optional connected Keybindings editor did not verify' >&2
-    fi
-    capture_native_populated_archive "$window" "${name%%-*}" "$ready" || exit 1
-    if [[ "$name" == butler-archive-panel ]]; then
+    else
       capture_native_keybindings_catalog "$window" ||
         printf '%s\n' 'Butler: optional owned-desktop Keybindings catalog did not verify' >&2
     fi
+    capture_native_populated_archive "$window" "${name%%-*}" "$ready" || exit 1
   fi
 )
 
@@ -1013,10 +1012,10 @@ capture_native_keybindings_catalog() {
 capture_native_keybindings_editor() {
   local window=$1 prefix="$out/butler-keybindings-editor" tick point x y
   touch "$prefix-unverified" || return 1
-  click_settings_phrase "$window" "$prefix-target.png" '500x115+740+105' 'Add keybinding' 1030 147 || return 1
+  click_settings_phrase "$window" "$prefix-target.png" '500x205+740+104' 'Add keybinding' 1030 147 || return 1
   wait_for_settings_view "$window" "$prefix-draft.png" 'Keybindings' 'New keybinding' || return 1
   settings_phrase "$prefix-draft.png" '920x220+302+165' 'Unassigned' 11 >/dev/null || return 1
-  if ! point=$(settings_phrase "$prefix-draft.png" '680x130+553+155' 'Command' 11); then
+  if ! point=$(settings_phrase "$prefix-draft.png" '680x127+553+258' 'Command' 11); then
     return 1
   fi
   read -r x y <<<"$point"

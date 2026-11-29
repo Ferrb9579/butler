@@ -1509,6 +1509,34 @@ mod tests {
                 "settings launcher must be mounted"
             );
             simulation.click("Keybindings").unwrap();
+            if !saved_override {
+                let project_scope = "Project scope: All projects";
+                let environment_scope = "Environment scope: All environments";
+                simulation.focus(project_scope).unwrap();
+                simulation.focus(environment_scope).unwrap();
+                simulation.click(project_scope).unwrap();
+                assert!((0..100).any(|_| {
+                    if simulation.focus("Keybindings workspace").is_ok() {
+                        true
+                    } else {
+                        thread::sleep(Duration::from_millis(8));
+                        false
+                    }
+                }));
+                simulation.click("Keybindings workspace").unwrap();
+                simulation
+                    .focus("Project scope: Keybindings workspace")
+                    .unwrap();
+                simulation.click(environment_scope).unwrap();
+                simulation.press(Code::End).unwrap();
+                simulation.press(Code::Enter).unwrap();
+                simulation.focus("Environment scope: Fixture").unwrap();
+                assert!(
+                    simulation
+                        .focus("No keybindings match your search.")
+                        .is_err()
+                );
+            }
             simulation.focus("Search keybindings").unwrap();
             simulation.click("Add keybinding").unwrap();
             simulation.focus("New keybinding").unwrap();
@@ -1546,6 +1574,10 @@ mod tests {
                 .unwrap();
             simulation.click("Providers").unwrap();
             simulation.click("Keybindings").unwrap();
+            simulation
+                .focus("Project scope: Keybindings workspace")
+                .unwrap();
+            simulation.focus("Environment scope: Fixture").unwrap();
             simulation.focus("Command Palette: Toggle").unwrap();
 
             simulation.click("Back to workspace").unwrap();
