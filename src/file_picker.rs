@@ -877,46 +877,63 @@ impl Files {
         viewport: f32,
         sidebar: bool,
         draft: Option<crate::composer_drafts::Editor>,
+        presentation: Option<crate::right_panel_layout::Control>,
     ) -> Option<Widget> {
         let scope = (root.to_owned(), thread);
         let bounds = Bounds::panel(viewport, sidebar);
         let ordinary = bounds.choose(self.widths.get().get_panel(root, thread));
-        let width = self.panel_resize.width(&scope, ordinary, bounds);
+        let ordinary = self.panel_resize.width(&scope, ordinary, bounds);
+        let maximized = presentation
+            .as_ref()
+            .is_some_and(|control| control.maximized());
+        let width = presentation
+            .as_ref()
+            .map_or(ordinary, |control| control.width(ordinary));
         // Pinned T3 PreviewPanelShell inline mode has a real 1px left
         // border. Its width includes the border; the child is width - 1.
-        let panel = self.panel(root, project, thread, width - 1.0, draft)?;
+        let panel = self.panel(
+            root,
+            project,
+            thread,
+            width - 1.0,
+            draft,
+            presentation.as_ref(),
+        )?;
         let panel: Widget = Row::new([
             Widget::from(Container::new().width(1.0).color(RULE)),
             Expanded::new(panel).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into();
-        let saved = self.clone();
-        let handle = self.panel_resize.widget(
-            scope,
-            "Resize file panel",
-            width,
-            bounds,
-            move |(root, thread), width| {
-                let mut sizes = saved.widths.get();
-                sizes.set_panel(root, thread, width);
-                saved.save_widths(sizes);
-            },
-        );
+        // Keep the same retained panel subtree in both modes. Only its
+        // outer width and the workspace splitter change. The nested
+        // explorer and file editor own their independent state.
+        let mut layers = vec![panel];
+        if !maximized {
+            let saved = self.clone();
+            let handle = self.panel_resize.widget(
+                scope,
+                "Resize file panel",
+                width,
+                bounds,
+                move |(root, thread), width| {
+                    let mut sizes = saved.widths.get();
+                    sizes.set_panel(root, thread, width);
+                    saved.save_widths(sizes);
+                },
+            );
+            layers.push(
+                Positioned::new(handle)
+                    .left(0.0)
+                    .top(0.0)
+                    .bottom(0.0)
+                    .into(),
+            );
+        }
         Some(
             Container::new()
                 .width(width)
-                .child(
-                    Stack::new(vec![
-                        panel,
-                        Positioned::new(handle)
-                            .left(0.0)
-                            .top(0.0)
-                            .bottom(0.0)
-                            .into(),
-                    ])
-                    .fit(incular::widgets::StackFit::Expand),
-                )
+                .child(Stack::new(layers).fit(incular::widgets::StackFit::Expand))
                 .into(),
         )
     }
@@ -949,6 +966,7 @@ impl Files {
         thread: Option<uuid::Uuid>,
         width: f32,
         draft: Option<crate::composer_drafts::Editor>,
+        presentation: Option<&crate::right_panel_layout::Control>,
     ) -> Option<Widget> {
         let selected = self
             .selected_files
@@ -1035,12 +1053,17 @@ impl Files {
             .scroll_direction(Axis::Horizontal),
         )
         .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
+        let mut title_controls = vec![Widget::from(Expanded::new(tabs))];
+        if let Some(presentation) = presentation {
+            title_controls.push(presentation.widget());
+        }
+        title_controls.push(close.into());
         let tab = Container::new()
             .height(40.0)
             .color(PAGE)
             .padding(EdgeInsets::only(10.0, 0.0, 6.0, 0.0))
             .child(
-                Row::new(vec![Widget::from(Expanded::new(tabs)), close.into()])
+                Row::new(title_controls)
                     .spacing(8.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
             );
@@ -2476,13 +2499,24 @@ mod tests {
         state.open_path(root.clone(), Some(id), PathBuf::from("src/view.rs"), None);
         assert!(
             state
-                .panel(&root, "Project", Some(id), 540.0, None)
+                .panel(&root, "Project", Some(id), 540.0, None, None)
                 .is_some()
         );
-        assert!(state.panel(&root, "Project", None, 540.0, None).is_none());
         assert!(
             state
-                .panel(&root, "Project", Some(uuid::Uuid::new_v4()), 540.0, None)
+                .panel(&root, "Project", None, 540.0, None, None)
+                .is_none()
+        );
+        assert!(
+            state
+                .panel(
+                    &root,
+                    "Project",
+                    Some(uuid::Uuid::new_v4()),
+                    540.0,
+                    None,
+                    None
+                )
                 .is_none()
         );
         assert!(
@@ -2492,6 +2526,7 @@ mod tests {
                     "Other Project",
                     Some(id),
                     540.0,
+                    None,
                     None
                 )
                 .is_none()

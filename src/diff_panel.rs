@@ -1272,6 +1272,7 @@ impl Pane {
         width: f32,
         workspace_revision: u64,
         open_path: Rc<dyn Fn(&[u8])>,
+        presentation: Option<&crate::right_panel_layout::Control>,
     ) -> Option<Widget> {
         let owner = self.owner.get().filter(|owner| {
             root == Some(owner.root.as_path())
@@ -1435,18 +1436,16 @@ impl Pane {
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
+        let mut title_controls = vec![Widget::from(tab), Expanded::new(SizedBox::shrink()).into()];
+        if let Some(presentation) = presentation {
+            title_controls.push(presentation.widget());
+        }
+        title_controls.push(close_button.into());
         let tabs = Container::new()
             .height(40.0)
             .color(PAGE)
             .padding(EdgeInsets::only(8.0, 0.0, 8.0, 0.0))
-            .child(
-                Row::new([
-                    Widget::from(tab),
-                    Expanded::new(SizedBox::shrink()).into(),
-                    close_button.into(),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            );
+            .child(Row::new(title_controls).cross_axis_alignment(CrossAxisAlignment::Center));
         let short_sha = match &scope {
             DiffSelection::Commit { sha, .. } => sha.get(..7),
             _ => None,

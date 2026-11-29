@@ -52,6 +52,8 @@ mod project_picker;
 mod provider_settings;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_word_marks;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod right_panel_layout;
 mod root_palette;
 mod saved_composer;
 mod settings_icons;
@@ -213,6 +215,8 @@ fn application_with_services(
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let right_layout = right_panel_layout::Layout::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let commit_session = git_commit_session::Session::default();
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -659,6 +663,23 @@ fn application_with_services(
                     can_start_local.then(|| start_here.clone()),
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let right_control =
+                    project
+                        .as_ref()
+                        .zip(current.as_ref())
+                        .and_then(|(project, turn)| {
+                            (turn.workspace == Workspace::Local(project.root.clone())).then(|| {
+                                right_layout.control(
+                                    right_panel_layout::Scope {
+                                        root: project.root.clone(),
+                                        thread: turn.id,
+                                    },
+                                    viewport.width,
+                                    show_sidebar,
+                                )
+                            })
+                        });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = project.as_ref().and_then(|row| {
                     files.panel_shell(
                         &row.root,
@@ -667,6 +688,7 @@ fn application_with_services(
                         viewport.width,
                         show_sidebar,
                         saved_input.clone(),
+                        right_control.clone(),
                     )
                 });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -690,19 +712,56 @@ fn application_with_services(
                             close_review.close();
                         }
                     });
+                    let width = (viewport.width * 0.42).clamp(360.0, 560.0);
                     diff_panel
                         .widget(
                             cx,
                             current.as_ref(),
                             registered.as_deref(),
-                            (viewport.width * 0.42).clamp(360.0, 560.0),
+                            right_control
+                                .as_ref()
+                                .map_or(width, |control| control.width(width)),
                             registered
                                 .as_deref()
                                 .map_or(0, |root| files.workspace_revision(root)),
                             open_path,
+                            right_control.as_ref(),
                         )
                         .or(file_panel)
                 };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let right_control = right_control.filter(|_| file_panel.is_some());
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let right_maximized = right_control
+                    .as_ref()
+                    .is_some_and(|control| control.maximized());
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let right_maximized = false;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel = file_panel.map(|panel| {
+                    if let Some(control) = &right_control {
+                        control.panel_focus(panel)
+                    } else {
+                        panel
+                    }
+                });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                shell_keys.set_right_panel_maximize(right_control.map(|control| {
+                    let project = active_project.clone();
+                    let selected = selected_thread.clone();
+                    let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                        if !project.get().is_some_and(|p| p.root == control.scope.root)
+                            || !selected
+                                .get()
+                                .is_some_and(|turn| turn.id == control.scope.thread)
+                        {
+                            return false;
+                        }
+                        control.toggle();
+                        true
+                    });
+                    run
+                }));
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_close(project.as_ref().map(|project| {
                     let expected_root = project.root.clone();
@@ -859,6 +918,7 @@ fn application_with_services(
                     thread_title_editor.clone(),
                     details,
                     file_panel,
+                    right_maximized,
                     saved_input,
                     move |id, title| {
                         let active_scope = rename_project
@@ -987,7 +1047,7 @@ fn application_with_services(
                 details_visibility.present(None);
                 workspace_branch.poll(cx, None);
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let _ = diff_panel.widget(cx, None, None, 360.0, 0, Rc::new(|_| {}));
+                let _ = diff_panel.widget(cx, None, None, 360.0, 0, Rc::new(|_| {}), None);
                 match resolve_landing(&[], true, profile.is_some()) {
                     Landing::Empty {
                         can_start_without_project,
@@ -5306,7 +5366,7 @@ mod ui_tests {
             move |cx| {
                 files.poll(cx, false);
                 let editor = files
-                    .panel_shell(&root, "Fixture", Some(thread), 1280.0, false, None)
+                    .panel_shell(&root, "Fixture", Some(thread), 1280.0, false, None, None)
                     .unwrap_or_else(|| SizedBox::shrink().into());
                 let review = pane
                     .widget(
@@ -5316,6 +5376,7 @@ mod ui_tests {
                         530.0,
                         files.workspace_revision(&root),
                         Rc::new(|_| {}),
+                        None,
                     )
                     .unwrap();
                 let review = Semantics::new(review)
@@ -7340,6 +7401,180 @@ mod ui_tests {
             close();
             wait_for("Keep this conversation.");
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn review_maximize_takes_the_chat_column_and_restores_it_from_the_bound_command() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("Review maximize fixture");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), b"ref: refs/heads/fixture\n").unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        fs::write(
+            profile.keybinding_config_path(),
+            br#"[{"command":"rightPanel.toggleMaximized","key":"mod+f8","when":"isDesktop"}]"#,
+        )
+        .unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Review expands".into(),
+                reply: "Preserve this chat body.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application_with_services(
+            Some(state),
+            Some(tmp.0.clone()),
+            "Fixture".into(),
+            clone_runner::clone_https,
+            branch_lookup::Lookup::with_probe(|_| None),
+            Some(diff_panel::ReviewServices::default()),
+        )
+        .unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let chord = |key, code| {
+                sim.key_down(primary).unwrap();
+                sim.press_key(key, code).unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            let restore = || chord(KeyboardKey::Named(NamedKey::F8), Code::F8);
+            let wait_for = |label: &str| {
+                assert!(
+                    (0..100).any(|_| {
+                        if sim.focus(label).is_ok() {
+                            true
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "surface not ready: {label}"
+                );
+            };
+            wait_for("Open thread: Review expands");
+            sim.click("Open thread: Review expands").unwrap();
+            wait_for("Preserve this chat body.");
+            restore();
+            assert!(sim.focus("Restore panel size").is_err());
+            chord(KeyboardKey::Character("d".into()), Code::KeyD);
+            wait_for("Maximize panel");
+            sim.click("Maximize panel").unwrap();
+            wait_for("Restore panel size");
+            assert!(sim.focus("Preserve this chat body.").is_err());
+            restore();
+            wait_for("Maximize panel");
+            wait_for("Preserve this chat body.");
+
+            restore();
+            wait_for("Restore panel size");
+            sim.click("Close diff").unwrap();
+            wait_for("Preserve this chat body.");
+            assert!(sim.focus("Restore panel size").is_err());
+            chord(KeyboardKey::Character("d".into()), Code::KeyD);
+            wait_for("Restore panel size");
+        });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_maximize_preserves_the_file_and_restores_the_split_resize_handle() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("File maximize fixture");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("max-pane.txt");
+        fs::write(&file, "Unchanged fixture file.").unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let scope_root = project.root.clone();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id,
+                workspace: Workspace::Local(project.root),
+                prompt: "File expands".into(),
+                reply: "Preserve this other chat.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, move |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let wait_for = |label: &str| {
+                assert!(
+                    (0..100).any(|_| {
+                        if sim.focus(label).is_ok() {
+                            true
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "surface not ready: {label}"
+                );
+            };
+            wait_for("Open thread: File expands");
+            sim.click("Open thread: File expands").unwrap();
+            wait_for("Preserve this other chat.");
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("max-pane").unwrap();
+            wait_for("Open file: max-pane.txt");
+            sim.press(Code::Enter).unwrap();
+            wait_for("Edit file: max-pane.txt");
+            sim.click_at(Offset::new(742.0, 320.0)).unwrap();
+            sim.press(Code::ArrowLeft).unwrap();
+            assert_eq!(
+                profile
+                    .file_pane_widths()
+                    .unwrap()
+                    .get_panel(&scope_root, Some(id)),
+                Some(556.0)
+            );
+            sim.click("Maximize panel").unwrap();
+            wait_for("Restore panel size");
+            wait_for("Edit file: max-pane.txt");
+            assert!(sim.focus("Preserve this other chat.").is_err());
+            assert_eq!(
+                profile
+                    .file_pane_widths()
+                    .unwrap()
+                    .get_panel(&scope_root, Some(id)),
+                Some(556.0)
+            );
+            sim.click("Restore panel size").unwrap();
+            wait_for("Maximize panel");
+            sim.click_at(Offset::new(726.0, 320.0)).unwrap();
+            sim.press(Code::ArrowRight).unwrap();
+            assert_eq!(
+                profile
+                    .file_pane_widths()
+                    .unwrap()
+                    .get_panel(&scope_root, Some(id)),
+                Some(540.0)
+            );
+            wait_for("Edit file: max-pane.txt");
+            wait_for("Preserve this other chat.");
+        });
+        assert_eq!(fs::read_to_string(file).unwrap(), "Unchanged fixture file.");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -26,6 +26,7 @@ struct Actions {
     thread_details: Option<Action>,
     diff_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_close: Option<Rc<dyn Fn() -> bool>>,
+    right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
 }
 
@@ -44,6 +45,9 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "diff.toggle" => Some(Code::KeyD),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "rightPanel.close" => Some(Code::KeyW),
+        // The T3 catalog exposes this command without a default binding.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "rightPanel.toggleMaximized" => Some(Code::F12),
         _ => None,
     }
 }
@@ -187,13 +191,16 @@ impl ShellKeys {
                         return true;
                     }
                 }
-                if matches!(command, Some("diff.toggle" | "rightPanel.close")) {
+                if matches!(
+                    command,
+                    Some("diff.toggle" | "rightPanel.close" | "rightPanel.toggleMaximized")
+                ) {
                     let route = {
                         let actions = actions.borrow();
-                        if command == Some("diff.toggle") {
-                            actions.diff_toggle.clone()
-                        } else {
-                            actions.right_panel_close.clone()
+                        match command {
+                            Some("diff.toggle") => actions.diff_toggle.clone(),
+                            Some("rightPanel.close") => actions.right_panel_close.clone(),
+                            _ => actions.right_panel_maximize.clone(),
                         }
                     };
                     return route.is_some_and(|run| run());
@@ -277,6 +284,11 @@ impl ShellKeys {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_right_panel_close(&self, action: Option<Rc<dyn Fn() -> bool>>) {
         self.actions.borrow_mut().right_panel_close = action;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_right_panel_maximize(&self, action: Option<Rc<dyn Fn() -> bool>>) {
+        self.actions.borrow_mut().right_panel_maximize = action;
     }
 
     pub fn set_thread_view(&self, find: Option<Action>, details: Option<Action>) {
