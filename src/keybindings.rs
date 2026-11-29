@@ -24,6 +24,11 @@ pub fn catalog() -> &'static [RowData] {
     generated::DEFAULTS
 }
 
+/// Selectable pinned commands include entries without a default shortcut.
+pub fn command_options() -> &'static [(&'static str, &'static str)] {
+    generated::COMMAND_OPTIONS
+}
+
 /// The UI groups and sorts commands, but dispatch must keep the T3 definition
 /// order so the last matching rule wins on any overlap of conditions.
 pub fn defaults() -> Vec<Rule> {
@@ -520,6 +525,40 @@ pub fn conflicts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_options_include_unbound_contract_commands_without_fabricating_a_default() {
+        let choices = command_options();
+        assert!(choices.contains(&(
+            "rightPanel.toggleMaximized",
+            "Right Panel: Toggle Maximized"
+        )));
+        assert!(
+            !catalog()
+                .iter()
+                .any(|row| row.command == "rightPanel.toggleMaximized")
+        );
+        assert!(choices.contains(&("composer.cycleHost", "Composer: Cycle Host")));
+        assert!(choices.iter().any(|(id, _)| *id == "thread.jump.9"));
+        let usage: Vec<_> = choices
+            .iter()
+            .filter(|(id, _)| id.starts_with("usage."))
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(
+            usage,
+            [
+                "usage.open",
+                "usage.cost",
+                "usage.tokens",
+                "usage.limits",
+                "usage.period.day",
+                "usage.period.week",
+                "usage.period.month",
+                "usage.period.quarter",
+            ]
+        );
+    }
 
     #[test]
     fn default_resolver_uses_source_order_not_settings_table_order() {

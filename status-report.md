@@ -599,3 +599,7 @@
 ### 2026-11-29: Read-only local Keybindings overrides
 
 - The real Keybindings settings route now shows valid profile-local overrides and classifies them as Custom; profiles without valid saved rules keep the disconnected catalog. A real mounted fixture opens the route, finds a saved Mod+F9 by search, and verifies it is read-only. The route does not enable Save or open the file, and no remote environment was connected. A writable editor and apply-on-save are still open.
+
+### 2026-11-29: Selectable command inventory
+
+- The deterministic pinned export now distinguishes catalog entries with factory shortcuts from all static commands selectable in the reference editor. The read-only local catalog displays saved commands without factory shortcuts using the reference label, such as Right Panel: Toggle Maximized, without registering an unimplemented action. Mounted tests verify filtering the actual profile by the saved Mod+F12 alongside a normal override. Project scripts and writable controls remain open.

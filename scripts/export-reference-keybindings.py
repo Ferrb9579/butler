@@ -47,7 +47,39 @@ for rank, (key, command, when) in enumerate(sorted_rules):
     group = next((title for title, values in mapped.items() if prefix in values), "Other")
     records.append((group, labels[command], command, key, when, rank))
 records.sort(key=lambda row: (group_order.index(row[0]), "usage.cost" if row[2] in usage else row[2].lower(), usage.index(row[2]) if row[2] in usage else -1, row[3]))
+
+def expand_command_array(name):
+    literals = contract.split(f"const {name} = [", 1)[1].split("]", 1)[0]
+    commands = []
+    for match in re.finditer(r'"([^"]+)"|\.\.\.([A-Z_]+)', literals):
+        command, spread = match.groups()
+        if command:
+            commands.append(command)
+        else:
+            commands.extend(expand_command_array(spread))
+    return commands
+
+def command_label(command):
+    if command in labels:
+        return labels[command]
+    return ": ".join(
+        " ".join(word[0].upper() + word[1:] for word in re.split(
+            r"[-_\s]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", segment),
+        ) if word)
+        for segment in command.split(".")
+    )
+
+commands = expand_command_array("STATIC_KEYBINDING_COMMANDS")
+assert len(commands) == len(set(commands))
+assert set(row[2] for row in records) <= set(commands)
+command_options = [(command, command_label(command)) for command in commands]
+command_options.sort(key=lambda row: (
+    command_label("usage.cost").casefold() if row[0] in usage else row[1].casefold(),
+    usage.index(row[0]) if row[0] in usage else -1,
+))
 out.write_text("// Generated from T3 Code " + PIN + "\n// scripts/export-reference-keybindings.py. UI-sorted catalog with original dispatch rank.\n\n#[rustfmt::skip]\npub(super) const DEFAULTS: &[super::RowData] = &[\n"
     + "".join("    super::RowData { group: %s, title: %s, command: %s, key: %s, when: %s, rank: %s },\n" % tuple(json.dumps(v,ensure_ascii=False) for v in row) for row in records)
+    + "];\n\n#[rustfmt::skip]\npub(super) const COMMAND_OPTIONS: &[(&str, &str)] = &[\n"
+    + "".join("    (%s, %s),\n" % tuple(json.dumps(v,ensure_ascii=False) for v in option) for option in command_options)
     + "];\n")
 print(len(records))

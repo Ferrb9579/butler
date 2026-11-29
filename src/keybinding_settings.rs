@@ -6,7 +6,7 @@ use crate::{
 };
 use butler::{
     keybinding_rows::{self, Row as BindingRow, Source},
-    keybindings::{RowData, catalog as default_rows, defaults, merge},
+    keybindings::{RowData, catalog as default_rows, command_options, defaults, merge},
     profile::Profile,
 };
 use incular::{prelude::*, widgets::StackFit};
@@ -34,13 +34,40 @@ fn catalog(query: &str) -> impl Iterator<Item = &'static RowData> {
 
 #[derive(Clone)]
 struct LocalRow {
-    info: &'static RowData,
+    group: &'static str,
+    title: &'static str,
     binding: BindingRow,
 }
 
+fn group_for_command(command: &str) -> (&'static str, usize) {
+    const GROUPS: &[&str] = &[
+        "Navigation",
+        "Threads",
+        "Composer",
+        "Terminal",
+        "Preview & diff",
+        "Appearance",
+        "Project scripts",
+        "Other",
+    ];
+    let index = match command.split('.').next().unwrap_or_default() {
+        "sidebar" | "rightPanel" | "commandPalette" | "filePicker" | "projectSearch" | "editor" => {
+            0
+        }
+        "thread" | "chat" | "pullRequest" => 1,
+        "composer" | "modelPicker" => 2,
+        "terminal" => 3,
+        "preview" | "diff" => 4,
+        "theme" | "appearance" | "themeEditor" => 5,
+        "script" => 6,
+        _ => 7,
+    };
+    (GROUPS[index], index)
+}
+
 fn profile_catalog(profile: &Profile) -> Option<Rc<[LocalRow]>> {
-    let catalog = default_rows();
-    let known = |command: &str| catalog.iter().any(|row| row.command == command);
+    let choices = command_options();
+    let known = |command: &str| choices.iter().any(|(id, _)| *id == command);
     // A profile can exist while its Keybindings environment is disconnected.
     // Only present profile-specific rules when this device actually has them.
     let document = profile.keybinding_config(&known).ok()?;
@@ -53,19 +80,41 @@ fn profile_catalog(profile: &Profile) -> Option<Rc<[LocalRow]>> {
     let mut rows: Vec<_> = bindings
         .into_iter()
         .filter_map(|binding| {
-            let (rank, info) = catalog
+            let command = binding.identity.command.as_str();
+            let (rank, (_, title)) = choices
                 .iter()
                 .enumerate()
-                .find(|(_, row)| row.command == binding.identity.command)?;
-            Some((rank, LocalRow { info, binding }))
+                .find(|(_, (id, _))| *id == command)?;
+            let (group, index) = group_for_command(command);
+            let sort_key = if command.starts_with("usage.") {
+                "usage.cost".to_owned()
+            } else {
+                command.to_lowercase()
+            };
+            Some((
+                index,
+                sort_key,
+                rank,
+                LocalRow {
+                    group,
+                    title,
+                    binding,
+                },
+            ))
         })
         .collect();
     rows.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.binding.identity.key.cmp(&b.1.binding.identity.key))
+        (&a.0, &a.1, &a.2, &a.3.binding.identity.key).cmp(&(
+            &b.0,
+            &b.1,
+            &b.2,
+            &b.3.binding.identity.key,
+        ))
     });
     Some(Rc::from(
-        rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        rows.into_iter()
+            .map(|(_, _, _, row)| row)
+            .collect::<Vec<_>>(),
     ))
 }
 
@@ -148,12 +197,12 @@ impl Keybindings {
             if let Some(local) = &search.local {
                 for row in local
                     .iter()
-                    .filter(|row| row.binding.matches(&query, row.info.title))
+                    .filter(|row| row.binding.matches(&query, row.title))
                 {
                     append(
-                        row.info.group,
+                        row.group,
                         DisplayRow {
-                            title: row.info.title,
+                            title: row.title,
                             key: row.binding.identity.key.clone(),
                             when: row.binding.identity.when.clone(),
                             source: row.binding.source,
@@ -699,7 +748,10 @@ mod tests {
         if saved_override {
             fs::write(
                 profile.join("keybindings.json"),
-                r#"[{"command":"sidebar.toggle","key":"mod+f9","when":"isDesktop"}]"#,
+                r#"[
+                    {"command":"sidebar.toggle","key":"mod+f9","when":"isDesktop"},
+                    {"command":"rightPanel.toggleMaximized","key":"mod+f12"}
+                ]"#,
             )
             .unwrap();
         }
@@ -737,6 +789,10 @@ mod tests {
                 simulation.focus("Custom").unwrap();
                 simulation.focus("f9").unwrap();
                 assert!(simulation.focus("Command Palette: Toggle").is_err());
+                simulation.press(Code::Escape).unwrap();
+                simulation.type_into("Search keybindings", "f12").unwrap();
+                simulation.focus("Right Panel: Toggle Maximized").unwrap();
+                simulation.focus("f12").unwrap();
                 return;
             }
             simulation
