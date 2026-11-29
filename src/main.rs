@@ -185,7 +185,7 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let diff_panel = diff_panel::Pane::new(profile.clone());
+    let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone());
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -3514,6 +3514,83 @@ mod ui_tests {
         assert_eq!(fs::read(folder.join("untouched.txt")).unwrap(), b"keep me");
         assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
         assert_eq!(store.load(thread.id).unwrap(), Some(thread));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn diff_rename_header_keeps_both_labels_and_copies_only_the_new_relative_path() {
+        use butler::diff_metadata::{ChangeType, DiffFileStat};
+        use incular::platform::{TransferFormat, TransferReadRequest};
+        let writer = thread_details::ClipboardWriter::default();
+        let controls = diff_panel_view::PathCopy::new(writer.clone());
+        let open = Rc::new(Cell::new(0));
+        let toggled = Rc::new(Cell::new(0));
+        let observed_open = open.clone();
+        let observed_toggle = toggled.clone();
+        let mut app = Application::new(move |cx| {
+            controls.observe(cx);
+            let open = observed_open.clone();
+            let toggled = observed_toggle.clone();
+            Directionality::new(
+                TextDirection::Ltr,
+                diff_panel_view::file_header(
+                    &DiffFileStat {
+                        path: b"src/new name.rs",
+                        previous_path: Some(b"src/old name.rs"),
+                        change: Some(ChangeType::RenamePure),
+                        additions: 0,
+                        deletions: 0,
+                        binary: false,
+                    },
+                    false,
+                    move || toggled.set(toggled.get() + 1),
+                    move || open.set(open.get() + 1),
+                    Some(&controls),
+                ),
+            )
+            .into()
+        })
+        .unwrap();
+        app.dispatch(move |runtime| {
+            writer.bind(runtime.dispatcher());
+            runtime.set_clipboard_text("previous clipboard");
+        });
+        app.process_runtime_work();
+        interact(&mut app, |sim| {
+            sim.focus("Open src/new name.rs").unwrap();
+            sim.click("Copy file path").unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            let mut old = false;
+            let mut collapsed = false;
+            while let Some(id) = ids.pop() {
+                if let Some(node) = tree.node(id) {
+                    let label = node.label.as_deref().or(node.value.as_deref());
+                    old |= label == Some("src/old name.rs");
+                    collapsed |= label == Some("Expand src/new name.rs")
+                        && node.state.expanded == Some(false);
+                    ids.extend(node.children.iter().copied());
+                }
+            }
+            let copied = runtime
+                .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                .unwrap()
+                .plain_text_value()
+                .unwrap()
+                .unwrap()
+                .to_string();
+            send.send((old, collapsed, copied)).unwrap();
+        });
+        app.process_runtime_work();
+        assert_eq!(
+            receive.try_recv().unwrap(),
+            (true, true, "src/new name.rs".to_string())
+        );
+        assert_eq!(open.get(), 0);
+        assert_eq!(toggled.get(), 0);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

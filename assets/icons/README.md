@@ -40,3 +40,14 @@ native geometry are verified independently.
 The file explorer and preview tabs use the 16 px built-in symbols and 24 / 32 px overrides from the verified T3 Code v0.1.11 release's `pierre-icons-DRiKMeUf.js`. The exact companion package is `@pierre/trees` 1.0.0-beta.6 from the reference lockfile. The exporter validates the AppImage archive, its sprite member, and the npm package integrity, then reads SVG paths and static extension/color tables without running any JavaScript. It preserves per-layer alpha and fill rules, and writes both SVGs and Incular-native path geometry. The shipped Apache-2.0 [license](../../LICENSES/Pierre-Trees-Apache-2.0.txt) and [NOTICE](../../LICENSES/Pierre-Trees-NOTICE.txt) are retained.
 
 Run `python3 scripts/export-pierre-file-icons.py /path/to/app.asar /path/to/trees-1.0.0-beta.6.tgz --check` to verify the generated files. This exports all 53 built-in glyphs and two basic symbols, including the authored Next.js linear fade. It also exports the 23 custom reference symbols (including the loading artwork), with their original view boxes, fixed and inherited colors, SVG strokes, and document color defaults. The language marks are [Simple Icons CC0](../../LICENSES/Simple-Icons-CC0-1.0.txt) as credited in the pinned T3 source; the modified artwork is distributed under [T3 Code MIT](../../LICENSES/T3-Code-MIT.txt) or [Lucide ISC](../../LICENSES/Lucide-ISC-and-Feather-MIT.txt) as indicated there. Brand names and marks identify the corresponding projects, not affiliation. Exporting an asset does not establish parity of its surrounding interaction; native spinner animation and dark application styling remain unverified.
+
+## Pierre diff sprite
+
+The diff header's new, modified, deleted, moved and default file symbols,
+and its short rename arrow, are the original 16 px symbols from
+`@pierre/diffs` 1.7.0-beta.4, pinned by the same T3 release's pnpm lock.
+The extractor verifies the package integrity, reads the literal SVG
+symbols without running its JavaScript, and writes local SVGs and
+Incular-native fill geometry. The bundled [Apache-2.0 license](../../LICENSES/Pierre-Diffs-Apache-2.0.txt) is retained.
+Run `python3 scripts/export-pierre-diff-icons.py /path/to/diffs-1.7.0-beta.4.tgz --check`
+to verify the checked-in output.

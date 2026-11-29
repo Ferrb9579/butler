@@ -167,10 +167,14 @@ pub struct Pane {
     worktree: Lookup<WorktreeKey, WorkingReview>,
     working_patch: Lookup<WorkingPatchKey, Vec<u8>>,
     scopes: MenuController,
+    copies: diff_panel_view::PathCopy,
 }
 
 impl Pane {
-    pub fn new(profile: Option<Profile>) -> Self {
+    pub fn new(
+        profile: Option<Profile>,
+        clipboard: crate::thread_details::ClipboardWriter,
+    ) -> Self {
         let selection = profile
             .as_ref()
             .and_then(|p| p.diff_selections().ok())
@@ -193,6 +197,7 @@ impl Pane {
             worktree: Lookup::default(),
             working_patch: Lookup::default(),
             scopes: MenuController::new(),
+            copies: diff_panel_view::PathCopy::new(clipboard),
         }
     }
 
@@ -343,6 +348,7 @@ impl Pane {
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
+        self.copies.reset();
         self.select_commit.set(false);
         self.expanded.set(None);
         self.owner.set(Some(Owner { thread, root }));
@@ -350,6 +356,7 @@ impl Pane {
     }
 
     pub fn close(&self) {
+        self.copies.reset();
         self.scopes.close();
         self.owner.set(None);
         self.select_commit.set(false);
@@ -455,6 +462,7 @@ impl Pane {
             working_review_patch(&key.owner.root, &key.head, &key.baseline, &key.path)
         });
         let owner = owner?;
+        self.copies.observe(cx);
         let close = self.clone();
         let picker = self.clone();
         let close_button = Button::with_child("Close diff", icon("x", 14.0, MUTED))
@@ -711,6 +719,7 @@ impl Pane {
                     toggle.set((!is_expanded).then_some(id.clone()));
                 },
                 move || on_open(&path),
+                Some(&self.copies),
             ));
             if is_expanded {
                 Self::render_patch(&patch, layout, &mut rows);
@@ -765,6 +774,7 @@ impl Pane {
                     expand.set((!is_open).then_some(next.clone()));
                 },
                 move || open(&path),
+                Some(&self.copies),
             ));
             if is_open {
                 Self::render_patch(&patch, layout, &mut rows);

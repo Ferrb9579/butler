@@ -319,6 +319,9 @@ capture_one() (
     if ! capture_native_committed_review "$window" "$thread_app"; then
       echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
     fi
+    if ! capture_native_worktree_review "$window" "$thread_app"; then
+      echo "$thread_app: optional Uncommitted fixture did not verify" >&2
+    fi
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
   fi
@@ -4069,17 +4072,35 @@ capture_native_committed_review() {
   committed_review_lines "$prefix-expanded.png" "$y" "$pane" || return 1
   printf '%s\n' 'Opened the named commit, expanded its exact file and read both committed line versions.' > "$prefix-notes.txt" || return 1
   rm -f -- "$marker" || return 1
-  if ! capture_native_worktree_review "$window" "$app"; then
-    echo "$app: optional Uncommitted fixture did not verify" >&2
-  fi
   return 0
+}
+
+working_review_line() {
+  local frame=$1 pane=$2 row_y=$3 delta y
+  if settings_phrase "$frame" "$pane" 'Golden working draft' 11 >/dev/null; then return 0; fi
+  for delta in 0 -2 2 -4 4; do
+    y=$((row_y + 17 + delta))
+    (( y >= 85 && y <= 217 )) || continue
+    if settings_phrase "$frame" "220x19+774+$y" 'Golden working draft' 7 red 400% >/dev/null; then return 0; fi
+  done
+  return 1
 }
 
 capture_native_worktree_review() {
   local window=$1 app=$2 prefix="$out/$2-working-review" marker="$out/$2-working-review-unverified"
   local header='520x100+740+0' pane='534x280+742+32' coords x y tick
   touch "$marker" || return 1
-  click_project_control "$window" "$prefix-scope.png" "$header" 'Amber review checkpoint' 11 || return 1
+  # The committed line proof is independent: use either this fixture's
+  # exact selected commit or the unmodified Changes scope control.
+  "${capture[@]}" -window "$window" "$prefix-scope.png" || return 1
+  if ! coords=$(settings_phrase "$prefix-scope.png" '290x30+742+40' 'Amber review checkpoint' 11) &&
+     ! coords=$(settings_phrase "$prefix-scope.png" '290x30+742+40' 'Changes' 11); then
+    click_project_control "$window" "$prefix-details.png" '265x290+994+54' 'Changes' 11 || return 1
+    coords=$(await_project_phrase "$window" "$prefix-scope.png" '290x30+742+40' 'Changes' 11) || return 1
+  fi
+  read -r x y <<<"$coords"
+  (( x >= 744 && x <= 1032 && y >= 40 && y <= 70 )) || return 1
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
   click_project_control "$window" "$prefix-select.png" "$pane" 'Uncommitted' 11 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-listed.png" || return 1
@@ -4094,10 +4115,14 @@ capture_native_worktree_review() {
   xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
-    if settings_phrase "$prefix-expanded.png" "$pane" 'Golden working draft' 11 >/dev/null; then break; fi
+    if working_review_line "$prefix-expanded.png" "$pane" "$y"; then break; fi
     sleep 0.30
   done
   ((tick < 14)) || return 1
+  xdotool mousemove --window "$window" 1200 470 || return 1
+  sleep 0.30
+  "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
+  working_review_line "$prefix-expanded.png" "$pane" "$y" || return 1
   printf '%s\n' 'Uncommitted listed and expanded the exact untracked fixture against HEAD.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }

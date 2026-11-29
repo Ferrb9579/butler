@@ -110,12 +110,13 @@ impl Layer {
     }
 }
 
+#[path = "pierre_diff_icons_generated.rs"]
+mod pierre_diff;
 #[path = "pierre_tree_icons_generated.rs"]
 mod pierre_tree;
 
 fn paint_tree_icon(name: &str, size: f32, tint: Color, collapsed_chevron: bool) -> Widget {
     let layers = pierre_tree::layers(name).expect("known pinned file-tree identifier");
-    let mut canvas = Canvas::default();
     let scale = AffineTransform::scale(size / pierre_tree::intrinsic_size(name));
     let transform = if collapsed_chevron {
         scale
@@ -125,6 +126,21 @@ fn paint_tree_icon(name: &str, size: f32, tint: Color, collapsed_chevron: bool) 
     } else {
         scale
     };
+    paint_pierre_layers(layers, transform, size, tint)
+}
+
+pub fn diff_file_icon(name: &str, size: f32, tint: Color) -> Widget {
+    let layers = pierre_diff::layers(name).expect("known pinned diff icon identifier");
+    paint_pierre_layers(layers, AffineTransform::scale(size / 16.0), size, tint)
+}
+
+fn paint_pierre_layers(
+    layers: &[Layer],
+    transform: AffineTransform,
+    size: f32,
+    tint: Color,
+) -> Widget {
+    let mut canvas = Canvas::default();
     canvas.save_transform(transform);
     for layer in layers {
         let path = layer.path.get_or_init(|| make_path(layer.commands)).clone();

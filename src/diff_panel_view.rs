@@ -1,11 +1,15 @@
 //! Source-derived components for the native diff pane. All data passed here
 //! has already been read from the selected immutable Git commit.
 use crate::empty_workspace::{INK, MUTED, PAGE};
-use crate::settings_icons::icon;
+use crate::settings_icons::{diff_file_icon, icon};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
-use butler::diff_metadata::DiffFileStat;
+use butler::diff_metadata::{ChangeType, DiffFileStat};
 use butler::review_patch::{Hunk, Line, LineKind};
 use incular::prelude::*;
+use incular::widgets::internal::{
+    ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface, ExplicitSemantics,
+};
+use std::{cell::RefCell, rc::Rc, sync::mpsc::Receiver, time::Duration};
 
 const FILE_HEADER_HEIGHT: f32 = 32.0;
 const LINE_HEIGHT: f32 = 20.0;
@@ -14,27 +18,166 @@ const MONO_CELL_WIDTH: f32 = CODE_SIZE * 0.6;
 const ADDITIONS: Color = Color::rgba(4, 120, 87, 255);
 const DELETIONS: Color = Color::rgba(185, 28, 28, 255);
 
+type PendingCopy = (String, Receiver<bool>);
+
+#[derive(Clone)]
+pub struct PathCopy {
+    clipboard: crate::thread_details::ClipboardWriter,
+    generation: Signal<u64>,
+    active: Signal<Option<String>>,
+    pending: Rc<RefCell<Option<PendingCopy>>>,
+    task: Rc<RefCell<Option<incular::runtime::TaskHandle>>>,
+    expiry: Rc<RefCell<Option<incular::animation::scheduler::FrameDeadlineHandle>>>,
+}
+
+impl PathCopy {
+    pub fn new(clipboard: crate::thread_details::ClipboardWriter) -> Self {
+        Self {
+            clipboard,
+            generation: Signal::new(0),
+            active: Signal::new(None),
+            pending: Default::default(),
+            task: Default::default(),
+            expiry: Default::default(),
+        }
+    }
+
+    pub fn reset(&self) {
+        self.pending.take();
+        self.task.take();
+        self.expiry.take();
+        self.active.set(None);
+        self.generation
+            .update(|value| *value = value.wrapping_add(1));
+    }
+
+    fn start(&self, path: String) {
+        self.reset();
+        // T3's formatFilePathForClipboard preserves the relative path on
+        // Unix hosts. It does not concatenate the workspace root.
+        let receipt = self.clipboard.write_with_receipt(path.clone());
+        self.pending.replace(Some((path, receipt)));
+    }
+
+    pub fn observe(&self, cx: &incular::runtime::BuildContext) {
+        let expected = self.generation.get();
+        let Some((path, receipt)) = self.pending.take() else {
+            return;
+        };
+        let controller = self.clone();
+        let task = cx.spawn_blocking(
+            move || {
+                receipt
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap_or(false)
+            },
+            move |result, _| {
+                if !matches!(result, Ok(true)) || controller.generation.get() != expected {
+                    return;
+                }
+                controller.active.set(Some(path));
+                let status = controller.active.clone();
+                let generation = controller.generation.clone();
+                let when = incular::core::time::Instant::now() + Duration::from_secs(1);
+                let handle =
+                    incular::animation::scheduler::schedule_frame_deadline(when, move |_| {
+                        if generation.get() == expected {
+                            status.set(None);
+                        }
+                    });
+                controller.expiry.replace(Some(handle));
+            },
+        );
+        self.task.replace(Some(task));
+    }
+
+    fn button(&self, path: &str, row_hover: Signal<bool>) -> Widget {
+        let path = path.to_owned();
+        let controller = self.clone();
+        let interactions = ActionInteractionController::new();
+        let content = {
+            let interactions = interactions.clone();
+            let selected = controller.active.clone();
+            let path = path.clone();
+            Widget::stateful_builder(interactions.revision(), move |_| {
+                let state = interactions.state();
+                let copied = selected.get().as_deref() == Some(path.as_str());
+                let visible = row_hover.get() || state.focused || copied;
+                Container::new()
+                    .width(20.0)
+                    .height(20.0)
+                    .alignment(Alignment::CENTER)
+                    .decoration(
+                        BoxDecoration::new()
+                            .color(if state.hovered {
+                                rgb(244, 244, 245)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .border_radius(BorderRadius::circular(4.0)),
+                    )
+                    .child(icon(
+                        if copied { "check" } else { "copy" },
+                        12.0,
+                        if visible {
+                            if copied { ADDITIONS } else { MUTED }
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    ))
+                    .into()
+            })
+        };
+        let clicked_path = path.clone();
+        let action = ActionSurface::with_child(content)
+            .label("Copy file path")
+            .mouse_cursor(MouseCursor::Click)
+            .interaction_controller(interactions)
+            .policy(ActionPolicy {
+                feedback_enabled: false,
+                splash: ActionSplashPolicy::None,
+                transition_duration: Duration::ZERO,
+            })
+            .on_press(move || controller.start(clicked_path.clone()));
+        path_for_tip(action.into(), self.active.clone(), path.as_str())
+    }
+}
+
+fn path_for_tip(action: Widget, copied: Signal<Option<String>>, path: &str) -> Widget {
+    let path = path.to_owned();
+    Builder::new(move |_| {
+        let text = if copied.get().as_deref() == Some(path.as_str()) {
+            "Copied"
+        } else {
+            "Copy path"
+        };
+        incular::widgets::RawTooltip::new(text, action.clone()).into()
+    })
+    .into()
+}
+
 pub fn file_header(
     file: &DiffFileStat<'_>,
     expanded: bool,
     on_toggle: impl Fn() + 'static,
     on_open: impl Fn() + 'static,
+    copies: Option<&PathCopy>,
 ) -> Widget {
     let file_name = String::from_utf8_lossy(file.path);
+    let fold_label = format!(
+        "{} {file_name}",
+        if expanded { "Collapse" } else { "Expand" }
+    );
     let fold = Button::with_child(
-        if expanded {
-            "Collapse diff"
-        } else {
-            "Expand diff"
-        },
+        fold_label.clone(),
         icon(
             if expanded {
                 "chevron-down"
             } else {
                 "chevron-right"
             },
-            10.0,
-            MUTED,
+            16.0,
+            Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 204),
         ),
     )
     .style(
@@ -44,6 +187,14 @@ pub fn file_header(
             .padding(EdgeInsets::ZERO),
     )
     .on_click(on_toggle);
+    let fold = Widget::from(fold).semantics(
+        ExplicitSemantics::new(SemanticRole::Button)
+            .label(fold_label)
+            .state(SemanticState {
+                expanded: Some(expanded),
+                ..SemanticState::default()
+            }),
+    );
     let path = Text::new(file_name.as_ref())
         .style(
             crate::typography::interface()
@@ -69,21 +220,64 @@ pub fn file_header(
             .max_lines(Some(1))
             .into()
     };
-    Container::new()
+    let (glyph, tint) = match file.change {
+        Some(ChangeType::New) => ("review-added", ADDITIONS),
+        Some(ChangeType::Deleted) => ("review-deleted", DELETIONS),
+        Some(ChangeType::Change) => ("review-modified", rgb(45, 76, 161)),
+        Some(ChangeType::RenamePure | ChangeType::RenameChanged) => {
+            ("review-moved", rgb(45, 76, 161))
+        }
+        None => ("review-file", MUTED),
+    };
+    let mut items = vec![fold, diff_file_icon(glyph, 16.0, tint)];
+    if let Some(previous) = file.previous_path {
+        items.push(
+            Container::new()
+                .constraints(Constraints::new(0.0, 140.0, 0.0, 16.0))
+                .child(
+                    Text::new(String::from_utf8_lossy(previous).as_ref())
+                        .style(
+                            crate::typography::interface()
+                                .font_size(12.0)
+                                .line_height_absolute(16.0)
+                                .color(MUTED),
+                        )
+                        .soft_wrap(false)
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Ellipsis),
+                )
+                .into(),
+        );
+        items.push(diff_file_icon("rename-arrow", 16.0, MUTED));
+    }
+    let hovered = Signal::new(false);
+    let mut name_row = vec![Widget::from(Flexible::new(open))];
+    if let (Some(copies), Ok(raw)) = (copies, std::str::from_utf8(file.path)) {
+        name_row.push(copies.button(raw, hovered.clone()));
+    }
+    items.extend([
+        Expanded::new(Row::new(name_row).cross_axis_alignment(CrossAxisAlignment::Center)).into(),
+        count(format!("+{}", file.additions), ADDITIONS),
+        count(format!("-{}", file.deletions), DELETIONS),
+    ]);
+    let row = Container::new()
         .height(FILE_HEADER_HEIGHT)
         .color(PAGE)
         .padding(EdgeInsets::only(8.0, 0.0, 12.0, 0.0))
         .child(
-            Row::new(vec![
-                fold.into(),
-                icon("file-diff", 20.0, MUTED),
-                Expanded::new(open).into(),
-                count(format!("+{}", file.additions), ADDITIONS),
-                count(format!("-{}", file.deletions), DELETIONS),
-            ])
-            .spacing(8.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center),
-        )
+            Row::new(items)
+                .spacing(6.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+        );
+    let enter = hovered.clone();
+    MouseRegion::new(row)
+        .opaque(false)
+        .on_enter(move |_| {
+            enter.set(true);
+        })
+        .on_exit(move |_| {
+            hovered.set(false);
+        })
         .into()
 }
 
