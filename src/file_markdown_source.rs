@@ -161,6 +161,13 @@ pub struct PreviewListItem {
     pub marker: Option<TaskMarker>,
     pub runs: Vec<InlineRun>,
     pub loose: bool,
+    pub nested: Vec<NestedList>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NestedList {
+    pub start: Option<u64>,
+    pub items: Vec<PreviewListItem>,
 }
 
 #[derive(Default)]
@@ -252,11 +259,28 @@ struct ListItemBuilder {
     marker: Option<TaskMarker>,
     body: BlockBuilder,
     loose_paragraph: Option<bool>,
+    nested: Vec<NestedList>,
+}
+
+struct ListFrame {
+    start: Option<u64>,
+    items: Vec<PreviewListItem>,
+    active: Option<ListItemBuilder>,
+}
+
+impl ListFrame {
+    fn new(start: Option<u64>) -> Self {
+        Self {
+            start,
+            items: Vec::new(),
+            active: None,
+        }
+    }
 }
 
 impl ListItemBuilder {
     fn start_paragraph(&mut self) -> Option<()> {
-        if self.loose_paragraph.is_some() || !self.body.runs.is_empty() {
+        if self.loose_paragraph.is_some() || !self.body.runs.is_empty() || !self.nested.is_empty() {
             return None;
         }
         self.loose_paragraph = Some(true);
@@ -272,7 +296,7 @@ impl ListItemBuilder {
     }
 
     fn inline(&mut self) -> Option<&mut BlockBuilder> {
-        (self.loose_paragraph != Some(false)).then_some(&mut self.body)
+        (self.loose_paragraph != Some(false) && self.nested.is_empty()).then_some(&mut self.body)
     }
 
     fn finish(self) -> Option<PreviewListItem> {
@@ -283,6 +307,7 @@ impl ListItemBuilder {
             marker: self.marker,
             runs: self.body.runs,
             loose: self.loose_paragraph.is_some(),
+            nested: self.nested,
         })
     }
 }
@@ -330,10 +355,9 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
         | Options::ENABLE_TASKLISTS;
     let mut blocks = vec![];
     let mut pending = None::<BlockBuilder>;
-    let mut list = None::<(Option<u64>, Vec<PreviewListItem>)>;
+    let mut lists: Vec<ListFrame> = Vec::new();
     let mut quote = None::<Vec<Vec<InlineRun>>>;
     let mut code = None::<(String, String)>;
-    let mut task = None::<ListItemBuilder>;
     for (index, (event, range)) in Parser::new_ext(&masked, options)
         .into_offset_iter()
         .enumerate()
@@ -351,29 +375,54 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                 }
                 _ => return None,
             }
-        } else if let Some(active) = task.as_mut() {
+        } else if let Some(frame) = lists.last_mut() {
             match event {
-                Event::Start(Tag::Paragraph) => active.start_paragraph()?,
-                Event::End(TagEnd::Paragraph) => active.end_paragraph()?,
-                Event::TaskListMarker(checked)
-                    if active.marker.is_none() && active.body.runs.is_empty() =>
-                {
-                    active.marker = Some(task_marker_at(text, range.start, checked)?);
-                }
-                Event::End(TagEnd::Item) => list.as_mut()?.1.push(task.take()?.finish()?),
-                event => inline_event(active.inline()?, event, raw)?,
-            }
-        } else if list.is_some() {
-            match event {
-                Event::Start(Tag::Item) => task = Some(ListItemBuilder::default()),
-                Event::End(TagEnd::List(ordered)) => {
-                    let (start, items) = list.take()?;
-                    if items.is_empty() || start.is_some() != ordered {
+                Event::Start(Tag::List(start)) if frame.active.is_some() => {
+                    let active = frame.active.as_ref()?;
+                    if active.loose_paragraph == Some(true)
+                        || !active.body.styles.is_empty()
+                        || lists.len() >= 24
+                    {
                         return None;
                     }
-                    blocks.push(PreviewBlock::List { start, items });
+                    lists.push(ListFrame::new(start));
                 }
-                _ => return None,
+                Event::Start(Tag::Item) if frame.active.is_none() => {
+                    frame.active = Some(ListItemBuilder::default());
+                }
+                Event::End(TagEnd::Item) => frame.items.push(frame.active.take()?.finish()?),
+                Event::End(TagEnd::List(ordered)) if frame.active.is_none() => {
+                    let done = lists.pop()?;
+                    if done.items.is_empty() || done.start.is_some() != ordered {
+                        return None;
+                    }
+                    if let Some(parent) = lists.last_mut() {
+                        parent.active.as_mut()?.nested.push(NestedList {
+                            start: done.start,
+                            items: done.items,
+                        });
+                    } else {
+                        blocks.push(PreviewBlock::List {
+                            start: done.start,
+                            items: done.items,
+                        });
+                    }
+                }
+                event => {
+                    let active = frame.active.as_mut()?;
+                    match event {
+                        Event::Start(Tag::Paragraph) => active.start_paragraph()?,
+                        Event::End(TagEnd::Paragraph) => active.end_paragraph()?,
+                        Event::TaskListMarker(checked)
+                            if active.marker.is_none()
+                                && active.body.runs.is_empty()
+                                && active.nested.is_empty() =>
+                        {
+                            active.marker = Some(task_marker_at(text, range.start, checked)?);
+                        }
+                        event => inline_event(active.inline()?, event, raw)?,
+                    }
+                }
             }
         } else if let Some(paragraphs) = quote.as_mut() {
             match event {
@@ -418,7 +467,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                     quote = Some(Vec::new())
                 }
                 Event::Start(Tag::List(start)) if pending.is_none() => {
-                    list = Some((start, Vec::new()))
+                    lists.push(ListFrame::new(start))
                 }
                 Event::Start(Tag::Paragraph) if pending.is_none() => {
                     pending = Some(BlockBuilder::default());
@@ -437,7 +486,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
             }
         }
     }
-    (pending.is_none() && quote.is_none() && list.is_none() && task.is_none() && !blocks.is_empty())
+    (pending.is_none() && quote.is_none() && lists.is_empty() && !blocks.is_empty())
         .then_some(blocks)
 }
 
@@ -537,10 +586,7 @@ mod tests {
         assert!(items[0].runs[0].style.strong);
         assert_eq!(items[1].runs, vec![plain("Second")]);
         assert!(preview_blocks("1. [ ] Tight\n2. [x] Again\n").is_some());
-        for unsupported in [
-            "- [ ] Main\n  - [x] Nested",
-            "- [ ] First paragraph\n\n  second paragraph",
-        ] {
+        for unsupported in ["- [ ] First paragraph\n\n  second paragraph"] {
             assert!(preview_blocks(unsupported).is_none(), "{unsupported}");
         }
     }
@@ -564,6 +610,32 @@ mod tests {
         );
         assert!(preview_blocks("> [!NOTE]\n> GitHub alert").is_none());
         assert!(preview_blocks("> Nested\n> > quote").is_none());
+    }
+
+    #[test]
+    fn nested_markdown_keeps_ordered_starts_task_offsets_and_sibling_depth() {
+        let source = "1. Parent\n\n   3. [x] Child\n      - Leaf\n   4. Next child\n2. Peer\n";
+        let blocks = preview_blocks(source).unwrap();
+        let [
+            PreviewBlock::List {
+                start: Some(1),
+                items,
+            },
+        ] = blocks.as_slice()
+        else {
+            panic!("top level");
+        };
+        let [child] = items[0].nested.as_slice() else {
+            panic!("one nested ordered list");
+        };
+        assert_eq!(child.start, Some(3));
+        assert_eq!(
+            child.items[0].marker.unwrap().byte,
+            source.find("[x]").unwrap()
+        );
+        assert_eq!(child.items[0].nested[0].items[0].runs[0].text, "Leaf");
+        assert_eq!(child.items[1].runs[0].text, "Next child");
+        assert_eq!(items[1].runs[0].text, "Peer");
     }
 
     #[test]

@@ -6028,6 +6028,94 @@ mod ui_tests {
     }
 
     #[test]
+    fn nested_file_markdown_shows_reference_marker_families_and_copies_the_tree() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("nested.md");
+        let source = "1. Parent item\n   1. Child item\n      1. Leaf item\n   2. [ ] Next task\n2. Peer item\n";
+        fs::write(&path, source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Nested fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("nested").unwrap();
+            let wait = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait("Open file: nested.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait("Show markdown source"));
+            assert!(wait("Parent item"));
+            assert!(wait("Child item"));
+            assert!(wait("Leaf item"));
+            assert!(wait("Next task"));
+            sim.click("Child item").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.press_key(KeyboardKey::Character("c".into()), Code::KeyC)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            let mut labels = std::collections::BTreeMap::new();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if let Some(label) = &node.label {
+                    labels.insert(label.clone(), node.bounds.origin.x);
+                }
+                ids.extend(node.children.iter().copied());
+            }
+            let clipboard = runtime
+                .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                .unwrap()
+                .plain_text_value()
+                .unwrap()
+                .unwrap();
+            send.send((labels, clipboard)).unwrap();
+        });
+        app.process_runtime_work();
+        let (labels, clipboard) = receive.try_recv().unwrap();
+        assert!(
+            labels.contains_key("a.") && labels.contains_key("i."),
+            "{labels:?}"
+        );
+        assert!(!labels.contains_key("b."));
+        assert!((labels["Child item"] - labels["Parent item"] - 20.0).abs() < 0.5);
+        assert!((labels["Leaf item"] - labels["Child item"] - 20.0).abs() < 0.5);
+        assert_eq!(clipboard.as_ref(), source.trim_end_matches('\n'));
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
     fn rendered_plain_code_copies_literal_bytes_and_uses_its_own_wrap_control() {
         use std::{thread, time::Duration};
         let tmp = Fixture::new();

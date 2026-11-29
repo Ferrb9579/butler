@@ -1,6 +1,8 @@
 //! Clipboard projection for the supported portion of T3's rendered Markdown.
 //! Visible positions are UTF-16 document offsets, not source byte indices.
-use crate::file_markdown_source::{InlineFormat, InlineRun, PreviewBlock};
+use crate::file_markdown_source::{
+    InlineFormat, InlineRun, NestedList, PreviewBlock, PreviewListItem,
+};
 use std::{fmt::Write, ops::Range};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,14 +79,27 @@ fn raw_slice(run: &InlineRun, bytes: Range<usize>) -> String {
 }
 
 fn html_run(run: &InlineRun) -> String {
-    let mut html = String::new();
-    let mut start = 0;
-    for &at in &run.hard_breaks {
-        html.push_str(&html_text(&raw_slice(run, start..at)));
-        html.push_str("<br>");
-        start = at + 1;
+    let mut html = String::with_capacity(run.text.len());
+    let mut plain_start = 0;
+    let mut hard = run.hard_breaks.iter().copied().peekable();
+    let mut soft = run.soft_breaks.iter().copied().peekable();
+    loop {
+        let is_hard = match (hard.peek(), soft.peek()) {
+            (Some(&h), Some(&(s, _))) => h < s,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        let (at, replacement) = if is_hard {
+            (hard.next().expect("peeked hard break"), "<br>")
+        } else {
+            soft.next().expect("peeked soft break")
+        };
+        html.push_str(&html_text(&run.text[plain_start..at]));
+        html.push_str(replacement);
+        plain_start = at + 1;
     }
-    html.push_str(&html_text(&raw_slice(run, start..run.text.len())));
+    html.push_str(&html_text(&run.text[plain_start..]));
     html
 }
 
@@ -188,7 +203,7 @@ pub fn visible_utf16(blocks: &[PreviewBlock]) -> usize {
         .iter()
         .map(|block| match block {
             PreviewBlock::Paragraph(runs) | PreviewBlock::Heading { runs, .. } => runs_len(runs),
-            PreviewBlock::List { items, .. } => items.iter().map(|item| runs_len(&item.runs)).sum(),
+            PreviewBlock::List { items, .. } => list_units(items),
             PreviewBlock::Quote(paragraphs) => paragraphs.iter().map(|runs| runs_len(runs)).sum(),
             PreviewBlock::Rule => 0,
             PreviewBlock::PlainCode { contents, .. } => {
@@ -196,6 +211,83 @@ pub fn visible_utf16(blocks: &[PreviewBlock]) -> usize {
             }
         })
         .sum()
+}
+
+fn item_units(item: &PreviewListItem) -> usize {
+    runs_len(&item.runs)
+        + item
+            .nested
+            .iter()
+            .map(|list| list_units(&list.items))
+            .sum::<usize>()
+}
+
+fn list_units(items: &[PreviewListItem]) -> usize {
+    items.iter().map(item_units).sum()
+}
+
+fn serialize_list(start: Option<u64>, items: &[PreviewListItem]) -> Fragment {
+    let mut result = Fragment::default();
+    if let Some(first) = start {
+        let _ = write!(result.html, "<ol start=\"{first}\">");
+    } else {
+        result.html.push_str("<ul>");
+    }
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            result.text.push('\n');
+        }
+        let inner = inline_fragment(&item.runs);
+        let bullet = start.map_or_else(
+            || "- ".to_owned(),
+            |first| format!("{}. ", first.saturating_add(i as u64)),
+        );
+        let gap = " ".repeat(bullet.len());
+        result.html.push_str("<li>");
+        if item.loose {
+            result.html.push_str("<p>");
+        }
+        result.text.push_str(&bullet);
+        if let Some(marker) = &item.marker {
+            result.html.push(' '); // T3 strips DOM input controls from the HTML flavor.
+            result
+                .text
+                .push_str(if marker.checked { "[x] " } else { "[ ] " });
+        }
+        let mut lines = inner.text.trim().split('\n');
+        result.text.push_str(lines.next().unwrap_or_default());
+        for line in lines {
+            result.text.push('\n');
+            if !line.is_empty() {
+                result.text.push_str(&gap);
+                result.text.push_str(line);
+            }
+        }
+        result.html.push_str(&inner.html);
+        if item.loose {
+            result.html.push_str("</p>");
+        }
+        for nested in &item.nested {
+            let child = serialize_list(nested.start, &nested.items);
+            // A loose item's paragraph is a distinct block in the cloned DOM.
+            if item.loose {
+                result.text.push('\n');
+            }
+            for line in child.text.lines() {
+                result.text.push('\n');
+                if !line.is_empty() {
+                    result.text.push_str(&gap);
+                    result.text.push_str(line);
+                }
+            }
+            result.html.push_str(&child.html);
+        }
+        result.html.push_str("</li>");
+    }
+    result
+        .html
+        .push_str(if start.is_some() { "</ol>" } else { "</ul>" });
+    result
 }
 
 fn code_contents(value: &str) -> &str {
@@ -247,50 +339,9 @@ pub fn full_document(blocks: &[PreviewBlock]) -> Option<Payload> {
                 "---".into()
             }
             PreviewBlock::List { start, items } => {
-                if let Some(first) = start {
-                    write!(html, "<ol start=\"{first}\">").ok()?;
-                } else {
-                    html.push_str("<ul>");
-                }
-                let mut output = Vec::with_capacity(items.len());
-                for (i, item) in items.iter().enumerate() {
-                    let inner = inline_fragment(&item.runs);
-                    let bullet = start.map_or_else(
-                        || "- ".to_owned(),
-                        |first| format!("{}. ", first.saturating_add(i as u64)),
-                    );
-                    html.push_str("<li>");
-                    if item.loose {
-                        html.push_str("<p>");
-                    }
-                    let task = item.marker.map_or("", |marker| {
-                        if marker.checked {
-                            html.push(' ');
-                            "[x] "
-                        } else {
-                            html.push(' ');
-                            "[ ] "
-                        }
-                    });
-                    html.push_str(&inner.html);
-                    if item.loose {
-                        html.push_str("</p>");
-                    }
-                    html.push_str("</li>");
-                    let mut lines = inner.text.trim().split('\n');
-                    let mut entry = format!("{bullet}{task}{}", lines.next().unwrap_or_default());
-                    let indent = " ".repeat(bullet.len());
-                    for line in lines {
-                        entry.push('\n');
-                        if !line.is_empty() {
-                            entry.push_str(&indent);
-                            entry.push_str(line);
-                        }
-                    }
-                    output.push(entry);
-                }
-                html.push_str(if start.is_some() { "</ol>" } else { "</ul>" });
-                output.join("\n")
+                let copied = serialize_list(*start, items);
+                html.push_str(&copied.html);
+                copied.text
             }
             PreviewBlock::PlainCode { contents, .. } => {
                 let code = code_contents(contents);
@@ -384,6 +435,45 @@ fn inline_selection(runs: &[InlineRun], range: &Range<usize>) -> Option<Payload>
     payload_from_fragment(inline_fragment(&clipped))
 }
 
+fn clip_list(start: Option<u64>, items: &[PreviewListItem], range: &Range<usize>) -> NestedList {
+    let mut offset = 0;
+    let mut first = None;
+    let items = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let length = item_units(item);
+            let selected = relative_range(range, offset, length);
+            offset += length;
+            let selected = selected?;
+            first.get_or_insert(i);
+            let mut at = runs_len(&item.runs);
+            let runs = relative_range(&selected, 0, at)
+                .map(|part| clip_runs(&item.runs, &part))
+                .unwrap_or_default();
+            let nested = item
+                .nested
+                .iter()
+                .filter_map(|list| {
+                    let length = list_units(&list.items);
+                    let part = relative_range(&selected, at, length);
+                    at += length;
+                    Some(clip_list(list.start, &list.items, &part?))
+                })
+                .collect();
+            Some(PreviewListItem {
+                runs,
+                nested,
+                ..item.clone()
+            })
+        })
+        .collect();
+    NestedList {
+        start: start.map(|start| start.saturating_add(first.unwrap_or(0) as u64)),
+        items,
+    }
+}
+
 fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
     match block {
         PreviewBlock::Paragraph(runs) => PreviewBlock::Paragraph(clip_runs(runs, range)),
@@ -406,25 +496,11 @@ fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
             )
         }
         PreviewBlock::List { start, items } => {
-            let mut offset = 0;
-            let mut first = None;
-            let items = items
-                .iter()
-                .enumerate()
-                .filter_map(|(i, item)| {
-                    let length = runs_len(&item.runs);
-                    let selected = relative_range(range, offset, length);
-                    offset += length;
-                    let runs = clip_runs(&item.runs, &selected?);
-                    first.get_or_insert(i);
-                    Some(crate::file_markdown_source::PreviewListItem {
-                        runs,
-                        ..item.clone()
-                    })
-                })
-                .collect();
-            let start = start.map(|start| start.saturating_add(first.unwrap_or(0) as u64));
-            PreviewBlock::List { start, items }
+            let list = clip_list(*start, items, range);
+            PreviewBlock::List {
+                start: list.start,
+                items: list.items,
+            }
         }
         PreviewBlock::PlainCode { language, contents } => {
             let text = code_contents(contents);
@@ -480,6 +556,17 @@ fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
                     );
                 }
                 offset += length;
+                for child in &item.nested {
+                    let length = list_units(&child.items);
+                    if range.start >= offset && range.end <= offset + length {
+                        let nested = PreviewBlock::List {
+                            start: child.start,
+                            items: child.items.clone(),
+                        };
+                        return inside_block(&nested, &(range.start - offset..range.end - offset));
+                    }
+                    offset += length;
+                }
             }
             let candidate = clip_block(block, range);
             if visible_utf16(std::slice::from_ref(&candidate)) != range.len() {
@@ -556,6 +643,18 @@ mod tests {
         assert_eq!(
             full_document(&hard).unwrap().html,
             "<meta charset=\"utf-8\"><p>Hard<br>Break</p>"
+        );
+    }
+
+    #[test]
+    fn nested_copy_reconstructs_indents_but_partial_child_copy_excludes_parents() {
+        let blocks = preview_blocks("- Parent\n  1. Child\n  2. [x] Next\n- Peer").unwrap();
+        let payload = full_document(&blocks).unwrap();
+        assert!(payload.html.contains("<li>Parent<ol start=\"1\">"));
+        assert_eq!(payload.text, "- Parent\n  1. Child\n  2. [x] Next\n- Peer");
+        assert_eq!(
+            range_selection(&blocks, 6..15).unwrap().text,
+            "1. Child\n2. [x] Next"
         );
     }
 

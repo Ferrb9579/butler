@@ -359,7 +359,9 @@ that message. Older records and cross-project indexing are still unported.
   `(digits + 2)ch` for multi-digit markers. A flat mixed item uses a task
   checkbox in place of its marker. Ordinary quotes use current-color at
   35% on a 2 px inline-start stroke and 0.8rem inline padding. GitHub
-  alerts and nested-list marker families are separate states.
+  alerts and multi-block list items are separate states. The nested
+  marker family follows same-type ancestor depth: decimal, lower-alpha
+  and lower-Roman for ordered, disc, circle and square for unordered.
 - `MarkdownCodeBlock.tsx:43–90,134–275` and
   `MarkdownCodeBlock.logic.ts:8–18`: plain code uses the framed block,
   independent wrapping, and an exact literal Copy action which strips

@@ -1060,7 +1060,7 @@ impl Files {
                         .map(|view| view.markdown_selection.clone())
                         .unwrap_or_default();
                     crate::file_markdown_view::view(
-                        &markdown.expect("supported Markdown blocks"),
+                        markdown.expect("supported Markdown blocks"),
                         toggle_task,
                         selection,
                         self.clipboard.clone(),

@@ -2004,6 +2004,8 @@ PYTHON
   # undo checks, not by the independent immutable navigation manifest.
   { printf '\357\273\277'; printf '%s\r\n' '---' 'note: café' '---' '' '- [ ] Painted task'; } \
     >"$root/src/taskcase.md" || return 1
+  printf '%s\n' '1. Parent maple' '   1. Child cedar' '      1. Leaf birch' \
+    '   2. [ ] Next task' '2. Peer maple' >"$root/src/nested-layout.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2496,7 +2498,8 @@ capture_native_file_markdown() {
   local window=$1 prefix="$out/$2-file-markdown" tick
   local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
   touch "$marker" "$out/$2-file-markdown-clipboard-unverified" \
-    "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" || return 1
+    "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" \
+    "$out/$2-file-markdown-nested-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2524,6 +2527,9 @@ capture_native_file_markdown() {
   fi
   if ! capture_native_file_markdown_task "$window" "$2" "$3"; then
     echo "Optional $2 Markdown task checkbox did not verify pointer, keyboard and disk bytes" >&2
+  fi
+  if ! capture_native_file_markdown_nested "$window" "$2" "$3"; then
+    echo "Optional $2 nested Markdown pane did not verify its indentation" >&2
   fi
 }
 
@@ -2646,6 +2652,41 @@ PYTHON
   (( tick < 18 )) || return 1
   "${capture[@]}" -window "$window" "$prefix-restored.png" || return 1
   printf '%s\n' 'Pointer and focused Space toggled only the marker and restored every original byte, including BOM and CRLF.' \
+    >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_file_markdown_nested() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-nested" tick parent child leaf x1 y1 x2 y2 x3 y3
+  local file="$root/src/nested-layout.md" pane='270x330+746+76'
+  local marker="$out/$2-file-markdown-nested-unverified"
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  capture_media_file "$window" nested-layout.md nested-layout "$prefix" || return 1
+  for ((tick=0; tick<18; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
+    if settings_phrase "$prefix-open.png" '280x31+743+38' nested-layout.md 11 >/dev/null &&
+       parent=$(settings_phrase "$prefix-open.png" "$pane" 'Parent maple' 11) &&
+       child=$(settings_phrase "$prefix-open.png" "$pane" 'Child cedar' 11) &&
+       leaf=$(settings_phrase "$prefix-open.png" "$pane" 'Leaf birch' 11) &&
+       settings_phrase "$prefix-open.png" "$pane" 'Next task' 11 >/dev/null; then
+      read -r x1 y1 <<<"$parent"
+      read -r x2 y2 <<<"$child"
+      read -r x3 y3 <<<"$leaf"
+      # Phrase centers vary with glyph widths, so require a meaningful
+      # increasing inset at each level rather than comparing OCR box centers.
+      if (( x2 - x1 >= 8 && x3 - x2 >= 8 && y1 < y2 && y2 < y3 )); then break; fi
+    fi
+    sleep 0.35
+  done
+  (( tick < 18 )) || return 1
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  printf '%s\n' 'Rendered the three actual nested ordered levels with increasing native indentation and visible task content; fixture bytes unchanged.' \
     >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
@@ -3661,6 +3702,13 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      cmp -s -- "$out/t3-file-fixture.sha256" "$out/butler-file-fixture.sha256" &&
      compare_frames t3-file-markdown-rendered butler-file-markdown-rendered file-markdown-rendered '284x724+740+76'; then
     rm -f -- "$out/file-markdown-pair-unverified"
+  fi
+  touch "$out/file-markdown-nested-pair-unverified"
+  if [[ ! -e "$out/t3-file-markdown-nested-unverified" && ! -e "$out/butler-file-markdown-nested-unverified" &&
+        -f "$out/t3-file-markdown-nested-notes.txt" && -f "$out/butler-file-markdown-nested-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-markdown-nested-source.sha256" "$out/butler-file-markdown-nested-source.sha256" &&
+     compare_frames t3-file-markdown-nested-open butler-file-markdown-nested-open file-markdown-nested '284x724+740+76'; then
+    rm -f -- "$out/file-markdown-nested-pair-unverified"
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

@@ -42,7 +42,7 @@ struct TaskFocus {
 }
 
 pub fn view(
-    blocks: &[PreviewBlock],
+    blocks: Rc<Vec<PreviewBlock>>,
     toggle_task: Option<TaskToggle>,
     selection: Selection,
     clipboard: ClipboardWriter,
@@ -55,15 +55,25 @@ pub fn view(
         .code_wrap
         .borrow_mut()
         .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::PlainCode { .. })));
-    let task_offsets = blocks
-        .iter()
-        .filter_map(|block| match block {
-            PreviewBlock::List { items, .. } => Some(items),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|item| item.marker.map(|marker| marker.byte))
-        .collect::<std::collections::BTreeSet<_>>();
+    fn task_offsets_for(
+        items: &[PreviewListItem],
+        offsets: &mut std::collections::BTreeSet<usize>,
+    ) {
+        for item in items {
+            if let Some(marker) = item.marker {
+                offsets.insert(marker.byte);
+            }
+            for nested in &item.nested {
+                task_offsets_for(&nested.items, offsets);
+            }
+        }
+    }
+    let mut task_offsets = std::collections::BTreeSet::new();
+    for block in blocks.iter() {
+        if let PreviewBlock::List { items, .. } = block {
+            task_offsets_for(items, &mut task_offsets);
+        }
+    }
     selection
         .task_focus
         .borrow_mut()
@@ -115,7 +125,13 @@ pub fn view(
                 return Container::new()
                     .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
                     .child(selection_container(
-                        markdown_list(*start, items, toggle_task.clone(), &selection.task_focus),
+                        markdown_list(
+                            *start,
+                            items,
+                            toggle_task.clone(),
+                            &selection.task_focus,
+                            (0, 0),
+                        ),
                         list_selection,
                         if items.iter().any(|item| item.loose) {
                             "\n\n"
@@ -200,7 +216,7 @@ pub fn view(
     .focus_node(selection.focus)
     .controller(selection.area);
     let target = Listener::new(region).on_pointer_down(move |_| pointer_root.set(false));
-    let projection = blocks.to_vec();
+    let projection = blocks;
     let length = butler::file_markdown_clipboard::visible_utf16(&projection);
     Focus::new(target)
         .can_request_focus(false)
@@ -449,17 +465,82 @@ fn marker_gutter(start: Option<u64>, count: usize, zero: f32, sample: f32) -> f3
     }
 }
 
+fn lower_alpha(mut ordinal: u64) -> String {
+    if ordinal == 0 {
+        return ordinal.to_string();
+    }
+    let mut reversed = Vec::with_capacity(8);
+    while ordinal != 0 {
+        ordinal -= 1;
+        reversed.push(b'a' + (ordinal % 26) as u8);
+        ordinal /= 26;
+    }
+    reversed.into_iter().rev().map(char::from).collect()
+}
+
+fn lower_roman(mut ordinal: u64) -> String {
+    if !(1..=3999).contains(&ordinal) {
+        return ordinal.to_string();
+    }
+    let mut out = String::new();
+    for (value, token) in [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ] {
+        while ordinal >= value {
+            ordinal -= value;
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+fn marker_label(start: Option<u64>, index: usize, depths: (u8, u8)) -> String {
+    if let Some(start) = start {
+        let n = number_at(start, index);
+        let label = match depths.1 {
+            0 => n.to_string(),
+            1 => lower_alpha(n),
+            _ => lower_roman(n),
+        };
+        format!("{label}.")
+    } else {
+        match depths.0 {
+            0 => "•",
+            1 => "◦",
+            _ => "▪",
+        }
+        .into()
+    }
+}
+
 fn markdown_list(
     start: Option<u64>,
     items: &[PreviewListItem],
     toggle: Option<TaskToggle>,
     focus_states: &RefCell<std::collections::BTreeMap<usize, TaskFocus>>,
+    depths: (u8, u8),
 ) -> Widget {
     let body = css_text(14.0, 22.75).color(INK);
     let marker_style = body.clone().font_features("\"tnum\" 1");
     let (zero, sample, space) = list_metrics();
     let gutter = marker_gutter(start, items.len(), zero, sample);
     let loose = items.iter().any(|item| item.loose);
+    let child_depths = (
+        depths.0 + u8::from(start.is_none()),
+        depths.1 + u8::from(start.is_some()),
+    );
     let rows = items
         .iter()
         .enumerate()
@@ -480,29 +561,55 @@ fn markdown_list(
                     ))
                     .into()
             } else {
-                let label = start
-                    .map(|start| format!("{}.", number_at(start, index)))
-                    .unwrap_or_else(|| "•".into());
+                let label = marker_label(start, index, depths);
                 incular::widgets::Semantics::new(SelectionContainer::disabled(
                     Container::new()
                         .width(gutter)
                         .padding(EdgeInsets::only(0.0, 0.0, space, 0.0))
-                        .child(
+                        .child(incular::widgets::ExcludeSemantics::new(
                             Text::new(&label)
                                 .align(TextAlign::End)
                                 .style(marker_style.clone()),
-                        ),
+                        )),
                 ))
                 .container(true)
                 .label(label)
                 .into()
             };
             let text = inline_text(&item.runs, body.clone());
-            Widget::from(
+            let row = Widget::from(
                 Row::new([mark, Expanded::new(text).into()])
                     .cross_axis_alignment(CrossAxisAlignment::Start),
-            )
-            .semantics(incular::widgets::internal::ExplicitSemantics::new(
+            );
+            let item_view = if item.nested.is_empty() {
+                row
+            } else {
+                let children = item.nested.iter().map(|child| {
+                    markdown_list(
+                        child.start,
+                        &child.items,
+                        toggle.clone(),
+                        focus_states,
+                        child_depths,
+                    )
+                });
+                let content: Widget = Column::new(children.collect::<Vec<_>>())
+                    .spacing(10.4)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .into();
+                let nested = Builder::new(move |cx| {
+                    let padding = EdgeInsetsDirectional::only(gutter, 10.4, 0.0, 10.4)
+                        .resolve(cx.text_direction().unwrap_or(TextDirection::Ltr));
+                    Container::new()
+                        .padding(padding)
+                        .child(content.clone())
+                        .into()
+                });
+                Column::new([row, nested.into()])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .into()
+            };
+            item_view.semantics(incular::widgets::internal::ExplicitSemantics::new(
                 SemanticRole::ListItem,
             ))
         })
@@ -623,6 +730,15 @@ fn inline_span(runs: &[InlineRun], base: TextStyle) -> TextSpan {
 mod tests {
     use super::*;
     use butler::file_markdown_source::preview_blocks;
+
+    #[test]
+    fn list_marker_families_follow_ordered_and_unordered_ancestor_counts() {
+        assert_eq!(marker_label(Some(26), 1, (3, 1)), "aa.");
+        assert_eq!(marker_label(Some(3), 1, (0, 2)), "iv.");
+        assert_eq!(marker_label(Some(4000), 0, (0, 3)), "4000.");
+        assert_eq!(marker_label(None, 0, (1, 4)), "◦");
+        assert_eq!(marker_label(None, 0, (2, 1)), "▪");
+    }
 
     #[test]
     fn list_gutter_uses_the_last_displayed_counter_not_literal_source_numbers() {
