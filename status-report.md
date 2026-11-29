@@ -534,3 +534,8 @@
 - Verified [native run 46274445783](https://github.com/Ferrb9579/butler/actions/runs/46274445783) on `186a282`. The synthetic Delete dialog still closes on Escape, but the aligned initial Cancel crop has no blue ring in Butler and a visible ring in T3 Code. The previous mounted focus result is not native visual proof.
 - Strengthened the mounted geometry fixture to open from a real pointer packet and process only frames the application requests. The Cancel ring paints without needing a subsequent input. This confirms scheduling in the mounted runner, not the native host/compositor.
 - Added a separate, optional diagnostic capture of first and settled frames and Tab/Shift+Tab with an independent Escape cleanup. It records pixels on either focused action and an opt-in boolean-only focus/build trace in the disposable Butler process. It never activates Confirm or any other archive mutation. The synthetic positive, mismatch, and failed-open tests agree with the historical screenshots; native diagnosis is pending.
+
+### 2026-11-29: Archive scope trigger semantics
+
+- The short Project and Environment triggers now expose expanded/collapsed state and identify the menu they control, like the pinned Base UI trigger. Screen-reader activation opens with real first-option focus, while pointer activation still lands on the menu before an item is hovered.
+- The mounted flow requires exactly one trigger node, checks its controlled menu identifier and both expanded states, and separately dispatches accessibility Activate. Searchable scope behavior stays on its existing route.

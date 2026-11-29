@@ -452,6 +452,30 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
         .unwrap();
     }
     let mut runtime = app.into_runtime();
+    let trigger_state = |runtime: &incular::runtime::Runtime| {
+        let tree = runtime.tree().semantics();
+        let mut nodes = tree.roots().to_vec();
+        let (mut trigger, mut controlled_menu) = (None, false);
+        while let Some(id) = nodes.pop() {
+            let Some(node) = tree.node(id) else { continue };
+            if node.label.as_deref() == Some("Project scope: All projects")
+                && node.role == incular::prelude::SemanticRole::Button
+            {
+                assert!(trigger.is_none(), "only one accessible scope trigger");
+                let controls = node.state.controls_nodes.as_deref().unwrap_or_default();
+                assert_eq!(controls, ["archive-scope:Project scope"]);
+                trigger = Some((id, node.state.expanded));
+            }
+            if node.role == incular::prelude::SemanticRole::Menu
+                && node.state.identifier.as_deref() == Some("archive-scope:Project scope")
+            {
+                controlled_menu = true;
+            }
+            nodes.extend(node.children.iter().copied());
+        }
+        let (id, expanded) = trigger.expect("Project trigger semantic node");
+        (id, expanded, controlled_menu)
+    };
     let menu_item_point = |runtime: &incular::runtime::Runtime| {
         let semantics = runtime.tree().semantics();
         let mut pending = semantics.roots().to_vec();
@@ -482,6 +506,8 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
             .and_then(|node| node.debug_label())
     };
     assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu"));
+    let (_, expanded, menu) = trigger_state(&runtime);
+    assert_eq!((expanded, menu), (Some(true), true));
     let second_row = menu_item_point(&runtime).unwrap();
     for (position, expected) in [(second_row, "scope-menu-item-1"), (Offset::new(50.0, 780.0), "scope-menu")] {
         let _ = runtime.handle_input(incular::core::InputEvent::Pointer {
@@ -505,6 +531,17 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
     let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, Code::Escape));
     runtime.run_frame(Constraints::tight(viewport)).unwrap();
     assert!(!has_menu_button(&runtime));
+    let (trigger, expanded, menu) = trigger_state(&runtime);
+    assert_eq!((expanded, menu), (Some(false), false));
+    assert!(runtime.dispatch_semantic_action(trigger, SemanticAction::Activate));
+    for _ in 0..3 {
+        runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    }
+    assert_eq!(focus_label(&runtime).as_deref(), Some("scope-menu-item-0"));
+    let key = KeyboardKey::Named(NamedKey::Escape);
+    assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(key.clone(), Code::Escape)));
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, Code::Escape));
+    runtime.run_frame(Constraints::tight(viewport)).unwrap();
 
     let press = |runtime: &mut incular::runtime::Runtime, key, code| {
         let key = KeyboardKey::Named(key);

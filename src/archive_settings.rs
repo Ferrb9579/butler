@@ -957,6 +957,7 @@ struct MenuSession {
     active: Signal<usize>,
     scroll: ScrollController,
     short_focus: Rc<RefCell<Option<ScopeMenuFocus>>>,
+    popup_visible: Signal<bool>,
 }
 
 impl MenuSession {
@@ -969,6 +970,7 @@ impl MenuSession {
             active: Signal::new(0),
             scroll: ScrollController::new(),
             short_focus: Rc::default(),
+            popup_visible: Signal::new(false),
         }
     }
 
@@ -1351,15 +1353,21 @@ fn scope_menu(
     // Archive's relative time and refresh can rebuild the scope header
     // while a popup is open. Do not replace its focus state on such builds.
     let short = session.short_menu_focus(&options, searchable);
+    let menu_id = format!("archive-scope:{axis}");
+    let popup_id = menu_id.clone();
+    let label = format!("{axis}: {caption}");
     let pointer_open = short.clone();
     let keyboard_open = short.clone();
+    let accessible_open = short.clone();
+    let reflect_open = session.popup_visible.clone();
+    let reflect_close = session.popup_visible.clone();
     let opened = short.clone();
     let closed = short.clone();
     let toggle = session.controller.clone();
     let trigger_keys = session.controller.clone();
     let trigger_focus = session.trigger_focus.clone();
     let trigger = Button::with_child(
-        format!("{axis}: {caption}"),
+        label.clone(),
         // Button size sm has a 6 px gap, with a -2 px margin on each
         // side of descendant SVGs. Preserve the full 14 px source icon.
         Row::new(items)
@@ -1416,6 +1424,41 @@ fn scope_menu(
             trigger_keys.open(None);
             KeyEventResult::Handled
         });
+    let trigger: Widget = trigger.into();
+    let trigger = if let Some(short) = accessible_open {
+        let expanded = session.popup_visible.clone();
+        let controlled = session.controller.clone();
+        let focus = trigger_focus.clone();
+        Builder::new(move |_| {
+            let activate = controlled.clone();
+            let short = short.clone();
+            let focus = focus.clone();
+            Semantics::new(trigger.clone())
+                .role(SemanticRole::Button)
+                .container(true)
+                .exclude_semantics(true)
+                .focusable(true)
+                .label(label.clone())
+                .expanded(expanded.get())
+                .controls_nodes([menu_id.clone()])
+                .on_focus(move || focus.request_focus())
+                .on_tap(move || {
+                    if activate.is_open() {
+                        activate.close();
+                    } else {
+                        // Base UI treats assistive activation as a virtual
+                        // click and focuses the first item.
+                        short.pointer.set(false);
+                        short.active.set(Some(0));
+                        activate.open(None);
+                    }
+                })
+                .into()
+        })
+        .into()
+    } else {
+        trigger
+    };
     let choose = Rc::new(on_select);
     let close = session.controller.clone();
     let reset = session.clone();
@@ -1841,6 +1884,7 @@ fn scope_menu(
                 .container(true)
                 .explicit_child_nodes(true)
                 .role(SemanticRole::Menu)
+                .identifier(popup_id.clone())
                 .label(axis)
                 .into()
         } else {
@@ -1854,11 +1898,13 @@ fn scope_menu(
     })
     .use_root_overlay(true)
     .on_open(move || {
+        reflect_open.set(true);
         if let Some(short) = opened.as_ref() {
             short.request(short.active.get());
         }
     })
     .on_close(move || {
+        reflect_close.set(false);
         reset.clear_query();
         if let Some(short) = closed.as_ref() {
             short.reset_typing();
