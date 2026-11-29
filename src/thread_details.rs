@@ -72,6 +72,28 @@ impl ClipboardWriter {
         let _ = self.write_with_receipt(text);
     }
 
+    pub(crate) fn write_markdown_selection(
+        &self,
+        payload: butler::file_markdown_clipboard::Payload,
+    ) {
+        use incular::platform::{TransferItem, TransferRepresentation};
+        let item = TransferItem::new([
+            TransferRepresentation::plain_text(payload.text),
+            TransferRepresentation::html(payload.html),
+        ])
+        .expect("distinct supported transfer formats");
+        if let Some(dispatcher) = self.0.get() {
+            dispatcher.dispatch(move |runtime| {
+                if !runtime
+                    .write_clipboard(DataTransfer::single(item))
+                    .is_ok_and(|report| report.written.contains(&TransferFormat::PlainText))
+                {
+                    eprintln!("Butler could not copy the rendered Markdown selection.");
+                }
+            });
+        }
+    }
+
     pub(crate) fn write_with_receipt(&self, text: String) -> std::sync::mpsc::Receiver<bool> {
         let (sender, receipt) = std::sync::mpsc::channel();
         if let Some(dispatcher) = self.0.get() {

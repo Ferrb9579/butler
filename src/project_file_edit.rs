@@ -2,6 +2,7 @@
 //! Revisions and saves for the local file editor.
 use crate::project_file_views::{TEXT_PREVIEW_BYTES, anchored_target, invalid_path};
 use std::{
+    borrow::Cow,
     io,
     path::{Path, PathBuf},
 };
@@ -277,6 +278,16 @@ impl SaveSession {
 
     pub fn draft(&self) -> &str {
         &self.draft
+    }
+
+    /// The current text projected into the file's original line-ending style.
+    /// This does not write or add the non-text BOM.
+    pub fn restore_source_line_endings<'a>(&self, active_text: &'a str) -> Cow<'a, str> {
+        if self.snapshot.text.contains("\r\n") {
+            Cow::Owned(active_text.replace("\r\n", "\n").replace('\n', "\r\n"))
+        } else {
+            Cow::Borrowed(active_text)
+        }
     }
 
     pub fn set_draft(&mut self, value: &str) {

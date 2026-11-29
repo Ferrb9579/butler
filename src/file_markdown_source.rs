@@ -1,7 +1,7 @@
 //! Byte-accurate file Markdown source utilities for the pinned T3 preview.
 //! Rendering and saving are separate so source offsets cannot be guessed
 //! from already-rendered text or changed by normalization.
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl InlineStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InlineFormat {
+pub enum InlineFormat {
     Strong,
     Emphasis,
     Strikethrough,
@@ -130,6 +130,11 @@ enum InlineFormat {
 pub struct InlineRun {
     pub text: String,
     pub style: InlineStyle,
+    pub path: Vec<(u16, InlineFormat)>,
+    // Soft breaks are a visible space but DOM clipboard serialization uses
+    // the source's actual line ending within the cloned text node.
+    pub soft_breaks: Vec<(usize, &'static str)>,
+    pub hard_breaks: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +150,10 @@ pub enum PreviewBlock {
     },
     Quote(Vec<Vec<InlineRun>>),
     Rule,
+    PlainCode {
+        language: String,
+        contents: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +167,8 @@ pub struct PreviewListItem {
 struct BlockBuilder {
     level: u8,
     runs: Vec<InlineRun>,
-    styles: Vec<(InlineFormat, InlineStyle)>,
+    styles: Vec<((u16, InlineFormat), InlineStyle)>,
+    sequence: u16,
 }
 
 impl BlockBuilder {
@@ -168,11 +178,13 @@ impl BlockBuilder {
             .last()
             .map(|(_, style)| *style)
             .unwrap_or_default();
-        self.styles.push((format, current.with(format)));
+        self.sequence = self.sequence.checked_add(1).expect("event limit");
+        self.styles
+            .push(((self.sequence, format), current.with(format)));
     }
 
     fn pop_style(&mut self, format: InlineFormat) -> Option<()> {
-        (self.styles.pop()?.0 == format).then_some(())
+        (self.styles.pop()?.0.1 == format).then_some(())
     }
 
     fn push_text(&mut self, text: &str) {
@@ -181,14 +193,43 @@ impl BlockBuilder {
             .last()
             .map(|(_, style)| *style)
             .unwrap_or_default();
-        if let Some(last) = self.runs.last_mut().filter(|last| last.style == style) {
+        if let Some(last) = self.runs.last_mut().filter(|last| {
+            last.style == style
+                && last.path.len() == self.styles.len()
+                && last
+                    .path
+                    .iter()
+                    .eq(self.styles.iter().map(|(format, _)| format))
+        }) {
             last.text.push_str(text);
         } else if !text.is_empty() {
             self.runs.push(InlineRun {
                 text: text.into(),
                 style,
+                path: self.styles.iter().map(|(format, _)| *format).collect(),
+                soft_breaks: vec![],
+                hard_breaks: vec![],
             });
         }
+    }
+
+    fn push_soft_break(&mut self, raw: &str) {
+        self.push_text(" ");
+        let run = self.runs.last_mut().expect("soft break is visible");
+        let ending = if raw.contains("\r\n") {
+            "\r\n"
+        } else if raw.contains('\r') {
+            "\r"
+        } else {
+            "\n"
+        };
+        run.soft_breaks.push((run.text.len() - 1, ending));
+    }
+
+    fn push_hard_break(&mut self) {
+        self.push_text("\n");
+        let run = self.runs.last_mut().expect("hard break is selectable");
+        run.hard_breaks.push(run.text.len() - 1);
     }
 
     fn finish(self, level: u8) -> Option<PreviewBlock> {
@@ -246,7 +287,7 @@ impl ListItemBuilder {
     }
 }
 
-fn inline_event(block: &mut BlockBuilder, event: Event<'_>) -> Option<()> {
+fn inline_event(block: &mut BlockBuilder, event: Event<'_>, raw: &str) -> Option<()> {
     match event {
         Event::Start(Tag::Strong) => block.push_style(InlineFormat::Strong),
         Event::Start(Tag::Emphasis) => block.push_style(InlineFormat::Emphasis),
@@ -255,13 +296,19 @@ fn inline_event(block: &mut BlockBuilder, event: Event<'_>) -> Option<()> {
         Event::End(TagEnd::Emphasis) => block.pop_style(InlineFormat::Emphasis)?,
         Event::End(TagEnd::Strikethrough) => block.pop_style(InlineFormat::Strikethrough)?,
         Event::Text(text) => {
-            if text.contains("://") || text.to_ascii_lowercase().contains("www.") {
+            // T3 interprets paths, mentions, math, and custom cards in prose.
+            // These characters inside literal code are not prose markup.
+            if text.contains(['@', '$', '/', '\\'])
+                || text.contains("★ Insight")
+                || text.contains("::artifact-template")
+                || text.to_ascii_lowercase().contains("www.")
+            {
                 return None;
             }
             block.push_text(&text);
         }
-        Event::SoftBreak => block.push_text(" "),
-        Event::HardBreak => block.push_text("\n"),
+        Event::SoftBreak => block.push_soft_break(raw),
+        Event::HardBreak => block.push_hard_break(),
         _ => return None,
     }
     Some(())
@@ -276,14 +323,6 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
         return None;
     }
     let masked = mask_frontmatter(text);
-    // T3 recognizes file paths, mentions, math, and custom cards in otherwise
-    // ordinary source. Do not mistake them for inert text in this projection.
-    if masked.contains(['@', '$', '/', '\\'])
-        || masked.contains("★ Insight")
-        || masked.contains("::artifact-template")
-    {
-        return None;
-    }
     let options = Options::ENABLE_GFM
         | Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -293,6 +332,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
     let mut pending = None::<BlockBuilder>;
     let mut list = None::<(Option<u64>, Vec<PreviewListItem>)>;
     let mut quote = None::<Vec<Vec<InlineRun>>>;
+    let mut code = None::<(String, String)>;
     let mut task = None::<ListItemBuilder>;
     for (index, (event, range)) in Parser::new_ext(&masked, options)
         .into_offset_iter()
@@ -301,7 +341,17 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
         if index >= 16_384 {
             return None;
         }
-        if let Some(active) = task.as_mut() {
+        let raw = masked.get(range.clone()).unwrap_or_default();
+        if let Some((_, contents)) = code.as_mut() {
+            match event {
+                Event::Text(item) => contents.push_str(&item),
+                Event::End(TagEnd::CodeBlock) => {
+                    let (language, contents) = code.take()?;
+                    blocks.push(PreviewBlock::PlainCode { language, contents });
+                }
+                _ => return None,
+            }
+        } else if let Some(active) = task.as_mut() {
             match event {
                 Event::Start(Tag::Paragraph) => active.start_paragraph()?,
                 Event::End(TagEnd::Paragraph) => active.end_paragraph()?,
@@ -311,7 +361,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                     active.marker = Some(task_marker_at(text, range.start, checked)?);
                 }
                 Event::End(TagEnd::Item) => list.as_mut()?.1.push(task.take()?.finish()?),
-                event => inline_event(active.inline()?, event)?,
+                event => inline_event(active.inline()?, event, raw)?,
             }
         } else if list.is_some() {
             match event {
@@ -343,10 +393,26 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                     }
                     blocks.push(PreviewBlock::Quote(finished));
                 }
-                event => inline_event(pending.as_mut()?, event)?,
+                event => inline_event(pending.as_mut()?, event, raw)?,
             }
         } else {
             match event {
+                Event::Start(Tag::CodeBlock(kind)) if pending.is_none() => {
+                    let language = match kind {
+                        CodeBlockKind::Indented => "text".into(),
+                        CodeBlockKind::Fenced(info) if info.is_empty() => "text".into(),
+                        CodeBlockKind::Fenced(info)
+                            if matches!(
+                                info.to_ascii_lowercase().as_str(),
+                                "text" | "txt" | "plain" | "plaintext"
+                            ) =>
+                        {
+                            info.into_string()
+                        }
+                        CodeBlockKind::Fenced(_) => return None,
+                    };
+                    code = Some((language, String::new()));
+                }
                 Event::Rule if pending.is_none() => blocks.push(PreviewBlock::Rule),
                 Event::Start(Tag::BlockQuote(None)) if pending.is_none() => {
                     quote = Some(Vec::new())
@@ -367,7 +433,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                 Event::End(TagEnd::Heading(level)) => {
                     blocks.push(pending.take()?.finish(level as u8)?)
                 }
-                event => inline_event(pending.as_mut()?, event)?,
+                event => inline_event(pending.as_mut()?, event, raw)?,
             }
         }
     }
@@ -389,8 +455,14 @@ mod tests {
                     level: 2,
                     runs: vec![plain("Heading")]
                 },
-                PreviewBlock::Paragraph(vec![plain("Soft continuation.")]),
-                PreviewBlock::Paragraph(vec![plain("Hard\nbreak.")]),
+                PreviewBlock::Paragraph(vec![InlineRun {
+                    soft_breaks: vec![(4, "\n")],
+                    ..plain("Soft continuation.")
+                }]),
+                PreviewBlock::Paragraph(vec![InlineRun {
+                    hard_breaks: vec![4],
+                    ..plain("Hard\nbreak.")
+                }]),
             ]),
         );
         for input in [
@@ -407,6 +479,9 @@ mod tests {
         InlineRun {
             text: text.into(),
             style: InlineStyle::default(),
+            path: vec![],
+            soft_breaks: vec![],
+            hard_breaks: vec![],
         }
     }
 
@@ -477,7 +552,10 @@ mod tests {
             doc,
             [
                 PreviewBlock::Quote(vec![
-                    vec![plain("Words continue on the next line.")],
+                    vec![InlineRun {
+                        soft_breaks: vec![(14, "\n")],
+                        ..plain("Words continue on the next line.")
+                    }],
                     vec![plain("A second paragraph.")]
                 ]),
                 PreviewBlock::Rule,
@@ -501,6 +579,25 @@ mod tests {
         assert_eq!(items[1].marker.unwrap().byte, input.find("[x]").unwrap());
         assert_eq!(items[2].runs, vec![plain("Third")]);
         assert!(items.iter().all(|item| !item.loose));
+    }
+
+    #[test]
+    fn plain_code_fences_keep_literal_characters_and_reject_unimplemented_languages_or_titles() {
+        let input = "First\n\n```plaintext\n$ echo /local/@value\n    a line  \n\n```\n\nLast";
+        assert_eq!(
+            preview_blocks(input).unwrap(),
+            [
+                PreviewBlock::Paragraph(vec![plain("First")]),
+                PreviewBlock::PlainCode {
+                    language: "plaintext".into(),
+                    contents: "$ echo /local/@value\n    a line  \n\n".into()
+                },
+                PreviewBlock::Paragraph(vec![plain("Last")]),
+            ]
+        );
+        assert!(preview_blocks("```rust\nlet item = 1;\n```").is_none());
+        assert!(preview_blocks("```text title=x.md\nwait\n```").is_none());
+        assert!(preview_blocks("Ordinary /absolute/path").is_none());
     }
 
     #[test]

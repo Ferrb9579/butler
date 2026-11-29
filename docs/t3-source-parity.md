@@ -340,13 +340,14 @@ that message. Older records and cross-project indexing are still unported.
   user changes only when a write handler is supplied. Butler keeps this
   read/write distinction and rejects an action whose rendered draft is stale.
   Desktop pointer/Space and exact saved bytes are checked in-process.
-- T3 chooses document-block clipboard content. The default
-  [Flutter selection delegate](https://api.flutter.dev/flutter/widgets/MultiSelectableSelectionContainerDelegate/getSelectedContent.html)
-  concatenates adjacent fragments without inserting separators; Incular
-  agrees. Butler uses the existing per-container content policy to serialize
-  its Markdown blocks, without changing the framework's selection default.
-  The local test exercises Select All and Copy and checks the clipboard text;
-  an exact native T3 clipboard comparison remains open.
+- `ChatMarkdown.tsx:722–734` and `markdown-clipboard.ts:548–662`:
+  copy from the selected rendered DOM fragment, not the original whole
+  file. The plain-text flavor reconstructs Markdown (including headings,
+  selected inline markup and displayed list ordinals); HTML excludes
+  controls and retains safe structural formatting. Native T3 copied the
+  fixture's original CRLF inside its soft-wrapped paragraph and LF
+  between clipboard blocks. Flutter's selection delegate remains
+  unmodified; the app applies this policy only inside the preview.
 - For an inline docked preview, `PreviewPanelShell.tsx:169–208` uses a
   1 px left border inside total width and assigns the remaining width to
   the content. Real Linux frames showed that column absent in Butler.
@@ -359,3 +360,9 @@ that message. Older records and cross-project indexing are still unported.
   checkbox in place of its marker. Ordinary quotes use current-color at
   35% on a 2 px inline-start stroke and 0.8rem inline padding. GitHub
   alerts and nested-list marker families are separate states.
+- `MarkdownCodeBlock.tsx:43–90,134–275` and
+  `MarkdownCodeBlock.logic.ts:8–18`: plain code uses the framed block,
+  independent wrapping, and an exact literal Copy action which strips
+  only one terminal LF. Initial plain-fence support excludes language
+  highlighting and custom titles, with versions and native coverage
+  tracked separately in the parity matrix.

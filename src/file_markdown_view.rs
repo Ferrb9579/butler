@@ -1,17 +1,17 @@
 //! Opt-in file Markdown surface built from the supported complete projection.
-use crate::empty_workspace::{INK, MUTED, RULE};
+use crate::{
+    empty_workspace::{INK, MUTED, RULE},
+    thread_details::ClipboardWriter,
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
 use butler::file_markdown_source::{InlineRun, PreviewBlock, PreviewListItem, TaskMarker};
 use incular::{
     prelude::*,
-    widgets::{
-        SelectionAreaController, SelectionContainer, SelectionContainerDelegate,
-        internal::{ActionPolicy, ActionSplashPolicy, ActionSurface},
-    },
+    widgets::{SelectionAreaController, SelectionContainer, SelectionContainerDelegate},
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
 };
 
 pub fn supported_extension(path: &std::path::Path) -> bool {
@@ -30,22 +30,63 @@ pub struct Selection {
     area: SelectionAreaController,
     blocks: SelectionAreaController,
     lists: Rc<RefCell<std::collections::BTreeMap<usize, SelectionAreaController>>>,
+    code_wrap: Rc<RefCell<std::collections::BTreeMap<usize, Signal<bool>>>>,
+    task_focus: Rc<RefCell<std::collections::BTreeMap<usize, TaskFocus>>>,
+    selected_root: Rc<Cell<bool>>,
+}
+
+#[derive(Clone, Default)]
+struct TaskFocus {
+    node: FocusNode,
+    space_down: Rc<Cell<bool>>,
 }
 
 pub fn view(
     blocks: &[PreviewBlock],
     toggle_task: Option<TaskToggle>,
     selection: Selection,
+    clipboard: ClipboardWriter,
 ) -> Widget {
     selection
         .lists
         .borrow_mut()
         .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::List { .. })));
+    selection
+        .code_wrap
+        .borrow_mut()
+        .retain(|index, _| matches!(blocks.get(*index), Some(PreviewBlock::PlainCode { .. })));
+    let task_offsets = blocks
+        .iter()
+        .filter_map(|block| match block {
+            PreviewBlock::List { items, .. } => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|item| item.marker.map(|marker| marker.byte))
+        .collect::<std::collections::BTreeSet<_>>();
+    selection
+        .task_focus
+        .borrow_mut()
+        .retain(|byte, _| task_offsets.contains(byte));
     let mut previous = 0.0_f32;
     let rows = blocks
         .iter()
         .enumerate()
         .map(|(index, block)| {
+            if let PreviewBlock::PlainCode { language, contents } = block {
+                let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
+                previous = 10.4;
+                let wrapped = selection
+                    .code_wrap
+                    .borrow_mut()
+                    .entry(index)
+                    .or_insert_with(|| Signal::new(true))
+                    .clone();
+                return Container::new()
+                    .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+                    .child(plain_code(language, contents, wrapped, clipboard.clone()))
+                    .into();
+            }
             if matches!(block, PreviewBlock::Rule) {
                 let gap = if index == 0 { 0.0 } else { previous };
                 previous = 0.0;
@@ -74,7 +115,7 @@ pub fn view(
                 return Container::new()
                     .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
                     .child(selection_container(
-                        markdown_list(*start, items, toggle_task.clone()),
+                        markdown_list(*start, items, toggle_task.clone(), &selection.task_focus),
                         list_selection,
                         if items.iter().any(|item| item.loose) {
                             "\n\n"
@@ -111,7 +152,10 @@ pub fn view(
                         true,
                     )
                 }
-                PreviewBlock::List { .. } | PreviewBlock::Quote(_) | PreviewBlock::Rule => {
+                PreviewBlock::List { .. }
+                | PreviewBlock::Quote(_)
+                | PreviewBlock::Rule
+                | PreviewBlock::PlainCode { .. } => {
                     unreachable!("handled separately")
                 }
             };
@@ -143,17 +187,79 @@ pub fn view(
         ))
         .into()
     });
-    // T3 selects DOM blocks, not the surrounding workspace. Give the
-    // Markdown surface its own block-structured plain-text serialization;
-    // the underlying Flutter-compatible selection default stays untouched.
-    SelectableRegion::new(selection_container(
+    // Keep selection geometry and document scope in Incular; the clipboard
+    // payload is authored by the rendered-Markdown surface, as in T3.
+    let area = selection.area.clone();
+    let root = selection.selected_root.clone();
+    let pointer_root = root.clone();
+    let region = SelectableRegion::new(selection_container(
         contents.into(),
         selection.blocks,
         "\n\n",
     ))
     .focus_node(selection.focus)
-    .controller(selection.area)
-    .into()
+    .controller(selection.area);
+    let target = Listener::new(region).on_pointer_down(move |_| pointer_root.set(false));
+    let projection = blocks.to_vec();
+    let length = butler::file_markdown_clipboard::visible_utf16(&projection);
+    Focus::new(target)
+        .can_request_focus(false)
+        .skip_traversal(true)
+        .include_semantics(false)
+        .on_key_event(move |_, event| {
+            use butler::file_markdown_clipboard::{full_document, range_selection};
+            if !event.state.is_down() || event.is_composing {
+                return KeyEventResult::Ignored;
+            }
+            let mods = event.modifiers;
+            let primary = if cfg!(target_os = "macos") {
+                mods.meta() && !mods.ctrl()
+            } else {
+                mods.ctrl() && !mods.meta()
+            };
+            let command = primary && !mods.alt() && !mods.shift();
+            if command && event.code == Code::KeyA {
+                root.set(true);
+                return KeyEventResult::Ignored; // Default Select All drives actual highlight geometry.
+            }
+            if command && event.code == Code::KeyC {
+                let Some(selected) = area.selection().range else {
+                    return KeyEventResult::Ignored;
+                };
+                let start = selected.start_offset.min(selected.end_offset);
+                let end = selected.start_offset.max(selected.end_offset);
+                if end > length || start == end {
+                    return KeyEventResult::Ignored;
+                }
+                let payload = if root.get() && start == 0 && end == length {
+                    full_document(&projection)
+                } else {
+                    range_selection(&projection, start..end)
+                };
+                if let Some(payload) = payload {
+                    clipboard.write_markdown_selection(payload);
+                    return KeyEventResult::Handled;
+                }
+                return KeyEventResult::Ignored;
+            }
+            if matches!(
+                event.code,
+                Code::ArrowDown
+                    | Code::ArrowUp
+                    | Code::ArrowLeft
+                    | Code::ArrowRight
+                    | Code::Home
+                    | Code::End
+                    | Code::PageUp
+                    | Code::PageDown
+                    | Code::Escape
+                    | Code::Tab
+            ) {
+                root.set(false);
+            }
+            KeyEventResult::Ignored
+        })
+        .into()
 }
 
 fn selection_container(
@@ -166,6 +272,95 @@ fn selection_container(
             .combine_selected_content_with(move |parts| parts.join(separator)),
         child,
     )
+    .into()
+}
+
+fn code_display_text(contents: &str) -> &str {
+    contents.strip_suffix('\n').unwrap_or(contents)
+}
+
+fn plain_code(
+    language: &str,
+    contents: &str,
+    wrapped: Signal<bool>,
+    clipboard: ClipboardWriter,
+) -> Widget {
+    let language = language.to_owned();
+    let payload = code_display_text(contents).to_owned();
+    Builder::new(move |_| {
+        let wrap = wrapped.get();
+        let toggle = wrapped.clone();
+        let mono = |size| css_text(size, size * 1.375).font_family("Liberation Mono");
+        let button_style = || {
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(24.0, 24.0))
+                .padding(EdgeInsets::ZERO)
+        };
+        let wrap_control = Button::with_child(
+            if wrap {
+                "Disable line wrap"
+            } else {
+                "Wrap lines"
+            },
+            crate::settings_icons::icon("text-wrap", 12.0, MUTED),
+        )
+        .style(button_style().background(if wrap {
+            Color::rgba(228, 228, 231, 255)
+        } else {
+            Color::TRANSPARENT
+        }))
+        .on_click(move || toggle.update(|wrap| *wrap = !*wrap));
+        let copy_payload = payload.clone();
+        let action = clipboard.clone();
+        let copy = Button::with_child(
+            "Copy code",
+            crate::settings_icons::icon("copy", 12.0, MUTED),
+        )
+        .style(button_style())
+        .on_click(move || action.write(copy_payload.clone()));
+        let header = Container::new()
+            .padding(EdgeInsets::only(12.0, 6.0, 6.0, 0.0))
+            .child(
+                Row::new([
+                    Widget::from(Expanded::new(SelectionContainer::disabled(
+                        Text::new(language.clone()).style(mono(10.0).color(MUTED)),
+                    ))),
+                    wrap_control.into(),
+                    SizedBox::new().width(2.0).into(),
+                    copy.into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            );
+        let text = Text::new(payload.clone())
+            .soft_wrap(wrap)
+            .style(mono(13.0).color(INK));
+        let content = if wrap {
+            Widget::from(text)
+        } else {
+            SingleChildScrollView::new(text)
+                .scroll_direction(Axis::Horizontal)
+                .into()
+        };
+        Container::new()
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::rgba(244, 244, 245, 255))
+                    .border(Border::new(1.0, Color::rgba(228, 228, 231, 179)))
+                    .border_radius(BorderRadius::all(Radius::circular(8.0))),
+            )
+            .child(
+                Column::new([
+                    Widget::from(header),
+                    Container::new()
+                        .padding(EdgeInsets::symmetric(14.4, 12.8))
+                        .child(content)
+                        .into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+            .into()
+    })
     .into()
 }
 
@@ -258,6 +453,7 @@ fn markdown_list(
     start: Option<u64>,
     items: &[PreviewListItem],
     toggle: Option<TaskToggle>,
+    focus_states: &RefCell<std::collections::BTreeMap<usize, TaskFocus>>,
 ) -> Widget {
     let body = css_text(14.0, 22.75).color(INK);
     let marker_style = body.clone().font_features("\"tnum\" 1");
@@ -273,7 +469,15 @@ fn markdown_list(
                 // marker and is followed by its 0.35em inline margin.
                 Container::new()
                     .padding(EdgeInsets::only(0.0, 4.875, 4.9, 0.0))
-                    .child(task_checkbox(marker, toggle.clone()))
+                    .child(task_checkbox(
+                        marker,
+                        toggle.clone(),
+                        focus_states
+                            .borrow_mut()
+                            .entry(marker.byte)
+                            .or_default()
+                            .clone(),
+                    ))
                     .into()
             } else {
                 let label = start
@@ -313,7 +517,7 @@ fn markdown_list(
     ))
 }
 
-fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>) -> Widget {
+fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>, focus: TaskFocus) -> Widget {
     let enabled = toggle.is_some();
     let blue = Color::rgba(0, 117, 255, 255);
     let border = if marker.checked {
@@ -339,33 +543,54 @@ fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>) -> Widget {
                 .border_radius(BorderRadius::all(Radius::circular(2.0))),
         )
         .child(check);
-    let mut surface = ActionSurface::with_child(mark)
+    let Some(toggle) = toggle else {
+        return incular::widgets::Semantics::new(mark)
+            .container(true)
+            .role(SemanticRole::Checkbox)
+            .label("Toggle task")
+            .enabled(false)
+            .focusable(false)
+            .checked(marker.checked)
+            .into();
+    };
+    let pointer_toggle = toggle.clone();
+    let pointer_focus = focus.node.clone();
+    let gesture = GestureDetector::new(mark).on_tap(move || {
+        pointer_focus.request_focus();
+        pointer_toggle(marker);
+    });
+    let keyboard_toggle = toggle.clone();
+    let down = focus.space_down.clone();
+    let blur = down.clone();
+    let keyboard = Focus::new(gesture)
+        .node(focus.node.clone())
+        .include_semantics(false)
+        .on_focus_change(move |focused| {
+            if !focused {
+                blur.set(false);
+            }
+        })
+        .on_key_event(move |_, event| {
+            if event.code != Code::Space || event.is_composing {
+                return KeyEventResult::Ignored;
+            }
+            if event.state.is_down() {
+                down.set(true);
+            } else if down.replace(false) {
+                keyboard_toggle(marker);
+            }
+            KeyEventResult::Handled
+        });
+    incular::widgets::Semantics::new(keyboard)
+        .container(true)
+        .role(SemanticRole::Checkbox)
         .label("Toggle task")
         .enabled(enabled)
-        .policy(ActionPolicy {
-            feedback_enabled: false,
-            splash: ActionSplashPolicy::None,
-            transition_duration: Duration::ZERO,
-        });
-    if let Some(toggle) = toggle {
-        surface = surface.on_press(move || toggle(marker));
-    }
-    let actions = enabled
-        .then_some([SemanticActionKind::Focus, SemanticActionKind::Activate])
-        .into_iter()
-        .flatten();
-    Widget::from(surface).semantics(
-        incular::widgets::internal::ExplicitSemantics::new(SemanticRole::Checkbox)
-            .label("Toggle task")
-            .state(SemanticState {
-                enabled,
-                has_enabled_state: true,
-                focusable: enabled,
-                checked: Some(marker.checked.into()),
-                ..Default::default()
-            })
-            .actions(actions),
-    )
+        .focusable(true)
+        .checked(marker.checked)
+        .on_focus(move || focus.node.request_focus())
+        .on_tap(move || toggle(marker))
+        .into()
 }
 
 fn inline_text(runs: &[InlineRun], base: TextStyle) -> Widget {

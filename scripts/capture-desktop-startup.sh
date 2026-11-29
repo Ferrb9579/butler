@@ -2495,7 +2495,8 @@ file_markdown_fixture_visible() {
 capture_native_file_markdown() {
   local window=$1 prefix="$out/$2-file-markdown" tick
   local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
-  touch "$marker" "$out/$2-file-markdown-clipboard-unverified" "$out/$2-file-markdown-task-unverified" || return 1
+  touch "$marker" "$out/$2-file-markdown-clipboard-unverified" \
+    "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2530,7 +2531,7 @@ capture_native_file_markdown_clipboard() {
   local window=$1 coords x y tick prefix="$out/$2-file-markdown"
   local marker="$out/$2-file-markdown-clipboard-unverified"
   local rendered="$prefix-rendered.png" clipboard="$prefix-clipboard.txt"
-  local expected=$'Plain heading\n\nSoft line joins.\n\nSecond block.'
+  local expected=$'# Plain heading\n\nSoft\r\nline joins.\n\nSecond block.'
   coords=$(settings_phrase "$rendered" '270x200+746+76' 'Soft line joins' 11) || return 1
   read -r x y <<<"$coords"
   (( x >= 746 && x <= 1016 && y >= 76 && y <= 276 )) || return 1
@@ -2543,14 +2544,56 @@ capture_native_file_markdown_clipboard() {
   for ((tick=0; tick<10; tick++)); do
     if timeout 3s xclip -selection clipboard -out >"$clipboard" 2>/dev/null &&
        cmp -s -- "$clipboard" <(printf '%s' "$expected"); then
-      printf '%s\n' 'Exact rendered heading and paragraph boundaries, with no YAML, source markers, or page chrome.' \
+      printf '%s\n' 'Exact rendered Markdown serialization with heading marker, authored CRLF soft break, and no YAML or page chrome.' \
         >"$prefix-clipboard-notes.txt" || return 1
-      rm -f -- "$marker"
+      rm -f -- "$marker" || return 1
+      if capture_native_markdown_html "$prefix"; then
+        rm -f -- "$out/$2-file-markdown-clipboard-html-unverified" || return 1
+      else
+        echo "Optional $2 rendered file HTML clipboard flavor did not verify" >&2
+      fi
       return 0
     fi
     sleep 0.3
   done
   return 1
+}
+
+capture_native_markdown_html() {
+  local prefix=$1 file="$1-clipboard.html"
+  timeout 3s xclip -selection clipboard -target text/html -out >"$file" 2>/dev/null || return 1
+  python3 - "$file" <<'PYTHON' || return 1
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+import sys
+
+class ClipboardFragment(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.blocks = []
+    def handle_starttag(self, tag, attrs):
+        if tag in ("h1", "p"):
+            self.stack.append([tag, ""])
+    def handle_data(self, value):
+        if self.stack:
+            self.stack[-1][1] += value
+    def handle_endtag(self, tag):
+        if self.stack and self.stack[-1][0] == tag:
+            name, value = self.stack.pop()
+            self.blocks.append((name, re.sub(r"\s+", " ", value).strip()))
+
+source = Path(sys.argv[1]).read_bytes().decode("utf-8")
+assert "Topazine" not in source
+fragment = ClipboardFragment()
+fragment.feed(source)
+assert fragment.blocks == [
+    ("h1", "Plain heading"), ("p", "Soft line joins."), ("p", "Second block.")
+], fragment.blocks
+PYTHON
+  printf '%s\n' 'Native text/html contains the same heading and paragraphs, without frontmatter or page chrome.' \
+    >"$prefix-clipboard-html-notes.txt"
 }
 
 capture_native_file_markdown_task() {

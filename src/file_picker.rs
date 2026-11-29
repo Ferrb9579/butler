@@ -877,7 +877,7 @@ impl Files {
                             .editors
                             .borrow()
                             .get(&(active.key.root.clone(), active.key.path.clone()))
-                            .map(crate::file_editor::Editor::draft_text);
+                            .map(crate::file_editor::Editor::markdown_source);
                         self.project_markdown(active.id, draft.as_deref().unwrap_or(source))
                     })
                 }
@@ -1049,7 +1049,7 @@ impl Files {
                         .get(&(active.key.root.clone(), active.key.path.clone()))
                         .cloned();
                     let toggle_task = editor.map(|editor| {
-                        let expected = editor.draft_text();
+                        let expected = editor.markdown_source();
                         Rc::new(move |marker| editor.toggle_rendered_task(&expected, marker))
                             as crate::file_markdown_view::TaskToggle
                     });
@@ -1063,6 +1063,7 @@ impl Files {
                         &markdown.expect("supported Markdown blocks"),
                         toggle_task,
                         selection,
+                        self.clipboard.clone(),
                     )
                 }
                 PaneContent::Text(_) if has_text => {

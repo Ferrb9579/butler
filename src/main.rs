@@ -5900,6 +5900,19 @@ mod ui_tests {
                         .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
                         .ok()
                         .and_then(|transfer| transfer.plain_text_value().ok().flatten());
+                    let html = runtime
+                        .read_clipboard(TransferReadRequest::format(TransferFormat::Html))
+                        .ok()
+                        .and_then(|transfer| {
+                            transfer.materialize(&TransferFormat::Html).ok().flatten()
+                        })
+                        .and_then(|data| {
+                            if let incular::platform::TransferData::Text(text) = data {
+                                Some(text)
+                            } else {
+                                None
+                            }
+                        });
                     let semantics = runtime.tree().semantics();
                     let mut nodes = semantics.roots().to_vec();
                     let mut positions = [None; 2];
@@ -5916,16 +5929,21 @@ mod ui_tests {
                         }
                         nodes.extend(node.children.iter().copied());
                     }
-                    send.send((copied, positions)).unwrap();
+                    send.send((copied, html, positions)).unwrap();
                 });
                 app.process_runtime_work();
-                let (copied, [ordinary, quoted]) = receive.try_recv().unwrap();
+                let (copied, html, [ordinary, quoted]) = receive.try_recv().unwrap();
                 let copied = copied.expect("rendered selection copied");
+                let html = html.expect("rendered HTML clipboard flavor");
+                assert!(html.starts_with("<meta charset=\"utf-8\"><h2>Rendered heading</h2>"));
+                assert!(html.contains("<blockquote><p>Quoted preview.</p></blockquote><hr>"));
+                assert!(html.contains("<strong>bold</strong> and <em>italic</em>"));
+                assert!(!html.contains("/manual/start/"));
                 let inset = quoted.unwrap() - ordinary.unwrap();
                 assert!((inset - 14.8).abs() < 0.25, "quote inset: {inset}");
                 assert_eq!(
                     copied.as_ref(),
-                    "Rendered heading\n\nFolded paragraph text.\n\nQuoted preview.\n\nStyled bold and italic beside strike.",
+                    "## Rendered heading\n\nFolded\r\nparagraph text.\n\n> Quoted preview.\n\n---\n\nStyled **bold** and *italic* beside ~~strike~~.",
                 );
             }
             assert_eq!(fs::read_to_string(&sample).unwrap(), source);
@@ -6009,6 +6027,72 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
 
+    #[test]
+    fn rendered_plain_code_copies_literal_bytes_and_uses_its_own_wrap_control() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("literal.md");
+        let code = "  $ literal /local/@value\nline with trailing spaces  \n";
+        let source = format!("# Example\n\n```text\n{code}\n```\n");
+        fs::write(&path, &source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Literal fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("literal").unwrap();
+            let wait_for = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait_for("Open file: literal.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for("Show markdown source"));
+            assert!(wait_for("Disable line wrap"));
+            sim.click("Disable line wrap").unwrap();
+            assert!(wait_for("Wrap lines"));
+            sim.click("Wrap lines").unwrap();
+            assert!(wait_for("Disable line wrap"));
+            sim.click("Copy code").unwrap();
+            assert!(sim.focus("Run in terminal").is_err());
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let copied = runtime
+                .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                .unwrap()
+                .plain_text_value()
+                .unwrap()
+                .unwrap();
+            send.send(copied).unwrap();
+        });
+        app.process_runtime_work();
+        assert_eq!(receive.try_recv().unwrap().as_ref(), code);
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rendered_file_task_click_and_keyboard_save_only_the_marker() {
@@ -6032,53 +6116,93 @@ mod ui_tests {
             .save_rendered_file_markdown(true)
             .unwrap();
 
-        for (keyboard, expected) in [(false, checked.as_str()), (true, unchecked)] {
-            let mut app =
-                application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
-            let target = path.clone();
-            let expected_in_callback = expected.to_owned();
-            interact(&mut app, move |sim| {
-                let primary = if cfg!(target_os = "macos") {
-                    Code::MetaLeft
-                } else {
-                    Code::ControlLeft
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("tasks").unwrap();
+            let wait_for = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait_for("Open file: tasks.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for("Show markdown source"));
+            assert!(wait_for("Review pull requests"));
+        });
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(1280.0, 800.0));
+        let flush = |app: &mut Application| {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, bounds, Instant::now())
+                .unwrap()
+                .unwrap();
+        };
+        flush(&mut app);
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
                 };
-                sim.key_down(primary).unwrap();
-                sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
-                    .unwrap();
-                sim.key_up(primary).unwrap();
-                sim.type_text("tasks").unwrap();
-                let wait_for = |name| {
-                    (0..95).any(|_| {
-                        if sim.focus(name).is_ok() {
-                            return true;
-                        }
-                        thread::sleep(Duration::from_millis(10));
-                        false
-                    })
-                };
-                assert!(wait_for("Open file: tasks.md"));
-                sim.press(Code::Enter).unwrap();
-                assert!(wait_for("Show markdown source"));
-                assert!(wait_for("Review pull requests"));
-                assert!(wait_for("Toggle task"));
-                if keyboard {
-                    sim.press(Code::Space).unwrap();
-                } else {
-                    sim.click("Toggle task").unwrap();
+                if node.role == SemanticRole::Checkbox
+                    && node.label.as_deref() == Some("Toggle task")
+                {
+                    send.send(node.bounds).unwrap();
+                    return;
                 }
-                assert_ne!(
-                    fs::read_to_string(target).unwrap(),
-                    expected_in_callback,
-                    "not a synchronous overwrite"
-                );
-            });
+                ids.extend(node.children.iter().copied());
+            }
+        });
+        app.process_runtime_work();
+        let target = receive.try_recv().unwrap();
+        let position = Offset::new(
+            target.origin.x + target.size.width / 2.0,
+            target.origin.y + target.size.height / 2.0,
+        );
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                incular::platform::PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 1,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Down {
+                        PRIMARY_POINTER_BUTTON
+                    } else {
+                        0
+                    },
+                    button: Some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position,
+                }),
+            ));
+        }
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            unchecked,
+            "not a synchronous overwrite"
+        );
+        let wait_disk = |app: &mut Application, expected: &str| {
             let start = Instant::now();
             loop {
-                // Rebuild frames and poll Incular's real delayed file save.
-                interact(&mut app, |sim| {
-                    let _ = sim.focus("Toggle task");
-                });
+                flush(app);
                 if fs::read_to_string(&path).unwrap() == expected {
                     break;
                 }
@@ -6088,7 +6212,11 @@ mod ui_tests {
                 );
                 thread::sleep(Duration::from_millis(16));
             }
-        }
+        };
+        wait_disk(&mut app, &checked);
+        // No synthetic focus call after the click or the checked-state rebuild.
+        interact(&mut app, |sim| sim.press(Code::Space).unwrap());
+        wait_disk(&mut app, unchecked);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
