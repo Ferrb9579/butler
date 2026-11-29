@@ -1,4 +1,5 @@
 mod about_settings;
+mod archive_notice;
 mod archive_settings;
 mod assistant_markdown;
 mod branch_lookup;
@@ -160,6 +161,7 @@ fn application_with_services(
     let provider_names = provider_settings::Names::new(profile.clone());
     let project_base = thread_settings::ProjectBase::new(profile.clone());
     let history_store = state.as_ref().map(ThreadStore::new);
+    let archive_undo = archive_notice::Undo::default();
     let details_profile = state.clone();
     let details_clipboard = thread_details::ClipboardWriter::default();
     let clipboard_for_rows = details_clipboard.clone();
@@ -306,6 +308,7 @@ fn application_with_services(
                             || (picker == Picker::Files
                                 && matches!(code, Code::KeyP | Code::KeyF | Code::Escape)))))
         });
+        shell_keys.set_archive_undo(None);
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
             let error_signal = error.clone();
@@ -664,6 +667,7 @@ fn application_with_services(
                 let archive_current = selected_thread.clone();
                 let archive_jump = message_jump.clone();
                 let archive_title = thread_title_editor.clone();
+                let archive_offer = archive_undo.clone();
                 let archive_thread = move |id| {
                     let actual = archive_project
                         .get()
@@ -672,19 +676,29 @@ fn application_with_services(
                     if actual.as_ref() != Some(&archive_workspace) {
                         return;
                     }
-                    let result = archive_store
+                    let receipt = match archive_store
                         .as_ref()
                         .ok_or_else(|| std::io::Error::other("No local profile."))
-                        .and_then(|store| store.set_archived(id, &archive_workspace, true));
-                    if let Err(error) = result {
-                        archive_error.set(Some(format!("Failed to archive thread: {error}")));
-                        return;
-                    }
-                    if archive_current.get().is_some_and(|thread| thread.id == id) {
+                        .and_then(|store| store.archive_with_undo(id, &archive_workspace))
+                    {
+                        Ok(Some(receipt)) => receipt,
+                        Ok(None) => return,
+                        Err(error) => {
+                            archive_error.set(Some(format!("Failed to archive thread: {error}")));
+                            return;
+                        }
+                    };
+                    let reopen_after_undo =
+                        archive_current.get().is_some_and(|thread| thread.id == id);
+                    if reopen_after_undo {
                         archive_title.clear();
                         archive_jump.set(None);
                         archive_current.set(None);
                     }
+                    archive_offer.offer(butler::archive_undo::Entry {
+                        receipt,
+                        reopen_after_undo,
+                    });
                     archive_history.set(
                         archive_history
                             .get()
@@ -695,6 +709,66 @@ fn application_with_services(
                     archive_revision.set(archive_revision.get().wrapping_add(1));
                     archive_error.set(None);
                 };
+                let undo_activation: Rc<dyn Fn()> = {
+                    let state = archive_undo.clone();
+                    let store = history_store.clone();
+                    let active = active_project.clone();
+                    let scratch = scratch_open.clone();
+                    let history = thread_history.clone();
+                    let candidates = message_history_revision.clone();
+                    let selected = selected_thread.clone();
+                    let error = history_error.clone();
+                    Rc::new(move || {
+                        let Some(store) = store.as_ref() else { return };
+                        let scope = active
+                            .get()
+                            .map(|project| Workspace::Local(project.root))
+                            .or_else(|| scratch.get().then_some(Workspace::Scratch));
+                        let entries = state.take();
+                        if entries.is_empty() {
+                            return;
+                        }
+                        let mut fail = None;
+                        for entry in entries {
+                            if let Err(cause) = store.undo_archive(&entry.receipt) {
+                                fail = Some(format!("Failed to undo archive: {cause}"));
+                                continue;
+                            }
+                            if entry.reopen_after_undo
+                                && scope.as_ref() == Some(&entry.receipt.workspace)
+                                && selected.get().is_none()
+                            {
+                                if let Ok(Some(thread)) = store.load_active(entry.receipt.id)
+                                    && store.workspace_directory(&thread).is_ok()
+                                {
+                                    selected.set(Some(thread));
+                                }
+                            }
+                        }
+                        if let Some(scope) = scope {
+                            match store.history(&scope) {
+                                Ok(rows) => {
+                                    history.set(rows);
+                                }
+                                Err(cause) => {
+                                    fail = Some(format!("Could not read threads: {cause}"))
+                                }
+                            }
+                        }
+                        error.set(fail);
+                        candidates.set(candidates.get().wrapping_add(1));
+                    })
+                };
+                let archive_notice = archive_undo.view(cx, undo_activation.clone());
+                let shortcut_state = archive_undo.clone();
+                shell_keys.set_archive_undo(Some(Rc::new(move |is_undo| {
+                    if show_sidebar && shortcut_state.shortcut(is_undo) {
+                        undo_activation();
+                        true
+                    } else {
+                        false
+                    }
+                })));
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -738,6 +812,7 @@ fn application_with_services(
                     move || menu_find(),
                     history_error.get(),
                     sidebar_search.clone(),
+                    archive_notice,
                     add_project,
                     move |id, seed| {
                         let outcome = (|| {
@@ -993,7 +1068,9 @@ fn application_with_services(
             let archive_error = history_error.clone();
             let archive_store = history_store.clone();
             let archive_revision = message_history_revision.clone();
-            let refresh_archived_history = move || {
+            let invalidate_undo = archive_undo.clone();
+            let refresh_archived_history = move |id, workspace: &Workspace| {
+                invalidate_undo.invalidate(id, workspace);
                 let scope = archive_active
                     .get()
                     .map(|project| Workspace::Local(project.root))
@@ -3754,6 +3831,53 @@ mod ui_tests {
                 sim.focus("Thread actions for An archive candidate")
                     .is_err()
             );
+        });
+        interact(&mut app, |sim| {
+            sim.click("Undo archive").unwrap();
+            sim.focus("Open thread: An archive candidate").unwrap();
+            sim.focus("Thread actions for An archive candidate")
+                .unwrap();
+            assert!(sim.focus("Undo archive").is_err());
+        });
+        assert_eq!(store.load_active(first.id).unwrap(), Some(first.clone()));
+        right_click(&mut app);
+        interact(&mut app, |sim| {
+            sim.click("Archive").unwrap();
+            assert!(sim.focus("Open thread: An archive candidate").is_err());
+        });
+        interact(&mut app, |sim| {
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("z".into()), Code::KeyZ)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            sim.focus("Open thread: An archive candidate").unwrap();
+            sim.focus("Thread actions for An archive candidate")
+                .unwrap();
+        });
+        assert_eq!(store.load_active(first.id).unwrap(), Some(first.clone()));
+        right_click(&mut app);
+        interact(&mut app, |sim| {
+            sim.click("Archive").unwrap();
+            assert!(sim.focus("Open thread: An archive candidate").is_err());
+        });
+        interact(&mut app, |sim| {
+            sim.press(Code::F9).unwrap();
+            let modifier = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(modifier).unwrap();
+            sim.press_key(KeyboardKey::Character("z".into()), Code::KeyZ)
+                .unwrap();
+            sim.key_up(modifier).unwrap();
+            assert!(sim.focus("Open thread: An archive candidate").is_err());
+            sim.focus("Undo archive").unwrap();
         });
         assert_eq!(store.load_active(first.id).unwrap(), None);
         assert_eq!(store.load(first.id).unwrap(), Some(first.clone()));

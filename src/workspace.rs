@@ -106,6 +106,7 @@ pub fn draft(
     open_find: impl Fn() + 'static,
     history_error: Option<String>,
     search: Search,
+    archive_notice: Option<Widget>,
     add_project: Option<impl Fn() + Clone + 'static>,
     open_thread: impl Fn(uuid::Uuid, Option<(MessageHit, String)>) + Clone + 'static,
     new_thread: impl Fn() + Clone + 'static,
@@ -318,6 +319,7 @@ pub fn draft(
                 },
             )),
             threads,
+            archive_notice.clone(),
         )
     });
     let header = Container::new()

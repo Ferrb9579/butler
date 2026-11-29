@@ -1,3 +1,4 @@
+pub mod archive_undo;
 pub mod changed_file_kind;
 pub mod clone_runner;
 pub mod clone_stage;

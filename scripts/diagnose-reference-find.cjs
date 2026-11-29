@@ -257,7 +257,8 @@ async function main() {
   const diagnosticPng = process.argv[7];
   const markdown = process.argv[8] === "--markdown-fixture";
   const fileStyles = process.argv[8] === "--file-preview-styles";
-  const branch = markdown || fileStyles ? undefined : process.argv[8];
+  const archive = process.argv[8] === "--archive-panel";
+  const branch = markdown || fileStyles || archive ? undefined : process.argv[8];
   const failures = { page: 0, console: 0 };
   const report = (summary) => fs.writeFileSync(process.argv[3], JSON.stringify(summary) + "\n", {
     mode: 0o600,
@@ -303,6 +304,25 @@ async function main() {
       ({ width, height }) => innerWidth === width && innerHeight === height,
       size, { timeout: 8_000 },
     );
+
+    if (archive) {
+      stage = "archive-settings-ready";
+      if (ready === undefined) throw new Error("Native Archive readiness file is required");
+      const archivedRow = page.locator("li[data-thread-item]", { hasText: "Release launch check" });
+      await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 12_000 });
+      const archiveLink = page.getByText("Archive", { exact: true });
+      await archiveLink.first().waitFor({ state: "attached", timeout: 8_000 });
+      if (await archivedRow.count()) throw new Error("Archive seed unexpectedly appeared in active history");
+      const pid = app.process().pid;
+      if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid Electron PID");
+      report({ stage, fixtureOnly: true, nativeSize: size, failures });
+      fs.writeFileSync(`${ready}.tmp`, `${pid} ${xid}\n`, { mode: 0o600, flag: "wx" });
+      fs.renameSync(`${ready}.tmp`, ready);
+      app.once("close", onStop);
+      const expires = Date.now() + 45_000;
+      while (!stop.signal.aborted && Date.now() < expires) await delay(150);
+      return;
+    }
 
     stage = "thread";
     const thread = page.locator("li[data-thread-item]", { hasText: "Release launch check" });

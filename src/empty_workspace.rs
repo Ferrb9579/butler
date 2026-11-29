@@ -12,7 +12,7 @@ use incular::{
 use std::time::Duration;
 
 pub(crate) const PAGE: Color = Color::rgba(252, 252, 252, 255);
-const SIDEBAR: Color = Color::rgba(249, 249, 249, 255);
+pub(crate) const SIDEBAR: Color = Color::rgba(249, 249, 249, 255);
 pub(crate) const RULE: Color = Color::rgba(228, 228, 231, 255);
 pub(crate) const INK: Color = Color::rgba(38, 38, 38, 255);
 pub(crate) const MUTED: Color = Color::rgba(113, 113, 122, 255);
@@ -81,6 +81,7 @@ pub fn view(
             open_settings,
             None,
             Vec::new(),
+            None,
         )
     } else {
         SizedBox::new().width(0.0).into()
@@ -114,6 +115,7 @@ pub(crate) fn sidebar(
     open_settings: impl Fn() + 'static,
     search_input: Option<Widget>,
     threads: Vec<Widget>,
+    archive_notice: Option<Widget>,
 ) -> Widget {
     let empty_caption = project.unwrap_or(if open_project.is_some() {
         "No projects yet"
@@ -199,6 +201,10 @@ pub(crate) fn sidebar(
     } else {
         search_field
     };
+    let footer_notice = archive_notice.map_or_else(
+        || Widget::from(SizedBox::shrink()),
+        |notice| Widget::from(Expanded::new(notice)),
+    );
     Container::new()
         .width(255.0)
         .color(SIDEBAR)
@@ -238,6 +244,7 @@ pub(crate) fn sidebar(
                         .on_click(open_settings)
                         .into(),
                     toolbar_glyph("chart-no-axes-column", 16.0, MUTED),
+                    footer_notice,
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .into(),

@@ -41,6 +41,8 @@ struct StoredConversation {
     created_at_millis: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archived_at_millis: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_version: Option<Uuid>,
 }
 
 impl StoredConversation {
@@ -93,6 +95,16 @@ pub struct ArchivedThread {
     pub created_at_millis: Option<u64>,
 }
 
+/// A short-lived Undo can only restore the exact archive operation from
+/// which it was created, even if a thread is restored and rearchived in the
+/// same millisecond. This receipt does not authorize deleting anything.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveReceipt {
+    pub id: Uuid,
+    pub workspace: Workspace,
+    version: Uuid,
+}
+
 #[derive(Clone, Debug)]
 pub struct ThreadStore {
     state: PathBuf,
@@ -134,6 +146,7 @@ impl ThreadStore {
             title: None,
             created_at_millis: Some(epoch_millis(SystemTime::now())?),
             archived_at_millis: None,
+            archive_version: None,
         })
     }
 
@@ -171,6 +184,31 @@ impl ThreadStore {
     /// An identical retry neither changes the archive timestamp nor bumps
     /// recent activity in the restored workspace.
     pub fn set_archived(&self, id: Uuid, workspace: &Workspace, archived: bool) -> io::Result<()> {
+        self.change_archive(id, workspace, archived, None)
+            .map(|_| ())
+    }
+
+    /// The receipt exists only for a new archive, not an idempotent retry.
+    pub fn archive_with_undo(
+        &self,
+        id: Uuid,
+        workspace: &Workspace,
+    ) -> io::Result<Option<ArchiveReceipt>> {
+        self.change_archive(id, workspace, true, None)
+    }
+
+    pub fn undo_archive(&self, receipt: &ArchiveReceipt) -> io::Result<()> {
+        self.change_archive(receipt.id, &receipt.workspace, false, Some(receipt.version))
+            .map(|_| ())
+    }
+
+    fn change_archive(
+        &self,
+        id: Uuid,
+        workspace: &Workspace,
+        archived: bool,
+        expected_version: Option<Uuid>,
+    ) -> io::Result<Option<ArchiveReceipt>> {
         let _lock = self.lock(id)?;
         let mut stored = self
             .load_record(id)?
@@ -181,16 +219,34 @@ impl ThreadStore {
                     "Thread not found in this workspace.",
                 )
             })?;
+        if let Some(version) = expected_version
+            && (stored.archived_at_millis.is_none() || stored.archive_version != Some(version))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "This archive has already been restored or replaced.",
+            ));
+        }
         if stored.archived_at_millis.is_some() == archived {
-            return Ok(());
+            return Ok(None);
         }
         let modified = fs::metadata(self.record(id))?.modified()?;
-        stored.archived_at_millis = if archived {
-            Some(epoch_millis(SystemTime::now())?)
+        let receipt = if archived {
+            let version = Uuid::new_v4();
+            stored.archived_at_millis = Some(epoch_millis(SystemTime::now())?);
+            stored.archive_version = Some(version);
+            Some(ArchiveReceipt {
+                id,
+                workspace: workspace.clone(),
+                version,
+            })
         } else {
+            stored.archived_at_millis = None;
+            stored.archive_version = None;
             None
         };
-        self.write_preserving_modified(&stored, Some(modified))
+        self.write_preserving_modified(&stored, Some(modified))?;
+        Ok(receipt)
     }
 
     /// Return exact workspace-scoped archived threads, newest archived first
@@ -615,6 +671,52 @@ mod tests {
             reopened.history(&thread.workspace).unwrap()[0].id,
             thread.id
         );
+    }
+
+    #[test]
+    fn undo_token_cannot_restore_an_archive_that_was_replaced() {
+        let tmp = Temp::new();
+        let root = tmp.0.join("root");
+        fs::create_dir(&root).unwrap();
+        let workspace = Workspace::Local(root);
+        let store = ThreadStore::new(tmp.0.join("profile"));
+        let original = Conversation {
+            id: Uuid::new_v4(),
+            workspace: workspace.clone(),
+            prompt: "Keep source history".into(),
+            reply: "Keep exact bytes".into(),
+            follow_ups: vec![],
+        };
+        store.save(&original).unwrap();
+        let before = fs::read(store.record(original.id)).unwrap();
+        let prior = store
+            .archive_with_undo(original.id, &workspace)
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .archive_with_undo(original.id, &workspace)
+                .unwrap()
+                .is_none()
+        );
+        store.set_archived(original.id, &workspace, false).unwrap();
+        let latest = store
+            .archive_with_undo(original.id, &workspace)
+            .unwrap()
+            .unwrap();
+        assert_ne!(prior, latest);
+        assert_eq!(
+            store.undo_archive(&prior).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(store.load_active(original.id).unwrap(), None);
+        store.undo_archive(&latest).unwrap();
+        assert_eq!(
+            store.undo_archive(&latest).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(store.record(original.id)).unwrap(), before);
+        assert_eq!(store.load_active(original.id).unwrap(), Some(original));
     }
 
     #[test]

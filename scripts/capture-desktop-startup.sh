@@ -36,7 +36,7 @@ capture_one() (
   local log="$out/$name.log"
   mkdir -p -m 700 "$runtime"/{config,cache,data,state,run}
   if [[ "$name" == t3-thread-find || "$name" == t3-compact-details || "$name" == t3-branch-details ||
-        "$name" == t3-markdown-find || "$name" == t3-file-preview ]]; then
+        "$name" == t3-markdown-find || "$name" == t3-file-preview || "$name" == t3-archive-panel ]]; then
     # The upstream release smoke launches the pinned executable directly and
     # opens the thread by its DOM row. Use that known-good navigation only
     # for this optional fixture, then keep the actual Electron window alive
@@ -49,6 +49,7 @@ capture_one() (
     if [[ "$name" == t3-branch-details ]]; then set -- "$@" "$BRANCH_DETAILS_REF"; fi
     if [[ "$name" == t3-markdown-find ]]; then set -- "$@" --markdown-fixture; fi
     if [[ "$name" == t3-file-preview ]]; then set -- "$@" --file-preview-styles; fi
+    if [[ "$name" == t3-archive-panel ]]; then set -- "$@" --archive-panel; fi
     # Do not upload raw helper or Chromium logs.
     log=/dev/null
   elif [[ "$name" == butler-compact-details ]]; then
@@ -100,6 +101,13 @@ capture_one() (
   if [[ "$name" == t3 || "$name" == t3-new-project-form || "$name" == t3-git-url-review ||
         "$name" == t3-local-folder-match || "$name" == t3-sidebar-toggle || "$name" == butler ]]; then
     await_text "$window" "$out/$name-startup.png" 'Start without an agent' '240x42+270+601'
+  elif [[ "$name" == *-archive-panel ]]; then
+    if [[ "$name" == butler-archive-panel ]]; then
+      await_project_phrase "$window" "$out/$name-active.png" '251x60+0+103' 'Launch Check' 11 >/dev/null || return 1
+      ! settings_phrase "$out/$name-active.png" '239x302+5+118' 'Release launch check' 11 >/dev/null || return 1
+      xdotool windowfocus "$window" key --clearmodifiers ctrl+comma || return 1
+    fi
+    await_project_phrase "$window" "$out/$name-startup.png" '420x56+280+41' 'Settings' 11 >/dev/null || return 1
   elif [[ "$name" == butler-project-reopened ]]; then
     await_text "$window" "$out/$name-startup.png" 'Parity[[:space:]]*Fixture'
   elif [[ "$name" == butler-relative-create ]]; then
@@ -346,6 +354,8 @@ capture_one() (
     fi
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
+  elif [[ "$name" == *-archive-panel ]]; then
+    capture_native_populated_archive "$window" "${name%%-*}"
   fi
 )
 
@@ -526,6 +536,44 @@ capture_archive_settings_empty() {
   settings_phrase "$evidence" "$body" 'No archived threads' >/dev/null || return 1
   settings_phrase "$evidence" "$body" 'Archived threads will appear here' >/dev/null || return 1
   rm -f -- "$marker"
+}
+
+capture_native_populated_archive() {
+  local window=$1 app=$2 prefix="$out/$2-archive-panel"
+  local marker="$prefix-unverified" content='920x400+300+102'
+  touch "$marker" || return 1
+  click_settings_phrase "$window" "$prefix-target.png" '218x704+52+48' 'Archive' 180 700 || return 1
+  wait_for_settings_view "$window" "$prefix-open.png" 'Archive' 'Launch Check' || return 1
+  settings_phrase "$prefix-open.png" "$content" 'Release launch check' 11 >/dev/null || return 1
+  settings_phrase "$prefix-open.png" "$content" 'Archived' 11 >/dev/null || return 1
+  settings_phrase "$prefix-open.png" "$content" 'Created' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-open.png" "$content" 'No archived threads' 11 >/dev/null || return 1
+  printf '%s
+' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No action was executed.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+verify_native_archive_panels() {
+  local source=$1 root="$tmp/paired-archive-panel" app name runtime binary rc
+  mkdir -m 700 -- "$root" || return 1
+  touch "$out/t3-archive-panel-unverified" "$out/butler-archive-panel-unverified" "$out/archive-panel-pair-unverified" || return 1
+  python3 "$(dirname -- "${BASH_SOURCE[0]}")/seed-archive-desktop-fixture.py" "$source" "$root" || return 1
+  for app in t3 butler; do
+    name="$app-archive-panel"
+    runtime="$root/$name"
+    mkdir -m 700 -- "$runtime/home" || return 1
+    binary="$butler"; [[ "$app" != t3 ]] || binary="$t3/t3code"
+    HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false \
+      T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 \
+      CAPTURE_PROFILE="paired-archive-panel/$name" capture_one "$name" "$binary"
+    rc=$?
+    (( rc == 0 )) || printf '%s: optional archive panel did not verify
+' "$app" >&2
+  done
+  [[ ! -e "$out/t3-archive-panel-unverified" && ! -e "$out/butler-archive-panel-unverified" ]] || return 1
+  cmp -s -- "$out/t3-archive-panel-notes.txt" "$out/butler-archive-panel-notes.txt" || return 1
+  compare_frames t3-archive-panel-open butler-archive-panel-open archive-panel '926x408+304+95' || return 1
+  rm -f -- "$out/archive-panel-pair-unverified"
 }
 
 assert_provider_gate() {
@@ -5201,6 +5249,15 @@ if [[ "${CAPTURE_BRANCH_DETAILS:-0}" == 1 ]]; then
   set -e
   if (( branch_rc != 0 )); then
     echo 'Optional native branch details did not complete; see unverified markers' >&2
+  fi
+fi
+if [[ "${CAPTURE_BRANCH_DETAILS:-0}" == 1 && -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then
+  set +e
+  verify_native_archive_panels "$CAPTURE_THREAD_FIND_DB"
+  archive_rc=$?
+  set -e
+  if (( archive_rc != 0 )); then
+    echo 'Optional native populated Archive did not complete; see unverified markers' >&2
   fi
 fi
 if [[ "${CAPTURE_ASSISTANT_MARKDOWN:-0}" == 1 ]]; then

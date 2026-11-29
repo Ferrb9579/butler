@@ -22,6 +22,7 @@ struct Actions {
     review_find: Option<Rc<dyn Fn(Code, bool) -> bool>>,
     modal_dismiss: Option<Rc<dyn Fn() -> bool>>,
     thread_details: Option<Action>,
+    archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
 }
 
 #[derive(Clone, Default)]
@@ -42,6 +43,7 @@ impl ShellKeys {
             if result.is_err() {
                 return;
             }
+            let held_archive_undo = Cell::new(false);
             let listener = runtime.add_hardware_key_handler(move |event| {
                 let modifiers = event.modifiers;
                 let primary = if cfg!(target_os = "macos") {
@@ -49,12 +51,40 @@ impl ShellKeys {
                 } else {
                     modifiers.ctrl() && !modifiers.meta()
                 };
-                if !event.state.is_down()
-                    || event.repeat
-                    || event.is_composing
-                    || !allowed(event.code)
-                {
+                if !event.state.is_down() {
+                    if event.code == Code::KeyZ {
+                        held_archive_undo.set(false);
+                    }
                     return false;
+                }
+                if event.is_composing || !allowed(event.code) {
+                    return false;
+                }
+                if event.repeat {
+                    return event.code == Code::KeyZ && held_archive_undo.get();
+                }
+                let modifier_only = matches!(
+                    event.code,
+                    Code::AltLeft
+                        | Code::AltRight
+                        | Code::ControlLeft
+                        | Code::ControlRight
+                        | Code::MetaLeft
+                        | Code::MetaRight
+                        | Code::ShiftLeft
+                        | Code::ShiftRight
+                );
+                if !modifier_only {
+                    held_archive_undo.set(false);
+                    let is_undo = primary
+                        && !modifiers.shift()
+                        && !modifiers.alt()
+                        && event.code == Code::KeyZ;
+                    let archive = actions.borrow().archive_undo.clone();
+                    if archive.is_some_and(|archive| archive(is_undo)) {
+                        held_archive_undo.set(is_undo);
+                        return true;
+                    }
                 }
                 if event.code == Code::Escape
                     && !modifiers.meta()
@@ -149,6 +179,10 @@ impl ShellKeys {
         let mut actions = self.actions.borrow_mut();
         actions.new_thread = Some(Rc::new(choose));
         actions.new_here = here.map(|action| Rc::new(action) as Action);
+    }
+
+    pub fn set_archive_undo(&self, handler: Option<Rc<dyn Fn(bool) -> bool>>) {
+        self.actions.borrow_mut().archive_undo = handler;
     }
 
     pub fn set_thread_view(&self, find: Option<Action>, details: Option<Action>) {

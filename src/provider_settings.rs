@@ -295,7 +295,7 @@ pub fn overlay(
     provider_selection: Signal<usize>,
     names: Names,
     project_base: crate::thread_settings::ProjectBase,
-    archive_restored: impl Fn() + Clone + 'static,
+    archive_restored: impl Fn(uuid::Uuid, &butler::threads::Workspace) + Clone + 'static,
     go_back: impl Fn() + Clone + 'static,
     #[cfg(test)] fixture_enabled: Signal<bool>,
 ) -> Widget {

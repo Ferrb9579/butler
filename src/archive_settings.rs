@@ -97,7 +97,11 @@ impl Archive {
         }
     }
 
-    fn restore(&self, thread: &ArchivedThread, refresh_active_history: &dyn Fn()) {
+    fn restore(
+        &self,
+        thread: &ArchivedThread,
+        refresh_active_history: &dyn Fn(uuid::Uuid, &Workspace),
+    ) {
         let result = self
             .store
             .as_ref()
@@ -108,7 +112,7 @@ impl Archive {
         match result {
             Ok(()) => {
                 self.refresh();
-                refresh_active_history();
+                refresh_active_history(thread.thread.summary.id, &thread.thread.workspace);
             }
             Err(error) => {
                 self.error
@@ -117,7 +121,10 @@ impl Archive {
         }
     }
 
-    pub fn view(&self, refresh_active_history: impl Fn() + Clone + 'static) -> Widget {
+    pub fn view(
+        &self,
+        refresh_active_history: impl Fn(uuid::Uuid, &Workspace) + Clone + 'static,
+    ) -> Widget {
         let groups = self.groups.get();
         let error = self.error.get();
         let now = SystemTime::now()
