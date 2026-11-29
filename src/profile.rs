@@ -287,6 +287,28 @@ impl Profile {
         self.write_setting("rendered-file-markdown", if rendered { b"1" } else { b"0" })
     }
 
+    pub fn diff_file_tree_open(&self) -> io::Result<bool> {
+        let file = match File::open(self.directory.join("diff-file-tree-open")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(2).read_to_end(&mut bytes)?;
+        match bytes.as_slice() {
+            b"0" => Ok(false),
+            b"1" => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid Changes Files visibility.",
+            )),
+        }
+    }
+
+    pub fn save_diff_file_tree_open(&self, open: bool) -> io::Result<()> {
+        self.write_setting("diff-file-tree-open", if open { b"1" } else { b"0" })
+    }
+
     /// Independent of the preview explorer, as in t3code:diff-file-tree-width.
     pub fn diff_file_tree_width(&self) -> io::Result<Option<f32>> {
         let file = match File::open(self.directory.join("diff-file-tree-width")) {
@@ -711,6 +733,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(profile.diff_file_tree_width().unwrap(), None);
+        assert!(!profile.diff_file_tree_open().unwrap());
+        profile.save_diff_file_tree_open(true).unwrap();
+        assert!(Profile::new(&root.0).diff_file_tree_open().unwrap());
+        assert!(profile.file_explorer_open().unwrap());
+        profile.save_diff_file_tree_open(false).unwrap();
+        assert!(!Profile::new(&root.0).diff_file_tree_open().unwrap());
         profile.save_diff_file_tree_width(216.4).unwrap();
         assert_eq!(
             Profile::new(&root.0).diff_file_tree_width().unwrap(),

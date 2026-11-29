@@ -7,8 +7,9 @@ use crate::{
 };
 use butler::diff_metadata::ChangeType;
 use incular::{
+    gestures::MouseCursor,
     prelude::*,
-    widgets::{EnsureVisible, GlobalKey, Scrollable, internal::ExplicitSemantics},
+    widgets::{EnsureVisible, GlobalKey, HitTestBehavior, Scrollable, internal::ExplicitSemantics},
 };
 use std::{
     cell::RefCell,
@@ -66,6 +67,66 @@ struct TreeRow<'a> {
     label: Vec<u8>,
     depth: usize,
     file: Option<&'a Entry>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct RowKey {
+    path: Vec<u8>,
+    file: bool,
+}
+
+impl TreeRow<'_> {
+    fn key(&self) -> RowKey {
+        RowKey {
+            path: self.prefix.clone(),
+            file: self.file.is_some(),
+        }
+    }
+}
+
+struct NavRow {
+    key: RowKey,
+    depth: usize,
+    expanded: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Nav {
+    Focus(usize),
+    SetFolder(bool),
+    Stay,
+}
+
+fn navigation(rows: &[NavRow], current: usize, code: Code) -> Option<Nav> {
+    let row = rows.get(current)?;
+    Some(match code {
+        Code::Home => Nav::Focus(0),
+        Code::End => Nav::Focus(rows.len() - 1),
+        Code::ArrowLeft if row.expanded => Nav::SetFolder(false),
+        Code::ArrowLeft => rows[..current]
+            .iter()
+            .rposition(|parent| parent.depth < row.depth && !parent.key.file)
+            .map_or(Nav::Stay, Nav::Focus),
+        Code::ArrowRight if !row.key.file && !row.expanded => Nav::SetFolder(true),
+        Code::ArrowRight | Code::ArrowDown => Nav::Focus((current + 1).min(rows.len() - 1)),
+        Code::ArrowUp => Nav::Focus(current.saturating_sub(1)),
+        _ => return None,
+    })
+}
+
+#[derive(Clone)]
+struct RowFocus {
+    node: FocusNode,
+    element: GlobalKey,
+}
+
+impl Default for RowFocus {
+    fn default() -> Self {
+        Self {
+            node: FocusNode::new(),
+            element: GlobalKey::default(),
+        }
+    }
 }
 
 fn rows<'a>(
@@ -129,22 +190,28 @@ pub struct TreePanel {
     folded: Signal<BTreeSet<Vec<u8>>>,
     selected: Signal<Option<Vec<u8>>>,
     keys: Rc<RefCell<BTreeMap<Vec<u8>, GlobalKey>>>,
+    tree_rows: Rc<RefCell<BTreeMap<RowKey, RowFocus>>>,
+    active_row: Signal<Option<RowKey>>,
+    focused: Signal<Option<RowKey>>,
+    hovered: Signal<Option<RowKey>>,
     bridge: RevealBridge,
 }
 
-impl Default for TreePanel {
-    fn default() -> Self {
+impl TreePanel {
+    pub fn new(shown: bool) -> Self {
         Self {
-            shown: Signal::new(false),
+            shown: Signal::new(shown),
             folded: Signal::new(BTreeSet::new()),
             selected: Signal::new(None),
             keys: Default::default(),
+            tree_rows: Default::default(),
+            active_row: Signal::new(None),
+            focused: Signal::new(None),
+            hovered: Signal::new(None),
             bridge: Default::default(),
         }
     }
-}
 
-impl TreePanel {
     pub fn bridge(&self) -> RevealBridge {
         self.bridge.clone()
     }
@@ -153,15 +220,34 @@ impl TreePanel {
         self.folded.set(BTreeSet::new());
         self.selected.set(None);
         self.keys.borrow_mut().clear();
+        self.tree_rows.borrow_mut().clear();
+        self.active_row.set(None);
+        self.focused.set(None);
+        self.hovered.set(None);
     }
 
     pub fn key_for(&self, path: &[u8]) -> GlobalKey {
         *self.keys.borrow_mut().entry(path.to_vec()).or_default()
     }
 
-    fn reveal(&self, path: &[u8]) {
-        self.selected.set(Some(path.to_vec()));
-        let key = self.key_for(path);
+    fn row_focus(&self, key: &RowKey) -> RowFocus {
+        self.tree_rows
+            .borrow_mut()
+            .entry(key.clone())
+            .or_default()
+            .clone()
+    }
+
+    fn focus_row(&self, key: &RowKey, scroll: bool) {
+        let target = self.row_focus(key);
+        self.active_row.set(Some(key.clone()));
+        target.node.request_focus();
+        if scroll {
+            self.ensure_visible(target.element);
+        }
+    }
+
+    fn ensure_visible(&self, key: GlobalKey) {
         if let Some(dispatcher) = self.bridge.get() {
             dispatcher.dispatch(move |runtime| {
                 if let Some(element) = runtime.tree().element_with_key(&key.into()) {
@@ -169,6 +255,11 @@ impl TreePanel {
                 }
             });
         }
+    }
+
+    fn reveal(&self, path: &[u8]) {
+        self.selected.set(Some(path.to_vec()));
+        self.ensure_visible(self.key_for(path));
     }
 
     pub fn view(&self, entries: &[Entry], width: f32, on_select: Rc<dyn Fn(&[u8])>) -> Widget {
@@ -179,6 +270,10 @@ impl TreePanel {
         let selected = self.selected.get();
         rows(&model, &[], 0, &folded, &mut showing);
         rows(&model, &[], 0, &BTreeSet::new(), &mut all);
+        let all_keys: BTreeSet<_> = all.iter().map(TreeRow::key).collect();
+        self.tree_rows
+            .borrow_mut()
+            .retain(|key, _| all_keys.contains(key));
         let directories: BTreeSet<_> = all
             .into_iter()
             .filter(|row| row.file.is_none())
@@ -242,8 +337,26 @@ impl TreePanel {
                     .spacing(4.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
             );
+        let navigation_rows: Rc<Vec<_>> = Rc::new(
+            showing
+                .iter()
+                .map(|row| NavRow {
+                    key: row.key(),
+                    depth: row.depth,
+                    expanded: row.file.is_none() && !folded.contains(&row.prefix),
+                })
+                .collect(),
+        );
+        let active_row = self.active_row.get();
+        let focused_row = self.focused.get();
+        let hovered_row = self.hovered.get();
+        let tab_index = active_row
+            .as_ref()
+            .and_then(|active| navigation_rows.iter().position(|row| &row.key == active))
+            .unwrap_or(0);
         let mut widgets = Vec::with_capacity(showing.len());
-        for row in showing {
+        for (index, row) in showing.into_iter().enumerate() {
+            let key = row.key();
             let path = row.prefix;
             let label = String::from_utf8_lossy(&row.label);
             let is_selected = row.file.is_some() && selected.as_deref() == Some(path.as_slice());
@@ -299,43 +412,127 @@ impl TreePanel {
             let panel = self.clone();
             let callback = on_select.clone();
             let is_file = row.file.is_some();
-            let button = Button::with_child(action.clone(), aligned.into())
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .height(24.0)
-                        .padding(EdgeInsets::ZERO)
-                        .alignment(Alignment::CENTER_LEFT)
-                        .background(if is_selected {
-                            Color::rgba(224, 224, 224, 255)
+            let target = self.row_focus(&key);
+            let click_key = key.clone();
+            let activate = Rc::new(move || {
+                panel.focus_row(&click_key, false);
+                if is_file {
+                    callback(&path);
+                    panel.reveal(&path);
+                } else {
+                    panel.folded.update(|folded| {
+                        if !folded.remove(&path) {
+                            folded.insert(path.clone());
+                        }
+                    });
+                }
+            });
+            let hover_in = self.hovered.clone();
+            let hover_out = self.hovered.clone();
+            let entered_key = key.clone();
+            let exited_key = key.clone();
+            let focused = focused_row.as_ref() == Some(&key);
+            let hover = hovered_row.as_ref() == Some(&key);
+            let appearance = Container::new()
+                .height(24.0)
+                .decoration(
+                    BoxDecoration::new()
+                        .color(if is_selected {
+                            Color::rgba(24, 24, 27, 31)
+                        } else if hover {
+                            Color::rgba(24, 24, 27, 18)
                         } else {
                             Color::TRANSPARENT
-                        }),
+                        })
+                        .border(if focused {
+                            Border::new(1.0, Color::rgba(0, 159, 255, 255))
+                        } else {
+                            Border::new(1.0, Color::TRANSPARENT)
+                        })
+                        .border_radius(BorderRadius::all(Radius::circular(8.0))),
                 )
-                .on_click(move || {
-                    if is_file {
-                        callback(&path);
-                        panel.reveal(&path);
-                    } else {
-                        panel.folded.update(|folded| {
-                            if !folded.remove(&path) {
+                .child(aligned);
+            let tap = activate.clone();
+            let region = MouseRegion::new(
+                GestureDetector::new(appearance)
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_tap(move || tap()),
+            )
+            .cursor(MouseCursor::Click)
+            .on_enter(move |_| {
+                hover_in.set(Some(entered_key.clone()));
+            })
+            .on_exit(move |_| {
+                if hover_out.get().as_ref() == Some(&exited_key) {
+                    hover_out.set(None);
+                }
+            });
+            let focus_changed = self.focused.clone();
+            let focus_active = self.active_row.clone();
+            let focus_key = key.clone();
+            let key_panel = self.clone();
+            let key_nav = navigation_rows.clone();
+            let enter = activate.clone();
+            let row = Focus::new(region)
+                .node(target.node.clone())
+                .skip_traversal(index != tab_index)
+                .include_semantics(false)
+                .on_focus_change(move |focused| {
+                    if focused {
+                        focus_active.set(Some(focus_key.clone()));
+                        focus_changed.set(Some(focus_key.clone()));
+                    } else if focus_changed.get().as_ref() == Some(&focus_key) {
+                        focus_changed.set(None);
+                    }
+                })
+                .on_key_event(move |_, event| {
+                    if !event.state.is_down()
+                        || event.is_composing
+                        || event.modifiers.alt()
+                        || event.modifiers.ctrl()
+                        || event.modifiers.meta()
+                        || event.modifiers.shift()
+                    {
+                        return KeyEventResult::Ignored;
+                    }
+                    if matches!(event.code, Code::Enter | Code::Space) {
+                        if !event.repeat {
+                            enter();
+                        }
+                        return KeyEventResult::Handled;
+                    }
+                    match navigation(&key_nav, index, event.code) {
+                        Some(Nav::Focus(next)) => key_panel.focus_row(&key_nav[next].key, true),
+                        Some(Nav::SetFolder(expanded)) => key_panel.folded.update(|folded| {
+                            let path = &key_nav[index].key.path;
+                            if expanded {
+                                folded.remove(path);
+                            } else {
                                 folded.insert(path.clone());
                             }
-                        });
-                    }
-                });
-            widgets.push(
-                Widget::from(button).semantics(
-                    ExplicitSemantics::new(SemanticRole::ListItem)
-                        .label(action)
-                        .state(SemanticState {
-                            selected: is_selected,
-                            has_selected_state: is_file,
-                            expanded: (!is_file).then_some(open),
-                            ..SemanticState::default()
                         }),
-                ),
-            );
+                        Some(Nav::Stay) => {}
+                        None => return KeyEventResult::Ignored,
+                    }
+                    KeyEventResult::Handled
+                });
+            let semantic_focus = target.node.clone();
+            let mut semantics = Semantics::new(row)
+                .role(SemanticRole::ListItem)
+                .label(action)
+                .enabled(true)
+                .focusable(true)
+                .focused(focused)
+                .on_focus(move || {
+                    semantic_focus.request_focus();
+                })
+                .on_tap(move || activate());
+            semantics = if is_file {
+                semantics.selected(is_selected)
+            } else {
+                semantics.expanded(open)
+            };
+            widgets.push(Widget::from(semantics).with_key(target.element));
         }
         Container::new()
             .width(width)
@@ -343,9 +540,14 @@ impl TreePanel {
             .child(
                 Column::new([
                     Widget::from(header),
-                    Expanded::new(SingleChildScrollView::new(
-                        Column::new(widgets).cross_axis_alignment(CrossAxisAlignment::Stretch),
-                    ))
+                    Expanded::new(
+                        Widget::from(SingleChildScrollView::new(
+                            Column::new(widgets).cross_axis_alignment(CrossAxisAlignment::Stretch),
+                        ))
+                        .semantics(
+                            ExplicitSemantics::new(SemanticRole::List).label("Changes files"),
+                        ),
+                    )
                     .into(),
                 ])
                 .cross_axis_alignment(CrossAxisAlignment::Stretch),
@@ -357,6 +559,49 @@ impl TreePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_parent_is_the_compact_folder_even_when_a_file_shares_its_path() {
+        let row = |path: &[u8], file, depth, expanded| NavRow {
+            key: RowKey {
+                path: path.to_vec(),
+                file,
+            },
+            depth,
+            expanded,
+        };
+        let mut visible = vec![
+            row(b"src/nested", false, 0, true),
+            row(b"src/nested/child.rs", true, 1, false),
+            row(b"src/nested", true, 0, false),
+        ];
+        assert_ne!(visible[0].key, visible[2].key);
+        assert_eq!(
+            navigation(&visible, 1, Code::ArrowLeft),
+            Some(Nav::Focus(0))
+        );
+        assert_eq!(
+            navigation(&visible, 0, Code::ArrowLeft),
+            Some(Nav::SetFolder(false))
+        );
+        assert_eq!(
+            navigation(&visible, 0, Code::ArrowRight),
+            Some(Nav::Focus(1))
+        );
+        assert_eq!(navigation(&visible, 2, Code::Home), Some(Nav::Focus(0)));
+        assert_eq!(navigation(&visible, 0, Code::End), Some(Nav::Focus(2)));
+        visible[0].expanded = false;
+        visible.remove(1);
+        assert_eq!(
+            navigation(&visible, 0, Code::ArrowRight),
+            Some(Nav::SetFolder(true))
+        );
+        assert_eq!(
+            navigation(&visible, 1, Code::ArrowDown),
+            Some(Nav::Focus(1))
+        );
+        assert_eq!(navigation(&visible, 1, Code::Escape), None);
+    }
 
     #[test]
     fn paths_remain_distinct_when_a_file_and_a_folder_share_a_name() {

@@ -417,6 +417,10 @@ impl Pane {
         let tree_width = profile
             .as_ref()
             .and_then(|p| p.diff_file_tree_width().ok().flatten());
+        let tree_shown = profile
+            .as_ref()
+            .and_then(|p| p.diff_file_tree_open().ok())
+            .unwrap_or(false);
         Self {
             profile,
             selection: Signal::new(selection),
@@ -435,7 +439,7 @@ impl Pane {
             commit_scopes: MenuController::new(),
             copies: diff_panel_view::PathCopy::new(clipboard),
             services: ReviewServices::default(),
-            file_tree: TreePanel::default(),
+            file_tree: TreePanel::new(tree_shown),
             tree_width: Signal::new(tree_width),
             tree_resize: Separator::new(),
         }
@@ -1155,12 +1159,13 @@ impl Pane {
         if !patch_files.is_empty() {
             let tree_visibility = self.file_tree.shown.clone();
             let tree_resize = self.tree_resize.clone();
+            let stored_profile = self.profile.clone();
             let tree_label = if file_tree_shown {
                 "Hide file tree"
             } else {
                 "Show file tree"
             };
-            let action = Button::with_child(tree_label, icon("list-tree", 14.0, MUTED))
+            let action = Button::with_child(tree_label, icon("folder-tree", 14.0, MUTED))
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
@@ -1174,7 +1179,13 @@ impl Pane {
                 )
                 .on_click(move || {
                     tree_resize.cancel();
-                    tree_visibility.set(!tree_visibility.get());
+                    let open = !tree_visibility.get();
+                    tree_visibility.set(open);
+                    if let Some(profile) = &stored_profile
+                        && let Err(error) = profile.save_diff_file_tree_open(open)
+                    {
+                        eprintln!("Could not save Changes Files visibility: {error}");
+                    }
                 });
             controls.push(
                 Widget::from(action).semantics(

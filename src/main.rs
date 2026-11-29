@@ -3913,7 +3913,7 @@ mod ui_tests {
                     use butler::workspace_branch::{WorkingFileRow, WorkingReview, WorkingScope};
                     (scope == WorkingScope::Uncommitted).then(|| WorkingReview {
                         head: "fixture-head".into(), baseline: "fixture-base".into(), omitted: 0,
-                        files: [b"alpha.txt".as_slice(), b"bravo.txt", b"spaced.txt"].into_iter()
+                        files: [b"alpha.txt".as_slice(), b"bravo.txt", b"spaced.txt", b"tree/young.txt", b"tree/zulu.txt"].into_iter()
                             .filter(|path| !hide_whitespace || *path != b"spaced.txt")
                             .map(|path| WorkingFileRow {
                             path: path.to_vec(), previous_path: None,
@@ -3930,6 +3930,8 @@ mod ui_tests {
                     let text = match path {
                         b"alpha.txt" => "Exact amber patch body",
                         b"bravo.txt" => "Exact cerulean patch body",
+                        b"tree/young.txt" => "Exact leaf patch body",
+                        b"tree/zulu.txt" => "Different leaf patch body",
                         _ => return None,
                     };
                     Some(format!("diff --git a/working-file b/working-file\nnew file mode 100644\n--- /dev/null\n+++ b/working-file\n@@ -0,0 +1,1 @@\n+{text}\n").into_bytes())
@@ -4038,6 +4040,19 @@ mod ui_tests {
             wait_for("Expand all files");
             sim.click("Show file tree").unwrap();
             wait_for("Reveal bravo.txt in diff");
+            assert!(saved.diff_file_tree_open().unwrap());
+            sim.focus("Collapse diff folder tree").unwrap();
+            sim.press(Code::ArrowLeft).unwrap();
+            wait_for("Expand diff folder tree");
+            assert!(sim.focus("Reveal tree/young.txt in diff").is_err());
+            sim.press(Code::ArrowRight).unwrap();
+            wait_for("Collapse diff folder tree");
+            sim.press(Code::ArrowRight).unwrap();
+            sim.press(Code::Enter).unwrap();
+            wait_for("Collapse tree/young.txt");
+            assert!(sim.focus("Expand tree/zulu.txt").is_ok());
+            sim.click("Collapse all files").unwrap();
+            wait_for("Expand all files");
             sim.click("Reveal bravo.txt in diff").unwrap();
             wait_for("Collapse bravo.txt");
             assert!(sim.focus("Expand alpha.txt").is_ok());
@@ -4072,6 +4087,7 @@ mod ui_tests {
             sim.click("Hide file tree").unwrap();
             wait_for("Show file tree");
             assert!(sim.focus("Reveal bravo.txt in diff").is_err());
+            assert!(!saved.diff_file_tree_open().unwrap());
         });
         assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
         assert_eq!(
