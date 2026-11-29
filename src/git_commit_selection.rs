@@ -46,8 +46,13 @@ impl Selection {
             if !valid(&row.path) {
                 return None;
             }
-            let (additions, deletions) = match row.summary {
-                WorktreeSummary::Text { added, removed } => (added as u64, removed as u64),
+            // T3 combines current status paths with tracked diff-index
+            // numstat. An untracked file remains selectable but has no
+            // status numstat; do not substitute its full diff preview.
+            let (additions, deletions) = match (&row.summary, row.untracked) {
+                (WorktreeSummary::Text { added, removed }, false) => {
+                    (*added as u64, *removed as u64)
+                }
                 _ => (0, 0),
             };
             if files
@@ -157,6 +162,7 @@ mod tests {
 
     fn sample() -> WorkingReview {
         let moved = WorkingFileRow {
+            untracked: false,
             path: b"r\xfcst.rs".to_vec(),
             previous_path: Some(b"old path.rs".to_vec()),
             change: ChangeType::RenameChanged,
@@ -166,6 +172,7 @@ mod tests {
             },
         };
         let edited = WorkingFileRow {
+            untracked: false,
             path: "r�st.rs".as_bytes().to_vec(),
             previous_path: None,
             change: ChangeType::Change,

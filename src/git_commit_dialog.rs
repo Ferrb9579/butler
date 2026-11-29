@@ -11,7 +11,10 @@ use butler::{
     git_action_state::format_count,
     git_commit_selection::{AllFiles, Selection},
 };
-use incular::{prelude::*, widgets::internal::ExplicitSemantics};
+use incular::{
+    prelude::*,
+    widgets::{ClipRRect, internal::ExplicitSemantics},
+};
 use std::rc::Rc;
 
 const BORDER: Color = Color::rgba(0, 0, 0, 13);
@@ -142,7 +145,14 @@ impl Dialog {
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
-                            .height(24.0),
+                            .background(Color::TRANSPARENT)
+                            .height(24.0)
+                            .padding(EdgeInsets::symmetric(7.0, 0.0))
+                            .text_style(
+                                typography::interface()
+                                    .font_size(12.0)
+                                    .line_height_absolute(16.0),
+                            ),
                     )
                     .on_click(move || {
                         toggle.update(|state| state.editing = !state.editing);
@@ -205,7 +215,8 @@ impl Dialog {
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
-                            .height(26.0)
+                            .background(Color::TRANSPARENT)
+                            .height(20.0)
                             .padding(EdgeInsets::ZERO)
                             .alignment(Alignment::CENTER_LEFT),
                     )
@@ -224,7 +235,7 @@ impl Dialog {
                     );
                     row.push(Expanded::new(button).into());
                     Container::new()
-                        .padding(EdgeInsets::symmetric(8.0, 2.0))
+                        .padding(EdgeInsets::symmetric(8.0, 4.0))
                         .child(
                             Row::new(row)
                                 .spacing(8.0)
@@ -263,12 +274,22 @@ impl Dialog {
             );
         let can_submit =
             submit.is_some() && !matches!(selection.checkbox(), AllFiles::Empty | AllFiles::None);
+        let footer_style = || {
+            ButtonStyle::new()
+                .height(if compact { 32.0 } else { 28.0 })
+                .padding(EdgeInsets::symmetric(9.0, 0.0))
+                .text_style(
+                    typography::interface()
+                        .font_size(14.0)
+                        .line_height_absolute(20.0),
+                )
+        };
         let submit_button = |caption: &str, is_new: bool, variant: ButtonVariant| {
             let dialog = self.clone();
             let handler = submit.clone();
             Widget::from(
                 Button::new(caption)
-                    .style(ButtonStyle::new().variant(variant))
+                    .style(footer_style().variant(variant))
                     .enabled(can_submit && (!is_new || allow_new_branch))
                     .on_click(move || {
                         if let Some(handler) = &handler
@@ -290,7 +311,11 @@ impl Dialog {
                     .max_lines(Some(5)),
             );
         let button_set = [
-            Widget::from(Button::new("Cancel").on_click(move || cancel())),
+            Widget::from(
+                Button::new("Cancel")
+                    .style(footer_style())
+                    .on_click(move || cancel()),
+            ),
             submit_button("Commit on new branch", true, ButtonVariant::Outline),
             submit_button("Commit", false, ButtonVariant::Primary),
         ];
@@ -341,6 +366,7 @@ pub fn preview_overlay(
     let cancel = close.clone();
     let dismiss_key = close.clone();
     let pointer_close = close.clone();
+    let icon_close = close.clone();
     let dialog_frame = LayoutBuilder::new(move |_, constraints| {
         let body: Widget = match &load {
             Load::Ready(dialog) => dialog.view(
@@ -388,14 +414,53 @@ pub fn preview_overlay(
                 let close = pointer_close.clone();
                 move || close()
             });
+        // Light dialog-glass source: 16 px radius, 10% contrast border,
+        // 80% background and a 0/24/64/-24 px black shadow at 65%.
+        let compact = constraints.max_width() < 640.0;
+        let radius = BorderRadius::circular(16.0);
         let content = Container::new()
             .width(width)
             .constraints(Constraints::new(0.0, width, 0.0, available_height))
-            .decoration(card(PAGE, 16.0))
-            .padding(EdgeInsets::all(24.0))
-            .child(SingleChildScrollView::new(panel));
+            .decoration(
+                BoxDecoration::new()
+                    .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                    .border_radius(radius)
+                    .box_shadow([BoxShadow::new(
+                        Color::rgba(0, 0, 0, 166),
+                        Offset::new(0.0, 24.0),
+                        64.0,
+                        -24.0,
+                    )]),
+            )
+            .child(ClipRRect::new(
+                radius,
+                incular::widgets::BackdropFilter::blur(
+                    12.0,
+                    Container::new()
+                        .color(Color::rgba(252, 252, 252, 204))
+                        .padding(EdgeInsets::all(24.0))
+                        .child(SingleChildScrollView::new(panel)),
+                ),
+            ));
+        let close_button = {
+            let icon_close = icon_close.clone();
+            let dimension = if compact { 36.0 } else { 32.0 };
+            Button::with_child("Close", icon("x", if compact { 18.0 } else { 16.0 }, MUTED))
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .background(Color::TRANSPARENT)
+                        .padding(EdgeInsets::ZERO)
+                        .fixed_size(Size::new(dimension, dimension)),
+                )
+                .on_click(move || icon_close())
+        };
+        let surface = Stack::new([
+            Widget::from(content),
+            Positioned::new(close_button).right(8.0).top(8.0).into(),
+        ]);
         let enclosed =
-            GestureDetector::new(content).behavior(incular::widgets::HitTestBehavior::Opaque);
+            GestureDetector::new(surface).behavior(incular::widgets::HitTestBehavior::Opaque);
         let shell = Widget::from(FocusScope::new(enclosed).include_semantics(false))
             .semantics(ExplicitSemantics::new(SemanticRole::Dialog).label("Commit changes"));
         Stack::new([
@@ -594,6 +659,7 @@ mod tests {
             files: [b"alpha".as_slice(), b"bravo"]
                 .into_iter()
                 .map(|path| WorkingFileRow {
+                    untracked: false,
                     path: path.to_vec(),
                     previous_path: None,
                     summary: WorktreeSummary::Text {

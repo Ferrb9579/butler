@@ -4351,6 +4351,7 @@ mod ui_tests {
             files: [b"alpha".as_slice(), b"bravo"]
                 .into_iter()
                 .map(|path| WorkingFileRow {
+                    untracked: false,
                     path: path.to_vec(),
                     previous_path: None,
                     summary: WorktreeSummary::Text {
@@ -4481,6 +4482,7 @@ mod ui_tests {
                         files: [b"alpha.txt".as_slice(), b"bravo.txt", b"spaced.txt", b"tree/young.txt", b"tree/zulu.txt", b"tests/helper.fixture.txt"].into_iter()
                             .filter(|path| !hide_whitespace || *path != b"spaced.txt")
                             .map(|path| WorkingFileRow {
+                            untracked: path != b"spaced.txt",
                             path: path.to_vec(), previous_path: None,
                             summary: butler::review_index::WorktreeSummary::Text { added: 1, removed: usize::from(path == b"spaced.txt") },
                             change: if path == b"spaced.txt" { butler::diff_metadata::ChangeType::Change } else { butler::diff_metadata::ChangeType::New },
@@ -4675,6 +4677,18 @@ mod ui_tests {
             );
             sim.press_key(KeyboardKey::Named(NamedKey::Escape), Code::Escape)
                 .unwrap();
+            assert!((0..60).any(|_| {
+                let closed = present(&["Preview only. No Git changes will be made."]) == [false];
+                if !closed {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                closed
+            }));
+            sim.click("Git action options").unwrap();
+            wait_for("Review local commit");
+            sim.click("Review local commit").unwrap();
+            wait_for("Close");
+            sim.click("Close").unwrap();
             assert!((0..60).any(|_| {
                 let closed = present(&["Preview only. No Git changes will be made."]) == [false];
                 if !closed {
@@ -4956,6 +4970,7 @@ mod ui_tests {
                         baseline: "constant-fixture-base".into(),
                         omitted: 0,
                         files: vec![WorkingFileRow {
+                            untracked: false,
                             path: b"review.txt".to_vec(),
                             previous_path: None,
                             summary: butler::review_index::WorktreeSummary::Text { added: 1, removed: 0 },

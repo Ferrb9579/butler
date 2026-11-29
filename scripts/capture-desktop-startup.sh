@@ -495,6 +495,9 @@ capture_about_settings() {
         if wait_for_settings_view "$window" "$notices" 'Open source licenses' 'Third-party notices'; then
           rm -f -- "$notices_unverified"
           printf '%s: verified the native Third-party notices route\n' "$app"
+          if ! capture_archive_settings_empty "$window" "$app" "$notices"; then
+            printf '%s: optional empty Archive settings comparison did not verify\n' "$app" >&2
+          fi
           return 0
         fi
       fi
@@ -506,6 +509,23 @@ capture_about_settings() {
   printf '%s: optional About capture incomplete (could not %s); see unverified markers\n' \
     "$app" "$step" >&2
   return 0
+}
+
+# This fixture is the fresh post-onboarding profile in both apps. It verifies
+# the empty Archive settings route without mutating a transcript or checkout.
+capture_archive_settings_empty() {
+  local window=$1 app=$2 prior=$3 sidebar='218x704+52+48'
+  local evidence="$out/$2-archive-settings-empty.png"
+  local probe="$out/$2-archive-settings-empty-target.png"
+  local marker="$out/$2-archive-settings-empty-unverified"
+  local body='930x360+297+99'
+  touch "$marker" || return 1
+  ! settings_phrase "$prior" "$body" 'No archived threads' >/dev/null || return 1
+  click_settings_phrase "$window" "$probe" "$sidebar" 'Archive' 180 700 || return 1
+  wait_for_settings_view "$window" "$evidence" 'Archive' 'Archived threads' || return 1
+  settings_phrase "$evidence" "$body" 'No archived threads' >/dev/null || return 1
+  settings_phrase "$evidence" "$body" 'Archived threads will appear here' >/dev/null || return 1
+  rm -f -- "$marker"
 }
 
 assert_provider_gate() {
@@ -4036,10 +4056,32 @@ capture_native_branch_details() {
   return 1
 }
 
+# Verify file texts and signed counts in separate rows anchored to the title.
+# The paired 340816c screenshots establish the layout-independent offsets;
+# the older Butler frame has +1 per untracked file and must not pass.
+commit_preview_rows_in_frame() {
+  local file=$1 coords x y labelled count item
+  local -a paths=('working-review.txt' 'zz-review-file.txt') offsets=(154 186)
+  coords=$(settings_phrase "$file" '250x260+391+22' 'Commit changes' 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 445 && x <= 545 && y >= 30 && y <= 250 )) || return 1
+  for item in 0 1; do
+    local row_top=$((y + offsets[item]))
+    labelled=$("${transform[@]}" "$file" -crop "310x24+425+$row_top" +repage \
+      -resize 600% -colorspace gray -contrast-stretch 0.5%x0.5% png:- | \
+      tesseract stdin stdout --psm 7 2>/dev/null | tr -d '[:space:]') || return 1
+    [[ "$labelled" == "${paths[item]}" ]] || return 1
+    count=$("${transform[@]}" "$file" -crop "77x24+780+$row_top" +repage \
+      -resize 600% -colorspace gray -contrast-stretch 0.5%x0.5% png:- | \
+      tesseract stdin stdout --psm 11 -c 'tessedit_char_whitelist=+-/0123456789' 2>/dev/null | tr -d '[:space:]') || return 1
+    [[ "$count" == '+0/-0' ]] || return 1
+  done
+}
+
 capture_native_commit_preview() {
   local window=$1 app=$2 prefix="$out/$2-commit-preview"
   local marker="$out/$2-commit-preview-unverified" details='253x250+1000+85'
-  local modal='520x540+380+112' coords x y tick menu
+  local modal='520x772+380+14' coords x y tick menu
   touch "$marker" || return 1
   coords=$(await_project_phrase "$window" "$prefix-before.png" "$details" 'Commit' 11) || return 1
   read -r x y <<<"$coords"
@@ -4055,9 +4097,7 @@ capture_native_commit_preview() {
   xdotool mousemove 1390 890 || return 1
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
-    if settings_phrase "$prefix-open.png" "$modal" 'Commit changes' 11 >/dev/null &&
-       settings_phrase "$prefix-open.png" "$modal" 'working-review.txt' 11 >/dev/null &&
-       settings_phrase "$prefix-open.png" "$modal" 'zz-review-file.txt' 11 >/dev/null &&
+    if commit_preview_rows_in_frame "$prefix-open.png" &&
        settings_phrase "$prefix-open.png" "$modal" 'Commit message optional' 11 >/dev/null; then break; fi
     sleep 0.25
   done
@@ -4073,7 +4113,7 @@ capture_native_commit_preview() {
     sleep 0.23
   done
   (( tick < 9 )) || return 1
-  printf '%s\n' 'The real Git menu opened Commit changes with both exact untracked fixture paths and the message field. Closed without executing.' >"$prefix-notes.txt" || return 1
+  printf '%s\n' 'The real Git menu opened Commit changes with both exact untracked fixture paths and +0/-0 per row, plus the message field. Closed without executing. This does not certify the dialog layout.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -4964,7 +5004,7 @@ if [[ "${VERIFY_BUTLER_ONBOARDING:-0}" == 1 ]]; then
       'Use provenance.txt for exact builds. A *-unverified marker means the corresponding PNG is diagnostic only.' \
       'Butler displays bundled notices, not T3 Code’s full dependency manifest.' \
       >"$out/about-settings-capture-notes.txt"
-    for state in about-settings open-source-licenses; do
+    for state in about-settings open-source-licenses archive-settings-empty; do
       if [[ ! -e "$out/t3-$state-unverified" && ! -e "$out/butler-$state-unverified" &&
             -f "$out/t3-$state.png" && -f "$out/butler-$state.png" ]]; then
         if compare_frames "t3-$state" "butler-$state" "$state"; then

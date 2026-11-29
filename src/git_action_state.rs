@@ -569,6 +569,7 @@ mod tests {
             workspace_branch::{WorkingFileRow, WorkingReview},
         };
         let file = |path: &[u8], summary| WorkingFileRow {
+            untracked: false,
             path: path.to_vec(),
             previous_path: None,
             summary,

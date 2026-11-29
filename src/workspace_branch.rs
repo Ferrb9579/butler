@@ -330,6 +330,8 @@ pub fn review_worktree_plan(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkingFileRow {
+    /// New file without an index entry or immutable baseline path.
+    pub untracked: bool,
     pub path: Vec<u8>,
     pub previous_path: Option<Vec<u8>>,
     pub summary: crate::review_index::WorktreeSummary,
@@ -1024,6 +1026,7 @@ mod local {
                     _ => {}
                 }
                 files.push(WorkingFileRow {
+                    untracked: candidate.untracked && candidate.baseline.is_none(),
                     path: path.clone(),
                     previous_path: None,
                     summary,
@@ -2537,6 +2540,66 @@ mod local {
         }
 
         #[test]
+        fn commit_preview_counts_staged_additions_but_not_untracked_diff_bodies() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join("tracked.txt"), b"old tracked line\n").unwrap();
+            fixture_git(root, &["add", "--", "tracked.txt"]);
+            fixture_git(root, &["commit", "-m", "First"]);
+            fs::write(root.join("tracked.txt"), b"new tracked line\n").unwrap();
+            fs::write(
+                root.join("staged.txt"),
+                b"first staged line\nsecond staged line\n",
+            )
+            .unwrap();
+            fs::write(root.join("untracked.txt"), b"one untracked line\n").unwrap();
+            fixture_git(root, &["add", "--", "staged.txt"]);
+            let before = fs::read(root.join(".git/index")).unwrap();
+            let review =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            let row = review
+                .files
+                .iter()
+                .find(|row| row.path == b"untracked.txt")
+                .unwrap();
+            assert!(row.untracked);
+            assert_eq!(
+                row.summary,
+                crate::review_index::WorktreeSummary::Text {
+                    added: 1,
+                    removed: 0
+                }
+            );
+            let staged = review
+                .files
+                .iter()
+                .find(|row| row.path == b"staged.txt")
+                .unwrap();
+            assert!(!staged.untracked);
+            let selection = crate::git_commit_selection::Selection::from_review(&review).unwrap();
+            let summary = selection
+                .files()
+                .iter()
+                .map(|file| (file.path.as_slice(), file.additions, file.deletions))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                summary,
+                [
+                    (b"staged.txt".as_slice(), 2, 0),
+                    (b"tracked.txt", 1, 1),
+                    (b"untracked.txt", 0, 0)
+                ]
+            );
+            assert_eq!(selection.totals(), (3, 1));
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+        }
+
+        #[test]
         fn partial_commit_preflight_reports_exact_excluded_staging_without_touching_it() {
             let git = Path::new(GIT);
             if !git.is_file() {
@@ -3015,6 +3078,7 @@ mod local {
             assert_eq!(
                 review.files,
                 [WorkingFileRow {
+                    untracked: true,
                     path: b"after name".to_vec(),
                     previous_path: Some(b"before".to_vec()),
                     summary: WorktreeSummary::ModeOnly,
@@ -3046,9 +3110,11 @@ mod local {
             )
             .unwrap();
             assert_eq!(porcelain, b"R100\0before\0after name\0");
+            let mut staged_expected = review.clone();
+            staged_expected.files[0].untracked = false;
             assert_eq!(
                 review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap(),
-                review
+                staged_expected
             );
             fs::write(
                 root.join("after name"),
