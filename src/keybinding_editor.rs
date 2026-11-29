@@ -14,7 +14,7 @@ use butler::{
 use incular::{
     gestures::KeyEventResult,
     prelude::*,
-    widgets::{Listener, MenuController, RawMenuAnchor, RawTooltip, StackFit},
+    widgets::{Listener, MenuController, MouseRegion, RawMenuAnchor, RawTooltip, StackFit},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -171,6 +171,7 @@ pub(super) struct Editor {
     command_focus: FocusNode,
     command_index: Signal<usize>,
     command_highlight: Signal<bool>,
+    command_hovered: Rc<Cell<Option<usize>>>,
     command_scroll: ScrollController,
     command_scroll_arrows: ScrollArrows,
     command_touch_open: Signal<bool>,
@@ -199,6 +200,7 @@ impl Editor {
             command_focus: FocusNode::new(),
             command_index: Signal::new(0),
             command_highlight,
+            command_hovered: Rc::default(),
             command_scroll,
             command_scroll_arrows,
             command_touch_open: Signal::new(false),
@@ -332,6 +334,7 @@ impl Editor {
             .set(keyboard_open.then_some(initial));
         self.command_index.set(initial);
         self.command_highlight.set(keyboard_open);
+        self.command_hovered.set(None);
         self.command_prefix.borrow_mut().reset();
         self.command_focus.request_focus();
         self.commands.open(None);
@@ -378,7 +381,9 @@ impl Editor {
                     .map(|(i, (id, caption))| {
                         let selection = selection.clone();
                         let is_committed = committed.as_deref() == Some(*id);
-                        Button::new(*caption)
+                        let click = selection.clone();
+                        let leave = selection.clone();
+                        let item = Button::new(*caption)
                             .style(
                                 ButtonStyle::new()
                                     .variant(ButtonVariant::Ghost)
@@ -397,7 +402,26 @@ impl Editor {
                                             .line_height_absolute(20.0),
                                     ),
                             )
-                            .on_click(move || selection.choose(i))
+                            .on_click(move || click.choose(i));
+                        MouseRegion::new(item)
+                            .on_hover(move |event| {
+                                if event.kind == PointerDeviceKind::Mouse
+                                    && !event.synthesized
+                                    && event.delta != Offset::ZERO
+                                    && (selection.command_hovered.get() != Some(i)
+                                        || !selection.command_highlight.get())
+                                {
+                                    selection.command_hovered.set(Some(i));
+                                    selection.command_index.set(i);
+                                    selection.command_highlight.set(true);
+                                }
+                            })
+                            .on_exit(move |_| {
+                                if leave.command_hovered.get() == Some(i) {
+                                    leave.command_hovered.set(None);
+                                    leave.command_highlight.set(false);
+                                }
+                            })
                             .into()
                     })
                     .collect();
@@ -565,12 +589,12 @@ impl Editor {
                                     KeyEventResult::Handled
                                 };
                             }
-                            Code::Enter => {
-                                key.choose(index);
-                                return KeyEventResult::Handled;
-                            }
-                            Code::Space if !typing => {
-                                key.choose(index);
+                            Code::Enter | Code::Space if event.code == Code::Enter || !typing => {
+                                // Base UI commits from a focused option, not
+                                // from the list after a hover target is lost.
+                                if highlighted {
+                                    key.choose(index);
+                                }
                                 return KeyEventResult::Handled;
                             }
                             _ => {
@@ -590,6 +614,7 @@ impl Editor {
                                 found
                             }
                         };
+                        key.command_hovered.set(None);
                         key.command_index.set(next);
                         key.command_highlight.set(true);
                         let scroll = &key.command_scroll;
@@ -1141,6 +1166,95 @@ mod appearance_tests {
         key(&mut app, KeyboardKey::Named(NamedKey::Enter), Code::Enter);
         assert!(!editor.commands.is_open());
         assert_eq!(editor.draft.get().command(), Some("commandPalette.toggle"));
+    }
+
+    #[test]
+    fn mounted_command_hover_moves_keyboard_target_and_does_not_commit() {
+        use incular::{
+            core::{
+                InputEvent, KeyboardEvent, NamedKey, PRIMARY_POINTER_BUTTON, PointerPhase,
+                PointerSampleMetadata,
+            },
+            platform::{PlatformEvent, WindowEvent},
+            runtime::Application,
+        };
+        crate::typography::register();
+        let editor = Editor::new();
+        let control = editor.clone();
+        let mut app = Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                Stack::new([Positioned::new(control.command_choice(false))
+                    .left(48.0)
+                    .top(32.0)]),
+            )
+            .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(570.0, 420.0));
+        let process = |app: &mut Application, event| {
+            app.handle_window_event(WindowEvent::platform(window, PlatformEvent::Input(event)));
+        };
+        let pointer = |app: &mut Application, phase, x, y| {
+            process(
+                app,
+                InputEvent::PointerWithMetadata {
+                    pointer: 1,
+                    device: 0,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Down {
+                        PRIMARY_POINTER_BUTTON
+                    } else {
+                        0
+                    },
+                    button: matches!(phase, PointerPhase::Down | PointerPhase::Up)
+                        .then_some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position: Offset::new(x, y),
+                },
+            );
+        };
+        let render = |app: &mut Application| {
+            for _ in 0..4 {
+                app.run_window_frame_at(window, bounds, Instant::now())
+                    .unwrap();
+            }
+        };
+        render(&mut app);
+        pointer(&mut app, PointerPhase::Down, 155.0, 44.0);
+        pointer(&mut app, PointerPhase::Up, 155.0, 44.0);
+        render(&mut app);
+        assert!(editor.commands.is_open());
+        assert!(!editor.command_highlight.get());
+        pointer(&mut app, PointerPhase::Move, 80.0, 110.0);
+        pointer(&mut app, PointerPhase::Move, 84.0, 110.0);
+        assert_eq!(command_options()[editor.command_index.get()].0, "chat.find");
+        assert!(editor.command_highlight.get());
+        assert!(editor.draft.get().command().is_none());
+        pointer(&mut app, PointerPhase::Move, 434.0, 110.0);
+        assert!(!editor.command_highlight.get());
+        assert!(editor.commands.is_open());
+        let enter = |app: &mut Application| {
+            for packet in [
+                KeyboardEvent::key_down(KeyboardKey::Named(NamedKey::Enter), Code::Enter),
+                KeyboardEvent::key_up(KeyboardKey::Named(NamedKey::Enter), Code::Enter),
+            ] {
+                process(app, InputEvent::Key(packet));
+            }
+        };
+        enter(&mut app);
+        assert!(
+            editor.commands.is_open(),
+            "a stale mouse row cannot receive Enter"
+        );
+        assert!(editor.draft.get().command().is_none());
+        pointer(&mut app, PointerPhase::Move, 84.0, 110.0);
+        assert!(editor.command_highlight.get());
+        enter(&mut app);
+        assert!(!editor.commands.is_open());
+        assert_eq!(editor.draft.get().command(), Some("chat.find"));
     }
 
     #[test]
