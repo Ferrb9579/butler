@@ -533,13 +533,12 @@ fn scope_menu(
 ) -> Widget {
     let current = selected.and_then(|index| options.get(index));
     let caption = current.map_or(unavailable, |option| option.title.as_str());
-    let mut items = Vec::new();
-    if let Some(glyph) = current
+    let leading = current
         .filter(|_| selected != Some(0))
-        .and_then(|option| option.icon.clone())
-    {
-        items.push(glyph);
-    }
+        .and_then(|option| option.icon.clone());
+    let has_leading = leading.is_some();
+    let mut items = Vec::new();
+    items.extend(leading);
     items.push(text(
         caption,
         if compact { 16.0 } else { 14.0 },
@@ -551,8 +550,10 @@ fn scope_menu(
     let toggle = session.controller.clone();
     let trigger = Button::with_child(
         format!("{axis}: {caption}"),
+        // Button size sm has a 6 px gap, with a -2 px margin on each
+        // side of descendant SVGs. Preserve the full 14 px source icon.
         Row::new(items)
-            .spacing(6.0)
+            .spacing(4.0)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .into(),
@@ -560,7 +561,12 @@ fn scope_menu(
     .style(
         ButtonStyle::new()
             .height(if compact { 32.0 } else { 28.0 })
-            .padding(EdgeInsets::symmetric(9.0, 0.0)),
+            .padding(EdgeInsets::from_ltrb(
+                if has_leading { 7.0 } else { 9.0 },
+                0.0,
+                7.0,
+                0.0,
+            )),
     )
     .on_click(move || {
         if toggle.is_open() {
