@@ -160,6 +160,7 @@ pub struct Files {
     content: Rc<RefCell<Option<Loading<ContentResults>>>>,
     scan: Rc<RefCell<ContentScan>>,
     scan_revision: Signal<u64>,
+    workspace_revisions: Rc<RefCell<std::collections::BTreeMap<PathBuf, Signal<u64>>>>,
 }
 
 impl Files {
@@ -215,6 +216,7 @@ impl Files {
             content: Default::default(),
             scan: Default::default(),
             scan_revision: Signal::new(0),
+            workspace_revisions: Default::default(),
         }
     }
 
@@ -233,6 +235,26 @@ impl Files {
         self.focus.request_focus();
         self.index.set(root.as_ref().map(|_| Loading::Pending));
         *self.pending_index.borrow_mut() = root.map(|root| (id, root));
+    }
+
+    fn workspace_revision_signal(&self, root: &Path) -> Signal<u64> {
+        self.workspace_revisions
+            .borrow_mut()
+            .entry(root.to_owned())
+            .or_insert_with(|| Signal::new(0))
+            .clone()
+    }
+
+    pub fn workspace_revision(&self, root: &Path) -> u64 {
+        self.workspace_revision_signal(root).get()
+    }
+
+    #[cfg(test)]
+    pub fn editable_file(&self, root: &Path, path: &Path) -> Option<crate::file_editor::Editor> {
+        self.editors
+            .borrow()
+            .get(&(root.to_owned(), path.to_owned()))
+            .cloned()
     }
 
     pub fn can_dismiss(&self) -> bool {
@@ -381,7 +403,14 @@ impl Files {
                                 let mut editors = store.editors.borrow_mut();
                                 let editor = editors
                                     .entry((key.root.clone(), key.path.clone()))
-                                    .or_insert_with(|| crate::file_editor::Editor::new(snapshot));
+                                    .or_insert_with(|| {
+                                        let revision = store.workspace_revision_signal(&key.root);
+                                        crate::file_editor::Editor::new(snapshot).on_saved(
+                                            move || {
+                                                revision.set(revision.get().wrapping_add(1));
+                                            },
+                                        )
+                                    });
                                 if store
                                     .preview_scrolls
                                     .borrow()

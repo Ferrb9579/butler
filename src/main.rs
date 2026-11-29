@@ -536,6 +536,9 @@ fn application_with_services(
                             current.as_ref(),
                             registered.as_deref(),
                             (viewport.width * 0.42).clamp(360.0, 560.0),
+                            registered
+                                .as_deref()
+                                .map_or(0, |root| files.workspace_revision(root)),
                             open_path,
                         )
                         .or(file_panel)
@@ -679,7 +682,7 @@ fn application_with_services(
                 details_visibility.present(None);
                 workspace_branch.poll(cx, None);
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let _ = diff_panel.widget(cx, None, None, 360.0, Rc::new(|_| {}));
+                let _ = diff_panel.widget(cx, None, None, 360.0, 0, Rc::new(|_| {}));
                 match resolve_landing(&[], true, profile.is_some()) {
                     Landing::Empty {
                         can_start_without_project,
@@ -4168,6 +4171,197 @@ mod ui_tests {
         assert_eq!(
             fs::read(folder.join("bravo.txt")).unwrap(),
             b"Exact cerulean patch body\n"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_completed_workspace_editor_save_refreshes_its_open_review_only() {
+        use butler::workspace_branch::{WorkingFileRow, WorkingReview, WorkingScope};
+        let tmp = Fixture::new();
+        let root = tmp.0.join("refresh-project");
+        let other = tmp.0.join("untouched-project");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(root.join("review.txt"), "Before editor save").unwrap();
+        let state = Profile::new(tmp.0.join("profile"));
+        let thread = uuid::Uuid::new_v4();
+        let mut selection = state.diff_selections().unwrap();
+        selection.select_uncommitted(thread);
+        state.save_diff_selections(&selection).unwrap();
+        let clipboard = thread_details::ClipboardWriter::default();
+        let files = file_picker::Files::new(Some(state.clone()), clipboard.clone());
+        let pane = diff_panel::Pane::new(Some(state.clone()), clipboard).with_test_services(
+            diff_panel::ReviewServices {
+                worktree: std::sync::Arc::new(|root, scope, _, _| {
+                    assert!(root.ends_with("refresh-project"));
+                    assert_eq!(scope, WorkingScope::Uncommitted);
+                    Some(WorkingReview {
+                        head: "constant-fixture-head".into(),
+                        baseline: "constant-fixture-base".into(),
+                        omitted: 0,
+                        files: vec![WorkingFileRow {
+                            path: b"review.txt".to_vec(),
+                            previous_path: None,
+                            summary: butler::review_index::WorktreeSummary::Text { added: 1, removed: 0 },
+                            change: butler::diff_metadata::ChangeType::New,
+                        }],
+                    })
+                }),
+                working_patch: std::sync::Arc::new(|root, _, _, path, _, _| {
+                    assert_eq!(path, b"review.txt");
+                    let body = fs::read_to_string(root.join("review.txt")).ok()?;
+                    Some(format!("diff --git a/review.txt b/review.txt\nnew file mode 100644\n--- /dev/null\n+++ b/review.txt\n@@ -0,0 +1 @@\n+{body}\n").into_bytes())
+                }),
+                ..Default::default()
+            },
+        );
+        pane.open(thread, root.clone());
+        files.open_path(
+            root.clone(),
+            Some(thread),
+            PathBuf::from("review.txt"),
+            None,
+        );
+        let conversation = Conversation {
+            id: thread,
+            workspace: Workspace::Local(root.clone()),
+            prompt: "Local review".into(),
+            reply: String::new(),
+            follow_ups: Vec::new(),
+        };
+        typography::register();
+        let mut app = Application::new({
+            let root = root.clone();
+            let files = files.clone();
+            move |cx| {
+                files.poll(cx, false);
+                let editor = files
+                    .panel_shell(&root, "Fixture", Some(thread), 1280.0, false, None)
+                    .unwrap_or_else(|| SizedBox::shrink().into());
+                let review = pane
+                    .widget(
+                        cx,
+                        Some(&conversation),
+                        Some(&root),
+                        530.0,
+                        files.workspace_revision(&root),
+                        Rc::new(|_| {}),
+                    )
+                    .unwrap();
+                let review = Semantics::new(review)
+                    .label("Fixture review region")
+                    .role(SemanticRole::Region)
+                    .container(true)
+                    .explicit_child_nodes(true);
+                Directionality::new(
+                    TextDirection::Ltr,
+                    Row::new([editor, review.into()])
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into()
+            }
+        })
+        .unwrap();
+        app.run_window_frame_at(
+            app.primary_window(),
+            Constraints::tight(Size::new(1280.0, 800.0)),
+            std::time::Instant::now(),
+        )
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| send.send(runtime.dispatcher()).unwrap());
+        app.process_runtime_work();
+        let dispatcher = receive.try_recv().unwrap();
+        let watched = root.join("review.txt");
+        let seen_review_text = move |target: &'static str| {
+            let (send, receive) = std::sync::mpsc::channel();
+            dispatcher.dispatch(move |runtime| {
+                let tree = runtime.tree().semantics();
+                let mut ids: Vec<_> = tree.roots().iter().map(|id| (*id, false)).collect();
+                let mut seen = false;
+                while let Some((id, inside)) = ids.pop() {
+                    if let Some(node) = tree.node(id) {
+                        let inside =
+                            inside || node.label.as_deref() == Some("Fixture review region");
+                        seen |= (inside || node.bounds.origin.x > 550.0)
+                            && (node.label.as_deref() == Some(target)
+                                || node.value.as_deref() == Some(target));
+                        ids.extend(node.children.iter().map(|id| (*id, inside)));
+                    }
+                }
+                send.send(seen).unwrap();
+            });
+            receive.recv_timeout(Duration::from_millis(200)).unwrap()
+        };
+        let before = seen_review_text.clone();
+        interact(&mut app, move |sim| {
+            let wait = |label: &str| {
+                assert!(
+                    (0..120).any(|_| {
+                        if sim.focus(label).is_ok() {
+                            true
+                        } else {
+                            thread::sleep(Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "no accessible {label}"
+                );
+            };
+            wait("Expand review.txt");
+            sim.press(Code::Enter).unwrap();
+            wait("Collapse review.txt");
+            assert!(
+                (0..100).any(|_| {
+                    if before("Before editor save") {
+                        true
+                    } else {
+                        thread::sleep(Duration::from_millis(8));
+                        false
+                    }
+                }),
+                "first patch did not mount"
+            );
+            wait("Edit file: review.txt");
+        });
+        let editor = files
+            .editable_file(&root, std::path::Path::new("review.txt"))
+            .unwrap();
+        editor.set_contents("After editor save");
+        assert_eq!(fs::read_to_string(&watched).unwrap(), "Before editor save");
+        assert_eq!(files.workspace_revision(&root), 0);
+        interact(&mut app, move |sim| {
+            assert!(
+                seen_review_text("Before editor save"),
+                "do not refetch an unsaved draft"
+            );
+            assert!(
+                (0..150).any(|_| {
+                    let _ = sim.focus("Diff scope: Uncommitted");
+                    if seen_review_text("After editor save") {
+                        true
+                    } else {
+                        thread::sleep(Duration::from_millis(8));
+                        false
+                    }
+                }),
+                "the persisted save must invalidate the open patch even with the same Git SHAs; disk={:?}",
+                fs::read_to_string(&watched)
+            );
+            assert!(!seen_review_text("Before editor save"));
+            assert!(sim.focus("Collapse review.txt").is_ok());
+            assert!(sim.focus("Diff scope: Uncommitted").is_ok());
+        });
+        assert_eq!(
+            fs::read_to_string(root.join("review.txt")).unwrap(),
+            "After editor save"
+        );
+        assert_eq!(files.workspace_revision(&root), 1);
+        assert_eq!(files.workspace_revision(&other), 0);
+        assert_eq!(
+            state.diff_selections().unwrap().selected(thread),
+            butler::diff_selection::DiffSelection::Uncommitted
         );
     }
 

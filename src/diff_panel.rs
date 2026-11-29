@@ -54,6 +54,7 @@ struct WorktreeKey {
     scope: WorkingScope,
     base: Option<String>,
     request: u64,
+    workspace_revision: u64,
     ignore_whitespace: bool,
 }
 
@@ -70,6 +71,7 @@ enum PatchSource {
         head: String,
         baseline: String,
         request: u64,
+        workspace_revision: u64,
         ignore_whitespace: bool,
     },
 }
@@ -848,6 +850,7 @@ impl Pane {
         thread: Option<&Conversation>,
         root: Option<&Path>,
         width: f32,
+        workspace_revision: u64,
         open_path: Rc<dyn Fn(&[u8])>,
     ) -> Option<Widget> {
         let owner = self.owner.get().filter(|owner| {
@@ -900,6 +903,7 @@ impl Pane {
                 scope: kind,
                 base: options.base_ref(owner.thread).map(str::to_owned),
                 request,
+                workspace_revision,
                 ignore_whitespace,
             })
         });
@@ -941,6 +945,7 @@ impl Pane {
                     request,
                     head: review.head.clone(),
                     baseline: review.baseline.clone(),
+                    workspace_revision,
                     ignore_whitespace,
                 }),
                 review

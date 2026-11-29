@@ -32,6 +32,7 @@ pub struct Editor {
     scheduled_version: Rc<Cell<u64>>,
     ready: Rc<Cell<bool>>,
     reload: Rc<Cell<Reload>>,
+    on_saved: Option<Rc<dyn Fn()>>,
 }
 
 impl Editor {
@@ -50,7 +51,13 @@ impl Editor {
             scheduled_version: Default::default(),
             ready: Default::default(),
             reload: Default::default(),
+            on_saved: None,
         }
+    }
+
+    pub fn on_saved(mut self, notify: impl Fn() + 'static) -> Self {
+        self.on_saved = Some(Rc::new(notify));
+        self
     }
 
     pub fn place_cursor_at_line(&self, line: usize) {
@@ -201,7 +208,13 @@ impl Editor {
                     move || request.run(),
                     move |result, _| {
                         match result {
-                            Ok((id, result)) => editor.queue.borrow_mut().complete(id, result),
+                            Ok((id, result)) => {
+                                let wrote = result.is_ok();
+                                editor.queue.borrow_mut().complete(id, result);
+                                if wrote && let Some(notify) = &editor.on_saved {
+                                    notify();
+                                }
+                            }
                             Err(_) => editor.queue.borrow_mut().fail_interrupted(),
                         }
                         editor.notify();
