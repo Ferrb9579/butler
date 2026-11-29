@@ -438,3 +438,94 @@ fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
     runtime.run_frame(Constraints::tight(viewport)).unwrap();
     assert!(!has_menu_button(&runtime));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn archive_unarchive_waits_on_one_row_without_blocking_other_archive_actions() {
+    let tmp = Fixture::new();
+    let state = tmp.0.join("profile");
+    let root = tmp.0.join("Concurrent archive project");
+    fs::create_dir(&root).unwrap();
+    let project_file = root.join("keep.txt");
+    fs::write(&project_file, b"do not modify").unwrap();
+    let project = LocalProjects::new(&state).open(&root).unwrap();
+    Profile::new(&state).complete_onboarding().unwrap();
+    let store = ThreadStore::new(&state);
+    let busy = Conversation {
+        id: uuid::Uuid::new_v4(),
+        workspace: Workspace::Local(project.root),
+        prompt: "Busy archive entry".into(),
+        reply: "Independent archived transcript".into(),
+        follow_ups: vec![],
+    };
+    let free = Conversation {
+        id: uuid::Uuid::new_v4(),
+        prompt: "Unblocked archive entry".into(),
+        ..busy.clone()
+    };
+    for row in [&busy, &free] {
+        store.save(row).unwrap();
+        store.archive_with_undo(row.id, &row.workspace).unwrap().unwrap();
+    }
+    let file = fs::OpenOptions::new().read(true).write(true)
+        .open(state.join("threads").join(format!("{}.lock", busy.id))).unwrap();
+    file.lock().unwrap();
+    let (release, hold) = std::sync::mpsc::channel();
+    // Bound the hold so a regression to synchronous store I/O fails the
+    // assertion instead of hanging the test runner.
+    let locker = thread::spawn(move || {
+        let outcome = hold.recv_timeout(Duration::from_secs(6));
+        drop(file);
+        outcome
+    });
+    let mut app = application(Some(state), Some(tmp.0.clone()), "Archive device".into()).unwrap();
+    let viewport = Size::new(1280.0, 800.0);
+    let observed = store.clone();
+    let pending = busy.clone();
+    let free_id = free.id;
+    interact_with_frames(&mut app, viewport, move |sim| {
+        sim.click("Open provider settings").unwrap();
+        sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 320.0)).unwrap();
+        sim.focus("Archive").unwrap();
+        sim.press(Code::Enter).unwrap();
+        assert!((0..120).any(|_| {
+            if sim.focus("Unarchive Busy archive entry").is_ok() { true } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+        sim.click("Unarchive Busy archive entry").unwrap();
+        let _ = sim.click("Delete Busy archive entry");
+        assert!(sim.focus("Delete thread \"Busy archive entry\"?").is_err());
+        sim.click("Delete Unblocked archive entry").unwrap();
+        sim.focus("Delete thread \"Unblocked archive entry\"?").unwrap();
+        sim.click("Cancel").unwrap();
+        sim.click("Unarchive Unblocked archive entry").unwrap();
+        assert!((0..120).any(|_| {
+            let _ = sim.focus("Archive");
+            if observed.load_active(free_id).unwrap().is_some() { true } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+        assert!(observed.load_active(pending.id).unwrap().is_none());
+        assert_eq!(observed.load(pending.id).unwrap(), Some(pending));
+    });
+    release.send(()).unwrap();
+    locker.join().unwrap().unwrap();
+    let observed = store.clone();
+    let busy_id = busy.id;
+    interact_with_frames(&mut app, viewport, move |sim| {
+        assert!((0..120).any(|_| {
+            let _ = sim.focus("Archive");
+            if observed.load_active(busy_id).unwrap().is_some() { true } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+    });
+    assert_eq!(store.load_active(busy.id).unwrap(), Some(busy));
+    assert_eq!(store.load_active(free.id).unwrap(), Some(free));
+    assert_eq!(fs::read(project_file).unwrap(), b"do not modify");
+}

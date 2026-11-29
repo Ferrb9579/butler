@@ -1689,7 +1689,7 @@ fn application_with_services(
                 )
             };
             let show_settings = settings_open.get();
-            settings_navigation.poll(cx, show_settings);
+            settings_navigation.poll(cx, show_settings, refresh_archived_history);
             if show_settings {
                 let settings_open = settings_open.clone();
                 provider_settings::overlay(
@@ -1699,7 +1699,6 @@ fn application_with_services(
                     settings_provider.clone(),
                     provider_names.clone(),
                     project_base.clone(),
-                    refresh_archived_history,
                     move || {
                         settings_open.set(false);
                     },

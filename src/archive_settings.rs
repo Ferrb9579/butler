@@ -69,6 +69,18 @@ struct ViewState {
     busy: Option<u64>,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Disposition {
+    Unarchive,
+    Delete,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct Mutation {
+    row: ArchivedThread,
+    disposition: Disposition,
+}
+
 #[derive(Clone)]
 pub struct Archive {
     store: Option<ThreadStore>,
@@ -86,9 +98,8 @@ pub struct Archive {
     delete_return: Rc<RefCell<Option<ArchivedThread>>>,
     cancel_focus: Signal<FocusNode>,
     confirm_focus: Signal<FocusNode>,
-    delete_request: Signal<Option<ArchivedThread>>,
-    deleting: Signal<bool>,
-    delete_worker: Rc<std::cell::Cell<bool>>,
+    mutations: Signal<BTreeMap<uuid::Uuid, Mutation>>,
+    workers: Rc<RefCell<BTreeSet<uuid::Uuid>>>,
 }
 
 impl Archive {
@@ -109,9 +120,8 @@ impl Archive {
             delete_return: Rc::default(),
             cancel_focus: Signal::new(FocusNode::new()),
             confirm_focus: Signal::new(FocusNode::new()),
-            delete_request: Signal::new(None),
-            deleting: Signal::new(false),
-            delete_worker: Rc::new(std::cell::Cell::new(false)),
+            mutations: Signal::new(BTreeMap::new()),
+            workers: Rc::default(),
         }
     }
 
@@ -238,7 +248,7 @@ impl Archive {
     }
 
     fn ask_delete(&self, thread: ArchivedThread) {
-        if !self.deleting.get() && self.pending_delete.get().is_none() {
+        if self.pending_delete.get().is_none() && !self.row_pending(thread.thread.summary.id) {
             self.delete_return.borrow_mut().take();
             self.action_error.set(None);
             let cancel = FocusNode::new();
@@ -252,46 +262,86 @@ impl Archive {
     }
 
     fn confirm_delete(&self, expected: &ArchivedThread) {
-        if self.pending_delete.get().as_ref() != Some(expected) || self.deleting.get() {
+        if self.pending_delete.get().as_ref() != Some(expected) {
             return;
         }
         self.dismiss_delete();
-        self.deleting.set(true);
-        self.delete_request.set(Some(expected.clone()));
+        self.enqueue(expected.clone(), Disposition::Delete);
     }
 
-    pub(crate) fn poll_delete(&self, cx: &BuildContext) {
-        let Some(row) = self.delete_request.get() else {
-            return;
-        };
-        // Never clear a watched signal during a build. Track the one active
-        // request separately until the UI callback settles on the owning runtime.
-        if self.delete_worker.replace(true) {
+    fn row_pending(&self, id: uuid::Uuid) -> bool {
+        self.mutations.get().contains_key(&id)
+            || self
+                .pending_delete
+                .get()
+                .is_some_and(|row| row.thread.summary.id == id)
+    }
+
+    fn enqueue(&self, row: ArchivedThread, disposition: Disposition) {
+        let id = row.thread.summary.id;
+        if self
+            .pending_delete
+            .get()
+            .is_some_and(|row| row.thread.summary.id == id)
+        {
             return;
         }
-        let store = self.store.clone();
-        let archive = self.clone();
-        let _ = cx.spawn_blocking(
-            move || {
-                store
-                    .ok_or_else(|| io::Error::other("No local profile."))?
-                    .delete_archived_snapshot(&row)
-            },
-            move |reply, _| {
-                archive.delete_worker.set(false);
-                archive.delete_request.set(None);
-                archive.deleting.set(false);
-                archive.refresh();
-                if let Err(error) = reply
-                    .map_err(|_| "Could not delete the archived thread.".into())
-                    .and_then(|result| result.map_err(|error| error.to_string()))
-                {
-                    archive
-                        .action_error
-                        .set(Some(format!("Failed to delete thread: {error}")));
-                }
-            },
-        );
+        let mut mutations = self.mutations.get();
+        if let std::collections::btree_map::Entry::Vacant(entry) = mutations.entry(id) {
+            self.action_error.set(None);
+            entry.insert(Mutation { row, disposition });
+            self.mutations.set(mutations);
+        }
+    }
+
+    pub(crate) fn poll_mutations(
+        &self,
+        cx: &BuildContext,
+        refresh_active_history: impl Fn(uuid::Uuid, &Workspace) + Clone + 'static,
+    ) {
+        for (id, mutation) in self.mutations.get() {
+            if !self.workers.borrow_mut().insert(id) {
+                continue;
+            }
+            let store = self.store.clone();
+            let archive = self.clone();
+            let refresh_history = refresh_active_history.clone();
+            let workspace = mutation.row.thread.workspace.clone();
+            let _ = cx.spawn_blocking(
+                move || {
+                    let store = store.ok_or_else(|| io::Error::other("No local profile."))?;
+                    match mutation.disposition {
+                        Disposition::Unarchive => store.restore_archived_snapshot(&mutation.row),
+                        Disposition::Delete => store.delete_archived_snapshot(&mutation.row),
+                    }
+                },
+                move |reply, _| {
+                    archive.workers.borrow_mut().remove(&id);
+                    let mut pending = archive.mutations.get();
+                    pending.remove(&id);
+                    archive.mutations.set(pending);
+                    archive.refresh();
+                    let verb = match mutation.disposition {
+                        Disposition::Unarchive => "unarchive",
+                        Disposition::Delete => "delete",
+                    };
+                    match reply
+                        .map_err(|_| format!("Could not {verb} the archived thread."))
+                        .and_then(|result| result.map_err(|error| error.to_string()))
+                    {
+                        Ok(()) if mutation.disposition == Disposition::Unarchive => {
+                            refresh_history(id, &workspace)
+                        }
+                        Ok(()) => {}
+                        Err(error) => {
+                            archive
+                                .action_error
+                                .set(Some(format!("Failed to {verb} thread: {error}")));
+                        }
+                    }
+                },
+            );
+        }
     }
 
     pub fn confirmation_overlay(&self, underneath: Widget) -> Widget {
@@ -540,32 +590,13 @@ impl Archive {
         }
     }
 
-    fn restore(
+    fn delete_trigger(
         &self,
-        thread: &ArchivedThread,
-        refresh_active_history: &dyn Fn(uuid::Uuid, &Workspace),
-    ) {
-        let result = self
-            .store
-            .as_ref()
-            .ok_or_else(|| io::Error::other("No local profile."))
-            .and_then(|store| store.restore_archived_snapshot(thread));
-        match result {
-            Ok(()) => {
-                self.refresh();
-                refresh_active_history(thread.thread.summary.id, &thread.thread.workspace);
-            }
-            Err(error) => {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    self.refresh();
-                }
-                self.action_error
-                    .set(Some(format!("Failed to unarchive thread: {error}")));
-            }
-        }
-    }
-
-    fn delete_trigger(&self, row: &ArchivedThread, title: &str, restore: bool) -> Widget {
+        row: &ArchivedThread,
+        title: &str,
+        enabled: bool,
+        restore: bool,
+    ) -> Widget {
         let id = row.thread.summary.id;
         let focus = self
             .delete_triggers
@@ -587,7 +618,6 @@ impl Archive {
                 }
             });
         }
-        let enabled = !self.deleting.get();
         let label = format!("Delete {title}");
         let (source, target) = (self.clone(), row.clone());
         let action = Rc::new(move || source.ask_delete(target.clone()));
@@ -639,15 +669,14 @@ impl Archive {
         semantics.into()
     }
 
-    pub fn view(
-        &self,
-        refresh_active_history: impl Fn(uuid::Uuid, &Workspace) + Clone + 'static,
-        device: String,
-        compact: bool,
-    ) -> Widget {
+    pub fn view(&self, device: String, compact: bool) -> Widget {
         let (snapshot, error, loading) = self.loaded();
         let project = self.project.get();
         let local_only = self.local_only.get();
+        let mut pending = self.mutations.get().into_keys().collect::<BTreeSet<_>>();
+        if let Some(row) = self.pending_delete.get() {
+            pending.insert(row.thread.summary.id);
+        }
         let groups = if loading {
             Vec::new()
         } else {
@@ -742,14 +771,18 @@ impl Archive {
                         let restore_label = format!("Unarchive {title}");
                         let archived = thread.clone();
                         let archive = source.clone();
-                        let refresh = refresh_active_history.clone();
+                        let enabled = !pending.contains(&thread.thread.summary.id);
                         let restore =
                             Button::with_child(restore_label, icon("archive-x", 14.0, INK))
+                                .enabled(enabled)
                                 .style(action_style(DIVIDER))
-                                .on_click(move || archive.restore(&archived, &refresh));
+                                .on_click(move || {
+                                    archive.enqueue(archived.clone(), Disposition::Unarchive)
+                                });
                         let delete = source.delete_trigger(
                             thread,
                             title,
+                            enabled,
                             return_to.as_ref() == Some(thread),
                         );
                         let controls = Row::new([

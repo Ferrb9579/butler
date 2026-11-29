@@ -276,10 +276,14 @@ impl Navigation {
         self.navigate(section);
     }
 
-    pub fn poll(&self, cx: &incular::runtime::BuildContext, visible: bool) {
-        // Once confirmed, complete the exact deletion even if Settings is
-        // closed before the worker starts.
-        self.archive.poll_delete(cx);
+    pub fn poll(
+        &self,
+        cx: &incular::runtime::BuildContext,
+        visible: bool,
+        archive_restored: impl Fn(uuid::Uuid, &butler::threads::Workspace) + Clone + 'static,
+    ) {
+        // Explicit Archive actions still settle if Settings is closed.
+        self.archive.poll_mutations(cx, archive_restored);
         if visible && self.section.get() == Section::Archive {
             self.archive.poll(cx);
         }
@@ -305,7 +309,6 @@ pub fn overlay(
     provider_selection: Signal<usize>,
     names: Names,
     project_base: crate::thread_settings::ProjectBase,
-    archive_restored: impl Fn(uuid::Uuid, &butler::threads::Workspace) + Clone + 'static,
     go_back: impl Fn() + Clone + 'static,
     #[cfg(test)] fixture_enabled: Signal<bool>,
 ) -> Widget {
@@ -349,11 +352,7 @@ pub fn overlay(
                 fixture_enabled.clone(),
             ),
             Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
-            Section::Archive => {
-                navigation
-                    .archive
-                    .view(archive_restored.clone(), device.clone(), compact)
-            }
+            Section::Archive => navigation.archive.view(device.clone(), compact),
             Section::About => {
                 let nav = navigation.clone();
                 about_settings::about(compact, move || nav.navigate(Section::Licenses))
