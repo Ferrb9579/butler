@@ -675,3 +675,5 @@
 - Independently confirmed IG-022 in native run 46315794527 on the current Incular pin. The second capture again shows Butler's extra editor character after Ctrl+Alt+B while T3Code preserves the original text.
 
 - Added independent paired native empty-launcher capture for the non-Git saved-thread fixture: confirm the launcher is initially closed, use Ctrl+Alt+B to open it, and use F to open Files. Fail closed on missing frames or changed fixture bytes. The shell replay exercises the gates with one labelled synthetic launcher frame plus real prior closed and file screenshots; live launcher verification still requires the new workflow run. This does not alter the file toggle probe or app shortcut routing.
+
+- Updated the exact Incular Git pin to `d4eb5c1a400478483d32fbd16c5fd306f4248d8a`. Linux locked build, formatting and 469 default tests passed, including the focused launcher keyboard and composer controls; five opt-in diagnostics were not run. The paired native launcher and IG-022 on this revision are not yet live-verified.
