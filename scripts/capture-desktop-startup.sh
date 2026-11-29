@@ -2012,6 +2012,7 @@ PYTHON
     '> irrelevant' >"$root/src/table-selection.md" || return 1
   printf '%s\n' 'See [search-notes.txt](./search-notes.txt#L64).' \
     >"$root/src/link-guide.md" || return 1
+  printf '%s\n' 'See `src/search-notes.txt:64`.' >"$root/src/token-route.md" || return 1
   printf '%s\n' 'Run `cargo test` with ``a`b``.' >"$root/src/inline-style.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
@@ -2516,7 +2517,7 @@ capture_native_file_markdown() {
     "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" \
     "$out/$2-file-markdown-table-menu-unverified" \
     "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" \
-    "$out/$2-file-markdown-inline-code-unverified" || return 1
+    "$out/$2-file-markdown-inline-code-unverified" "$out/$2-file-markdown-code-link-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2563,6 +2564,9 @@ capture_native_file_markdown() {
   fi
   if ! capture_native_markdown_file_link "$window" "$2" "$3"; then
     echo "Optional $2 Markdown file link did not verify its exact line reveal" >&2
+  fi
+  if ! capture_native_markdown_file_link "$window" "$2" "$3" implicit; then
+    echo "Optional $2 implicit code link did not verify its authored copy and exact line" >&2
   fi
 }
 
@@ -2924,8 +2928,13 @@ PYTHON
 }
 
 capture_native_markdown_file_link() {
-  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-link" tick coords x y
-  local file="$root/src/link-guide.md" marker="$out/$2-file-markdown-link-unverified"
+  local window=$1 app=$2 root=$3 mode=${4:-explicit} tick coords prose x y
+  local name=link-guide.md prefix="$out/$2-file-markdown-link" expected
+  if [[ "$mode" == implicit ]]; then
+    name=token-route.md
+    prefix="$out/$2-file-markdown-code-link"
+  fi
+  local file="$root/src/$name" marker="$prefix-unverified"
   if [[ "$app" == t3 ]]; then
     [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   else
@@ -2933,15 +2942,27 @@ capture_native_markdown_file_link() {
   fi
   [[ -f "$file" && ! -L "$file" ]] || return 1
   sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
-  capture_media_file "$window" link-guide.md link-guide "$prefix" || return 1
+  capture_media_file "$window" "$name" "${name%.md}" "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-chip.png" || return 1
-    if settings_phrase "$prefix-chip.png" '280x31+743+38' link-guide.md 11 >/dev/null &&
-       settings_phrase "$prefix-chip.png" '270x155+746+76' See 11 >/dev/null &&
+    if settings_phrase "$prefix-chip.png" '280x31+743+38' "$name" 11 >/dev/null &&
+       prose=$(settings_phrase "$prefix-chip.png" '270x155+746+76' See 11) &&
        coords=$(settings_phrase "$prefix-chip.png" '270x155+746+76' search-notes.txt 11); then break; fi
     sleep 0.35
   done
   (( tick < 16 )) || return 1
+  if [[ "$mode" == implicit ]]; then
+    read -r x y <<<"$prose"
+    expected='See `src/search-notes.txt:64`.'
+    xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 \
+      key --clearmodifiers ctrl+a ctrl+c || return 1
+    for ((tick=0; tick<10; tick++)); do
+      if timeout 3s xclip -selection clipboard -out >"$prefix-clipboard.txt" 2>/dev/null &&
+         cmp -s -- "$prefix-clipboard.txt" <(printf '%s' "$expected"); then break; fi
+      sleep 0.25
+    done
+    (( tick < 10 )) || return 1
+  fi
   read -r x y <<<"$coords"
   (( x >= 746 && x <= 1016 && y >= 76 && y <= 231 )) || return 1
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
@@ -2949,6 +2970,9 @@ capture_native_markdown_file_link() {
   await_file_line_reveal "$window" "$prefix-revealed.png" src/search-notes.txt 64 'Hidden quartz marks the exact line' || return 1
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'The actual rendered relative file chip opens the existing workspace file at line 64.' >"$prefix-notes.txt" || return 1
+  if [[ "$mode" == implicit ]]; then
+    printf '%s\n' 'Copy retains the inline backticks and authored workspace-root path exactly.' >>"$prefix-notes.txt" || return 1
+  fi
   rm -f -- "$marker"
 }
 
@@ -3983,8 +4007,18 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
         -f "$out/t3-file-markdown-table-menu-notes.txt" && -f "$out/butler-file-markdown-table-menu-notes.txt" ]] &&
      cmp -s -- "$out/t3-file-markdown-table-source.sha256" "$out/butler-file-markdown-table-source.sha256" &&
      cmp -s -- "$out/t3-file-markdown-table-menu-markdown.txt" "$out/butler-file-markdown-table-menu-markdown.txt" &&
-     cmp -s -- "$out/t3-file-markdown-table-menu-csv.txt" "$out/butler-file-markdown-table-menu-csv.txt"; then
+     cmp -s -- "$out/t3-file-markdown-table-menu-csv.txt" "$out/butler-file-markdown-table-menu-csv.txt" &&
+     compare_frames t3-file-markdown-table-menu-markdown butler-file-markdown-table-menu-markdown \
+       file-markdown-table-menu '314x130+711+220'; then
     rm -f -- "$out/file-markdown-table-menu-pair-unverified"
+  fi
+  touch "$out/file-markdown-link-pair-unverified"
+  if [[ ! -e "$out/t3-file-markdown-link-unverified" && ! -e "$out/butler-file-markdown-link-unverified" &&
+        -f "$out/t3-file-markdown-link-notes.txt" && -f "$out/butler-file-markdown-link-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-markdown-link-source.sha256" "$out/butler-file-markdown-link-source.sha256" &&
+     compare_frames t3-file-markdown-link-chip butler-file-markdown-link-chip file-markdown-link-chip '284x155+740+76' &&
+     compare_frames t3-file-markdown-link-revealed butler-file-markdown-link-revealed file-markdown-link-reveal '284x724+740+76'; then
+    rm -f -- "$out/file-markdown-link-pair-unverified"
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

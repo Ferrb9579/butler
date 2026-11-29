@@ -50,19 +50,20 @@ impl Editor {
         }
     }
 
+    pub fn place_cursor_at_line(&self, line: usize) {
+        let at = self.field.with_value(|value| {
+            std::iter::once(0)
+                .chain(value.text.match_indices('\n').map(|(offset, _)| offset + 1))
+                .take(line.max(1))
+                .last()
+                .unwrap_or(0)
+        });
+        self.field.set_selection(TextSelection::collapsed(at));
+    }
+
     pub fn focus_open_content(&self, reveal_line: Option<usize>) {
         if self.field.selection_if_set().is_none() {
-            let at = self.field.with_value(|value| {
-                reveal_line.map_or(0, |line| {
-                    value
-                        .text
-                        .split_inclusive('\n')
-                        .take(line.saturating_sub(1))
-                        .map(str::len)
-                        .sum()
-                })
-            });
-            self.field.set_selection(TextSelection::collapsed(at));
+            self.place_cursor_at_line(reveal_line.unwrap_or(1));
         }
         self.focus.request_focus();
     }
@@ -217,6 +218,7 @@ impl Editor {
         relative: &str,
         scroll: ScrollController,
         reveal: Option<usize>,
+        from_markdown_link: bool,
         wrap: bool,
         reveal_positioned: Rc<Cell<bool>>,
     ) -> Widget {
@@ -228,9 +230,10 @@ impl Editor {
                 &relative,
                 scroll.clone(),
                 reveal,
+                from_markdown_link,
                 wrap,
                 &reveal_positioned,
-                text_width,
+                Size::new(text_width, constraints.max_height()),
             )
         })
         .into()
@@ -241,10 +244,12 @@ impl Editor {
         relative: &str,
         scroll: ScrollController,
         reveal: Option<usize>,
+        from_markdown_link: bool,
         wrap: bool,
         reveal_positioned: &Cell<bool>,
-        text_width: f32,
+        viewport: Size,
     ) -> Widget {
+        let text_width = viewport.width;
         use crate::empty_workspace::{INK, MUTED, label};
         self.revision.get();
         let (geometry, flat_width) = {
@@ -259,16 +264,26 @@ impl Editor {
             };
             (geometry, requested)
         };
-        if let Some((y, _)) = reveal.and_then(|line| geometry.range(line))
+        let reveal_range = reveal.and_then(|line| {
+            geometry.range(if from_markdown_link {
+                line.clamp(1, geometry.ranges.len())
+            } else {
+                line
+            })
+        });
+        if let Some((y, height)) = reveal_range
             && !reveal_positioned.replace(true)
         {
-            // Computed before the scroll viewport's first layout, so a long
-            // word-wrapped paragraph above the requested line does not shift the reveal.
-            let _ = scroll
-                .clone()
-                .with_initial_scroll_offset((y - 40.0).max(0.0));
+            // Exact visual rows, including wraps, are known before the viewport
+            // lays out. T3 centers a link reveal and clamps at both ends.
+            let offset = if from_markdown_link {
+                let content_height = geometry.ranges.last().map_or(0.0, |(top, size)| top + size);
+                centered_reveal_scroll(y, height, viewport.height, content_height)
+            } else {
+                (y - 40.0).max(0.0)
+            };
+            let _ = scroll.clone().with_initial_scroll_offset(offset);
         }
-        let reveal_range = reveal.and_then(|line| geometry.range(line));
         let active_range = if self.focused.get() {
             self.field
                 .selection_if_set()
@@ -277,16 +292,30 @@ impl Editor {
         } else {
             None
         };
+        let normal_numbers = monospace(12.0).color(MUTED);
+        let numbers: Widget = if let Some((top, _)) = reveal_range.filter(|_| from_markdown_link) {
+            let (before, number, after) =
+                split_gutter_label(&geometry.numbers, (top / 20.0) as usize);
+            RichText::new(TextSpan::empty().style(normal_numbers).children([
+                TextSpan::new(before),
+                TextSpan::new(number).style(TextStyle::new().color(Color::rgba(32, 100, 158, 255))),
+                TextSpan::new(after),
+            ]))
+            .align(TextAlign::End)
+            .soft_wrap(false)
+            .into()
+        } else {
+            Text::new(geometry.numbers)
+                .align(TextAlign::End)
+                .soft_wrap(false)
+                .style(normal_numbers)
+                .into()
+        };
         let gutter = Container::new()
             .width(GUTTER)
             .alignment(Alignment::TOP_RIGHT)
             .padding(EdgeInsets::only(0.0, 0.0, 10.0, 0.0))
-            .child(
-                Text::new(geometry.numbers)
-                    .align(TextAlign::End)
-                    .soft_wrap(false)
-                    .style(monospace(12.0).color(MUTED)),
-            );
+            .child(numbers);
 
         let editor = self.clone();
         let field = Widget::from(
@@ -341,18 +370,40 @@ impl Editor {
         // T3's shipped light Pierre editor uses #e6f0ff under the first
         // active line and the same blue caret as the package's modified color.
         let tinted = reveal_range
-            .map(|range| (range, Color::rgba(254, 249, 195, 255)))
+            .map(|range| {
+                (
+                    range,
+                    if from_markdown_link {
+                        Color::rgba(225, 237, 255, 255)
+                    } else {
+                        Color::rgba(254, 249, 195, 255)
+                    },
+                )
+            })
             .or_else(|| active_range.map(|range| (range, Color::rgba(230, 240, 255, 255))));
         let content: Widget = if let Some(((top, height), tint)) = tinted {
-            Stack::new(Vec::<Widget>::from([
+            let mut layers: Vec<Widget> = vec![
                 Positioned::new(Container::new().height(height).color(tint))
                     .left(0.0)
                     .right(0.0)
                     .top(top)
                     .into(),
-                contents.into(),
-            ]))
-            .into()
+            ];
+            if from_markdown_link && reveal_range.is_some() {
+                layers.push(
+                    Positioned::new(
+                        Container::new()
+                            .width(GUTTER)
+                            .height(height)
+                            .color(Color::rgba(213, 230, 255, 255)),
+                    )
+                    .left(0.0)
+                    .top(top)
+                    .into(),
+                );
+            }
+            layers.push(contents.into());
+            Stack::new(layers).into()
         } else {
             contents.into()
         };
@@ -445,6 +496,33 @@ const CARET_WIDTH: f32 = 2.0;
 // that content width, not the outer editable viewport width.
 const CARET_INSET: f32 = CARET_WIDTH + 1.0;
 
+fn split_gutter_label(numbers: &str, visual_index: usize) -> (&str, &str, &str) {
+    let start = if visual_index == 0 {
+        0
+    } else {
+        numbers
+            .match_indices('\n')
+            .nth(visual_index - 1)
+            .map_or(numbers.len(), |(at, _)| at + 1)
+    };
+    let rest = &numbers[start..];
+    let end = rest.find('\n').unwrap_or(rest.len());
+    (&numbers[..start], &rest[..end], &rest[end..])
+}
+
+fn centered_reveal_scroll(
+    top: f32,
+    line_height: f32,
+    viewport_height: f32,
+    content_height: f32,
+) -> f32 {
+    if !viewport_height.is_finite() {
+        return 0.0;
+    }
+    (top - ((viewport_height - line_height) * 0.5).max(0.0))
+        .clamp(0.0, (content_height - viewport_height).max(0.0))
+}
+
 fn monospace(size: f32) -> TextStyle {
     TextStyle::new()
         .font_family("Liberation Mono")
@@ -533,6 +611,15 @@ fn gutter_geometry(text: &str, wrap_width: Option<f32>) -> GutterGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requested_link_line_is_centered_and_clamped_inside_the_document() {
+        assert_eq!(centered_reveal_scroll(500.0, 40.0, 400.0, 900.0), 320.0);
+        assert_eq!(centered_reveal_scroll(0.0, 20.0, 400.0, 900.0), 0.0);
+        assert_eq!(centered_reveal_scroll(880.0, 20.0, 400.0, 900.0), 500.0);
+        assert_eq!(centered_reveal_scroll(100.0, 20.0, 400.0, 140.0), 0.0);
+        assert_eq!(split_gutter_label("1\n\n2\n3", 2), ("1\n\n", "2", "\n3"));
+    }
 
     #[test]
     fn word_wrap_aligns_real_logical_lines_and_their_reveal_geometry() {

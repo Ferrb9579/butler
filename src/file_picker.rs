@@ -72,6 +72,7 @@ struct OpenedFile {
     key: FileKey,
     id: u64,
     line: Option<usize>,
+    from_markdown_link: bool,
     body: Loading<PaneContent>,
 }
 
@@ -384,6 +385,7 @@ impl Files {
                         key,
                         id,
                         line,
+                        from_markdown_link: tabs[at].from_markdown_link,
                         body,
                     });
                     store.opened.set(tabs);
@@ -444,6 +446,7 @@ impl Files {
                         key,
                         id,
                         line,
+                        from_markdown_link: tabs[at].from_markdown_link,
                         body,
                     });
                     state.opened.set(tabs);
@@ -565,6 +568,17 @@ impl Files {
         path: PathBuf,
         line: Option<usize>,
     ) {
+        self.open_path_with_origin(root, thread, path, line, false);
+    }
+
+    fn open_path_with_origin(
+        &self,
+        root: PathBuf,
+        thread: Option<uuid::Uuid>,
+        path: PathBuf,
+        line: Option<usize>,
+        from_markdown_link: bool,
+    ) {
         let key = FileKey { root, thread, path };
         self.select_file(key.clone());
         let mut tabs = self.opened.get();
@@ -580,6 +594,15 @@ impl Files {
         let id = self.file_generation.get().wrapping_add(1);
         self.file_generation.set(id);
         let offset = line.map_or(0.0, |line| line.saturating_sub(3) as f32 * 20.0);
+        if from_markdown_link
+            && let Some(line) = line
+            && let Some(editor) = self
+                .editors
+                .borrow()
+                .get(&(key.root.clone(), key.path.clone()))
+        {
+            editor.place_cursor_at_line(line);
+        }
         let content_focus = FocusNode::new();
         content_focus.request_focus();
         self.preview_scrolls.borrow_mut().insert(
@@ -595,6 +618,7 @@ impl Files {
             key: key.clone(),
             id,
             line,
+            from_markdown_link,
             body: Loading::Pending,
         });
         if let Some(at) = existing {
@@ -1065,7 +1089,13 @@ impl Files {
                     let links = crate::file_markdown_view::LinkContext {
                         markdown_file: active.key.path.clone(),
                         open: Rc::new(move |target| {
-                            opened.open_path(owner.clone(), thread, target.path, target.line)
+                            opened.open_path_with_origin(
+                                owner.clone(),
+                                thread,
+                                target.path,
+                                target.line,
+                                true,
+                            )
                         }),
                     };
                     crate::file_markdown_view::view(
@@ -1093,6 +1123,7 @@ impl Files {
                         &active.key.path.to_string_lossy(),
                         scroll.scroll,
                         active.line,
+                        active.from_markdown_link,
                         wrap,
                         scroll.reveal_positioned,
                     )

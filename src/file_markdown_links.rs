@@ -234,7 +234,10 @@ impl FileReference {
     }
 
     pub fn resolve(&self, markdown_file: &Path) -> Option<LocalTarget> {
-        let base = markdown_file.parent()?;
+        self.resolve_in(markdown_file.parent()?)
+    }
+
+    pub fn resolve_in(&self, base: &Path) -> Option<LocalTarget> {
         let mut result = Vec::<OsString>::new();
         for component in base.components() {
             match component {

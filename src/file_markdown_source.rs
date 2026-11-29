@@ -147,6 +147,7 @@ pub const FILE_CHIP_PLACEHOLDER: char = '\u{fffc}';
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineFileLink {
     pub target: FileReference,
+    pub from_workspace_root: bool,
     pub authored_label: String,
     pub markdown: String,
 }
@@ -251,8 +252,8 @@ impl TableBuilder {
             Event::End(TagEnd::TableCell) => {
                 let row = self.active.as_mut()?;
                 let cell = row.active.take()?;
-                if !cell.styles.is_empty() {
-                    return None;
+                if !cell.styles.is_empty() || cell.runs.iter().any(|run| run.link.is_some()) {
+                    return None; // inline widgets inside tables remain a separate state
                 }
                 row.cells.push(cell.runs);
             }
@@ -377,10 +378,22 @@ impl BlockBuilder {
     fn finish_link(&mut self) -> Option<()> {
         let link = self.link.take()?;
         let names_file = link.target.label_names_file(&link.label);
-        let visible = if names_file {
+        self.push_file_chip(link.target, false, link.label, link.source, names_file);
+        Some(())
+    }
+
+    fn push_file_chip(
+        &mut self,
+        target: FileReference,
+        from_workspace_root: bool,
+        authored_label: String,
+        markdown: String,
+        chip_only: bool,
+    ) {
+        let visible = if chip_only {
             FILE_CHIP_PLACEHOLDER.to_string()
         } else {
-            format!("{} {FILE_CHIP_PLACEHOLDER}", link.label)
+            format!("{authored_label} {FILE_CHIP_PLACEHOLDER}")
         };
         self.runs.push(InlineRun {
             text: visible,
@@ -393,12 +406,12 @@ impl BlockBuilder {
             soft_breaks: vec![],
             hard_breaks: vec![],
             link: Some(InlineFileLink {
-                target: link.target,
-                authored_label: link.label,
-                markdown: link.source,
+                target,
+                from_workspace_root,
+                authored_label,
+                markdown,
             }),
         });
-        Some(())
     }
 
     fn finish(self, level: u8) -> Option<PreviewBlock> {
@@ -530,7 +543,29 @@ fn inline_event(block: &mut BlockBuilder, event: Event<'_>, raw: &str) -> Option
                     || token.starts_with('/')
                     || token.as_bytes().get(1) == Some(&b':'))
                 && (token.contains(['/', '\\']) || position);
-            if possible_chip || code.chars().any(|c| c.is_control() && c != '\t') {
+            if possible_chip {
+                // The narrow, workspace-relative subset of T3's inline code
+                // links shares the same bounded path parser as explicit links.
+                // Bare subpaths name workspace files; ./ and ../ stay
+                // relative to the current Markdown document.
+                if token.contains(['#', '?']) {
+                    return None;
+                }
+                let normalized = token.replace('\\', "/");
+                let target = FileReference::parse(&normalized)?;
+                let from_workspace_root = normalized.contains('/')
+                    && !normalized.starts_with("./")
+                    && !normalized.starts_with("../");
+                block.push_file_chip(
+                    target,
+                    from_workspace_root,
+                    code.to_string(),
+                    format!("`{code}`"),
+                    true,
+                );
+                return Some(());
+            }
+            if code.chars().any(|c| c.is_control() && c != '\t') {
                 return None;
             }
             block.push_style(InlineFormat::Code);
@@ -729,7 +764,7 @@ mod tests {
             ]),
         );
         for input in [
-            "Possible file `src/inline.rs:42`",
+            "Unsupported file `/tmp/inline.rs:42`",
             "[click](https://example.com)",
             "<img src=x>",
             "https://example.com",
@@ -902,8 +937,28 @@ mod tests {
         assert_eq!(code[0].text, "cargo test");
         assert!(code[0].style.strong);
         assert_eq!(code[1].text, "a`b");
-        assert!(preview_blocks("Try `./notes.md` before continuing.").is_none());
-        assert!(preview_blocks("Try `notes.md:23` before continuing.").is_none());
+        for (input, from_root, path, line) in [
+            ("`./notes.md`", false, "docs/notes.md", None),
+            ("`notes.md:23`", false, "docs/notes.md", Some(23)),
+            ("`src/notes.md:18`", true, "src/notes.md", Some(18)),
+        ] {
+            let blocks = preview_blocks(input).unwrap();
+            let [PreviewBlock::Paragraph(runs)] = blocks.as_slice() else {
+                panic!()
+            };
+            let chip = runs[0].link.as_ref().unwrap();
+            assert_eq!(chip.from_workspace_root, from_root);
+            let target = if from_root {
+                chip.target.resolve_in(std::path::Path::new(""))
+            } else {
+                chip.target.resolve(std::path::Path::new("docs/guide.md"))
+            }
+            .unwrap();
+            assert_eq!(target.path, std::path::Path::new(path));
+            assert_eq!(target.line, line);
+            assert_eq!(chip.markdown, input);
+        }
+        assert!(preview_blocks("Try `/host/notes.md` before continuing.").is_none());
         assert!(preview_blocks("Try `object.property` before continuing.").is_some());
     }
 

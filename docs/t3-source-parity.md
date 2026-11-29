@@ -397,8 +397,9 @@ that message. Older records and cross-project indexing are still unported.
   background, and is re-serialized with its minimum enclosing
   backtick fence in copied Markdown and a code element in HTML.
   A range entirely within one code token does not copy its wrapper.
-  Absolute or otherwise path-shaped code is kept on the source route
-  until implicit workspace chips are implemented. Plain code spans do not change the source bytes.
+  Supported implicit file chips use the same owner-scoped open path.
+  Absolute, non-file and unsupported path-shaped code remains on the
+  source route; plain code spans do not change any file bytes.
   The exact 4 px background radius, 0.1em/0.35em padding and cloned
   border geometry across wrapped lines remain native visual checks.
 - `MarkdownFileLink.tsx:333`, `ContextChip.tsx:8–17`,
@@ -407,3 +408,29 @@ that message. Older records and cross-project indexing are still unported.
   than the attachment-file accent. PDF, Word, spreadsheet, slide and
   EPUB choose their own contrast-solved text/document stroke; the
   separately colored ordinary Pierre icons keep their source colors.
+- `FilePreviewPanel.tsx:662–769`, `fileLineReveal.ts:16–25` and
+  `fileSurfaceChrome.tsx:28–57`: a link target is centered against the
+  complete viewport using its measured wrapped height and clamped to
+  the document ends. The source paints distinct light blue code and
+  gutter bands and a blue line number under the selection. Butler's
+  editable-file link route uses those measured colors, leaves ordinary
+  search styling unchanged, and tests both retained paint and exact
+  edit position. The read-only and very large readers are separate;
+  the two independent reference/app desktop crops will show remaining
+  geometry and font differences.
+- `markdownLinks.ts:202–247` and `markdown-links.ts:47–73`:
+  the supported inline path tokens with a separator or exact file-line
+  suffix use an actual file chip; a bare nested path resolves from the
+  workspace root and explicit dot paths resolve from the containing
+  Markdown directory. Copy retains the whole backtick token, and its
+  click reveals that file, not a shell command. Absolute and external
+  paths remain out of the current workspace-only scope. The app tests
+  an actual workspace-root-relative click and exact editable line;
+  the X11 fixture also exercises real pointer and clipboard input.
+- `ui/menu.tsx:20–72,118–145` and `index.css:119–121,455–467`:
+  the native table-copy popup is 160 px wide, two 28 px desktop
+  rows plus padding/border, with 14 px labels and 4 px from the anchor.
+  The measured reference uses a translucent white popup, 12 px backdrop
+  blur, 1.14 saturation and the original drop-shadow geometry. Both
+  native menu choices copy the expected bytes. The adjusted popup gets
+  its own image comparison, separate from the table grid.

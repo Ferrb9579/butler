@@ -6148,6 +6148,17 @@ mod ui_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn markdown_file_chip_copies_authored_link_and_opens_the_exact_relative_line() {
+        verify_markdown_chip("See [notes.txt](../notes.txt#L75) today.\n", "notes.txt");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn markdown_code_chip_copies_its_backticks_and_opens_a_workspace_root_path() {
+        verify_markdown_chip("See `src/notes.txt:75` today.\n", "src/notes.txt");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn verify_markdown_chip(source: &'static str, target_file: &'static str) {
         use std::{
             thread,
             time::{Duration, Instant},
@@ -6157,9 +6168,9 @@ mod ui_tests {
         let root = tmp.0.join("project");
         fs::create_dir_all(root.join("docs")).unwrap();
         let markdown = root.join("docs/guide.md");
-        let source = "See [notes.txt](../notes.txt#L75) today.\n";
         fs::write(&markdown, source).unwrap();
-        let file = root.join("notes.txt");
+        let file = root.join(target_file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
         let note = (1..=130)
             .map(|i| format!("Note line {i}\n"))
             .collect::<String>();
@@ -6255,7 +6266,7 @@ mod ui_tests {
                         {
                             nearby.push((at, *color, run.font_size));
                         }
-                        if *color == crate::empty_workspace::INK
+                        if *color == crate::file_markdown_view::MARKDOWN_INK
                             && run.font_size == 14.0
                             && (bounds_chip.origin.y - 3.0
                                 ..bounds_chip.origin.y + bounds_chip.size.height + 3.0)
@@ -6321,17 +6332,57 @@ mod ui_tests {
         });
         app.process_runtime_work();
         assert_eq!(receive.try_recv().unwrap().as_ref(), source.trim_end());
-        interact(&mut app, |sim| {
+        interact(&mut app, move |sim| {
             sim.click("notes.txt · L75").unwrap();
+            let editor = format!("Edit file: {target_file}");
             for _ in 0..95 {
-                if sim.focus("Edit file: notes.txt").is_ok() {
-                    sim.type_text("Checked ").unwrap();
+                if sim.focus(&editor).is_ok() {
                     return;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
             panic!("the chip did not open its workspace-relative file");
         });
+        let (paint, _) = app
+            .run_window_frame_at(window, bounds, Instant::now())
+            .unwrap()
+            .unwrap();
+        let mut transforms = vec![incular::core::Transform::IDENTITY];
+        let mut reveal_bands = Vec::new();
+        for command in paint.commands() {
+            match command {
+                incular::rendering::PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                }
+                incular::rendering::PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                incular::rendering::PaintCommand::RRect {
+                    rrect,
+                    brush: incular::rendering::Brush::Solid(color),
+                } if *color == Color::rgba(225, 237, 255, 255)
+                    || *color == Color::rgba(213, 230, 255, 255) =>
+                {
+                    let at = transforms
+                        .last()
+                        .unwrap()
+                        .transform_point(rrect.rect.origin);
+                    reveal_bands.push((at.y, rrect.rect.size.width));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(reveal_bands.len(), 2, "expected line and gutter bands");
+        assert!(
+            (340.0..515.0).contains(&reveal_bands[0].0),
+            "{reveal_bands:?}"
+        );
+        assert!(
+            (reveal_bands[0].0 - reveal_bands[1].0).abs() < 0.1,
+            "{reveal_bands:?}"
+        );
+        assert!(reveal_bands[0].1 > 200.0 && reveal_bands[1].1 < 60.0);
+        interact(&mut app, |sim| sim.type_text("Checked ").unwrap());
         let expected = note.replacen("Note line 75\n", "Checked Note line 75\n", 1);
         let start = Instant::now();
         loop {

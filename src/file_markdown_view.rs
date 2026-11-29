@@ -21,6 +21,10 @@ use std::{
     rc::Rc,
 };
 
+// Default light ChatMarkdown paints the foreground at 90% over the
+// observed #fcfcfc file-preview surface. Headings retain full contrast.
+pub(crate) const MARKDOWN_INK: Color = Color::rgba(47, 47, 49, 255);
+
 pub fn supported_extension(path: &std::path::Path) -> bool {
     path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
         ["md", "mdx", "markdown", "mdown", "mkd"]
@@ -199,9 +203,16 @@ pub fn view(
             }
             // Pinned T3 ChatMarkdown typography and collapsing block margins.
             let (runs, size, line, weight, color, top, bottom, heading) = match block {
-                PreviewBlock::Paragraph(runs) => {
-                    (runs, 14.0, 22.75, FontWeight::W400, INK, 10.4, 10.4, false)
-                }
+                PreviewBlock::Paragraph(runs) => (
+                    runs,
+                    14.0,
+                    22.75,
+                    FontWeight::W400,
+                    MARKDOWN_INK,
+                    10.4,
+                    10.4,
+                    false,
+                ),
                 PreviewBlock::Heading { level, runs } => {
                     let size = match *level {
                         1 => 20.0,
@@ -382,7 +393,7 @@ fn markdown_table(
                     // T3's default light foreground at 90% opacity on
                     // the #fcfcfc file surface (#2f2f31 in the native capture).
                     let style = css_text(14.0, 22.75)
-                        .color(Color::rgba(47, 47, 49, 255))
+                        .color(MARKDOWN_INK)
                         .font_weight(if header {
                             FontWeight::W600
                         } else {
@@ -500,8 +511,10 @@ fn table_copy_menu(
     )
     .on_click(move || open.open(None));
     RawMenuAnchor::new(menu, move |_, info| {
-        const WIDTH: f32 = 148.0;
-        const HEIGHT: f32 = 62.0;
+        // T3 MenuPopup uses a 10rem minimum width, two 28px desktop
+        // rows, 4px inset on each edge, and a one-pixel border.
+        const HEIGHT: f32 = 66.0;
+        let width = (info.overlay_size.width - 32.0).clamp(1.0, 160.0);
         let option = |name: &'static str, contents: String| {
             let close = close.clone();
             let copy = clipboard.clone();
@@ -509,44 +522,66 @@ fn table_copy_menu(
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
-                        .fixed_size(Size::new(WIDTH - 10.0, 26.0))
-                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                        .background(Color::TRANSPARENT)
+                        .fixed_size(Size::new((width - 10.0).max(1.0), 28.0))
+                        .padding(EdgeInsets::symmetric(7.0, 0.0))
                         .alignment(Alignment::CENTER_LEFT)
                         .border_radius(4.0)
-                        .text_style(css_text(13.0, 20.0)),
+                        .text_style(css_text(14.0, 20.0)),
                 )
                 .on_click(move || {
                     copy.write(contents.clone());
                     close.close();
                 })
         };
-        let panel = Container::new()
-            .width(WIDTH)
+        let glass = Container::new()
+            .width(width)
             .height(HEIGHT)
             .padding(EdgeInsets::all(4.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::WHITE)
-                    .border(Border::new(1.0, RULE))
-                    .border_radius(BorderRadius::all(Radius::circular(8.0))),
+                    .color(Color::rgba(255, 255, 255, 213))
+                    .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                    .border_radius(BorderRadius::circular(8.0)),
             )
             .child(Column::new([
                 Widget::from(option("Copy as Markdown", markdown.clone())),
                 option("Copy as CSV", csv.clone()).into(),
             ]));
+        use incular::rendering::{ColorFilter, ImageFilter};
+        let filter = ImageFilter::compose(
+            ImageFilter::color(ColorFilter::saturation(1.14)),
+            ImageFilter::blur(12.0, 12.0),
+        );
+        let backdrop = incular::widgets::BackdropFilter::image_filter(filter, glass)
+            .expect("supported blur and color-filter composition");
+        let panel = Container::new()
+            .width(width)
+            .height(HEIGHT)
+            .decoration(
+                BoxDecoration::new()
+                    .border_radius(BorderRadius::circular(8.0))
+                    .box_shadow([BoxShadow::new(
+                        Color::rgba(0, 0, 0, 140),
+                        Offset::new(0.0, 16.0),
+                        40.0,
+                        -18.0,
+                    )]),
+            )
+            .child(ClipRRect::new(8.0, backdrop));
         let dismiss = close.clone();
         let panel = TapRegion::new(SelectionContainer::disabled(panel))
             .group_id(info.tap_region_group_id.clone())
             .on_tap_outside(move |_| dismiss.close());
-        let x = (info.anchor_rect.origin.x + info.anchor_rect.size.width - WIDTH)
-            .clamp(4.0, (info.overlay_size.width - WIDTH - 4.0).max(4.0));
+        let x = (info.anchor_rect.origin.x + info.anchor_rect.size.width - width)
+            .clamp(4.0, (info.overlay_size.width - width - 4.0).max(4.0));
         let below = info.anchor_rect.origin.y + info.anchor_rect.size.height + 4.0;
         let y = if below + HEIGHT + 4.0 <= info.overlay_size.height {
             below
         } else {
             (info.anchor_rect.origin.y - HEIGHT - 4.0).max(4.0)
         };
-        Stack::new([Positioned::new(panel).left(x).top(y).width(WIDTH)]).into()
+        Stack::new([Positioned::new(panel).left(x).top(y).width(width)]).into()
     })
     .child(trigger)
     .into()
@@ -651,8 +686,8 @@ fn css_text(size: f32, line: f32) -> TextStyle {
 }
 
 fn quote(paragraphs: &[Vec<InlineRun>], links: &LinkContext) -> Widget {
-    let body = css_text(14.0, 22.75).color(INK);
-    let line = Color::rgba(INK.red, INK.green, INK.blue, 89);
+    let body = css_text(14.0, 22.75).color(MARKDOWN_INK);
+    let line = Color::rgba(MARKDOWN_INK.red, MARKDOWN_INK.green, MARKDOWN_INK.blue, 89);
     let border = BorderDirectional::only(
         BorderSide::NONE,
         BorderSide::solid(line, 2.0),
@@ -794,7 +829,7 @@ fn markdown_list(
     depths: (u8, u8),
     links: &LinkContext,
 ) -> Widget {
-    let body = css_text(14.0, 22.75).color(INK);
+    let body = css_text(14.0, 22.75).color(MARKDOWN_INK);
     let marker_style = body.clone().font_features("\"tnum\" 1");
     let (zero, sample, space) = list_metrics();
     let gutter = marker_gutter(start, items.len(), zero, sample);
@@ -1020,7 +1055,11 @@ fn inline_text(runs: &[InlineRun], base: TextStyle, links: &LinkContext) -> Widg
 
 fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext) -> Widget {
     let label = link.target.chip_label();
-    let target = link.target.resolve(&context.markdown_file);
+    let target = if link.from_workspace_root {
+        link.target.resolve_in(std::path::Path::new(""))
+    } else {
+        link.target.resolve(&context.markdown_file)
+    };
     // The source chip is unfilled, uses a 1em file icon and 0.2em spacing.
     let size = base.size;
     let (icon, ink) = crate::settings_icons::markdown_file_chip_artwork(
