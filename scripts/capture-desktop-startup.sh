@@ -36,7 +36,8 @@ capture_one() (
   local log="$out/$name.log"
   mkdir -p -m 700 "$runtime"/{config,cache,data,state,run}
   if [[ "$name" == t3-thread-find || "$name" == t3-compact-details || "$name" == t3-branch-details ||
-        "$name" == t3-markdown-find || "$name" == t3-file-preview || "$name" == t3-archive-panel ]]; then
+        "$name" == t3-markdown-find || "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ||
+        "$name" == t3-archive-panel ]]; then
     # The upstream release smoke launches the pinned executable directly and
     # opens the thread by its DOM row. Use that known-good navigation only
     # for this optional fixture, then keep the actual Electron window alive
@@ -121,7 +122,7 @@ capture_one() (
   elif [[ "$name" == butler-file-preview ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Launch Check'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
-          "$name" == *-markdown-find || "$name" == t3-file-preview ]]; then
+          "$name" == *-markdown-find || "$name" == t3-file-preview || "$name" == *-file-panel-toggle ]]; then
     local thread_title='Release launch check'
     local thread_app=${name%%-*}
     if [[ "$thread_app" == butler ]]; then thread_title='Does the release open'; fi
@@ -249,6 +250,9 @@ capture_one() (
     fi
   elif [[ "$name" == butler-root-depth ]]; then
     capture_native_root_depth "$window"
+  elif [[ "$name" == t3-file-panel-toggle ]]; then
+    capture_reference_file_preview "$window" "$out/$name-file" || return 1
+    capture_file_panel_toggle "$window" t3
   elif [[ "$name" == t3-file-preview ]]; then
     capture_reference_file_preview "$window" || return 1
     if capture_native_file_breadcrumb "$window" t3 /tmp/t3-launch-check-workspace; then
@@ -267,6 +271,21 @@ capture_one() (
     if ! capture_native_file_markdown "$window" t3 /tmp/t3-launch-check-workspace; then
       echo 'Optional reference file Markdown route did not verify' >&2
     fi
+  elif [[ "$name" == butler-file-panel-toggle ]]; then
+    local row
+    row=$(settings_phrase "$out/$name-startup.png" "$(thread_find_row_crop butler)" 'Does the release open' 11) || return 1
+    local x y
+    read -r x y <<<"$row"
+    xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+    local tick
+    for ((tick=0; tick<12; tick++)); do
+      "${capture[@]}" -window "$window" "$out/$name-chat.png" || return 1
+      if thread_find_transcript butler "$out/$name-chat.png"; then break; fi
+      sleep 0.3
+    done
+    (( tick < 12 )) || return 1
+    capture_native_file_preview "$window" "$out/$name-opened" || return 1
+    capture_file_panel_toggle "$window" butler
   elif [[ "$name" == butler-file-preview ]]; then
     local preview_done=1
     if capture_native_file_preview "$window"; then
@@ -2646,7 +2665,7 @@ short_fixture_file_contents_visible() {
 }
 
 capture_reference_file_preview() {
-  local window=$1 prefix="$out/t3-file-preview" frame tick
+  local window=$1 prefix=${2:-"$out/t3-file-preview"} frame tick
   local input='488x40+386+84' results='516x148+369+133'
   xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
   await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
@@ -2952,9 +2971,10 @@ preview_workspace_manifest() (
 )
 
 verify_reference_file_preview() (
-  local name='t3-file-preview' marker="$out/t3-file-preview-unverified"
-  local runtime="$tmp/t3-file-preview" known_root='/tmp/t3-launch-check-workspace'
+  local name=${1:-t3-file-preview} fixture=${2:-"$out/t3-file-fixture.sha256"}
+  local marker="$out/$name-unverified" runtime="$tmp/$name" known_root='/tmp/t3-launch-check-workspace'
   local source="${CAPTURE_THREAD_FIND_DB:-}" code before after
+  [[ "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ]] || return 1
   touch "$marker" || return 1
   [[ -f "$source" && ! -e "$known_root" && ! -L "$known_root" ]] || return 1
   mkdir -p -m 700 "$runtime/t3-code/userdata" "$runtime/home" || return 1
@@ -2965,7 +2985,7 @@ verify_reference_file_preview() (
   trap 'rm -rf -- /tmp/t3-launch-check-workspace' EXIT
   seed_preview_workspace "$known_root" || return 1
   before=$(preview_workspace_manifest "$known_root" include) || return 1
-  printf '%s\n' "$before" >"$out/t3-file-fixture.sha256" || return 1
+  printf '%s\n' "$before" >"$fixture" || return 1
   set +e
   HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false     T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0     CAPTURE_PROFILE="$name" capture_one "$name" "$t3/t3code"
   code=$?
@@ -2975,8 +2995,37 @@ verify_reference_file_preview() (
   rm -f -- "$marker"
 )
 
+capture_file_panel_toggle() {
+  local window=$1 app=$2 prefix="$out/$2-file-panel-toggle" tick
+  touch "$prefix-unverified" || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-visible.png" || return 1
+    if short_fixture_file_contents_visible "$prefix-visible.png"; then break; fi
+    sleep 0.3
+  done
+  (( tick < 12 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+alt+b || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-hidden.png" || return 1
+    if thread_find_transcript "$app" "$prefix-hidden.png" &&
+       ! short_fixture_file_contents_visible "$prefix-hidden.png" &&
+       ! settings_phrase "$prefix-hidden.png" '540x128+740+36' 'project-note.txt' 11 >/dev/null &&
+       ! settings_phrase "$prefix-hidden.png" '540x128+740+36' 'Pocket compass' 11 >/dev/null; then break; fi
+    sleep 0.3
+  done
+  (( tick < 12 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+alt+b || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-reopened.png" || return 1
+    if short_fixture_file_contents_visible "$prefix-reopened.png"; then break; fi
+    sleep 0.3
+  done
+  (( tick < 12 )) || return 1
+  printf '%s\n' 'Native input hid the saved-thread panel and reopened the same file at the ordinary split.' > "$prefix-notes.txt"
+}
+
 capture_native_file_preview() {
-  local window=$1 prefix="$out/butler-file-preview" frame tick
+  local window=$1 prefix=${2:-"$out/butler-file-preview"} frame tick
   local input='488x40+386+84' results='516x132+369+133' right='282x122+742+80'
   xdotool windowfocus "$window" key --clearmodifiers ctrl+p || return 1
   await_project_phrase "$window" "$prefix-picker.png" "$input" 'Search files' 7 >/dev/null || return 1
@@ -3001,6 +3050,7 @@ capture_native_file_preview() {
   (( tick < 15 )) || return 1
   settings_phrase "$prefix-opened.png" '249x168+1028+78' 'Search files' 11 >/dev/null || return 1
   settings_phrase "$prefix-opened.png" '249x300+1028+78' 'project-note.txt' 11 >/dev/null || return 1
+  [[ "$prefix" == "$out/butler-file-preview" ]] || return 0
   # Preview tab's close control is 28px wide, with six pixels following it.
   xdotool windowfocus "$window" mousemove --window "$window" 1260 20 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
@@ -4257,6 +4307,22 @@ capture_native_file_resize() {
   "${capture[@]}" -window "$window" "$prefix-drag.png" || return 1
   printf '%s\n' 'Verified native keyboard resize to 272px and independent pointer resize to 572px. Outer width is saved only on release.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
+}
+
+verify_native_file_panel_toggle() {
+  local name='butler-file-panel-toggle' runtime root before after
+  runtime=$(realpath -m "$tmp/$name") || return 1
+  root="$runtime/project"
+  touch "$out/$name-unverified" || return 1
+  seed_butler_thread_find "$runtime" "$root" || return 1
+  seed_preview_workspace "$root" || return 1
+  before=$(preview_workspace_manifest "$root" include) || return 1
+  printf '%s
+' "$before" > "$out/$name-fixture.sha256" || return 1
+  GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler" || return 1
+  after=$(preview_workspace_manifest "$root" include) || return 1
+  [[ "$before" == "$after" ]] || return 1
+  rm -f -- "$out/$name-unverified"
 }
 
 verify_native_file_preview() {
@@ -5740,6 +5806,9 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   if ! verify_native_file_preview; then
     echo 'Optional native file preview did not complete; see its unverified marker' >&2
   fi
+  if ! verify_native_file_panel_toggle; then
+    echo 'Optional native Butler File panel toggle did not complete; see its unverified marker' >&2
+  fi
   if verify_reference_file_preview; then
     touch "$out/file-preview-pair-unverified"
     if [[ ! -e "$out/butler-file-preview-unverified" && -f "$out/butler-file-preview-opened.png" ]] &&
@@ -5749,6 +5818,18 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
     fi
   else
     echo 'Optional paired T3 file preview did not complete; see its unverified marker' >&2
+  fi
+  touch "$out/file-panel-toggle-pair-unverified"
+  if ! verify_reference_file_preview t3-file-panel-toggle "$out/t3-file-panel-toggle-fixture.sha256"; then
+    echo 'Optional reference File panel toggle did not complete; see its unverified marker' >&2
+  fi
+  if [[ ! -e "$out/t3-file-panel-toggle-unverified" && ! -e "$out/butler-file-panel-toggle-unverified" &&
+        -f "$out/t3-file-panel-toggle-notes.txt" && -f "$out/butler-file-panel-toggle-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-panel-toggle-fixture.sha256" "$out/butler-file-panel-toggle-fixture.sha256" &&
+     compare_frames t3-file-panel-toggle-visible butler-file-panel-toggle-visible file-panel-toggle-visible &&
+     compare_frames t3-file-panel-toggle-hidden butler-file-panel-toggle-hidden file-panel-toggle-hidden &&
+     compare_frames t3-file-panel-toggle-reopened butler-file-panel-toggle-reopened file-panel-toggle-reopened; then
+    rm -f -- "$out/file-panel-toggle-pair-unverified"
   fi
   if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
     echo 'Optional breadcrumb menu image comparison failed' >&2

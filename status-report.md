@@ -659,3 +659,5 @@
 - Extended the mounted local File fixture to exercise the T3 panel toggle and Close while hidden. From a maximized file with a saved 556 px split, hiding makes chat available, Close does not discard the file, and reopening restores the same file in the normal split. Keyboard resizing still returns the split to 540 px and the file bytes are unchanged. The locked Linux build, formatting and 466 default tests passed; paired native right-panel screenshots remain pending.
 
 - Updated the exact Incular Git pin to `96c11ae3dcf39507db77b2e3f6c0a04166f34777`. Locked Linux build, formatting, and all 466 default tests passed, including the mounted File and Diff hide/reopen cases. Five opt-in probes were not run; paired native right-panel visuals remain pending.
+
+- Added separate pinned-T3 and native Butler saved-file toggle probes. Each records visible, hidden and reopened frames, verifies the read-only fixture stayed identical and leaves an unverified marker if a gate fails. The OCR and capture logic passed positive and stuck-visible negative replays using genuine earlier 1280×800 frames. The new live capture has not run yet; no visual parity is claimed.
