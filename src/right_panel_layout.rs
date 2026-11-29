@@ -244,7 +244,7 @@ impl Control {
         let body: Widget = Column::new([
             heading.into(),
             SizedBox::new().height(12.0).into(),
-            row("Files", "F", "file", Some(files.clone()), 0),
+            row("Files", "F", "files", Some(files.clone()), 0),
             SizedBox::new().height(2.0).into(),
             row("Diff", "D", "file-diff", diff.clone(), 1),
         ])
@@ -339,7 +339,16 @@ impl Control {
             .into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        SizedBox::new().width(width).child(pane).into()
+        // PreviewPanelShell paints bg-background across the split, not just
+        // under a row. The captured light surface is #fcfcfc.
+        SizedBox::new()
+            .width(width)
+            .child(
+                Container::new()
+                    .color(Color::rgba(252, 252, 252, 255))
+                    .child(pane),
+            )
+            .into()
     }
 
     pub fn panel_focus(&self, panel: Widget) -> Widget {

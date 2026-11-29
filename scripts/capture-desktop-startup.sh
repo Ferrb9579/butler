@@ -3004,6 +3004,16 @@ verify_reference_file_preview() (
   rm -f -- "$marker"
 )
 
+empty_launcher_files_ready() {
+  local frame=$1
+  # Native T3 labels the focused search near y57, above the launcher
+  # heading crop. A real root fixture item also has to appear.
+  { settings_phrase "$frame" '139x22+786+47' 'Search files' 7 gray 400% >/dev/null ||
+    settings_phrase "$frame" '205x28+760+43' 'Search files' 7 gray 400% >/dev/null; } &&
+    settings_phrase "$frame" '535x350+745+75' 'decoy.txt' 11 >/dev/null &&
+    ! settings_phrase "$frame" '675x740+605+60' 'Open a surface' 11 >/dev/null
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3021,8 +3031,7 @@ capture_empty_launcher() {
   xdotool windowfocus "$window" key --clearmodifiers f || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-files.png" || return 1
-    if settings_phrase "$prefix-files.png" "$right" 'Search files' 11 >/dev/null &&
-       ! settings_phrase "$prefix-files.png" "$right" 'Open a surface' 11 >/dev/null; then break; fi
+    if empty_launcher_files_ready "$prefix-files.png"; then break; fi
     sleep 0.3
   done
   (( tick < 12 )) || return 1
