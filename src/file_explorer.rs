@@ -243,6 +243,24 @@ impl Explorer {
         self.set_expanded(expanded);
     }
 
+    pub fn reveal_folder(&self, folder: &Path) {
+        self.clear_query();
+        self.reveal(folder);
+        if folder.as_os_str().is_empty() {
+            return;
+        }
+        let mut expanded = self.expanded.get();
+        expanded.insert(folder.to_owned());
+        if !self
+            .listings
+            .borrow()
+            .contains_key(&Some(folder.to_owned()))
+        {
+            self.load(Some(folder.to_owned()));
+        }
+        self.set_expanded(expanded);
+    }
+
     pub fn toggle(&self, folder: PathBuf) {
         self.stop_bulk();
         let mut expanded = self.expanded.get();
@@ -485,7 +503,7 @@ impl Explorer {
         const TREE_LEVEL_INDENT: f32 = TREE_ICON_WIDTH / 2.0 - 0.5 + 8.0 * 0.8 + TREE_ROW_GAP;
         let list = ListView::builder(rows.len(), move |n| {
             let (entry, depth) = &rows[n];
-            let is_selected = !entry.directory && entry.path == selected;
+            let is_selected = entry.path == selected;
             let is_expanded = searching || expanded.contains(&entry.path);
             let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
             let graphic = if entry.directory {

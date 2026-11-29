@@ -5,6 +5,12 @@ use crate::{
     settings_icons::{file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
+use butler::project_file_views::ExplorerChildren;
+use icu_collator::{
+    Collator, CollatorBorrowed, CollatorPreferences,
+    options::{CollatorOptions, Strength},
+    preferences::CollationNumericOrdering,
+};
 use incular::{
     prelude::*,
     widgets::{
@@ -33,6 +39,7 @@ struct FolderMenu {
     viewport: ScrollController,
     trigger: FocusNode,
     keyboard: FocusNode,
+    order: Rc<RefCell<Option<FolderOrder>>>,
 }
 
 impl FolderMenu {
@@ -45,7 +52,21 @@ impl FolderMenu {
             viewport: ScrollController::new(),
             trigger: FocusNode::new(),
             keyboard: FocusNode::new(),
+            order: Default::default(),
         }
+    }
+
+    fn order(&self, children: &Rc<ExplorerChildren>) -> Rc<[usize]> {
+        let mut cache = self.order.borrow_mut();
+        if let Some(entry) = &*cache
+            && Rc::ptr_eq(&entry.children, children)
+        {
+            return entry.indices.clone();
+        }
+        let sorted = FolderOrder::new(children.clone());
+        let indices = sorted.indices.clone();
+        *cache = Some(sorted);
+        indices
     }
 
     fn choose_directory(&self, explorer: &Explorer, path: PathBuf) {
@@ -54,6 +75,63 @@ impl FolderMenu {
         self.viewport.jump_to(0.0);
         self.directory.set(path);
     }
+}
+
+struct FolderOrder {
+    children: Rc<ExplorerChildren>,
+    indices: Rc<[usize]>,
+}
+
+impl FolderOrder {
+    fn new(children: Rc<ExplorerChildren>) -> Self {
+        let mut indices = (0..children.entries.len()).collect::<Vec<_>>();
+        thread_local! {
+            static COLLATOR: CollatorBorrowed<'static> = menu_collator(shell_locale().as_deref());
+        }
+        COLLATOR.with(|collator| {
+            indices.sort_by(|&left, &right| {
+                let left = &children.entries[left];
+                let right = &children.entries[right];
+                right.directory.cmp(&left.directory).then_with(|| {
+                    fn name(path: &Path) -> &str {
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default()
+                    }
+                    collator.compare(name(&left.path), name(&right.path))
+                })
+            });
+        });
+        Self {
+            children,
+            indices: indices.into(),
+        }
+    }
+}
+
+fn shell_locale() -> Option<String> {
+    ["LC_ALL", "LC_COLLATE", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+}
+
+fn menu_collator(unix_locale: Option<&str>) -> CollatorBorrowed<'static> {
+    let mut preferences = unix_locale
+        .and_then(|locale| locale.split(['.', '@']).next())
+        .map(|locale| locale.replace('_', "-"))
+        .and_then(|locale| locale.parse::<icu_locale::Locale>().ok())
+        .map(CollatorPreferences::from)
+        .unwrap_or_default();
+    // Reference FileBreadcrumbs uses numeric: true and sensitivity: "base".
+    preferences.numeric_ordering = Some(CollationNumericOrdering::True);
+    let mut options = CollatorOptions::default();
+    options.strength = Some(Strength::Primary);
+    Collator::try_new(preferences, options).unwrap_or_else(|_| {
+        let mut root = CollatorPreferences::default();
+        root.numeric_ordering = Some(CollationNumericOrdering::True);
+        Collator::try_new(root, options).expect("compiled ICU root collation data")
+    })
 }
 
 const MIN_WIDTH: f32 = 160.0;
@@ -170,7 +248,8 @@ impl TrailMenus {
                     }
                     // The descriptor-based enumeration excludes symlinks. Build
                     // the visible widgets lazily without imposing a second cap.
-                    for entry in &children.entries {
+                    for &index in state.order(&children).iter() {
+                        let entry = &children.entries[index];
                         let path = entry.path.clone();
                         let label = name_or_project(&path, &project);
                         if entry.directory {
@@ -524,4 +603,18 @@ fn next(rows: &[MenuRow], active: Option<usize>, forward: bool) -> Option<usize>
             }
         })
         .or_else(|| edge(rows, forward))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breadcrumb_order_uses_natural_numbers_and_ignores_case_and_accent() {
+        use std::cmp::Ordering;
+        let locale = menu_collator(Some("en_IN.UTF-8"));
+        assert_eq!(locale.compare("Episode 2", "Episode 10"), Ordering::Less);
+        assert_eq!(locale.compare("Résumé.md", "resume.md"), Ordering::Equal);
+        assert_eq!(locale.compare("章2.md", "章10.md"), Ordering::Less);
+    }
 }

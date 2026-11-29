@@ -5077,8 +5077,8 @@ mod ui_tests {
         );
         assert_eq!(
             wrapped,
-            Size::new(283.0, 40.0),
-            "source uses the 540px pane minus its 1px border and 256px explorer"
+            Size::new(277.0, 40.0),
+            "source uses the 540px pane minus its 1px border, 256px explorer, and 6px scroll lane"
         );
         interact(&mut app, |sim| {
             sim.click("Disable word wrap").unwrap();
@@ -5094,7 +5094,7 @@ mod ui_tests {
             .unwrap();
         let (point, unwrapped) = highlighted(paint.commands()).expect("unwrapped match is painted");
         assert!((80.0..760.0).contains(&point.y));
-        assert_eq!(unwrapped, Size::new(283.0, 20.0));
+        assert_eq!(unwrapped, Size::new(277.0, 20.0));
         assert!(
             actual_row(paint.commands(), point, unwrapped),
             "unwrapped highlight must still cover the actual matched glyphs"
@@ -5903,6 +5903,63 @@ mod ui_tests {
             fs::read_to_string(root.join("src/neighbor-source.txt")).unwrap(),
             "Neighbor workspace fixture."
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn folder_breadcrumb_labels_keep_file_tabs_and_preserve_the_descendant_trail() {
+        use std::{thread, time::Duration};
+
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src/sub")).unwrap();
+        fs::write(
+            root.join("src/sub/folder-trail-source.txt"),
+            "Scoped trail text.",
+        )
+        .unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Trail fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, move |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let has = |label: &str| {
+                (0..95).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("folder-trail-source").unwrap();
+            assert!(has("Open file: src/sub/folder-trail-source.txt"));
+            sim.press(Code::Enter).unwrap();
+            assert!(has("Edit file: src/sub/folder-trail-source.txt"));
+            sim.click("Navigate to src").unwrap();
+            assert!(has("Show folder: src"));
+            assert!(has("Collapse folder: src"));
+            assert!(has("Show file: src/sub/folder-trail-source.txt"));
+            assert!(has("Navigate to folder-trail-source.txt"));
+            assert!(sim.focus("Resize file explorer").is_err());
+            sim.click("Navigate to Trail fixture").unwrap();
+            assert!(has("Show files"));
+            assert!(sim.focus("Show folder: src").is_err());
+            sim.click("Navigate to folder-trail-source.txt").unwrap();
+            assert!(has("Edit file: src/sub/folder-trail-source.txt"));
+            assert!(sim.focus("Show files").is_err());
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -7111,7 +7168,7 @@ let preview_anchor = 73;
                 wait_for("let preview_anchor = 73;"),
                 "real file contents preview"
             );
-            sim.focus("src/fixture.rs").unwrap();
+            sim.focus("Show file: src/fixture.rs").unwrap();
             sim.click("Close file preview").unwrap();
             assert!(sim.focus("let preview_anchor = 73;").is_err());
             sim.focus("Preview Project").unwrap();

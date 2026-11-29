@@ -243,7 +243,11 @@ capture_one() (
     capture_native_root_depth "$window"
   elif [[ "$name" == t3-file-preview ]]; then
     capture_reference_file_preview "$window" || return 1
-    if ! capture_native_file_breadcrumb "$window" t3 /tmp/t3-launch-check-workspace; then
+    if capture_native_file_breadcrumb "$window" t3 /tmp/t3-launch-check-workspace; then
+      if ! capture_native_file_breadcrumb_label "$window" t3; then
+        echo 'Optional native t3 breadcrumb label navigation did not verify' >&2
+      fi
+    else
       echo 'Optional native T3 breadcrumb menu did not verify' >&2
     fi
     if ! capture_large_file_search "$window" t3; then
@@ -256,7 +260,11 @@ capture_one() (
     local preview_done=1
     if capture_native_file_preview "$window"; then
       preview_done=0
-      if ! capture_native_file_breadcrumb "$window" butler "$runtime/project"; then
+      if capture_native_file_breadcrumb "$window" butler "$runtime/project"; then
+        if ! capture_native_file_breadcrumb_label "$window" butler; then
+          echo 'Optional native butler breadcrumb label navigation did not verify' >&2
+        fi
+      else
         echo 'Optional native Butler breadcrumb menu did not verify' >&2
       fi
       if capture_native_content_search "$window"; then
@@ -2022,6 +2030,37 @@ capture_native_file_breadcrumb() {
   rm -f -- "$prefix-unverified"
 }
 
+capture_native_file_breadcrumb_label() {
+  local window=$1 app=$2 prefix="$out/$2-file-breadcrumb-label" coords x y tick
+  local crumbs='332x27+750+40' marker="$out/$2-file-breadcrumb-label-unverified"
+  touch "$marker" || return 1
+  coords=$(settings_phrase "$out/$app-file-breadcrumb-file.png" "$crumbs" src 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 780 && x <= 1010 && y >= 43 && y <= 66 )) || return 1
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-folder.png" || return 1
+    # The full-width explorer puts its filter at the left of the pane,
+    # and the original file remains in the separate tabs row above.
+    if settings_phrase "$prefix-folder.png" '270x42+746+72' 'Search files' 11 >/dev/null &&
+       settings_phrase "$prefix-folder.png" '286x35+745+0' deep-token.txt 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-folder.png" "$crumbs" deep-token.txt 11); then break; fi
+    sleep 0.30
+  done
+  (( tick < 14 )) || return 1
+  read -r x y <<<"$coords"
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-returned.png" || return 1
+    if settings_phrase "$prefix-returned.png" '275x130+747+76' 'Unchanged nested tree' 11 >/dev/null; then break; fi
+    sleep 0.30
+  done
+  (( tick < 14 )) || return 1
+  printf '%s
+' 'Clicked the src label, opened the full-width folder surface, kept the original file tab, and used its descendant breadcrumb to return.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 seed_preview_workspace() {
   local root=$1 i
   # Both callers own a disposable root created by this capture runtime.
@@ -3020,7 +3059,7 @@ PYTHON
 capture_native_markdown_table_multirow() {
   local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-table-multirow"
   local file="$root/src/table-selection.md" marker="$prefix-unverified"
-  local frame="$out/$2-file-markdown-table-selection-before.png" alpha delta x1 y1 w1 h1 x2 y2 w2 h2
+  local frame="$out/$2-file-markdown-table-selection-before.png" alpha delta x1 y1 w1 h1 x2 y2 w2 h2 clear cx cy
   if [[ "$app" == t3 ]]; then
     [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   else
@@ -3035,6 +3074,14 @@ capture_native_markdown_table_multirow() {
   read -r x2 y2 w2 h2 <<<"$delta"
   (( x2 - x1 >= 65 && y2 - y1 >= 20 && w1 >= 15 && w2 >= 15 )) || return 1
   local start=$((x1 + w1 * 2 / 5)) end=$((x2 + w2 / 2))
+  # The previous control selected part of Alpha. Chromium drags that
+  # selection as content if the new mousedown lands inside it.
+  clear=$(settings_phrase "$frame" '270x220+746+76' irrelevant 11) || return 1
+  read -r cx cy <<<"$clear"
+  (( cy > y2 + h2 )) || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" "$cx" "$cy" click 1 || return 1
+  printf '%s' 'multirow clipboard detection sentinel' | xclip -selection clipboard -in || return 1
+  sleep 0.35
   xdotool windowfocus "$window" mousemove --window "$window" "$start" "$((y1 + h1 / 2))" mousedown 1 || return 1
   xdotool mousemove --window "$window" "$((start + 8))" "$((y1 + h1 / 2))" || return 1
   sleep 0.1

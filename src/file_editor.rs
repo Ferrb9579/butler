@@ -1,7 +1,10 @@
 //! Owner-scoped local editor state. T3 v0.1.11 debounces file saves by 500ms
 //! and keeps one serialized revision queue per workspace path.
 use butler::project_file_edit::{EditSnapshot, SavePhase, SaveSession};
-use incular::prelude::*;
+use incular::{
+    prelude::*,
+    widgets::{RawScrollbar, RawScrollbarOrientation, RawScrollbarStyle},
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -225,7 +228,6 @@ impl Editor {
         let editor = self.clone();
         let relative = relative.to_owned();
         LayoutBuilder::new(move |_, constraints| {
-            let text_width = (constraints.max_width() - GUTTER).max(1.0);
             editor.layout(
                 &relative,
                 scroll.clone(),
@@ -233,7 +235,7 @@ impl Editor {
                 from_markdown_link,
                 wrap,
                 &reveal_positioned,
-                Size::new(text_width, constraints.max_height()),
+                Size::new(constraints.max_width(), constraints.max_height()),
             )
         })
         .into()
@@ -250,20 +252,33 @@ impl Editor {
         viewport: Size,
     ) -> Widget {
         let inset = code_inset();
-        let text_width = (viewport.width - 2.0 * inset).max(1.0);
         use crate::empty_workspace::label;
         self.revision.get();
-        let (geometry, flat_width) = {
+        let (gutter_width, show_scrollbar, geometry, flat_width) = {
             let session = self.queue.borrow();
             let draft = session.draft();
-            let geometry =
-                gutter_geometry(draft, wrap.then_some((text_width - CARET_INSET).max(1.0)));
-            let requested = if wrap {
-                text_width
+            let gutter_width = code_gutter_width(draft, inset);
+            let width = (viewport.width - gutter_width - 2.0 * inset).max(1.0);
+            let calculate =
+                |width: f32| gutter_geometry(draft, wrap.then_some((width - CARET_INSET).max(1.0)));
+            let initial = calculate(width);
+            let show_scrollbar = viewport.height.is_finite() && initial.height() > viewport.height;
+            let width = if show_scrollbar {
+                (width - EDITOR_SCROLLBAR).max(1.0)
             } else {
-                unwrapped_width(draft, text_width)
+                width
             };
-            (geometry, requested)
+            let geometry = if show_scrollbar && wrap {
+                calculate(width)
+            } else {
+                initial
+            };
+            let requested = if wrap {
+                width
+            } else {
+                unwrapped_width(draft, width)
+            };
+            (gutter_width, show_scrollbar, geometry, requested)
         };
         let reveal_range = reveal.and_then(|line| {
             geometry.range(if from_markdown_link {
@@ -278,7 +293,7 @@ impl Editor {
             // Exact visual rows, including wraps, are known before the viewport
             // lays out. T3 centers a link reveal and clamps at both ends.
             let offset = if from_markdown_link {
-                let content_height = geometry.ranges.last().map_or(0.0, |(top, size)| top + size);
+                let content_height = geometry.height();
                 centered_reveal_scroll(y, height, viewport.height, content_height)
             } else {
                 (y - 40.0).max(0.0)
@@ -295,7 +310,7 @@ impl Editor {
         };
         // Pierre's 65% Lab foreground mix resolves to #565656 in the
         // pinned light desktop image, separate from the general UI muted ink.
-        let normal_numbers = monospace(12.0).color(Color::rgba(86, 86, 86, 255));
+        let normal_numbers = monospace(13.0).color(Color::rgba(86, 86, 86, 255));
         let numbers: Widget = if let Some((top, _)) = reveal_range.filter(|_| from_markdown_link) {
             let (before, number, after) =
                 split_gutter_label(&geometry.numbers, (top / 20.0) as usize);
@@ -315,9 +330,9 @@ impl Editor {
                 .into()
         };
         let gutter = Container::new()
-            .width(GUTTER)
+            .width(gutter_width)
             .alignment(Alignment::TOP_RIGHT)
-            .padding(EdgeInsets::only(0.0, 0.0, inset, 0.0))
+            .padding(EdgeInsets::only(0.0, 0.0, inset + GUTTER_RULE, 0.0))
             .child(numbers);
 
         let editor = self.clone();
@@ -402,7 +417,7 @@ impl Editor {
                 layers.push(
                     Positioned::new(
                         Container::new()
-                            .width(GUTTER)
+                            .width((gutter_width - GUTTER_RULE).max(0.0))
                             .height(height)
                             .color(Color::rgba(213, 230, 255, 255)),
                     )
@@ -411,6 +426,17 @@ impl Editor {
                     .into(),
                 );
             }
+            layers.push(
+                Positioned::new(
+                    Container::new()
+                        .width(GUTTER_RULE)
+                        .height(height)
+                        .color(Color::WHITE),
+                )
+                .left((gutter_width - GUTTER_RULE).max(0.0))
+                .top(top)
+                .into(),
+            );
             layers.push(contents.into());
             Stack::new(layers).into()
         } else {
@@ -418,9 +444,27 @@ impl Editor {
         };
         // The T3 editable code surface is white, independent of the
         // #fcfcfc rendered Markdown/background alongside it.
-        let view = Container::new()
+        let code = Container::new()
             .color(Color::WHITE)
-            .child(SingleChildScrollView::new(content).controller(scroll));
+            .child(SingleChildScrollView::new(content).controller(scroll.clone()));
+        let view: Widget = if show_scrollbar {
+            let track = Container::new()
+                .color(Color::rgba(252, 252, 252, 255))
+                .padding(EdgeInsets::only(0.0, 0.0, EDITOR_SCROLLBAR, 0.0))
+                .child(code);
+            let mut bar = RawScrollbar::new(scroll);
+            bar.set_style(RawScrollbarStyle {
+                thickness: EDITOR_SCROLLBAR,
+                radius: Some(Radius::circular(3.0)),
+                thumb_color: Color::rgba(217, 217, 217, 255),
+                thumb_visibility: Some(true),
+                orientation: RawScrollbarOrientation::Right,
+                ..Default::default()
+            });
+            bar.with_child(track)
+        } else {
+            code.into()
+        };
         if let SavePhase::Failed {
             message,
             needs_reload,
@@ -502,7 +546,8 @@ impl Editor {
     }
 }
 
-const GUTTER: f32 = 40.0;
+const GUTTER_RULE: f32 = 2.0;
+const EDITOR_SCROLLBAR: f32 = 6.0;
 const CARET_WIDTH: f32 = 2.0;
 // RenderEditable, like Flutter, reserves the explicit caret width and
 // a 1px following gap before it breaks lines. The gutter must measure
@@ -541,6 +586,14 @@ fn monospace(size: f32) -> TextStyle {
         .font_family("Liberation Mono")
         .font_size(size)
         .line_height_absolute(20.0)
+        .leading_distribution(TextLeadingDistribution::Even)
+}
+
+fn code_gutter_width(text: &str, character_width: f32) -> f32 {
+    let lines = text.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    // Pierre sets --diffs-min-number-column-width-default to total line
+    // count digits in ch. Add its 2ch start, 1ch end and 2px white gap.
+    (lines.ilog10() as f32 + 4.0) * character_width + GUTTER_RULE
 }
 
 fn code_inset() -> f32 {
@@ -584,6 +637,10 @@ struct GutterGeometry {
 }
 
 impl GutterGeometry {
+    fn height(&self) -> f32 {
+        self.ranges.last().map_or(0.0, |(top, size)| top + size)
+    }
+
     fn line_at(&self, byte: usize) -> usize {
         self.starts.partition_point(|&start| start <= byte)
     }
@@ -646,6 +703,13 @@ fn gutter_geometry(text: &str, wrap_width: Option<f32>) -> GutterGeometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gutter_adds_the_digit_lane_padding_and_pinned_two_pixel_rule() {
+        assert_eq!(code_gutter_width("", 8.0), 34.0);
+        assert_eq!(code_gutter_width(&"line\n".repeat(90), 8.0), 42.0);
+        assert_eq!(code_gutter_width(&"line\n".repeat(120), 8.0), 50.0);
+    }
 
     #[test]
     fn requested_link_line_is_centered_and_clamped_inside_the_document() {

@@ -45,6 +45,7 @@ enum PaneContent {
     Large(crate::large_file_pane::Source),
     LargePrefix(Vec<String>),
     Picture(PictureView),
+    Folder(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +75,18 @@ struct OpenedFile {
     line: Option<usize>,
     from_markdown_link: bool,
     body: Loading<PaneContent>,
+}
+
+impl OpenedFile {
+    fn folder_trail(&self) -> Option<&Path> {
+        match &self.body {
+            Loading::Ready(content) => match content.as_ref() {
+                PaneContent::Folder(trail) => Some(trail),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -584,6 +597,19 @@ impl Files {
         from_markdown_link: bool,
     ) {
         let key = FileKey { root, thread, path };
+        let standalone = self
+            .opened
+            .get()
+            .iter()
+            .find(|tab| {
+                tab.key.in_scope(&key.root, thread)
+                    && tab.key.path.as_os_str().is_empty()
+                    && tab.folder_trail().is_some()
+            })
+            .map(|tab| tab.key.clone());
+        if let Some(standalone) = standalone {
+            self.close_file(&standalone);
+        }
         self.select_file(key.clone());
         let mut tabs = self.opened.get();
         let existing = tabs.iter().position(|file| file.key == key);
@@ -637,6 +663,74 @@ impl Files {
             .push(PendingFile { id, key, line });
     }
 
+    fn navigate_folder(&self, source: &FileKey, destination: PathBuf, old_trail: &Path) {
+        // Only route known ancestors inside the same descriptor-backed workspace.
+        if destination
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            || !old_trail.starts_with(&destination)
+        {
+            return;
+        }
+        if destination == old_trail {
+            self.open_path(source.root.clone(), source.thread, destination, None);
+            return;
+        }
+        let destination = FileKey {
+            root: source.root.clone(),
+            thread: source.thread,
+            path: destination,
+        };
+        if &destination == source {
+            return;
+        }
+        let mut tabs = self.opened.get();
+        let Some(mut index) = tabs.iter().position(|tab| tab.key == *source) else {
+            return;
+        };
+        let existing = tabs.iter().any(|tab| tab.key == destination);
+        let keep_source = tabs[index].folder_trail().is_none();
+        if !keep_source {
+            tabs.remove(index);
+            self.preview_scrolls.borrow_mut().remove(source);
+        } else {
+            index += 1;
+        }
+        if !existing {
+            if !destination.path.as_os_str().is_empty()
+                && let Some(root_index) = tabs.iter().position(|tab| {
+                    tab.key.in_scope(&source.root, source.thread)
+                        && tab.key.path.as_os_str().is_empty()
+                        && tab.folder_trail().is_some()
+                })
+            {
+                let root = tabs.remove(root_index);
+                self.preview_scrolls.borrow_mut().remove(&root.key);
+                if root_index < index {
+                    index -= 1;
+                }
+            }
+            let id = self.file_generation.get().wrapping_add(1);
+            self.file_generation.set(id);
+            let trail = retained_local_breadcrumb_trail(old_trail, &destination.path);
+            tabs.insert(
+                index,
+                Rc::new(OpenedFile {
+                    key: destination.clone(),
+                    id,
+                    line: None,
+                    from_markdown_link: false,
+                    body: Loading::Ready(Rc::new(PaneContent::Folder(trail.to_owned()))),
+                }),
+            );
+            self.preview_scrolls
+                .borrow_mut()
+                .insert(destination.clone(), FileViewport::default());
+        }
+        self.opened.set(tabs);
+        self.select_file(destination);
+    }
+
     fn select_file(&self, key: FileKey) {
         let mut selected = self.selected_files.get();
         if let Some(previous) = selected
@@ -657,7 +751,16 @@ impl Files {
                 crate::file_explorer::Explorer::new(key.root.clone(), self.explorer_profile.clone())
             })
             .clone();
-        explorer.reveal(&key.path);
+        let folder = self
+            .opened
+            .get()
+            .iter()
+            .any(|tab| tab.key == key && tab.folder_trail().is_some());
+        if folder {
+            explorer.reveal_folder(&key.path);
+        } else {
+            explorer.reveal(&key.path);
+        }
         selected.retain(|previous| !previous.in_scope(&key.root, key.thread));
         selected.push(key);
         self.selected_files.set(selected);
@@ -813,6 +916,8 @@ impl Files {
             .collect::<Vec<_>>();
         let active = tabs.iter().find(|file| file.key == selected)?.clone();
         let location = active.key.path.to_string_lossy().into_owned();
+        let folder = active.folder_trail().is_some();
+        let trail = active.folder_trail().unwrap_or(&active.key.path).to_owned();
         let state = self.clone();
         let close_key = active.key.clone();
         let close = Button::with_child("Close file preview", icon("x", 14.0, MUTED))
@@ -827,14 +932,30 @@ impl Files {
             .iter()
             .map(|file| {
                 let key = file.key.clone();
-                let name = key.path.file_name().unwrap_or_default().to_string_lossy();
-                let semantic = format!("Show file: {}", key.path.display());
+                let name = key
+                    .path
+                    .file_name()
+                    .map_or_else(|| "Files".into(), |name| name.to_string_lossy());
+                let folder = file.folder_trail().is_some();
+                let semantic = if folder {
+                    if key.path.as_os_str().is_empty() {
+                        "Show files".to_owned()
+                    } else {
+                        format!("Show folder: {}", key.path.display())
+                    }
+                } else {
+                    format!("Show file: {}", key.path.display())
+                };
                 let active = key == selected;
                 let select = self.clone();
                 Button::with_child(
                     &semantic,
                     Row::new(vec![
-                        file_preview_tab_icon(&key.path, 14.0, MUTED),
+                        if folder {
+                            icon("folder-tree", 14.0, MUTED)
+                        } else {
+                            file_preview_tab_icon(&key.path, 14.0, MUTED)
+                        },
                         preview_label(&name, 12.0, if active { INK } else { MUTED }),
                     ])
                     .spacing(6.0)
@@ -886,12 +1007,17 @@ impl Files {
         let trail_explorer = self.explorers.borrow().get(root).cloned();
         let trail_files = self.clone();
         let trail_root = root.to_path_buf();
+        let folder_state = self.clone();
+        let folder_source = active.key.clone();
+        let folder_trail = trail.clone();
         let breadcrumb_path = file_breadcrumbs(
             project,
             &location,
+            &trail.to_string_lossy(),
             trail_menus,
             trail_explorer,
             Rc::new(move |path| trail_files.open_path(trail_root.clone(), thread, path, None)),
+            Rc::new(move |path| folder_state.navigate_folder(&folder_source, path, &folder_trail)),
         );
         let wrap = self
             .wrap_overrides
@@ -1009,40 +1135,44 @@ impl Files {
                         Some(Expanded::new(breadcrumb_path).into()),
                         render_button,
                         Some(wrap_button),
-                        Some(
-                            Button::with_child(
-                                if visible {
-                                    "Hide file explorer"
-                                } else {
-                                    "Show file explorer"
-                                },
-                                icon("folder-tree", 14.0, MUTED),
-                            )
-                            .style(
-                                ButtonStyle::new()
-                                    .variant(ButtonVariant::Ghost)
-                                    .fixed_size(Size::new(28.0, 28.0))
-                                    .padding(EdgeInsets::ZERO)
-                                    .background(if visible {
-                                        Color::rgba(244, 244, 245, 255)
+                        if folder {
+                            None
+                        } else {
+                            Some(
+                                Button::with_child(
+                                    if visible {
+                                        "Hide file explorer"
                                     } else {
-                                        Color::TRANSPARENT
-                                    }),
+                                        "Show file explorer"
+                                    },
+                                    icon("folder-tree", 14.0, MUTED),
+                                )
+                                .style(
+                                    ButtonStyle::new()
+                                        .variant(ButtonVariant::Ghost)
+                                        .fixed_size(Size::new(28.0, 28.0))
+                                        .padding(EdgeInsets::ZERO)
+                                        .background(if visible {
+                                            Color::rgba(244, 244, 245, 255)
+                                        } else {
+                                            Color::TRANSPARENT
+                                        }),
+                                )
+                                .on_click(move || {
+                                    let shown = !toggle_explorer.get();
+                                    if !shown {
+                                        explorer_resize.cancel();
+                                    }
+                                    if let Some(profile) = explorer_profile.as_ref()
+                                        && let Err(error) = profile.save_file_explorer_open(shown)
+                                    {
+                                        eprintln!("Could not save file explorer state: {error}");
+                                    }
+                                    toggle_explorer.set(shown);
+                                })
+                                .into(),
                             )
-                            .on_click(move || {
-                                let shown = !toggle_explorer.get();
-                                if !shown {
-                                    explorer_resize.cancel();
-                                }
-                                if let Some(profile) = explorer_profile.as_ref()
-                                    && let Err(error) = profile.save_file_explorer_open(shown)
-                                {
-                                    eprintln!("Could not save file explorer state: {error}");
-                                }
-                                toggle_explorer.set(shown);
-                            })
-                            .into(),
-                        ),
+                        },
                     ])
                     .into_iter()
                     .flatten(),
@@ -1054,6 +1184,7 @@ impl Files {
             Loading::Pending => center_message("Loading file…"),
             Loading::Failed(reason) => center_message(reason.as_str()),
             Loading::Ready(content) => match content.as_ref() {
+                PaneContent::Folder(_) => space(0.0),
                 PaneContent::Picture(image) => self.picture(&active.key, image.clone()),
                 PaneContent::LargePrefix(lines) => crate::large_file_pane::first_screen_view(
                     lines.clone(),
@@ -1245,8 +1376,15 @@ impl Files {
         } else {
             body
         };
-        let contents = if visible && let Some(explorer) = self.explorers.borrow().get(root).cloned()
+        let contents = if folder && let Some(explorer) = self.explorers.borrow().get(root).cloned()
         {
+            let state = self.clone();
+            let root = root.to_owned();
+            let actions = crate::file_mentions::Actions::new(self.clipboard.clone(), draft.clone());
+            explorer.view(project, &active.key.path, actions, move |path| {
+                state.open_path(root.clone(), thread, path, None);
+            })
+        } else if visible && let Some(explorer) = self.explorers.borrow().get(root).cloned() {
             let state = self.clone();
             let root = root.to_owned();
             let bounds = Bounds::explorer(width);
@@ -1999,25 +2137,38 @@ impl Files {
     }
 }
 
+fn local_breadcrumb_parts(path: &str) -> impl Iterator<Item = &str> {
+    // Butler's native workspace route is Unix. A backslash is a normal
+    // filename character here, exactly as in T3's local slash-path branch.
+    path.split('/').filter(|part| !part.is_empty())
+}
+
+fn retained_local_breadcrumb_trail<'a>(previous: &'a Path, current: &'a Path) -> &'a Path {
+    if previous.starts_with(current) {
+        previous
+    } else {
+        current
+    }
+}
+
 fn file_breadcrumbs(
     project: &str,
     location: &str,
+    trail: &str,
     menus: crate::file_breadcrumb_menu::TrailMenus,
     explorer: Option<crate::file_explorer::Explorer>,
     open: Rc<dyn Fn(PathBuf)>,
+    navigate: Rc<dyn Fn(PathBuf)>,
 ) -> Widget {
     let paths = std::iter::once(project)
-        .chain(
-            location
-                .split(['/', '\\'])
-                .filter(|section| !section.is_empty()),
-        )
+        .chain(local_breadcrumb_parts(trail))
         .collect::<Vec<_>>();
     let mut labels: Vec<Widget> = Vec::with_capacity(paths.len() * 2);
     let current = PathBuf::from(location);
     let mut folder = PathBuf::new();
+    let current_depth = local_breadcrumb_parts(location).count();
     for (index, name) in paths.iter().enumerate() {
-        let active = index + 1 == paths.len();
+        let active = index == current_depth;
         if index != 0 {
             labels.push(if let Some(explorer) = &explorer {
                 menus.arrow(
@@ -2043,6 +2194,8 @@ fn file_breadcrumbs(
             })
             .color(if active {
                 Color::rgba(24, 24, 27, 255)
+            } else if index > current_depth {
+                Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 179)
             } else {
                 MUTED
             });
@@ -2051,14 +2204,28 @@ fn file_breadcrumbs(
             .max_lines(Some(1))
             .overflow(TextOverflow::Ellipsis)
             .style(style);
+        let label: Widget = if active {
+            Container::new()
+                .padding(EdgeInsets::symmetric(2.0, 0.0))
+                .child(text)
+                .into()
+        } else {
+            let path = folder.clone();
+            let navigate = navigate.clone();
+            Button::with_child(format!("Navigate to {name}"), text.into())
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .background(Color::TRANSPARENT)
+                        .height(16.0)
+                        .border_radius(4.0)
+                        .padding(EdgeInsets::symmetric(2.0, 0.0)),
+                )
+                .on_click(move || navigate(path.clone()))
+                .into()
+        };
         labels.push(
-            ConstrainedBox::new(
-                Constraints::new(0.0, 160.0, 0.0, f32::INFINITY),
-                Container::new()
-                    .padding(EdgeInsets::symmetric(2.0, 0.0))
-                    .child(text),
-            )
-            .into(),
+            ConstrainedBox::new(Constraints::new(0.0, 160.0, 0.0, f32::INFINITY), label).into(),
         );
     }
     let contents = Widget::from(
@@ -2086,9 +2253,42 @@ fn file_breadcrumbs(
     incular::widgets::Semantics::new(view)
         .container(true)
         .explicit_child_nodes(true)
-        .role(SemanticRole::Group)
-        .label(location)
+        .role(SemanticRole::Navigation)
+        .label("File path")
+        .value(if location.is_empty() {
+            project
+        } else {
+            location
+        })
         .into()
+}
+
+#[cfg(test)]
+mod breadcrumb_paths_tests {
+    use super::*;
+
+    #[test]
+    fn unix_crumbs_preserve_literal_backslashes_and_skip_empty_slash_components() {
+        assert_eq!(
+            local_breadcrumb_parts(r"src//folder\label/file.rs/").collect::<Vec<_>>(),
+            [r"src", r"folder\label", r"file.rs"]
+        );
+    }
+
+    #[test]
+    fn navigating_up_retains_future_crumbs_but_a_sibling_starts_a_new_trail() {
+        let previous = Path::new("src/sub/file.rs");
+        assert_eq!(
+            retained_local_breadcrumb_trail(previous, Path::new("src")),
+            previous
+        );
+        assert_eq!(
+            retained_local_breadcrumb_trail(previous, Path::new("")),
+            previous
+        );
+        let sibling = Path::new("src/sibling");
+        assert_eq!(retained_local_breadcrumb_trail(previous, sibling), sibling);
+    }
 }
 
 fn highlighted_excerpt(text: &str, start: usize, end: usize) -> Widget {
