@@ -27,7 +27,14 @@ enum Loading<T> {
 #[derive(Clone, PartialEq)]
 struct TextView {
     lines: Vec<String>,
+    markdown: Option<String>,
     truncated: bool,
+}
+
+struct MarkdownProjection {
+    file_id: u64,
+    source: String,
+    blocks: Option<Rc<Vec<butler::file_markdown_source::PlainBlock>>>,
 }
 
 type PictureView = crate::file_media::FileImage;
@@ -126,6 +133,9 @@ pub struct Files {
     explorer_resize: Separator<()>,
     show_explorer: Signal<bool>,
     wrap_overrides: Signal<Vec<(PathBuf, bool)>>,
+    render_markdown: Signal<bool>,
+    handled_markdown_reveal: Signal<Option<u64>>,
+    markdown_projection: Rc<RefCell<Option<MarkdownProjection>>>,
     editors: Rc<RefCell<std::collections::HashMap<(PathBuf, PathBuf), crate::file_editor::Editor>>>,
     from_root: Rc<Cell<bool>>,
     mode: Rc<Cell<Mode>>,
@@ -149,6 +159,10 @@ impl Files {
             .as_ref()
             .and_then(|profile| profile.file_pane_widths().ok())
             .unwrap_or_default();
+        let show_markdown = explorer_profile
+            .as_ref()
+            .and_then(|profile| profile.rendered_file_markdown().ok())
+            .unwrap_or(false);
         Self {
             edit: TextEditingController::new(),
             focus: FocusNode::new(),
@@ -174,6 +188,9 @@ impl Files {
             explorer_resize: Separator::new(),
             show_explorer: Signal::new(show_explorer),
             wrap_overrides: Signal::new(Vec::new()),
+            render_markdown: Signal::new(show_markdown),
+            handled_markdown_reveal: Signal::new(None),
+            markdown_projection: Default::default(),
             editors: Default::default(),
             from_root: Default::default(),
             mode: Rc::new(Cell::new(Mode::Names)),
@@ -307,6 +324,10 @@ impl Files {
                         Ok((
                             PaneContent::Text(TextView {
                                 lines,
+                                markdown: crate::file_markdown_view::supported_extension(
+                                    &read.path,
+                                )
+                                .then_some(preview.text),
                                 truncated: preview.truncated,
                             }),
                             snapshot,
@@ -711,6 +732,27 @@ impl Files {
         )
     }
 
+    fn project_markdown(
+        &self,
+        file_id: u64,
+        source: &str,
+    ) -> Option<Rc<Vec<butler::file_markdown_source::PlainBlock>>> {
+        let mut cache = self.markdown_projection.borrow_mut();
+        if let Some(projection) = cache.as_ref()
+            && projection.file_id == file_id
+            && projection.source == source
+        {
+            return projection.blocks.clone();
+        }
+        let blocks = butler::file_markdown_source::plain_blocks(source).map(Rc::new);
+        *cache = Some(MarkdownProjection {
+            file_id,
+            source: source.to_owned(),
+            blocks: blocks.clone(),
+        });
+        blocks
+    }
+
     pub fn panel(
         &self,
         root: &Path,
@@ -817,7 +859,64 @@ impl Files {
                 .contains_key(&(active.key.root.clone(), active.key.path.clone()));
         let is_large = matches!(&active.body, Loading::Ready(content)
             if matches!(content.as_ref(), PaneContent::Large(_) | PaneContent::LargePrefix(_)));
-        let wrap_button: Widget = if has_text || is_large {
+        let markdown = match &active.body {
+            Loading::Ready(content) => match content.as_ref() {
+                PaneContent::Text(preview) if !preview.truncated => {
+                    preview.markdown.as_ref().and_then(|source| {
+                        let draft = self
+                            .editors
+                            .borrow()
+                            .get(&(active.key.root.clone(), active.key.path.clone()))
+                            .map(crate::file_editor::Editor::draft_text);
+                        self.project_markdown(active.id, draft.as_deref().unwrap_or(source))
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let rendered = markdown.is_some()
+            && self.render_markdown.get()
+            && (active.line.is_none() || self.handled_markdown_reveal.get() == Some(active.id));
+        let render_button = if markdown.is_some() {
+            let preference = self.render_markdown.clone();
+            let handled = self.handled_markdown_reveal.clone();
+            let profile = self.explorer_profile.clone();
+            let id = active.id;
+            Some(Widget::from(
+                Button::with_child(
+                    if rendered {
+                        "Show markdown source"
+                    } else {
+                        "Show rendered markdown"
+                    },
+                    icon(if rendered { "code-xml" } else { "eye" }, 14.0, MUTED),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(28.0, 28.0))
+                        .padding(EdgeInsets::ZERO)
+                        .background(if rendered {
+                            Color::rgba(244, 244, 245, 255)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .on_click(move || {
+                    preference.set(!rendered);
+                    handled.set((!rendered).then_some(id));
+                    if let Some(profile) = &profile
+                        && let Err(error) = profile.save_rendered_file_markdown(!rendered)
+                    {
+                        eprintln!("Could not save rendered Markdown preference: {error}");
+                    }
+                }),
+            ))
+        } else {
+            None
+        };
+        let wrap_button: Widget = if (has_text && !rendered) || is_large {
             Button::with_child(
                 if wrap {
                     "Disable word wrap"
@@ -851,51 +950,64 @@ impl Files {
             .height(28.0)
             .padding(EdgeInsets::symmetric(12.0, 0.0))
             .child(
-                Row::new(Vec::<Widget>::from([
-                    Expanded::new(
-                        Widget::from(
-                            Text::new(breadcrumb_title)
-                                .max_lines(Some(1))
-                                .overflow(TextOverflow::Ellipsis)
-                                .style(crate::typography::interface().font_size(12.0).color(MUTED)),
-                        )
-                        .accessibility_label(location),
-                    )
-                    .into(),
-                    wrap_button,
-                    Button::with_child(
-                        if visible {
-                            "Hide file explorer"
-                        } else {
-                            "Show file explorer"
-                        },
-                        icon("folder-tree", 14.0, MUTED),
-                    )
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .fixed_size(Size::new(28.0, 28.0))
-                            .padding(EdgeInsets::ZERO)
-                            .background(if visible {
-                                Color::rgba(244, 244, 245, 255)
-                            } else {
-                                Color::TRANSPARENT
-                            }),
-                    )
-                    .on_click(move || {
-                        let shown = !toggle_explorer.get();
-                        if !shown {
-                            explorer_resize.cancel();
-                        }
-                        if let Some(profile) = explorer_profile.as_ref()
-                            && let Err(error) = profile.save_file_explorer_open(shown)
-                        {
-                            eprintln!("Could not save file explorer state: {error}");
-                        }
-                        toggle_explorer.set(shown);
-                    })
-                    .into(),
-                ]))
+                Row::new(
+                    Vec::<Option<Widget>>::from([
+                        Some(
+                            Expanded::new(
+                                Widget::from(
+                                    Text::new(breadcrumb_title)
+                                        .max_lines(Some(1))
+                                        .overflow(TextOverflow::Ellipsis)
+                                        .style(
+                                            crate::typography::interface()
+                                                .font_size(12.0)
+                                                .color(MUTED),
+                                        ),
+                                )
+                                .accessibility_label(location),
+                            )
+                            .into(),
+                        ),
+                        render_button,
+                        Some(wrap_button),
+                        Some(
+                            Button::with_child(
+                                if visible {
+                                    "Hide file explorer"
+                                } else {
+                                    "Show file explorer"
+                                },
+                                icon("folder-tree", 14.0, MUTED),
+                            )
+                            .style(
+                                ButtonStyle::new()
+                                    .variant(ButtonVariant::Ghost)
+                                    .fixed_size(Size::new(28.0, 28.0))
+                                    .padding(EdgeInsets::ZERO)
+                                    .background(if visible {
+                                        Color::rgba(244, 244, 245, 255)
+                                    } else {
+                                        Color::TRANSPARENT
+                                    }),
+                            )
+                            .on_click(move || {
+                                let shown = !toggle_explorer.get();
+                                if !shown {
+                                    explorer_resize.cancel();
+                                }
+                                if let Some(profile) = explorer_profile.as_ref()
+                                    && let Err(error) = profile.save_file_explorer_open(shown)
+                                {
+                                    eprintln!("Could not save file explorer state: {error}");
+                                }
+                                toggle_explorer.set(shown);
+                            })
+                            .into(),
+                        ),
+                    ])
+                    .into_iter()
+                    .flatten(),
+                )
                 .spacing(8.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
@@ -919,6 +1031,9 @@ impl Files {
                         || center_message("Loading file…"),
                         |pane| pane.view(active.line, wrap),
                     )
+                }
+                PaneContent::Text(_) if rendered => {
+                    crate::file_markdown_view::view(&markdown.expect("supported Markdown blocks"))
                 }
                 PaneContent::Text(_) if has_text => {
                     let editor = self
@@ -984,7 +1099,7 @@ impl Files {
             let content_focus = viewport.content_focus.clone();
             let check = content_focus.clone();
             let selected_line = active.line;
-            let editor = has_text
+            let editor = (has_text && !rendered)
                 .then(|| {
                     self.editors
                         .borrow()

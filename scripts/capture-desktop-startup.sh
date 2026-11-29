@@ -3126,9 +3126,10 @@ markdown_fixture_query_literal() {
       tesseract stdin stdout --psm 7 2>/dev/null
   ) || return 1
   recognized=$(sed 's/[[:space:]]//g' <<<"$recognized") || return 1
-  # Native Butler's focused caret can OCR as one trailing pipe. Keep every
-  # other character (including the paragraph-boundary query's period) exact.
-  [[ "$recognized" == "$expected" || ( "$app" == butler && "$recognized" == "$expected|" ) ]]
+  # The focused caret in either app can OCR as one trailing pipe.
+  # Keep the query, including its period, exact before that optional caret.
+  [[ "$app" == butler || "$app" == t3 ]] &&
+    [[ "$recognized" == "$expected" || "$recognized" == "$expected|" ]]
 }
 
 await_markdown_fixture_frame() {

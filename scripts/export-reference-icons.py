@@ -28,7 +28,7 @@ SEND_PATH = "M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
 NAMES = set("""
 archive archive-restore arrow-down arrow-left arrow-right arrow-up bot calendar-clock
 chart-no-axes-column check chevron-down chevron-right chevron-up chevrons-down-up chevrons-up-down circle-alert
-circle-dot cloud corner-left-up external-link eye eye-off file file-diff file-search flask-conical folder
+circle-dot cloud code-xml corner-left-up external-link eye eye-off file file-diff file-search flask-conical folder
 folder-git-2 folder-plus folder-tree git-branch git-pull-request-arrow globe
 info key-round keyboard link maximize minus list-filter lock lock-open log-in message-square message-square-dashed
 message-square-text messages-square mic monitor palette panel-left panel-left-close panels-top-left paperclip pencil plus
@@ -194,7 +194,7 @@ def main():
     }
     outputs[ASSET_DIR.parent / "sources.json"] = json.dumps(members, indent=2, sort_keys=True) + "\n"
     outputs[RUST] = rust(icons)
-    if extra := set(ASSET_DIR.parent.glob("*/*.svg")) - outputs.keys():
+    if extra := (set(ASSET_DIR.glob("*.svg")) | set((ASSET_DIR.parent / "t3").glob("*.svg"))) - outputs.keys():
         raise ValueError(f"unexpected stale exported assets: {sorted(extra)}")
     for path, value in outputs.items():
         expected = value.encode()

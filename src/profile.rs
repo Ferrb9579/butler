@@ -263,6 +263,28 @@ impl Profile {
         self.write_setting("file-explorer-open", if open { b"1" } else { b"0" })
     }
 
+    pub fn rendered_file_markdown(&self) -> io::Result<bool> {
+        let file = match File::open(self.directory.join("rendered-file-markdown")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let mut value = Vec::new();
+        file.take(2).read_to_end(&mut value)?;
+        match value.as_slice() {
+            b"0" => Ok(false),
+            b"1" => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid Markdown preview preference.",
+            )),
+        }
+    }
+
+    pub fn save_rendered_file_markdown(&self, rendered: bool) -> io::Result<()> {
+        self.write_setting("rendered-file-markdown", if rendered { b"1" } else { b"0" })
+    }
+
     pub fn file_pane_widths(&self) -> io::Result<FilePaneWidths> {
         let file = match File::open(self.directory.join("file-pane-widths.json")) {
             Ok(file) => file,

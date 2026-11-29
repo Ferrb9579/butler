@@ -8,6 +8,8 @@ mod file_editor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_explorer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_markdown_view;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_media;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_mentions;
@@ -5811,6 +5813,81 @@ mod ui_tests {
                 fs::read(&target).unwrap() == b"Typed after explicit reload"
             }));
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_markdown_renders_opt_in_and_persists_without_editing_source() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let sample = root.join("sample.md");
+        let source = "---\r\nprivate-label: hidden\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n";
+        fs::write(&sample, source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Markdown fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        for reopen in [false, true] {
+            let mut app =
+                application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+            interact(&mut app, move |sim| {
+                let primary = if cfg!(target_os = "macos") {
+                    Code::MetaLeft
+                } else {
+                    Code::ControlLeft
+                };
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+                sim.type_text("sample").unwrap();
+                let wait_for = |name| {
+                    (0..95).any(|_| {
+                        if sim.focus(name).is_ok() {
+                            return true;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                        false
+                    })
+                };
+                assert!(wait_for("Open file: sample.md"));
+                sim.press(Code::Enter).unwrap();
+                if !reopen {
+                    assert!(wait_for("Show rendered markdown"));
+                    assert!(sim.focus("Edit file: sample.md").is_ok());
+                    sim.click("Show rendered markdown").unwrap();
+                }
+                assert!(wait_for("Show markdown source"));
+                assert!(wait_for("Folded paragraph text."));
+                assert!(sim.focus("Edit file: sample.md").is_err());
+                if reopen {
+                    sim.key_down(primary).unwrap();
+                    sim.key_down(Code::ShiftLeft).unwrap();
+                    sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                        .unwrap();
+                    sim.key_up(Code::ShiftLeft).unwrap();
+                    sim.key_up(primary).unwrap();
+                    assert!(wait_for("Search project contents…"));
+                    sim.type_text("paragraph text.").unwrap();
+                    assert!(wait_for("Open matching line 7 in sample.md"));
+                    sim.press(Code::Enter).unwrap();
+                    assert!(wait_for("Edit file: sample.md"));
+                    assert!(wait_for("Show rendered markdown"));
+                    sim.click("Show rendered markdown").unwrap();
+                    assert!(wait_for("Folded paragraph text."));
+                    sim.click("Show markdown source").unwrap();
+                    assert!(wait_for("Edit file: sample.md"));
+                }
+            });
+            assert_eq!(fs::read_to_string(&sample).unwrap(), source);
+            assert_eq!(
+                Profile::new(&profile).rendered_file_markdown().unwrap(),
+                !reopen
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

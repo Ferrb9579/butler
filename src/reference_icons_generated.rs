@@ -335,6 +335,23 @@ pub(super) fn glyph(name: &str) -> Option<&'static Glyph> {
             );
             &GLYPH
         }
+        "code-xml" => {
+            static GLYPH: Glyph = Glyph::new(
+                &[
+                    M(18.000000, 16.000000),
+                    L(22.000000, 12.000000),
+                    L(18.000000, 8.000000),
+                    M(6.000000, 8.000000),
+                    L(2.000000, 12.000000),
+                    L(6.000000, 16.000000),
+                    M(14.500000, 4.000000),
+                    L(9.500000, 20.000000),
+                ],
+                &[
+                ],
+            );
+            &GLYPH
+        }
         "compose-send" => {
             static GLYPH: Glyph = Glyph::new(
                 &[

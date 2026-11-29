@@ -1,5 +1,6 @@
 pub mod clone_runner;
 pub mod clone_stage;
+pub mod file_markdown_source;
 pub mod landing;
 pub mod large_scroll;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

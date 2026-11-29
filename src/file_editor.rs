@@ -73,6 +73,10 @@ impl Editor {
         self.queue.borrow().phase()
     }
 
+    pub fn draft_text(&self) -> String {
+        self.field.text()
+    }
+
     pub fn set_contents(&self, contents: &str) {
         if self.queue.borrow().draft() == contents {
             return;
