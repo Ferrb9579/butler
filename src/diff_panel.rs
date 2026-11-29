@@ -540,7 +540,8 @@ impl Pane {
         let text_style = crate::typography::interface()
             .font_size(12.0)
             .font_weight(FontWeight::W500)
-            .color(INK);
+            .line_height_absolute(16.0)
+            .color(Color::rgba(39, 39, 42, 255));
         let text_width = incular::text::TextPainter::compute_max_intrinsic_width(
             TextSpan::new(title).style(text_style.clone()),
             TextDirection::Ltr,
@@ -549,7 +550,10 @@ impl Pane {
         )
         .unwrap_or_default()
         .ceil();
-        let width = (text_width + 34.0).clamp(52.0, (pane_width - 265.0).clamp(72.0, 238.0));
+        // T3's 7px padding, 1px border and 4px gap include the icon's
+        // -2px margins on both sides. Reserve the resulting 30px plus
+        // one device-scale unit for intrinsic glyph rounding.
+        let width = (text_width + 31.0).clamp(52.0, (pane_width - 265.0).clamp(72.0, 238.0));
         let control = Button::with_child(
             label,
             Row::new([
@@ -567,7 +571,7 @@ impl Pane {
                     Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 179),
                 ),
             ])
-            .spacing(4.0)
+            .spacing(2.0)
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .into(),
         )
@@ -575,9 +579,9 @@ impl Pane {
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
                 .fixed_size(Size::new(width, 24.0))
-                .background(Color::rgba(244, 244, 245, 255))
-                .padding(EdgeInsets::symmetric(8.0, 0.0))
-                .border_radius(6.0)
+                .background(Color::rgba(250, 250, 250, 255))
+                .padding(EdgeInsets::only(7.0, 0.0, 5.0, 0.0))
+                .border_radius(8.0)
                 .alignment(Alignment::CENTER_LEFT),
         )
         .on_click(move || {

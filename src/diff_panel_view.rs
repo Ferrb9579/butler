@@ -14,6 +14,11 @@ const FILE_HEADER_HEIGHT: f32 = 32.0;
 const LINE_HEIGHT: f32 = 20.0;
 const CODE_SIZE: f32 = 13.0;
 const MONO_CELL_WIDTH: f32 = CODE_SIZE * 0.6;
+const NUMBER_SEAM: f32 = 2.0;
+
+fn number_gutter_width(digits: u32) -> f32 {
+    (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH + NUMBER_SEAM
+}
 const ADDITIONS: Color = Color::rgba(4, 120, 87, 255);
 const DELETIONS: Color = Color::rgba(185, 28, 28, 255);
 
@@ -213,6 +218,7 @@ pub fn file_header(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
                 .height(FILE_HEADER_HEIGHT)
+                .background(Color::TRANSPARENT)
                 .padding(EdgeInsets::ZERO)
                 .alignment(Alignment::CENTER_LEFT),
         )
@@ -269,7 +275,7 @@ pub fn file_header(
         .padding(EdgeInsets::only(8.0, 0.0, 12.0, 0.0))
         .child(
             Row::new(items)
-                .spacing(6.0)
+                .spacing(8.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
         );
     let enter = hovered.clone();
@@ -447,7 +453,7 @@ fn unwrapped_lane(
     digits: u32,
     palette: DiffPalette,
 ) -> Widget {
-    let gutter_width = (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH;
+    let gutter_width = number_gutter_width(digits);
     let height = lines.len() as f32 * LINE_HEIGHT;
     let empty_bg = mix(palette.surface, 0.9, palette.text);
     let mut gutter = Vec::with_capacity(lines.len());
@@ -503,11 +509,16 @@ fn unwrapped_lane(
                     Positioned::new(Container::new().color(palette.surface))
                         .top(0.0)
                         .right(0.0)
-                        .width(2.0)
+                        .width(NUMBER_SEAM)
                         .height(LINE_HEIGHT)
                         .into(),
                     Container::new()
-                        .padding(EdgeInsets::only(0.0, 0.0, MONO_CELL_WIDTH, 0.0))
+                        .padding(EdgeInsets::only(
+                            0.0,
+                            0.0,
+                            MONO_CELL_WIDTH + NUMBER_SEAM,
+                            0.0,
+                        ))
                         .alignment(Alignment::CENTER_RIGHT)
                         .child(
                             Text::new(
@@ -612,25 +623,24 @@ struct RowTint {
 }
 
 impl DiffPalette {
-    // Default light t3-light / Pierre profile. The T3 sRGB overrides in
-    // diffRendering.ts feed a second Lab blend (88% code, 91% gutter) in
-    // Pierre's [data-background] CSS. These are the resolved 8-bit
-    // values in the pinned Linux fixture, not the raw override colors.
+    // Pinned Linux reference, verified native run 46239621907. Read the
+    // opaque pixels in the expanded fixture after the fade; the DOM
+    // reports the row and gutter colors in Lab, not as raw sRGB.
     pub const LIGHT: Self = Self {
         surface: PAGE,
-        text: rgb(109, 109, 109),
+        text: rgb(10, 10, 10),
         gutter_text: MUTED,
         addition: RowTint {
-            number: rgb(117, 200, 167),
-            gutter: rgb(243, 250, 247),
-            line: rgb(242, 250, 247),
-            bar_gap: rgb(243, 250, 247),
+            number: rgb(24, 164, 108),
+            gutter: rgb(238, 249, 245),
+            line: rgb(236, 249, 244),
+            bar_gap: rgb(238, 249, 245),
         },
         deletion: RowTint {
-            number: rgb(228, 129, 135),
-            gutter: rgb(253, 245, 244),
-            line: rgb(253, 244, 244),
-            bar_gap: rgb(252, 238, 236),
+            number: rgb(213, 44, 54),
+            gutter: rgb(254, 241, 240),
+            line: rgb(254, 240, 240),
+            bar_gap: rgb(252, 229, 226),
         },
     };
 }
@@ -736,7 +746,7 @@ fn stacked_line(
             }),
         ),
     };
-    let width = (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH;
+    let width = number_gutter_width(digits);
     let number = Container::new()
         .width(width)
         .height(LINE_HEIGHT)
@@ -744,7 +754,7 @@ fn stacked_line(
         .padding(EdgeInsets::only(
             2.0 * MONO_CELL_WIDTH,
             0.0,
-            MONO_CELL_WIDTH,
+            MONO_CELL_WIDTH + NUMBER_SEAM,
             0.0,
         ))
         .child(
@@ -778,13 +788,13 @@ fn stacked_line(
             .left(4.0)
             .top(0.0)
             .bottom(0.0)
-            .width(width - 6.0)
+            .width(width - 4.0 - NUMBER_SEAM)
             .into(),
         Positioned::new(Container::new().color(palette.surface))
-            .left(width - 2.0)
+            .left(width - NUMBER_SEAM)
             .top(0.0)
             .bottom(0.0)
-            .width(2.0)
+            .width(NUMBER_SEAM)
             .into(),
         cells.into(),
     ]);
@@ -808,6 +818,12 @@ fn stacked_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_gutter_reserves_the_measured_seam_outside_the_character_cells() {
+        assert!((number_gutter_width(1) - 33.2).abs() < 0.001);
+        assert!((number_gutter_width(3) - 48.8).abs() < 0.001);
+    }
 
     #[test]
     fn unwrapped_code_tabs_advance_to_two_column_stops() {

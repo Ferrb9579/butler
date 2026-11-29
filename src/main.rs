@@ -3758,13 +3758,57 @@ mod ui_tests {
             sim.focus("Close diff").unwrap();
         });
         let window = app.primary_window();
-        app.run_window_frame_at(
-            window,
-            Constraints::tight(Size::new(1280.0, 800.0)),
-            std::time::Instant::now(),
-        )
-        .unwrap()
-        .unwrap();
+        let (display, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        use incular::rendering::PaintCommand;
+        let mut engine = incular::text::TextEngine::new();
+        let expected = engine
+            .layout(
+                "Changes",
+                &crate::typography::interface()
+                    .font_size(12.0)
+                    .font_weight(FontWeight::W500)
+                    .line_height_absolute(16.0),
+                None,
+                TextAlign::Start,
+            )
+            .lines[0]
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+            .collect::<Vec<_>>();
+        let mut anchors = vec![Offset::ZERO];
+        let mut complete = false;
+        let mut observed = Vec::new();
+        for command in display.commands() {
+            match command {
+                PaintCommand::PushTransform { transform } => {
+                    anchors.push(*anchors.last().unwrap() + transform.transform_point(Offset::ZERO))
+                }
+                PaintCommand::PopTransform => {
+                    anchors.pop();
+                }
+                PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
+                    let p = run.origin + *anchors.last().unwrap();
+                    if (745.0..830.0).contains(&p.x) && (40.0..69.0).contains(&p.y) {
+                        let glyphs: Vec<_> = run.glyphs.iter().map(|glyph| glyph.id).collect();
+                        complete |= glyphs == expected;
+                        observed.push((p, glyphs));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            complete,
+            "scope paints the full title (expected {expected:?}, observed {observed:?})"
+        );
         let (send, recv) = std::sync::mpsc::channel();
         app.dispatch(move |runtime| {
             let tree = runtime.tree().semantics();
