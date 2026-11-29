@@ -378,15 +378,9 @@ mod local {
     ) -> Option<WorktreeReviewPlan> {
         use crate::review_worktree_candidates::{parse_tree, review_candidates};
         let directory = worktree(git, root)?;
-        let head_read = || {
-            output_line(run(
-                git,
-                &directory,
-                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-            )?)
-        };
+        let head_read = || review_head(git, &directory);
         let head = head_read()?;
-        if !full_oid(&head) {
+        if !full_oid(&head) && scope != WorkingScope::Uncommitted {
             return None;
         }
         let compare_to = match scope {
@@ -399,13 +393,17 @@ mod local {
             }
             WorkingScope::Uncommitted => head.clone(),
         };
-        let records = run_with_limit(
-            git,
-            &directory,
-            &["ls-tree", "--full-tree", "-r", "-z", &compare_to, "--"],
-            DIFF_STAT_LIMIT,
-            DIFF_TIMEOUT,
-        )?;
+        let records = if full_oid(&compare_to) {
+            run_with_limit(
+                git,
+                &directory,
+                &["ls-tree", "--full-tree", "-r", "-z", &compare_to, "--"],
+                DIFF_STAT_LIMIT,
+                DIFF_TIMEOUT,
+            )?
+        } else {
+            Vec::new()
+        };
         let inventory = inventory_from_dir(git, &directory)?;
         if head_read()? != head {
             return None;
@@ -425,6 +423,29 @@ mod local {
             &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         )?)?;
         full_oid(&head).then_some(head)
+    }
+
+    // Git distinguishes a genuinely missing branch (exit 2) from an
+    // unreadable ref (exit 1). Key its empty baseline by the full symref
+    // so an old lazy patch can't cross even an unborn branch switch.
+    fn review_head(git: &Path, directory: &File) -> Option<String> {
+        if let Some(commit) = read_head(git, directory) {
+            return Some(commit);
+        }
+        let raw = run(git, directory, &["symbolic-ref", "--quiet", "HEAD"])?;
+        branch(&raw)?;
+        let name = output_line(raw)?;
+        let mut command = command(git);
+        anchor_process(
+            command
+                .args(["show-ref", "--exists", &name])
+                .stdout(Stdio::null()),
+            directory,
+        )
+        .ok()?;
+        let mut child = command.spawn().ok()?;
+        (wait_bounded(&mut child, TIMEOUT).ok()?.code() == Some(2))
+            .then(|| format!("unborn:{name}"))
     }
 
     fn trust_executable_bit(git: &Path, directory: &File) -> Option<bool> {
@@ -456,6 +477,9 @@ mod local {
         head: &str,
         paths: &[&OsStr],
     ) -> Option<std::collections::BTreeSet<Vec<u8>>> {
+        if head.starts_with("unborn:refs/heads/") {
+            return Some(Default::default());
+        }
         if !full_oid(head) {
             return None;
         }
@@ -598,7 +622,7 @@ mod local {
                 });
             }
         }
-        if read_head(git, &directory)? != plan.head
+        if review_head(git, &directory)? != plan.head
             || trust_executable_bit(git, &directory)? != trust_mode
             || staged_deletions(git, &directory, &plan.head, &[])? != removed_from_index
         {
@@ -639,7 +663,7 @@ mod local {
         previous: Option<&[u8]>,
     ) -> Option<Vec<u8>> {
         let directory = worktree(git, root)?;
-        if read_head(git, &directory)? != head {
+        if review_head(git, &directory)? != head {
             return None;
         }
         let mut value = review_worktree_file_at_head(git, root, baseline, head, path)?;
@@ -662,7 +686,7 @@ mod local {
                 b"diff --git a/working-file b/working-file\nsimilarity index 100%\n",
             );
         }
-        if read_head(git, &directory)? != head {
+        if review_head(git, &directory)? != head {
             return None;
         }
         Some(patch)
@@ -675,7 +699,7 @@ mod local {
         path: &[u8],
     ) -> Option<crate::review_index::FileComparison> {
         let directory = worktree(git, root)?;
-        let head = read_head(git, &directory)?;
+        let head = review_head(git, &directory)?;
         review_worktree_file_at_head(git, root, base_oid, &head, path)
     }
 
@@ -686,7 +710,8 @@ mod local {
         head: &str,
         path: &[u8],
     ) -> Option<crate::review_index::FileComparison> {
-        if !full_oid(base_oid)
+        let unborn = base_oid == head && head.starts_with("unborn:refs/heads/");
+        if (!unborn && !full_oid(base_oid))
             || path
                 .split(|b| *b == b'/')
                 .any(|name| name.eq_ignore_ascii_case(b".git"))
@@ -696,13 +721,17 @@ mod local {
         let literal = literal_pathspec(path)?;
         let directory = worktree(git, root)?;
         let oid = base_oid.to_ascii_lowercase();
-        if !is_exact_commit(git, &directory, &oid)? {
-            return None;
-        }
-        let args = ["ls-tree", "--full-tree", "-r", "-z", &oid, "--"];
-        let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
-        args.push(&literal);
-        let tree = run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT)?;
+        let tree = if unborn {
+            Vec::new()
+        } else {
+            if !is_exact_commit(git, &directory, &oid)? {
+                return None;
+            }
+            let args = ["ls-tree", "--full-tree", "-r", "-z", &oid, "--"];
+            let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+            args.push(&literal);
+            run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT)?
+        };
         let records = crate::review_worktree_candidates::parse_tree(&tree)?;
         let baseline = match records.as_slice() {
             [] => None,
@@ -746,7 +775,7 @@ mod local {
             None,
             removed,
         )?;
-        (read_head(git, &directory)? == head
+        (review_head(git, &directory)? == head
             && read_index()? == before
             && trust_executable_bit(git, &directory)? == trust_mode
             && deleted()? == removed)
@@ -1891,6 +1920,103 @@ mod local {
                     removed: 2
                 }
             );
+        }
+
+        #[test]
+        fn uncommitted_review_uses_a_checked_empty_baseline_before_first_commit() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join("README.md"), b"Prepared first README\n").unwrap();
+            fixture_git(root, &["add", "--", "README.md"]);
+            fs::write(root.join("draft.txt"), b"Untracked first draft\n").unwrap();
+            let index = fs::read(root.join(".git/index")).unwrap();
+            let review =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(review.head, "unborn:refs/heads/main");
+            assert_eq!(review.baseline, review.head);
+            assert_eq!(review.files.len(), 2);
+            assert_eq!(review.omitted, 0);
+            for (path, text) in [
+                (b"README.md".as_slice(), b"Prepared first README".as_slice()),
+                (b"draft.txt", b"Untracked first draft"),
+            ] {
+                let row = review.files.iter().find(|row| row.path == path).unwrap();
+                assert_eq!(row.change, crate::diff_metadata::ChangeType::New);
+                assert_eq!(
+                    row.summary,
+                    crate::review_index::WorktreeSummary::Text {
+                        added: 1,
+                        removed: 0
+                    }
+                );
+                let patch =
+                    working_review_patch(git, root, &review.head, &review.baseline, path, None)
+                        .unwrap();
+                let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
+                assert_eq!(
+                    parsed.hunks[0].lines[0].kind,
+                    crate::review_patch::LineKind::Addition
+                );
+                assert_eq!(parsed.hunks[0].lines[0].text, text);
+            }
+            assert!(review_worktree_changes(git, root, WorkingScope::Changes, None).is_none());
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+            assert_eq!(
+                fs::read(root.join("README.md")).unwrap(),
+                b"Prepared first README\n"
+            );
+            assert_eq!(
+                fs::read(root.join("draft.txt")).unwrap(),
+                b"Untracked first draft\n"
+            );
+            fixture_git(root, &["symbolic-ref", "HEAD", "refs/heads/next"]);
+            assert!(
+                working_review_patch(
+                    git,
+                    root,
+                    &review.head,
+                    &review.baseline,
+                    b"README.md",
+                    None
+                )
+                .is_none()
+            );
+            fixture_git(root, &["commit", "-m", "First"]);
+            let after =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert!(full_oid(&after.head));
+            assert_eq!(after.files.len(), 1);
+            assert_eq!(after.files[0].path, b"draft.txt");
+            assert!(
+                working_review_patch(
+                    git,
+                    root,
+                    &review.head,
+                    &review.baseline,
+                    b"draft.txt",
+                    None
+                )
+                .is_none()
+            );
+        }
+
+        #[test]
+        fn broken_branch_ref_is_not_an_empty_review() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join(".git/refs/heads/main"), b"not an object id\n").unwrap();
+            assert!(review_head(git, &worktree(git, root).unwrap()).is_none());
+            assert!(review_worktree_changes(git, root, WorkingScope::Uncommitted, None).is_none());
         }
 
         #[test]
