@@ -315,7 +315,10 @@ capture_one() (
   elif [[ "$name" == t3-compact-details || "$name" == butler-compact-details ]]; then
     capture_native_compact_details "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == t3-branch-details || "$name" == butler-branch-details ]]; then
-    capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF"
+    capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF" || return 1
+    if ! capture_native_committed_review "$window" "$thread_app"; then
+      echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
+    fi
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
   fi
@@ -3974,15 +3977,56 @@ capture_native_branch_details() {
   return 1
 }
 
+# A short, disposable commit is the only data source. A successful native
+# proof requires actual commit content in the expanded diff, not a header.
+capture_native_committed_review() {
+  local window=$1 app=$2 prefix="$out/$2-committed-review" marker="$out/$2-committed-review-unverified"
+  local header='520x100+740+0' pane='534x280+742+32'
+  local coords x y tick
+  touch "$marker" || return 1
+  click_project_control "$window" "$prefix-details.png" '265x290+994+54' 'Changes' 11 || return 1
+  if [[ "$app" == t3 ]]; then
+    click_project_control "$window" "$prefix-scope.png" "$header" 'Changes' 11 || return 1
+    coords=$(await_project_phrase "$window" "$prefix-commits.png" "$pane" 'Commits' 11) || return 1
+    read -r x y <<<"$coords"
+    xdotool mousemove --window "$window" "$x" "$y" || return 1
+  else
+    click_project_control "$window" "$prefix-commits.png" "$header" 'Commits' 11 || return 1
+  fi
+  click_project_control "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-commit.png" || return 1
+    if settings_phrase "$prefix-commit.png" "$header" 'Amber review checkpoint' 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-commit.png" "$pane" 'review-note.txt' 11); then break; fi
+    sleep 0.30
+  done
+  (( tick < 14 )) || return 1
+  read -r x y <<<"$coords"
+  # The narrow caret is the leading affordance; the filename button opens
+  # the working file. Scope the click to the first row of the fixture.
+  ((x >= 770 && x <= 1095 && y >= 70 && y <= 196)) || return 1
+  if [[ "$app" == t3 ]]; then x=758; else x=764; fi
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
+    if settings_phrase "$prefix-expanded.png" "$pane" 'Vermilion before review' 11 >/dev/null &&
+       settings_phrase "$prefix-expanded.png" "$pane" 'Turquoise after review' 11 >/dev/null; then break; fi
+    sleep 0.30
+  done
+  (( tick < 14 )) || return 1
+  printf '%s\n' 'Opened the named commit, expanded its exact file and read both committed line versions.' > "$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 verify_native_branch_details() {
   local source=$1 app name runtime binary before after repo git_home fingerprint
   local branch='copperleaf' fixture_sha='e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'
   local notes="$out/branch-details-capture-notes.txt"
   touch "$out/t3-branch-details-unverified" "$out/butler-branch-details-unverified" \
-    "$out/branch-details-pair-unverified" || return 1
+    "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
-    "The disposable repository uses actual refs/heads/$branch, one empty local commit and no upstream or remotes." \
+    "The disposable repository uses actual refs/heads/$branch, one change from main and no upstream or remotes." \
     "Pinned T3 v0.1.11 source SQLite SHA256: $fixture_sha. Only its copied project path is set." \
     'The original non-repository reference is the negative control. No menu, branch mutation, provider, or project action is used.' \
     >"$notes" || return 1
@@ -3991,9 +4035,16 @@ verify_native_branch_details() {
   repo=$(realpath -e -- "$repo") || return 1
   git_home="$tmp/branch-git-home"
   mkdir -m 700 -- "$git_home" || return 1
-  branch_fixture_git "$git_home" init --quiet --template= --initial-branch="$branch" "$repo" || return 1
+  branch_fixture_git "$git_home" init --quiet --template= --initial-branch=main "$repo" || return 1
+  printf '%s\n' 'Vermilion before review' >"$repo/review-note.txt" || return 1
+  branch_fixture_git "$git_home" -C "$repo" add -- review-note.txt || return 1
   branch_fixture_git "$git_home" -C "$repo" -c user.name='Native Fixture' -c user.email='fixture@example.invalid' \
-    commit --quiet --allow-empty --no-gpg-sign -m 'Synthetic native UI fixture' || return 1
+    commit --quiet --no-gpg-sign -m 'Synthetic base' || return 1
+  branch_fixture_git "$git_home" -C "$repo" checkout --quiet -b "$branch" || return 1
+  printf '%s\n' 'Turquoise after review' >"$repo/review-note.txt" || return 1
+  branch_fixture_git "$git_home" -C "$repo" add -- review-note.txt || return 1
+  branch_fixture_git "$git_home" -C "$repo" -c user.name='Native Fixture' -c user.email='fixture@example.invalid' \
+    commit --quiet --no-gpg-sign -m 'Amber review checkpoint' || return 1
   fingerprint=$(branch_fixture_snapshot "$git_home" "$repo" "$branch") || return 1
   for app in t3 butler; do
     local control="$out/$app-thread-find-transcript.png"
@@ -4042,6 +4093,11 @@ verify_native_branch_details() {
   compare_frames t3-branch-details-open butler-branch-details-open branch-details-open || return 1
   rm -f -- "$out/branch-details-pair-unverified" || return 1
   echo 'Branch details: verified same-fixture native route pair (raw diagnostic diff).' | tee -a "$notes"
+  if [[ ! -e "$out/t3-committed-review-unverified" && ! -e "$out/butler-committed-review-unverified" ]] &&
+     cmp -s -- "$out/t3-committed-review-notes.txt" "$out/butler-committed-review-notes.txt" &&
+     compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-review-expanded '530x259+744+40'; then
+    rm -f -- "$out/committed-review-pair-unverified" || return 1
+  fi
 }
 
 set_t3_markdown_fixture_reply() {

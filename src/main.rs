@@ -2,6 +2,12 @@ mod about_settings;
 mod assistant_markdown;
 mod branch_lookup;
 mod composer_drafts;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_panel;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_panel_lookup;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_panel_view;
 mod empty_workspace;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_breadcrumb_menu;
@@ -178,6 +184,8 @@ fn application_with_services(
     let root_palette = root_palette::RootPalette::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let diff_panel = diff_panel::Pane::new(profile.clone());
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -331,6 +339,39 @@ fn application_with_services(
                         }),
                     ),
                 );
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let open_review: Option<Rc<dyn Fn()>> = local_thread
+                    .filter(|(_, path)| {
+                        branch.is_some()
+                            && project
+                                .as_ref()
+                                .is_some_and(|project| &project.root == *path)
+                            && std::fs::symlink_metadata(path.join(".git"))
+                                .is_ok_and(|entry| entry.is_dir() || entry.is_file())
+                    })
+                    .map(|(thread, path)| {
+                        let path = path.clone();
+                        let next = diff_panel.clone();
+                        let current = selected_thread.clone();
+                        let project = active_project.clone();
+                        let visibility = details_visibility.clone();
+                        let action: Rc<dyn Fn()> = Rc::new(move || {
+                            if current.get().is_some_and(|row| {
+                                row.id == thread && row.workspace == Workspace::Local(path.clone())
+                            }) && project.get().is_some_and(|row| row.root == path)
+                            {
+                                if let Some(presentation) = presentation
+                                    && presentation.mode == thread_details::Mode::Popover
+                                {
+                                    visibility.close_popover(presentation);
+                                }
+                                next.open(thread, path.clone());
+                            }
+                        });
+                        action
+                    });
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let open_review = None;
                 let details =
                     local_thread
                         .zip(presentation)
@@ -345,6 +386,7 @@ fn application_with_services(
                                 visibility: details_visibility.clone(),
                                 clipboard: clipboard_for_rows.clone(),
                                 branch,
+                                open_review,
                             },
                         );
                 let shortcut_details = details.clone();
@@ -452,6 +494,35 @@ fn application_with_services(
                 });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let file_panel = None;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel = {
+                    use std::os::unix::ffi::OsStrExt;
+                    let registered = project.as_ref().map(|row| row.root.clone());
+                    let open_root = registered.clone();
+                    let open_thread = current.as_ref().map(|turn| turn.id);
+                    let open_files = files.clone();
+                    let close_review = diff_panel.clone();
+                    let open_path = Rc::new(move |path: &[u8]| {
+                        if let Some(root) = &open_root {
+                            open_files.open_path(
+                                root.clone(),
+                                open_thread,
+                                std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)),
+                                None,
+                            );
+                            close_review.close();
+                        }
+                    });
+                    diff_panel
+                        .widget(
+                            cx,
+                            current.as_ref(),
+                            registered.as_deref(),
+                            (viewport.width * 0.42).clamp(360.0, 560.0),
+                            open_path,
+                        )
+                        .or(file_panel)
+                };
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -590,6 +661,8 @@ fn application_with_services(
                 shell_keys.clear_threads();
                 details_visibility.present(None);
                 workspace_branch.poll(cx, None);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let _ = diff_panel.widget(cx, None, None, 360.0, Rc::new(|_| {}));
                 match resolve_landing(&[], true, profile.is_some()) {
                     Landing::Empty {
                         can_start_without_project,
@@ -3441,6 +3514,59 @@ mod ui_tests {
         assert_eq!(fs::read(folder.join("untouched.txt")).unwrap(), b"keep me");
         assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
         assert_eq!(store.load(thread.id).unwrap(), Some(thread));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn saved_git_thread_can_open_and_close_its_committed_review_surface() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let folder = tmp.0.join("Review Fixture");
+        fs::create_dir_all(folder.join(".git")).unwrap();
+        fs::write(folder.join(".git/HEAD"), b"ref: refs/heads/review\n").unwrap();
+        let project = LocalProjects::new(&state).open(&folder).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Committed review fixture".into(),
+                reply: "Local only".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application_with_services(
+            Some(state),
+            Some(tmp.0.clone()),
+            "Offline fixture".into(),
+            clone_runner::clone_https,
+            branch_lookup::Lookup::with_probe(|root| {
+                root.ends_with("Review Fixture").then(|| "review".into())
+            }),
+        )
+        .unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Open thread: Committed review fixture").unwrap();
+            let ready = (0..100).any(|_| {
+                if sim.focus("Changes").is_ok() {
+                    true
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    false
+                }
+            });
+            assert!(ready);
+            sim.click("Changes").unwrap();
+            sim.focus("Close diff").unwrap();
+            sim.click("Commits").unwrap();
+            sim.click("Close diff").unwrap();
+            assert!(sim.focus("Commits").is_err());
+        });
+        assert_eq!(
+            fs::read(folder.join(".git/HEAD")).unwrap(),
+            b"ref: refs/heads/review\n"
+        );
+        assert!(!folder.join(".git/index").exists());
     }
 
     #[test]

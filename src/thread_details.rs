@@ -287,7 +287,7 @@ impl Visibility {
         }
     }
 
-    fn close_popover(&self, presentation: Presentation) {
+    pub(crate) fn close_popover(&self, presentation: Presentation) {
         if !self.popover_open(presentation) {
             return;
         }
@@ -445,6 +445,7 @@ pub struct LocalDetails {
     pub inline_open: bool,
     pub clipboard: ClipboardWriter,
     pub branch: Option<String>,
+    pub open_review: Option<std::rc::Rc<dyn Fn()>>,
 }
 
 impl LocalDetails {
@@ -713,7 +714,35 @@ impl LocalDetails {
             );
             sections.push(section(row));
         }
-        let content_height = if sections.len() == 1 { 52.0 } else { 103.0 };
+        let mut content_height = if sections.len() == 1 { 52.0 } else { 103.0 };
+        if let Some(open) = &self.open_review {
+            let open = open.clone();
+            let button = Button::with_child(
+                "Changes",
+                Row::new([
+                    icon("file-diff", 16.0, MUTED),
+                    crate::empty_workspace::label(
+                        "Changes",
+                        13.0,
+                        FontWeight::W500,
+                        Color::rgba(24, 24, 27, 204),
+                    ),
+                ])
+                .spacing(10.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .height(32.0)
+                    .padding(EdgeInsets::symmetric(10.0, 0.0))
+                    .alignment(Alignment::CENTER_LEFT),
+            )
+            .on_click(move || open());
+            sections.push(section(button.into()));
+            content_height += 50.0;
+        }
         let content = Column::new(sections)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);

@@ -23,7 +23,7 @@ pub struct CommitDiff {
     head: String,
     first_parent: Option<String>,
     pub subject: String,
-    metadata: Vec<u8>,
+    metadata: std::sync::Arc<[u8]>,
 }
 
 impl CommitDiff {
@@ -88,6 +88,64 @@ pub fn commit_file_patch(
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewCommit {
+    pub sha: String,
+    pub subject: String,
+    pub committed_at: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewCommitList {
+    pub commits: Vec<ReviewCommit>,
+    pub truncated: bool,
+}
+
+/// List the commits unique to a verified head relative to a verified merge
+/// base. The caller resolves the comparison branch separately; this command
+/// accepts only immutable object IDs, never shell input or an implicit ref.
+pub fn review_commits(root: &Path, merge_base: &str, head: &str) -> Option<ReviewCommitList> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::review_commits(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+            merge_base,
+            head,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, merge_base, head);
+        None
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewRange {
+    pub base_label: Option<String>,
+    pub merge_base: String,
+    pub head: String,
+}
+
+/// Resolve a named review base using already-available local branches and
+/// remote-tracking refs; this never contacts a remote or updates Git config.
+pub fn review_range(root: &Path, explicit_base: Option<&str>) -> Option<ReviewRange> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::review_range(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+            explicit_base,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, explicit_base);
+        None
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local {
     use super::*;
@@ -146,6 +204,266 @@ mod local {
 
     fn full_oid(oid: &str) -> bool {
         matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    const REVIEW_COMMIT_LIMIT: usize = 100;
+    const REVIEW_COMMIT_BYTES: usize = 128 * 1024;
+
+    pub(super) fn review_commits(
+        git: &Path,
+        root: &Path,
+        merge_base: &str,
+        head: &str,
+    ) -> Option<ReviewCommitList> {
+        if !full_oid(merge_base) || !full_oid(head) || merge_base.len() != head.len() {
+            return None;
+        }
+        let directory = worktree(git, root)?;
+        let base = merge_base.to_ascii_lowercase();
+        let head = head.to_ascii_lowercase();
+        if !is_exact_commit(git, &directory, &base)? || !is_exact_commit(git, &directory, &head)? {
+            return None;
+        }
+        let range = format!("{base}..{head}");
+        let limit = format!("--max-count={}", REVIEW_COMMIT_LIMIT + 1);
+        let result = run_with_limit(
+            git,
+            &directory,
+            &[
+                "log",
+                "-z",
+                "--no-notes",
+                "--no-show-signature",
+                "--format=%H%x00%s%x00%cI",
+                &limit,
+                &range,
+                "--",
+            ],
+            REVIEW_COMMIT_BYTES,
+            DIFF_TIMEOUT,
+        )?;
+        parse_review_commits(&result, head.len())
+    }
+
+    fn parse_review_commits(raw: &[u8], oid_length: usize) -> Option<ReviewCommitList> {
+        let mut commits = Vec::new();
+        if !raw.is_empty() {
+            let mut fields = raw.strip_suffix(b"\0")?.split(|b| *b == 0);
+            while let Some(id) = fields.next() {
+                let sha = std::str::from_utf8(id).ok()?;
+                if !full_oid(sha) || sha.len() != oid_length {
+                    return None;
+                }
+                let subject = String::from_utf8_lossy(fields.next()?)
+                    .chars()
+                    .take(300)
+                    .collect();
+                let date = std::str::from_utf8(fields.next()?).ok()?;
+                if date.len() < 20
+                    || !date
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || b"+-:TZ".contains(&c))
+                {
+                    return None;
+                }
+                commits.push(ReviewCommit {
+                    sha: sha.to_owned(),
+                    subject,
+                    committed_at: date.to_owned(),
+                });
+            }
+        }
+        let truncated = commits.len() > REVIEW_COMMIT_LIMIT;
+        commits.truncate(REVIEW_COMMIT_LIMIT);
+        Some(ReviewCommitList { commits, truncated })
+    }
+
+    fn output_line(raw: Vec<u8>) -> Option<String> {
+        let text = String::from_utf8(raw).ok()?;
+        let line = text.strip_suffix('\n')?;
+        (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
+    }
+
+    fn exact_ref(git: &Path, directory: &File, full: &str) -> Option<String> {
+        if !full.starts_with("refs/heads/") && !full.starts_with("refs/remotes/") {
+            return None;
+        }
+        let oid = output_line(run(
+            git,
+            directory,
+            &["show-ref", "--verify", "--hash", "--", full],
+        )?)?;
+        full_oid(&oid).then_some(oid)
+    }
+
+    fn remote_or_full(git: &Path, directory: &File, name: &str) -> Option<String> {
+        if name.starts_with("refs/") {
+            return exact_ref(git, directory, name);
+        }
+        if name.contains('/') {
+            return exact_ref(git, directory, &format!("refs/remotes/{name}"));
+        }
+        None
+    }
+
+    fn tracked_base(git: &Path, directory: &File, branch: &str) -> Option<(String, String)> {
+        let rev = format!("refs/heads/{branch}@{{upstream}}");
+        let full = output_line(run(
+            git,
+            directory,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                "--verify",
+                "--end-of-options",
+                &rev,
+            ],
+        )?)?;
+        let short = full.strip_prefix("refs/remotes/")?.to_owned();
+        Some((short, exact_ref(git, directory, &full)?))
+    }
+
+    fn automatic_base(git: &Path, directory: &File, current: &str) -> Option<(String, String)> {
+        let setting = |suffix: &str| {
+            let key = format!("branch.{current}.{suffix}");
+            output_line(run(git, directory, &["config", "--local", "--get", &key])?)
+        };
+        if let Some(full) = setting("t3-merge-base-ref")
+            && let Some(oid) = exact_ref(git, directory, &full)
+        {
+            let short = full.strip_prefix("refs/remotes/").unwrap_or(&full);
+            let label = if exact_ref(git, directory, &format!("refs/heads/{short}")).is_some() {
+                full
+            } else {
+                short.to_owned()
+            };
+            return Some((label, oid));
+        }
+        let configured = setting("t3-merge-base").or_else(|| setting("gh-merge-base"));
+        if let Some(name) = configured.as_deref() {
+            if let Some(oid) = remote_or_full(git, directory, name) {
+                if !name.starts_with("refs/") && name.contains('/') {
+                    let branch = format!("refs/heads/{name}");
+                    if let Some(local) = exact_ref(git, directory, &branch) {
+                        return Some((branch, local));
+                    }
+                }
+                return Some((name.to_owned(), oid));
+            }
+            if name != current
+                && let Some(base) = tracked_base(git, directory, name)
+            {
+                return Some(base);
+            }
+        }
+        let remotes = run(git, directory, &["remote"])
+            .and_then(|raw| String::from_utf8(raw).ok())
+            .unwrap_or_default();
+        let primary = if remotes.lines().any(|r| r == "origin") {
+            Some("origin")
+        } else {
+            remotes.lines().next()
+        };
+        let remote_default = primary.and_then(|remote| {
+            let prefix = format!("refs/remotes/{remote}/");
+            let full = output_line(run(
+                git,
+                directory,
+                &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")],
+            )?)?;
+            exact_ref(git, directory, &full)?;
+            full.strip_prefix(&prefix).map(str::to_owned)
+        });
+        for name in [
+            configured.as_deref(),
+            remote_default.as_deref(),
+            Some("main"),
+            Some("master"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let prefix = primary.map(|remote| format!("{remote}/"));
+            let candidate = name
+                .strip_prefix("origin/")
+                .or_else(|| {
+                    prefix
+                        .as_deref()
+                        .and_then(|prefix| name.strip_prefix(prefix))
+                })
+                .unwrap_or(name);
+            if candidate == current
+                && let Some(base) = tracked_base(git, directory, current)
+            {
+                return Some(base);
+            }
+            if let Some(remote) = primary {
+                let label = format!("{remote}/{candidate}");
+                if let Some(oid) = exact_ref(git, directory, &format!("refs/remotes/{label}")) {
+                    return Some((label, oid));
+                }
+            }
+            if candidate != current
+                && let Some(oid) = exact_ref(git, directory, &format!("refs/heads/{candidate}"))
+            {
+                return Some((candidate.to_owned(), oid));
+            }
+        }
+        None
+    }
+
+    pub(super) fn review_range(
+        git: &Path,
+        root: &Path,
+        explicit_base: Option<&str>,
+    ) -> Option<ReviewRange> {
+        let directory = worktree(git, root)?;
+        let head = output_line(run(
+            git,
+            &directory,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )?)?;
+        if !full_oid(&head) {
+            return None;
+        }
+        let selected = match explicit_base {
+            Some(name) => {
+                let name = name.trim();
+                let oid = remote_or_full(git, &directory, name)
+                    .or_else(|| exact_ref(git, &directory, &format!("refs/heads/{name}")))
+                    .or_else(|| {
+                        (full_oid(name)
+                            && is_exact_commit(git, &directory, &name.to_ascii_lowercase())
+                                == Some(true))
+                        .then(|| name.to_ascii_lowercase())
+                    })?;
+                Some((name.to_owned(), oid))
+            }
+            None => run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"])
+                .and_then(|raw| branch(&raw))
+                .and_then(|current| automatic_base(git, &directory, &current)),
+        };
+        let (base_label, merge_base) = match selected {
+            Some((label, value)) => {
+                let merge_base = output_line(run_with_limit(
+                    git,
+                    &directory,
+                    &["merge-base", "--end-of-options", &value, &head],
+                    MAX_OUTPUT,
+                    DIFF_TIMEOUT,
+                )?)?;
+                if !full_oid(&merge_base) || merge_base.len() != head.len() {
+                    return None;
+                }
+                (Some(label), merge_base)
+            }
+            None => (None, head.clone()),
+        };
+        Some(ReviewRange {
+            base_label,
+            merge_base,
+            head,
+        })
     }
 
     fn is_exact_commit(git: &Path, directory: &File, oid: &str) -> Option<bool> {
@@ -220,7 +538,7 @@ mod local {
             head,
             first_parent,
             subject,
-            metadata,
+            metadata: metadata.into(),
         };
         diff.files().ok()?;
         Some(diff)
@@ -532,6 +850,37 @@ mod local {
             assert_eq!(diff[0].path, b"renamed");
             assert_eq!(diff[0].previous_path, Some(b"same".as_slice()));
             assert_eq!(diff[0].change, Some(ChangeType::RenamePure));
+            let root_range = review_range(git, root, Some(&first)).unwrap();
+            assert_eq!(root_range.merge_base, first);
+            assert_eq!(root_range.head, merged);
+            assert!(review_range(git, root, Some("HEAD~1")).is_none());
+            let main_range = review_range(git, root, None).unwrap();
+            assert_eq!(main_range.base_label, None);
+            assert_eq!(main_range.merge_base, merged);
+            fixture_git(
+                root,
+                &[
+                    "config",
+                    "branch.main.t3-merge-base-ref",
+                    "refs/heads/feature",
+                ],
+            );
+            let configured = review_range(git, root, None).unwrap();
+            assert_eq!(configured.base_label.as_deref(), Some("refs/heads/feature"));
+            assert_ne!(configured.merge_base, merged);
+            let list = review_commits(git, root, &first, &merged).unwrap();
+            assert!(!list.truncated);
+            assert_eq!(list.commits[0].sha, merged);
+            assert_eq!(list.commits[0].subject, "Merge");
+            assert_eq!(list.commits.iter().filter(|row| row.sha == main).count(), 1);
+            assert_eq!(list.commits.len(), 3);
+            assert!(
+                review_commits(git, root, &merged, &merged)
+                    .unwrap()
+                    .commits
+                    .is_empty()
+            );
+            assert!(review_commits(git, root, "HEAD", &merged).is_none());
             let patch = String::from_utf8(file_patch(git, root, &info, b"renamed", false).unwrap())
                 .unwrap();
             assert!(patch.contains("rename from same\nrename to renamed"));
