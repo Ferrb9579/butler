@@ -13,11 +13,14 @@ use incular::{
     prelude::*,
     rendering::{ColorFilter, ImageFilter},
     runtime::BuildContext,
-    widgets::{BackdropFilter, MenuController, RawMenuAnchor, RawTooltip, TapRegion},
+    widgets::{
+        BackdropFilter, BlockSemantics, GestureDetector, HitTestBehavior, MenuController,
+        RawMenuAnchor, RawTooltip, StackFit, TapRegion,
+    },
 };
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::PathBuf,
     rc::Rc,
@@ -78,6 +81,14 @@ pub struct Archive {
     local_only: Signal<bool>,
     project_menu: MenuSession,
     environment_menu: MenuSession,
+    pending_delete: Signal<Option<ArchivedThread>>,
+    delete_triggers: Rc<RefCell<BTreeMap<uuid::Uuid, FocusNode>>>,
+    delete_return: Rc<RefCell<Option<ArchivedThread>>>,
+    cancel_focus: Signal<FocusNode>,
+    confirm_focus: Signal<FocusNode>,
+    delete_request: Signal<Option<ArchivedThread>>,
+    deleting: Signal<bool>,
+    delete_worker: Rc<std::cell::Cell<bool>>,
 }
 
 impl Archive {
@@ -93,6 +104,14 @@ impl Archive {
             local_only: Signal::new(false),
             project_menu: MenuSession::new(),
             environment_menu: MenuSession::new(),
+            pending_delete: Signal::new(None),
+            delete_triggers: Rc::default(),
+            delete_return: Rc::default(),
+            cancel_focus: Signal::new(FocusNode::new()),
+            confirm_focus: Signal::new(FocusNode::new()),
+            delete_request: Signal::new(None),
+            deleting: Signal::new(false),
+            delete_worker: Rc::new(std::cell::Cell::new(false)),
         }
     }
 
@@ -203,6 +222,309 @@ impl Archive {
         }
     }
 
+    pub fn dismiss_delete(&self) {
+        self.delete_return.borrow_mut().take();
+        if self.pending_delete.get().is_some() {
+            self.pending_delete.set(None);
+        }
+    }
+
+    fn cancel_delete(&self) {
+        let Some(row) = self.pending_delete.get() else {
+            return;
+        };
+        self.delete_return.replace(Some(row));
+        self.pending_delete.set(None);
+    }
+
+    fn ask_delete(&self, thread: ArchivedThread) {
+        if !self.deleting.get() && self.pending_delete.get().is_none() {
+            self.delete_return.borrow_mut().take();
+            self.action_error.set(None);
+            let cancel = FocusNode::new();
+            cancel.set_debug_label(Some("archive-cancel".into()));
+            let confirm = FocusNode::new();
+            confirm.set_debug_label(Some("archive-confirm".into()));
+            self.cancel_focus.set(cancel);
+            self.confirm_focus.set(confirm);
+            self.pending_delete.set(Some(thread));
+        }
+    }
+
+    fn confirm_delete(&self, expected: &ArchivedThread) {
+        if self.pending_delete.get().as_ref() != Some(expected) || self.deleting.get() {
+            return;
+        }
+        self.dismiss_delete();
+        self.deleting.set(true);
+        self.delete_request.set(Some(expected.clone()));
+    }
+
+    pub(crate) fn poll_delete(&self, cx: &BuildContext) {
+        let Some(row) = self.delete_request.get() else {
+            return;
+        };
+        // Never clear a watched signal during a build. Track the one active
+        // request separately until the UI callback settles on the owning runtime.
+        if self.delete_worker.replace(true) {
+            return;
+        }
+        let store = self.store.clone();
+        let archive = self.clone();
+        let _ = cx.spawn_blocking(
+            move || {
+                store
+                    .ok_or_else(|| io::Error::other("No local profile."))?
+                    .delete_archived_snapshot(&row)
+            },
+            move |reply, _| {
+                archive.delete_worker.set(false);
+                archive.delete_request.set(None);
+                archive.deleting.set(false);
+                archive.refresh();
+                if let Err(error) = reply
+                    .map_err(|_| "Could not delete the archived thread.".into())
+                    .and_then(|result| result.map_err(|error| error.to_string()))
+                {
+                    archive
+                        .action_error
+                        .set(Some(format!("Failed to delete thread: {error}")));
+                }
+            },
+        );
+    }
+
+    pub fn confirmation_overlay(&self, underneath: Widget) -> Widget {
+        let Some(row) = self.pending_delete.get() else {
+            return underneath;
+        };
+        let source = self.clone();
+        let dismiss = self.clone();
+        let cancel_focus = self.cancel_focus.get();
+        let confirm_focus = self.confirm_focus.get();
+        let dialog = LayoutBuilder::new(move |_, viewport| {
+            let narrow = viewport.max_width() < 640.0;
+            let width = if narrow {
+                viewport.max_width()
+            } else {
+                (viewport.max_width() - 32.0).clamp(0.0, 512.0)
+            };
+            let radius = if narrow { 0.0 } else { 16.0 };
+            let copy = format!("Delete thread \"{}\"?", row.thread.summary.title);
+            let description = "This permanently clears conversation history for this thread.";
+            let cancel_action = source.clone();
+            let safe_key = source.clone();
+            let confirm_action = source.clone();
+            let confirm_by_key = source.clone();
+            let confirmed = row.clone();
+            let confirmed_by_key = row.clone();
+            let cancel =
+                Button::with_child("Cancel", text("Cancel", 14.0, 20.0, FontWeight::W500, INK))
+                    .style(
+                        ButtonStyle::new()
+                            .height(32.0)
+                            .padding(EdgeInsets::symmetric(11.0, 0.0)),
+                    )
+                    .on_click(move || cancel_action.cancel_delete());
+            // The reference gives initial focus to Cancel.
+            let cancel = Focus::new(cancel)
+                .node(cancel_focus.clone())
+                .autofocus(true)
+                .descendants_are_focusable(false)
+                .include_semantics(false)
+                .on_key_event(move |node, event| {
+                    use incular::gestures::KeyEventResult;
+                    if node.has_primary_focus()
+                        && event.state.is_down()
+                        && !event.is_composing
+                        && !event.repeat
+                        && event.modifiers.is_empty()
+                        && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                    {
+                        safe_key.cancel_delete();
+                        KeyEventResult::Handled
+                    } else {
+                        KeyEventResult::Ignored
+                    }
+                });
+            let confirm = Button::with_child(
+                "Confirm",
+                text("Confirm", 14.0, 20.0, FontWeight::W500, Color::WHITE),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Destructive)
+                    // Light mode --destructive maps to Tailwind red-500.
+                    .background(Color::rgba(251, 44, 54, 255))
+                    .height(32.0)
+                    .padding(EdgeInsets::symmetric(11.0, 0.0)),
+            )
+            .on_click(move || confirm_action.confirm_delete(&confirmed));
+            let confirm = Focus::new(confirm)
+                .node(confirm_focus.clone())
+                .descendants_are_focusable(false)
+                .include_semantics(false)
+                .on_key_event(move |node, event| {
+                    use incular::gestures::KeyEventResult;
+                    if node.has_primary_focus()
+                        && event.state.is_down()
+                        && !event.is_composing
+                        && !event.repeat
+                        && event.modifiers.is_empty()
+                        && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                    {
+                        confirm_by_key.confirm_delete(&confirmed_by_key);
+                        KeyEventResult::Handled
+                    } else {
+                        KeyEventResult::Ignored
+                    }
+                });
+            let buttons: Widget = if narrow {
+                Stack::new([
+                    Positioned::new(cancel)
+                        .left(0.0)
+                        .right(0.0)
+                        .bottom(0.0)
+                        .height(36.0),
+                    Positioned::new(confirm)
+                        .left(0.0)
+                        .right(0.0)
+                        .top(0.0)
+                        .height(36.0),
+                ])
+                .into()
+            } else {
+                Row::new([
+                    Spacer::new().into(),
+                    Widget::from(cancel),
+                    Widget::from(confirm),
+                ])
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into()
+            };
+            let footer_body = Container::new()
+                .height(if narrow { 112.0 } else { 64.0 })
+                .padding(EdgeInsets::symmetric(24.0, 16.0))
+                .child(buttons);
+            let footer = Container::new()
+                .color(Color::rgba(250, 250, 250, 184))
+                .child(
+                    Column::new([
+                        Widget::from(Container::new().height(1.0).color(DIVIDER)),
+                        Widget::from(footer_body),
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .main_axis_size(MainAxisSize::Min),
+                );
+            let header = Container::new()
+                .padding(EdgeInsets::from_ltrb(
+                    24.0,
+                    24.0,
+                    24.0,
+                    if narrow { 16.0 } else { 24.0 },
+                ))
+                .child(
+                    Column::new([
+                        text(&copy, 20.0, 27.5, FontWeight::W600, INK),
+                        text(description, 14.0, 20.0, FontWeight::W400, MUTED),
+                    ])
+                    .spacing(8.0)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                );
+            let glass = BackdropFilter::image_filter(
+                ImageFilter::compose(
+                    ImageFilter::color(ColorFilter::saturation(1.14)),
+                    ImageFilter::blur(12.0, 12.0),
+                ),
+                Container::new()
+                    .color(Color::rgba(252, 252, 252, 204))
+                    .child(
+                        Column::new([Widget::from(header), Widget::from(footer)])
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    ),
+            )
+            .expect("supported reference dialog effects");
+            let content = Container::new()
+                .width(width)
+                .decoration(
+                    BoxDecoration::new()
+                        .border_radius(BorderRadius::circular(radius))
+                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26))),
+                )
+                .child(ClipRRect::new(radius, glass));
+            let surface: Widget = if narrow {
+                content.into()
+            } else {
+                let shadow = Container::new().decoration(
+                    BoxDecoration::new()
+                        .border_radius(BorderRadius::circular(radius))
+                        .box_shadow([BoxShadow::new(
+                            Color::rgba(0, 0, 0, 166),
+                            Offset::new(0.0, 24.0),
+                            64.0,
+                            -24.0,
+                        )]),
+                );
+                let shadow = ClipPath::new(Path::builder().build(), shadow)
+                    .custom_clipper(crate::ui::OutsideDialog);
+                Stack::new([
+                    Widget::from(Positioned::fill(IgnorePointer::new(shadow))),
+                    Widget::from(content),
+                ])
+                .clip_behavior(incular::config::Clip::None)
+                .into()
+            };
+            let focus =
+                FocusScope::new(GestureDetector::new(surface).behavior(HitTestBehavior::Opaque))
+                    .widget_order()
+                    .include_semantics(false);
+            let labelled = incular::widgets::Semantics::new(focus)
+                .container(true)
+                .explicit_child_nodes(true)
+                .role(SemanticRole::AlertDialog)
+                .label(copy)
+                .hint(description);
+            let scrim =
+                GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 153)))
+                    .behavior(HitTestBehavior::Opaque);
+            Stack::new([
+                Widget::from(
+                    Focus::new(underneath.clone())
+                        .can_request_focus(false)
+                        .descendants_are_focusable(false)
+                        .include_semantics(false),
+                ),
+                Widget::from(BackdropFilter::blur(4.0, scrim)),
+                BlockSemantics::new(
+                    Container::new()
+                        .alignment(if narrow {
+                            Alignment::BOTTOM_CENTER
+                        } else {
+                            Alignment::CENTER
+                        })
+                        .child(labelled),
+                )
+                .into(),
+            ])
+            .fit(StackFit::Expand)
+            .into()
+        });
+        KeyboardListener::new(dialog)
+            .include_semantics(false)
+            .on_key(move |event| {
+                if event.state.is_down() && event.code == Code::Escape && !event.is_composing {
+                    dismiss.cancel_delete();
+                    true
+                } else {
+                    false
+                }
+            })
+            .into()
+    }
+
     fn loaded(&self) -> (Snapshot, Option<String>, bool) {
         self.changed.get();
         let request = self.request.get();
@@ -243,6 +565,80 @@ impl Archive {
         }
     }
 
+    fn delete_trigger(&self, row: &ArchivedThread, title: &str, restore: bool) -> Widget {
+        let id = row.thread.summary.id;
+        let focus = self
+            .delete_triggers
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| {
+                let focus = FocusNode::new();
+                focus.set_debug_label(Some(format!("archive-delete-{id}").into()));
+                focus
+            })
+            .clone();
+        if restore {
+            // Wait for the actual row to reattach after the modal's focus
+            // boundary is removed. A missing or replaced row has no target.
+            let target = focus.clone();
+            incular::animation::add_post_frame_callback(move |_| {
+                if target.can_request_focus() {
+                    target.request_focus();
+                }
+            });
+        }
+        let enabled = !self.deleting.get();
+        let label = format!("Delete {title}");
+        let (source, target) = (self.clone(), row.clone());
+        let action = Rc::new(move || source.ask_delete(target.clone()));
+        let click = action.clone();
+        let child = Widget::from(
+            Button::with_child(
+                label.clone(),
+                // destructive-outline uses light-mode --destructive-foreground,
+                // which is Tailwind red-700, and an input-colored idle border.
+                icon("trash-2", 14.0, Color::rgba(193, 0, 7, 255)),
+            )
+            .enabled(enabled)
+            .style(action_style(Color::rgba(212, 212, 216, 255)))
+            .on_click(move || click()),
+        )
+        .exclude_semantics();
+        let keyboard = action.clone();
+        let control = Focus::new(child)
+            .node(focus.clone())
+            .can_request_focus(enabled)
+            .descendants_are_focusable(false)
+            .include_semantics(false)
+            .on_key_event(move |node, event| {
+                use incular::gestures::KeyEventResult;
+                if node.has_primary_focus()
+                    && event.state.is_down()
+                    && !event.is_composing
+                    && !event.repeat
+                    && event.modifiers.is_empty()
+                    && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                {
+                    keyboard();
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            });
+        let mut semantics = Semantics::new(control)
+            .container(true)
+            .button(true)
+            .label(label)
+            .enabled(enabled)
+            .focusable(enabled);
+        if enabled {
+            semantics = semantics
+                .on_tap(move || action())
+                .on_focus(move || focus.request_focus());
+        }
+        semantics.into()
+    }
+
     pub fn view(
         &self,
         refresh_active_history: impl Fn(uuid::Uuid, &Workspace) + Clone + 'static,
@@ -257,6 +653,15 @@ impl Archive {
         } else {
             snapshot.scoped_groups(project.as_deref())
         };
+        let ids = snapshot
+            .groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| row.thread.summary.id)
+            .collect::<BTreeSet<_>>();
+        self.delete_triggers
+            .borrow_mut()
+            .retain(|id, _| ids.contains(id));
         let marks = snapshot.marks;
         let projects = snapshot.projects;
         let now = SystemTime::now()
@@ -321,6 +726,7 @@ impl Archive {
                 {
                     sections.push(text(error, 13.0, 18.0, FontWeight::W400, RED));
                 }
+                let return_to = source.delete_return.borrow_mut().take();
                 for group in &groups {
                     let mut rows = Vec::new();
                     for (index, thread) in group.rows.iter().enumerate() {
@@ -341,11 +747,11 @@ impl Archive {
                             Button::with_child(restore_label, icon("archive-x", 14.0, INK))
                                 .style(action_style(DIVIDER))
                                 .on_click(move || archive.restore(&archived, &refresh));
-                        let delete = Button::with_child(
-                            format!("Delete {title}"),
-                            icon("trash-2", 14.0, RED),
-                        )
-                        .style(action_style(Color::rgba(231, 0, 11, 51)));
+                        let delete = source.delete_trigger(
+                            thread,
+                            title,
+                            return_to.as_ref() == Some(thread),
+                        );
                         let controls = Row::new([
                             Widget::from(RawTooltip::new("Unarchive", restore)),
                             RawTooltip::new("Delete", delete).into(),

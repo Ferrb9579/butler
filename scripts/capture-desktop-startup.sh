@@ -355,7 +355,7 @@ capture_one() (
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == *-archive-panel ]]; then
-    capture_native_populated_archive "$window" "${name%%-*}"
+    capture_native_populated_archive "$window" "${name%%-*}" "$ready"
   fi
 )
 
@@ -545,9 +545,9 @@ archive_scope_header_in_frame() {
     settings_phrase "$screenshot" "$header" 'All projects' 11 >/dev/null &&
     settings_phrase "$screenshot" "$header" 'across' 11 >/dev/null &&
     { settings_phrase "$screenshot" "$header" 'All environments' 11 >/dev/null ||
-      # At the fixed 1280 × 800 capture size, full-header OCR can merge
-      # these two words. Both real apps resolve them inside this isolated chip.
-      settings_phrase "$screenshot" '137x30+663+114' 'All environments' 7 gray 400% >/dev/null; }
+      # The previous crop included the chevron after the trigger
+      # tightened; OCR then merged it into the label. Read the text only.
+      settings_phrase "$screenshot" '119x24+668+116' 'All environments' 7 gray 400% >/dev/null; }
 }
 
 # Open the exact project scope chip using the verified header in the same
@@ -559,7 +559,7 @@ capture_archive_project_menu() {
   local stem="$out/$2-archive-project-menu"
   local marker="$stem-unverified"
   touch "$marker" || return 1
-  point=$(settings_phrase "$start" '151x34+507+109' 'All projects' 11 gray 400%) || return 1
+  point=$(settings_phrase "$start" '113x30+498+110' 'All projects' 7 gray 400%) || return 1
   read -r x y <<<"$point"
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
   xdotool mousemove 1390 890 || return 1
@@ -591,8 +591,107 @@ capture_archive_project_menu() {
   return 1
 }
 
+# Read-only proof against the synthetic copied profile. Do not activate Confirm.
+# The exact fixture row and color-verified destructive glyph identify the
+# icon-only action. Never click a guessed position or activate Confirm.
+archive_delete_glyph() {
+  local screenshot=$1 top=$2 crop="54x29+1126+$2"
+  "${transform[@]}" "$screenshot" -crop "$crop" +repage -colorspace sRGB -alpha off -depth 8 rgb:- |
+    python3 -c '
+import sys
+base_y = int(sys.argv[1])
+data = sys.stdin.buffer.read()
+width, height = 54, 29
+if len(data) != width * height * 3:
+    raise SystemExit(1)
+points = []
+for i, (r, g, b) in enumerate(zip(data[::3], data[1::3], data[2::3])):
+    if r >= 160 and r - g >= 70 and r - b >= 70:
+        points.append((i % width, i // width))
+if not 16 <= len(points) <= 160:
+    raise SystemExit(1)
+left = min(x for x, _ in points)
+right = max(x for x, _ in points)
+top = min(y for _, y in points)
+bottom = max(y for _, y in points)
+if not (7 <= right - left <= 20 and 7 <= bottom - top <= 20
+        and 4 <= left < right <= 49 and 1 <= top < bottom <= 27):
+    raise SystemExit(1)
+print(1126 + (left + right) // 2, base_y + (top + bottom) // 2)
+' "$top"
+}
+
+capture_archive_delete_confirm_cancel() {
+  local window=$1 app=$2 start=$3
+  local marker="$out/$app-archive-delete-confirm-unverified"
+  local capture_open="$out/$app-archive-delete-confirm.png"
+  local capture_closed="$out/$app-archive-delete-cancelled.png"
+  local point unused row_y x y tick
+  touch "$marker" || return 1
+  point=$(settings_phrase "$start" '920x360+300+99' 'Release launch check' 11) || return 1
+  read -r unused row_y <<<"$point"
+  [[ "$row_y" =~ ^[0-9]+$ ]] && (( row_y >= 210 && row_y <= 260 )) || return 1
+  point=$(archive_delete_glyph "$start" "$((row_y - 3))") || return 1
+  read -r x y <<<"$point"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  local opened=0
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$capture_open" || return 1
+    if settings_phrase "$capture_open" '530x300+375+249' 'Delete thread' 11 >/dev/null &&
+       settings_phrase "$capture_open" '530x300+375+249' 'This permanently clears conversation history for this thread' 11 >/dev/null &&
+       # Sparse OCR on the whole modal omitted both visible buttons in
+       # run 46267733742. Read each measured button independently.
+       settings_phrase "$capture_open" '65x27+716+439' 'Cancel' 7 gray 300% >/dev/null &&
+       settings_phrase "$capture_open" '75x27+795+439' 'Confirm' 7 gray 300% >/dev/null; then
+      opened=1
+      break
+    fi
+    sleep 0.23
+  done
+  (( opened )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$capture_closed" || return 1
+    if settings_phrase "$capture_closed" '920x360+300+99' 'Release launch check' 11 >/dev/null &&
+       ! settings_phrase "$capture_closed" '530x300+375+249' 'Delete thread' 11 >/dev/null; then
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.23
+  done
+  return 1
+}
+
+capture_reference_archive_focus() {
+  local ready=$1 tick
+  local target="$out/t3-archive-panel-confirmation-focus.json"
+  local marker="$out/t3-archive-panel-confirmation-focus-unverified"
+  [[ -s "$ready" ]] || return 1
+  touch "$marker" "$ready.archive-confirmation-focus" || return 1
+  for ((tick=0; tick<36; tick++)); do
+    if [[ -s "$target" ]]; then
+      # Keep the report even when its observations disagree with expectations.
+      python3 - "$target" <<'PYFOCUS' || return 1
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    result = json.load(handle)
+fields = {
+    "focusedAfterMount", "tabReachedConfirm", "reverseTabReachedCancel",
+    "archivedRowPreserved", "focusRestoredToDelete",
+}
+assert set(result) == fields and all(isinstance(result[name], bool) for name in fields)
+PYFOCUS
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.35
+  done
+  return 1
+}
+
 capture_native_populated_archive() {
-  local window=$1 app=$2 prefix="$out/$2-archive-panel"
+  local window=$1 app=$2 electron_ready=${3:-} prefix="$out/$2-archive-panel"
   local marker="$prefix-unverified" content='920x400+300+102'
   touch "$marker" || return 1
   click_settings_phrase "$window" "$prefix-target.png" '218x704+52+48' 'Archive' 180 700 || return 1
@@ -601,13 +700,19 @@ capture_native_populated_archive() {
   settings_phrase "$prefix-open.png" "$content" 'Archived' 11 >/dev/null || return 1
   settings_phrase "$prefix-open.png" "$content" 'Created' 11 >/dev/null || return 1
   ! settings_phrase "$prefix-open.png" "$content" 'No archived threads' 11 >/dev/null || return 1
+  if [[ "$app" == t3 ]]; then
+    capture_reference_archive_focus "$electron_ready" ||
+      printf '%s: optional Archive confirmation focus did not verify\n' "$app" >&2
+  fi
+  capture_archive_delete_confirm_cancel "$window" "$app" "$prefix-open.png" ||
+    printf '%s: optional Archive Delete confirmation did not verify\n' "$app" >&2
   if archive_scope_header_in_frame "$prefix-open.png"; then
     cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
     capture_archive_project_menu "$window" "$app" "$prefix-open.png" ||
       printf '%s: optional Archive project menu did not verify\n' "$app" >&2
   fi
   printf '%s
-' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No action was executed.' >"$prefix-notes.txt" || return 1
+' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No archive mutation was executed.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -642,6 +747,12 @@ verify_native_archive_panels() {
     compare_frames t3-archive-project-menu butler-archive-project-menu archive-project-menu '310x106+493+140' || return 1
   else
     touch "$out/archive-project-menu-pair-unverified" || return 1
+  fi
+  if [[ -f "$out/t3-archive-delete-confirm.png" && -f "$out/butler-archive-delete-confirm.png" &&
+        ! -e "$out/t3-archive-delete-confirm-unverified" && ! -e "$out/butler-archive-delete-confirm-unverified" ]]; then
+    compare_frames t3-archive-delete-confirm butler-archive-delete-confirm archive-delete-confirm '600x310+340+247' || return 1
+  else
+    touch "$out/archive-delete-confirm-pair-unverified" || return 1
   fi
 }
 

@@ -276,14 +276,18 @@ impl Navigation {
         self.navigate(section);
     }
 
-    pub fn poll(&self, cx: &incular::runtime::BuildContext) {
-        if self.section.get() == Section::Archive {
+    pub fn poll(&self, cx: &incular::runtime::BuildContext, visible: bool) {
+        // Once confirmed, complete the exact deletion even if Settings is
+        // closed before the worker starts.
+        self.archive.poll_delete(cx);
+        if visible && self.section.get() == Section::Archive {
             self.archive.poll(cx);
         }
     }
 
     fn navigate(&self, section: Section) {
         if self.section.get() != section {
+            self.archive.dismiss_delete();
             if section == Section::Archive {
                 self.archive.refresh();
             }
@@ -312,6 +316,7 @@ pub fn overlay(
     let enabled = names.enabled.get();
     let name_error = names.error.get();
     let device = device.to_owned();
+    let archive = navigation.archive.clone();
     let modal = LayoutBuilder::new(move |_, constraints| {
         let width = constraints.max_width();
         let height = constraints.max_height();
@@ -421,7 +426,7 @@ pub fn overlay(
         .fit(StackFit::Expand)
         .into()
     });
-    modal.into()
+    archive.confirmation_overlay(modal.into())
 }
 
 fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {

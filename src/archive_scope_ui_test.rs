@@ -135,6 +135,251 @@ fn archive_scope_searches_more_than_six_registered_projects_and_resets_when_clos
 
 #[cfg(target_os = "linux")]
 #[test]
+fn archived_thread_delete_requires_explicit_confirm_and_preserves_other_threads() {
+    archive_delete_scenario(false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn archived_thread_delete_only_accepts_keyboard_confirm_after_reaching_it() {
+    archive_delete_scenario(true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn archived_thread_delete_escape_preserves_the_thread_and_returns_focus() {
+    archive_delete_scenario(true, true);
+}
+
+#[cfg(target_os = "linux")]
+fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
+    let tmp = Fixture::new();
+    let state = tmp.0.join("profile");
+    let root = tmp.0.join("Delete test project");
+    let project_file = root.join("keep.txt");
+    fs::create_dir(&root).unwrap();
+    fs::write(&project_file, b"untouched").unwrap();
+    let project = LocalProjects::new(&state).open(&root).unwrap();
+    Profile::new(&state).complete_onboarding().unwrap();
+    let store = ThreadStore::new(&state);
+    let primary = Conversation {
+        id: uuid::Uuid::new_v4(),
+        workspace: Workspace::Local(project.root),
+        prompt: "Archive delete target".into(),
+        reply: "Local-only fixture".into(),
+        follow_ups: vec![],
+    };
+    let other = Conversation {
+        id: uuid::Uuid::new_v4(),
+        prompt: "Other archived thread".into(),
+        ..primary.clone()
+    };
+    for thread in [&primary, &other] {
+        store.save(thread).unwrap();
+        store
+            .archive_with_undo(thread.id, &thread.workspace)
+            .unwrap();
+    }
+
+    let mut app = application(Some(state), Some(tmp.0.clone()), "Archive device".into()).unwrap();
+    let viewport = Size::new(1280.0, 800.0);
+    interact_with_frames(&mut app, viewport, |sim| {
+        sim.click("Open provider settings").unwrap();
+        sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 320.0)).unwrap();
+        sim.focus("Archive").unwrap();
+        sim.press(Code::Enter).unwrap();
+        assert!((0..120).any(|_| {
+            if sim.focus("Delete Archive delete target").is_ok() {
+                true
+            } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+    });
+    if keyboard_confirmation {
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Delete Archive delete target").unwrap();
+        });
+        let window = app.primary_window();
+        for _ in 0..6 {
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        }
+        let mut runtime = app.into_runtime();
+        let focused = |runtime: &incular::runtime::Runtime| {
+            runtime
+                .focused_element()
+                .and_then(|id| runtime.tree().focus_node_at(id))
+                .and_then(|node| node.debug_label())
+        };
+        assert_eq!(focused(&runtime).as_deref(), Some("archive-cancel"));
+        {
+            let semantics = runtime.tree().semantics();
+            let mut pending = semantics.roots().to_vec();
+            let mut found = false;
+            while let Some(id) = pending.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if node.label.as_deref() == Some("Delete thread \"Archive delete target\"?")
+                    && node.role == incular::prelude::SemanticRole::AlertDialog
+                {
+                    found = true;
+                }
+                pending.extend(node.children.iter().copied());
+            }
+            assert!(
+                found,
+                "destructive confirmation is exposed as an alert dialog"
+            );
+        }
+        if restore_focus {
+            let key = incular::core::KeyboardKey::Named(incular::core::NamedKey::Escape);
+            assert!(runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_down(key.clone(), Code::Escape)));
+            let _ = runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_up(key, Code::Escape));
+            for _ in 0..3 {
+                runtime.run_frame(Constraints::tight(viewport)).unwrap();
+            }
+            let expected = format!("archive-delete-{}", primary.id);
+            assert_eq!(focused(&runtime).as_deref(), Some(expected.as_str()));
+            let enter = incular::core::KeyboardKey::Named(incular::core::NamedKey::Enter);
+            assert!(runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_down(enter.clone(), Code::Enter)));
+            let _ = runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_up(enter.clone(), Code::Enter));
+            for _ in 0..3 {
+                runtime.run_frame(Constraints::tight(viewport)).unwrap();
+            }
+            assert_eq!(focused(&runtime).as_deref(), Some("archive-cancel"));
+            assert!(runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_down(enter.clone(), Code::Enter)));
+            let _ = runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_up(enter, Code::Enter));
+            for _ in 0..3 {
+                runtime.run_frame(Constraints::tight(viewport)).unwrap();
+            }
+            assert_eq!(focused(&runtime).as_deref(), Some(expected.as_str()));
+            assert_eq!(store.load(primary.id).unwrap(), Some(primary));
+            assert_eq!(store.load(other.id).unwrap(), Some(other));
+            assert_eq!(fs::read(project_file).unwrap(), b"untouched");
+            return;
+        }
+        let step_tab = |runtime: &mut incular::runtime::Runtime, reverse: bool| {
+            let tab = incular::core::KeyboardKey::Named(incular::core::NamedKey::Tab);
+            let down = incular::core::KeyboardEvent {
+                modifiers: if reverse { incular::core::Modifiers::SHIFT } else { incular::core::Modifiers::empty() },
+                ..incular::core::KeyboardEvent::key_down(tab.clone(), Code::Tab)
+            };
+            assert!(runtime.dispatch_keyboard_event(down));
+            let _ = runtime.dispatch_keyboard_event(incular::core::KeyboardEvent::key_up(tab, Code::Tab));
+        };
+        for (reverse, expected) in [
+            (false, "archive-confirm"),
+            (true, "archive-cancel"),
+            (true, "archive-confirm"),
+            (false, "archive-cancel"),
+            (false, "archive-confirm"),
+        ] {
+            step_tab(&mut runtime, reverse);
+            assert_eq!(focused(&runtime).as_deref(), Some(expected));
+        }
+        let key = incular::core::KeyboardKey::Named(incular::core::NamedKey::Enter);
+        for event in [
+            incular::core::KeyboardEvent::key_down(key.clone(), Code::Enter),
+            incular::core::KeyboardEvent::key_up(key, Code::Enter),
+        ] {
+            let _ = runtime.handle_input_at(
+                incular::core::InputEvent::Key(event),
+                std::time::Instant::now(),
+            );
+        }
+        runtime.run_frame(Constraints::tight(viewport)).unwrap();
+        let tree = runtime.tree().semantics();
+        let mut pending = tree.roots().to_vec();
+        while let Some(id) = pending.pop() {
+            let Some(item) = tree.node(id) else { continue };
+            assert_ne!(
+                item.label.as_deref(),
+                Some("Delete thread \"Archive delete target\"?"),
+                "Enter must dismiss confirmation"
+            );
+            pending.extend(item.children.iter().copied());
+        }
+        assert!((0..120).any(|_| {
+            let now = std::time::Instant::now();
+            runtime.process_runtime_work_at(now);
+            runtime.run_frame(Constraints::tight(viewport)).unwrap();
+            if store.load(primary.id).unwrap().is_none() {
+                true
+            } else {
+                thread::sleep(Duration::from_millis(5));
+                false
+            }
+        }));
+    } else {
+        let window = app.primary_window();
+        let frames = |app: &mut Application| {
+            for _ in 0..5 {
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+            }
+        };
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Delete Archive delete target").unwrap();
+            sim.move_mouse_to(Offset::new(38.0, 790.0)).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press(Code::Enter).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Confirm").is_err(), "default Enter cancels");
+            sim.focus("Delete Archive delete target").unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Delete thread \"Archive delete target\"?")
+                .unwrap();
+            assert!(sim.focus("Delete Other archived thread").is_err());
+            sim.click_at(Offset::new(40.0, 740.0)).unwrap();
+            sim.click("Cancel").unwrap();
+        });
+        assert_eq!(store.load(primary.id).unwrap(), Some(primary.clone()));
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Delete Archive delete target").unwrap();
+            sim.move_mouse_to(Offset::new(38.0, 790.0)).unwrap();
+        });
+        frames(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Confirm").unwrap();
+            assert!((0..120).any(|_| {
+                if sim.focus("Delete Other archived thread").is_ok()
+                    && sim.focus("Delete Archive delete target").is_err()
+                {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                    false
+                }
+            }));
+        });
+        assert!(store.load(primary.id).unwrap().is_none());
+    }
+    assert_eq!(store.load(other.id).unwrap(), Some(other));
+    assert_eq!(fs::read(project_file).unwrap(), b"untouched");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
     use incular::core::{KeyboardEvent, KeyboardKey, NamedKey};
     let tmp = Fixture::new();

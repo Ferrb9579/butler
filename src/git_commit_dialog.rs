@@ -5,7 +5,7 @@ use crate::{
     empty_workspace::{INK, MUTED, PAGE},
     settings_icons::icon,
     typography,
-    ui::{Button, ButtonStyle, ButtonVariant},
+    ui::{Button, ButtonStyle, ButtonVariant, OutsideDialog},
 };
 use butler::{
     git_action_state::format_count,
@@ -13,9 +13,9 @@ use butler::{
 };
 use incular::{
     prelude::*,
-    widgets::{ClipPath, ClipRRect, ClipShape, CustomClipper, internal::ExplicitSemantics},
+    widgets::{ClipPath, ClipRRect, internal::ExplicitSemantics},
 };
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 const BORDER: Color = Color::rgba(0, 0, 0, 13);
 // main-C7LLcwbG.css: zinc-25, emerald-500 (success), red-500 (error).
@@ -351,57 +351,6 @@ impl Dialog {
     }
 }
 
-/// CSS outer box-shadow is clipped at the unshifted border box. The
-/// normal box shadow alone also paints through a translucent fill, so give
-/// the shadow its own paint clip rather than flattening the dialog glass.
-struct OutsideDialog;
-
-fn outside_dialog_path(size: Size) -> Path {
-    let w = size.width;
-    let h = size.height;
-    let r = 16.0_f32.min(w / 2.0).min(h / 2.0);
-    let k = r * 0.552_284_8;
-    let mut b = Path::builder();
-    // Nonzero clip: an outer clockwise contour and an inner counterclockwise hole.
-    b.move_to(Offset::new(-160.0, -160.0));
-    b.line_to(Offset::new(w + 160.0, -160.0));
-    b.line_to(Offset::new(w + 160.0, h + 160.0));
-    b.line_to(Offset::new(-160.0, h + 160.0));
-    b.close();
-    b.move_to(Offset::new(r, 0.0));
-    b.cubic_to(
-        Offset::new(r - k, 0.0),
-        Offset::new(0.0, r - k),
-        Offset::new(0.0, r),
-    );
-    b.line_to(Offset::new(0.0, h - r));
-    b.cubic_to(
-        Offset::new(0.0, h - r + k),
-        Offset::new(r - k, h),
-        Offset::new(r, h),
-    );
-    b.line_to(Offset::new(w - r, h));
-    b.cubic_to(
-        Offset::new(w - r + k, h),
-        Offset::new(w, h - r + k),
-        Offset::new(w, h - r),
-    );
-    b.line_to(Offset::new(w, r));
-    b.cubic_to(
-        Offset::new(w, r - k),
-        Offset::new(w - r + k, 0.0),
-        Offset::new(w - r, 0.0),
-    );
-    b.close();
-    b.build()
-}
-
-impl CustomClipper for OutsideDialog {
-    fn get_clip(&self, size: Size) -> ClipShape {
-        ClipShape::Path(Arc::new(outside_dialog_path(size)))
-    }
-}
-
 /// The source dialog can be audited before Git writes are capable. The
 /// explicit preview notice prevents a disabled submit from implying a send.
 pub fn preview_overlay(
@@ -706,7 +655,7 @@ mod tests {
     #[test]
     fn floating_dialog_shadow_clip_keeps_the_unshifted_glass_clear() {
         use incular::rendering::FillRule;
-        let hole = outside_dialog_path(Size::new(512.0, 576.0));
+        let hole = crate::ui::outside_dialog_path(Size::new(512.0, 576.0));
         let inside = |x, y| hole.contains(Offset::new(x, y), FillRule::NonZero);
         assert!(!inside(256.0, 288.0));
         assert!(!inside(10.0, 20.0));
