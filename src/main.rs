@@ -10,6 +10,8 @@ mod diff_panel;
 mod diff_panel_lookup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel_view;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_test_paths;
 mod empty_workspace;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_breadcrumb_menu;
@@ -3913,7 +3915,7 @@ mod ui_tests {
                     use butler::workspace_branch::{WorkingFileRow, WorkingReview, WorkingScope};
                     (scope == WorkingScope::Uncommitted).then(|| WorkingReview {
                         head: "fixture-head".into(), baseline: "fixture-base".into(), omitted: 0,
-                        files: [b"alpha.txt".as_slice(), b"bravo.txt", b"spaced.txt", b"tree/young.txt", b"tree/zulu.txt"].into_iter()
+                        files: [b"alpha.txt".as_slice(), b"bravo.txt", b"spaced.txt", b"tree/young.txt", b"tree/zulu.txt", b"tests/helper.fixture.txt"].into_iter()
                             .filter(|path| !hide_whitespace || *path != b"spaced.txt")
                             .map(|path| WorkingFileRow {
                             path: path.to_vec(), previous_path: None,
@@ -3932,6 +3934,7 @@ mod ui_tests {
                         b"bravo.txt" => "Exact cerulean patch body",
                         b"tree/young.txt" => "Exact leaf patch body",
                         b"tree/zulu.txt" => "Different leaf patch body",
+                        b"tests/helper.fixture.txt" => "Exact test-only patch body",
                         _ => return None,
                     };
                     Some(format!("diff --git a/working-file b/working-file\nnew file mode 100644\n--- /dev/null\n+++ b/working-file\n@@ -0,0 +1,1 @@\n+{text}\n").into_bytes())
@@ -4041,6 +4044,26 @@ mod ui_tests {
             sim.click("Show file tree").unwrap();
             wait_for("Reveal bravo.txt in diff");
             assert!(saved.diff_file_tree_open().unwrap());
+            wait_for("Reveal tests/helper.fixture.txt in diff");
+            sim.click("Reveal tests/helper.fixture.txt in diff")
+                .unwrap();
+            wait_for("Collapse tests/helper.fixture.txt");
+            sim.click("Hide test files").unwrap();
+            assert!(saved.diff_hide_test_files().unwrap());
+            assert!(
+                sim.focus("Reveal tests/helper.fixture.txt in diff")
+                    .is_err()
+            );
+            assert!(sim.focus("Open tests/helper.fixture.txt").is_err());
+            assert!(sim.focus("Reveal alpha.txt in diff").is_ok());
+            sim.click("Expand all files").unwrap();
+            wait_for("Collapse all files");
+            sim.click("Collapse all files").unwrap();
+            wait_for("Expand all files");
+            sim.click("Hide test files").unwrap();
+            assert!(!saved.diff_hide_test_files().unwrap());
+            wait_for("Collapse tests/helper.fixture.txt");
+            wait_for("Reveal tests/helper.fixture.txt in diff");
             sim.focus("Collapse diff folder tree").unwrap();
             sim.press(Code::ArrowLeft).unwrap();
             wait_for("Expand diff folder tree");

@@ -3,6 +3,7 @@
 use crate::diff_file_tree::{Entry as FileTreeEntry, RevealBridge, TreePanel};
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette};
+use crate::diff_test_paths::is_test_or_mock;
 use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
 use crate::file_resize::{Bounds, Separator};
 use crate::settings_icons::icon;
@@ -385,6 +386,7 @@ pub struct Pane {
     layout: Signal<DiffLayout>,
     wrap: Signal<bool>,
     ignore_whitespace: Signal<bool>,
+    hide_test_files: Signal<bool>,
     select_commit: Signal<bool>,
     expanded: Signal<BTreeSet<Vec<u8>>>,
     request: Signal<u64>,
@@ -421,12 +423,17 @@ impl Pane {
             .as_ref()
             .and_then(|p| p.diff_file_tree_open().ok())
             .unwrap_or(false);
+        let hide_test_files = profile
+            .as_ref()
+            .and_then(|p| p.diff_hide_test_files().ok())
+            .unwrap_or(false);
         Self {
             profile,
             selection: Signal::new(selection),
             layout: Signal::new(layout),
             wrap: Signal::new(true),
             ignore_whitespace: Signal::new(false),
+            hide_test_files: Signal::new(hide_test_files),
             owner: Signal::new(None),
             select_commit: Signal::new(false),
             expanded: Signal::new(BTreeSet::new()),
@@ -849,6 +856,7 @@ impl Pane {
         let options = self.selection.get();
         let request = self.request.get();
         let ignore_whitespace = self.ignore_whitespace.get();
+        let hide_test_files = self.hide_test_files.get();
         let scope = owner
             .as_ref()
             .map(|owner| options.selected(owner.thread))
@@ -947,6 +955,12 @@ impl Pane {
             .patches
             .poll(cx, source, &patch_files, &expanded, &self.services);
         let owner = owner?;
+        let test_paths: BTreeSet<_> = patch_files
+            .iter()
+            .filter(|file| is_test_or_mock(&file.path))
+            .map(|file| file.path.as_slice())
+            .collect();
+        let hidden = |path: &[u8]| hide_test_files && test_paths.contains(path);
         self.copies.observe(cx);
         let close = self.clone();
         let close_button = Button::with_child("Close diff", icon("x", 14.0, MUTED))
@@ -1060,12 +1074,13 @@ impl Pane {
                 .into(),
         );
         if !patch_files.is_empty() {
-            let closed = patch_files
-                .iter()
-                .all(|file| !expanded.contains(&file.path));
             let expansion = self.expanded.clone();
-            let candidates: BTreeSet<Vec<u8>> =
-                patch_files.iter().map(|file| file.path.clone()).collect();
+            let candidates: BTreeSet<Vec<u8>> = patch_files
+                .iter()
+                .filter(|file| !hidden(&file.path))
+                .map(|file| file.path.clone())
+                .collect();
+            let closed = candidates.iter().all(|path| !expanded.contains(path));
             let (label, glyph) = if closed {
                 ("Expand all files", "chevrons-up-down")
             } else {
@@ -1082,9 +1097,9 @@ impl Pane {
                     .on_click(move || {
                         expansion.update(|paths| {
                             if candidates.iter().all(|path| !paths.contains(path)) {
-                                paths.clone_from(&candidates);
+                                paths.extend(candidates.iter().cloned());
                             } else {
-                                paths.clear();
+                                paths.retain(|path| !candidates.contains(path));
                             }
                         });
                     })
@@ -1155,6 +1170,57 @@ impl Pane {
                     }),
             ),
         );
+        if !test_paths.is_empty() {
+            let label = if hide_test_files {
+                if test_paths.len() == 1 {
+                    "Show 1 hidden test file".to_owned()
+                } else {
+                    format!("Show {} hidden test files", test_paths.len())
+                }
+            } else {
+                "Hide test files".to_owned()
+            };
+            let state = self.hide_test_files.clone();
+            let profile = self.profile.clone();
+            let filter =
+                Button::with_child("Hide test files", icon("flask-conical-off", 14.0, MUTED))
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(28.0, 28.0))
+                            .padding(EdgeInsets::ZERO)
+                            .background(if hide_test_files {
+                                Color::rgba(244, 244, 245, 255)
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    )
+                    .on_click(move || {
+                        let hide = !state.get();
+                        state.set(hide);
+                        if let Some(profile) = &profile
+                            && let Err(error) = profile.save_diff_hide_test_files(hide)
+                        {
+                            eprintln!("Could not save test files display preference: {error}");
+                        }
+                    });
+            let filter = Widget::from(filter).semantics(
+                ExplicitSemantics::new(SemanticRole::Button)
+                    .label("Hide test files")
+                    .state(SemanticState {
+                        tooltip: Some(label.clone()),
+                        toggled: Some(hide_test_files),
+                        ..SemanticState::default()
+                    }),
+            );
+            controls.push(
+                incular::widgets::RawTooltip::new(label, filter)
+                    .prefer_below(false)
+                    .vertical_offset(4.0)
+                    .exclude_from_semantics(true)
+                    .into(),
+            );
+        }
         let file_tree_shown = self.file_tree.shown.get();
         if !patch_files.is_empty() {
             let tree_visibility = self.file_tree.shown.clone();
@@ -1211,21 +1277,24 @@ impl Pane {
             Load::Hidden => match worktree {
                 Query::Loading => message("Loading changes…"),
                 Query::Done(Some(review)) => {
-                    self.working_files(&review, &expanded, &patches, open_path)
+                    self.working_files(&review, &expanded, &patches, open_path, &hidden)
                 }
                 Query::Done(None) => message("Could not read this working tree."),
                 Query::Hidden => message("This diff scope is not available yet."),
             },
             Load::Waiting => message("Loading commit…"),
             Load::Unavailable => message("Could not read this commit."),
-            Load::Ready(diff) => self.committed_files(&diff, &expanded, &patches, open_path),
+            Load::Ready(diff) => {
+                self.committed_files(&diff, &expanded, &patches, open_path, &hidden)
+            }
         };
         let content: Widget = SingleChildScrollView::new(content).into();
         let content = if file_tree_shown && !patch_files.is_empty() {
             let entries: Vec<_> = patch_files
-                .into_iter()
+                .iter()
+                .filter(|file| !hidden(&file.path))
                 .map(|file| FileTreeEntry {
-                    path: file.path,
+                    path: file.path.clone(),
                     change: file.change,
                 })
                 .collect();
@@ -1303,6 +1372,7 @@ impl Pane {
         expanded: &BTreeSet<Vec<u8>>,
         patches: &BTreeMap<Vec<u8>, PatchStatus>,
         open: Rc<dyn Fn(&[u8])>,
+        hidden: &impl Fn(&[u8]) -> bool,
     ) -> Widget {
         let Ok(files) = diff.files() else {
             return message("Could not read complete diff statistics.");
@@ -1322,7 +1392,7 @@ impl Pane {
         let wrap = self.wrap.get();
         let mut budget = OPEN_DIFF_ROW_BUDGET;
         let mut rows = Vec::new();
-        for file in files {
+        for file in files.into_iter().filter(|file| !hidden(file.path)) {
             let is_expanded = expanded.contains(file.path);
             let path = file.path.to_vec();
             let toggle = self.expanded.clone();
@@ -1365,6 +1435,7 @@ impl Pane {
         expanded: &BTreeSet<Vec<u8>>,
         patches: &BTreeMap<Vec<u8>, PatchStatus>,
         open: Rc<dyn Fn(&[u8])>,
+        hidden: &impl Fn(&[u8]) -> bool,
     ) -> Widget {
         let mut rows = Vec::new();
         if review.omitted != 0 {
@@ -1379,7 +1450,7 @@ impl Pane {
         let layout = self.layout.get();
         let wrap = self.wrap.get();
         let mut budget = OPEN_DIFF_ROW_BUDGET;
-        for row in &review.files {
+        for row in review.files.iter().filter(|row| !hidden(&row.path)) {
             let path = row.path.clone();
             let (additions, deletions) = match row.summary {
                 WorktreeSummary::Text { added, removed } => (added as u64, removed as u64),

@@ -287,8 +287,8 @@ impl Profile {
         self.write_setting("rendered-file-markdown", if rendered { b"1" } else { b"0" })
     }
 
-    pub fn diff_file_tree_open(&self) -> io::Result<bool> {
-        let file = match File::open(self.directory.join("diff-file-tree-open")) {
+    fn diff_display_flag(&self, key: &str) -> io::Result<bool> {
+        let file = match File::open(self.directory.join(key)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
@@ -300,13 +300,25 @@ impl Profile {
             b"1" => Ok(true),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Invalid Changes Files visibility.",
+                "Invalid Changes display setting.",
             )),
         }
     }
 
+    pub fn diff_file_tree_open(&self) -> io::Result<bool> {
+        self.diff_display_flag("diff-file-tree-open")
+    }
+
     pub fn save_diff_file_tree_open(&self, open: bool) -> io::Result<()> {
         self.write_setting("diff-file-tree-open", if open { b"1" } else { b"0" })
+    }
+
+    pub fn diff_hide_test_files(&self) -> io::Result<bool> {
+        self.diff_display_flag("diff-hide-test-files")
+    }
+
+    pub fn save_diff_hide_test_files(&self, hide: bool) -> io::Result<()> {
+        self.write_setting("diff-hide-test-files", if hide { b"1" } else { b"0" })
     }
 
     /// Independent of the preview explorer, as in t3code:diff-file-tree-width.
