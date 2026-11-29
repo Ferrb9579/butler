@@ -16,8 +16,8 @@ use incular::{
     rendering::{ColorFilter, ImageFilter},
     runtime::BuildContext,
     widgets::{
-        BackdropFilter, BlockSemantics, GestureDetector, HitTestBehavior, MenuController,
-        RawMenuAnchor, RawTooltip, StackFit, TapRegion,
+        BackdropFilter, BlockSemantics, DecoratedBox, DecorationPosition, GestureDetector,
+        HitTestBehavior, MenuController, RawMenuAnchor, RawTooltip, StackFit, TapRegion,
     },
 };
 use std::{
@@ -547,7 +547,13 @@ impl Archive {
                 .color(Color::rgba(250, 250, 250, 184))
                 .child(
                     Column::new([
-                        Widget::from(Container::new().height(1.0).color(DIVIDER)),
+                        // AlertDialogFooter uses the full light --border, not
+                        // the lower-contrast Archive group divider.
+                        Widget::from(
+                            Container::new()
+                                .height(1.0)
+                                .color(Color::rgba(228, 228, 231, 255)),
+                        ),
                         Widget::from(footer_body),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -592,14 +598,22 @@ impl Archive {
             } else {
                 Border::all(edge)
             };
-            let content = Container::new()
-                .width(width)
-                .decoration(
-                    BoxDecoration::new()
-                        .border_radius(BorderRadius::circular(radius))
-                        .border(border),
-                )
-                .child(ClipRRect::new(radius, glass));
+            // CSS paints the popup border over the glass background. Keep
+            // the border-box insets, but paint the edge above the BackdropFilter.
+            let border_insets = if narrow {
+                EdgeInsets::from_ltrb(0.0, 1.0, 0.0, 0.0)
+            } else {
+                EdgeInsets::all(1.0)
+            };
+            let content = Container::new().width(width).child(
+                DecoratedBox::new(Padding::new(border_insets, ClipRRect::new(radius, glass)))
+                    .position(DecorationPosition::Foreground)
+                    .decoration(
+                        BoxDecoration::new()
+                            .border_radius(BorderRadius::circular(radius))
+                            .border(border),
+                    ),
+            );
             let surface: Widget = if narrow {
                 content.into()
             } else {
@@ -1796,6 +1810,46 @@ mod tests {
             .into()
         })
         .unwrap();
+        let (desktop_paint, _) = app
+            .run_window_frame_at(
+                app.primary_window(),
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        use incular::rendering::PaintCommand;
+        let footer_line = desktop_paint
+            .commands()
+            .iter()
+            .position(|command| {
+                matches!(
+                    command,
+                    PaintCommand::Rect { rect, color } | PaintCommand::HardEdgeRect { rect, color }
+                        if rect.size == Size::new(510.0, 1.0)
+                            && *color == Color::rgba(228, 228, 231, 255)
+                ) || matches!(
+                    command,
+                    PaintCommand::RRect { rrect, brush: incular::rendering::Brush::Solid(color) }
+                        if rrect.rect.size == Size::new(510.0, 1.0)
+                            && *color == Color::rgba(228, 228, 231, 255)
+                )
+            })
+            .expect("the 1px source footer rule must paint at full opacity");
+        let popup_edge = desktop_paint
+            .commands()
+            .iter()
+            .position(|command| {
+                matches!(command, PaintCommand::FillPath {
+                    path, brush: incular::rendering::Brush::Solid(color), ..
+                } if *color == Color::rgba(24, 24, 27, 26)
+                    && path.bounds().is_some_and(|rect| rect.size.width == 512.0))
+            })
+            .expect("the source popup border must paint on the 512px box");
+        assert!(
+            footer_line < popup_edge,
+            "the border must paint above the popup content"
+        );
         app.run_window_frame_at(
             app.primary_window(),
             Constraints::tight(viewport),
