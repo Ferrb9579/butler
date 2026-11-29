@@ -75,6 +75,7 @@ jobs:
       - name: Capture both desktop windows
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
+          CAPTURE_ARCHIVE_ONLY: ${{ github.ref_name == 'parity/archive-confirmation-check' && '1' || '0' }}
           VERIFY_BUTLER_ONBOARDING: '1'
           VERIFY_BUTLER_NEW_PROJECT: '1'
           CAPTURE_BUTLER_NEW_PROJECT_KEYS: '1'
