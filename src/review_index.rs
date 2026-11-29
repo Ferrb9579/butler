@@ -1,0 +1,355 @@
+//! Read-only metadata for a checked Git index. Paths are stored as bytes;
+//! inspecting a conflict never picks one of the merge stages implicitly.
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexEntry {
+    pub mode: u32,
+    pub oid: String,
+    pub stage: u8,
+    pub path: Vec<u8>,
+}
+
+/// Parse the built-in `git ls-files --stage -z` format. Only a complete
+/// response is suitable for review: a truncated record is not a deletion.
+fn review_path(path: &[u8]) -> bool {
+    !path
+        .split(|b| *b == b'/')
+        .any(|part| matches!(part, b"" | b"." | b".." | b".git"))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorktreeInventory {
+    pub index: Vec<IndexEntry>,
+    pub untracked: Vec<Vec<u8>>,
+}
+
+pub fn parse_untracked(raw: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let fields = raw.strip_suffix(b"\0")?;
+    fields
+        .split(|b| *b == 0)
+        .map(|path| {
+            // Git appends a slash for a nested non-indexed repo. Preserve the
+            // slash as an explicit directory marker; do not traverse it.
+            let checked = path.strip_suffix(b"/").unwrap_or(path);
+            review_path(checked).then(|| path.to_vec())
+        })
+        .collect()
+}
+
+pub fn parse_index(raw: &[u8]) -> Option<Vec<IndexEntry>> {
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let raw = raw.strip_suffix(b"\0")?;
+    let mut entries = Vec::new();
+    for record in raw.split(|b| *b == 0) {
+        let tab = record.iter().position(|b| *b == b'\t')?;
+        let path = &record[tab + 1..];
+        if !review_path(path) {
+            return None;
+        }
+        let mut fields = record[..tab].split(|byte| *byte == b' ');
+        let mode = match fields.next()? {
+            b"100644" => 0o100644,
+            b"100755" => 0o100755,
+            b"120000" => 0o120000,
+            b"160000" => 0o160000,
+            _ => return None,
+        };
+        let oid = std::str::from_utf8(fields.next()?).ok()?;
+        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let stage = match fields.next()? {
+            [stage @ b'0'..=b'3'] => stage - b'0',
+            _ => return None,
+        };
+        if fields.next().is_some() {
+            return None;
+        }
+        entries.push(IndexEntry {
+            path: path.to_vec(),
+            mode,
+            oid: oid.to_ascii_lowercase(),
+            stage,
+        });
+    }
+    Some(entries)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Attribute {
+    Unspecified,
+    Set,
+    Unset,
+    Named(Vec<u8>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewAttributes {
+    pub filter: Attribute,
+    pub text: Attribute,
+    pub eol: Attribute,
+    pub encoding: Attribute,
+    pub diff: Attribute,
+}
+
+/// Attributes are declarations only. Their presence never authorizes
+/// invoking Git filters or diff drivers while reading a working file.
+pub fn parse_review_attributes(raw: &[u8], path: &[u8]) -> Option<ReviewAttributes> {
+    let mut items = raw.strip_suffix(b"\0")?.split(|b| *b == 0);
+    let mut read = |expected: &[u8]| {
+        if items.next()? != path || items.next()? != expected {
+            return None;
+        }
+        Some(match items.next()? {
+            b"unspecified" => Attribute::Unspecified,
+            b"set" => Attribute::Set,
+            b"unset" => Attribute::Unset,
+            value => Attribute::Named(value.to_vec()),
+        })
+    };
+    let attrs = ReviewAttributes {
+        filter: read(b"filter")?,
+        text: read(b"text")?,
+        eol: read(b"eol")?,
+        encoding: read(b"working-tree-encoding")?,
+        diff: read(b"diff")?,
+    };
+    items.next().is_none().then_some(attrs)
+}
+
+/// Immutable original and descriptor-read working copy. A missing file is
+/// distinct from a denied/unsupported read, which the caller must not count
+/// as a deletion. No repository filters have transformed the bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileVersion {
+    pub executable: bool,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileComparison {
+    pub committed: Option<FileVersion>,
+    pub working: Option<FileVersion>,
+    pub attributes: ReviewAttributes,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewNormalizationUnsupported {
+    Filter,
+    Encoding,
+    AutomaticText,
+}
+
+impl FileComparison {
+    /// Compare `text` or explicit `eol` checkin bytes. Keep the original
+    /// buffer unchanged and let explicit -text take precedence over eol.
+    /// Automatic/binary-inferred Git rules are not guessed here.
+    pub fn normalized_working(
+        &self,
+    ) -> Result<Option<std::borrow::Cow<'_, [u8]>>, ReviewNormalizationUnsupported> {
+        use self::{Attribute::*, ReviewNormalizationUnsupported::*};
+        use std::borrow::Cow;
+        let Some(working) = self.working.as_ref() else {
+            return Ok(None);
+        };
+        if matches!(self.attributes.filter, Set | Named(_)) {
+            return Err(Filter);
+        }
+        if matches!(self.attributes.encoding, Set | Named(_)) {
+            return Err(Encoding);
+        }
+        let normalize = match &self.attributes.text {
+            Set => true,
+            Unset => false,
+            Named(value) if value == b"auto" => return Err(AutomaticText),
+            _ => {
+                matches!(&self.attributes.eol, Named(value) if matches!(value.as_slice(), b"lf" | b"crlf"))
+            }
+        };
+        let bytes = working.bytes.as_slice();
+        if !normalize || !bytes.windows(2).any(|pair| pair == b"\r\n") {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        let joined = bytes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, byte)| {
+                (*byte != b'\r' || bytes.get(i + 1) != Some(&b'\n')).then_some(*byte)
+            })
+            .collect();
+        Ok(Some(Cow::Owned(joined)))
+    }
+
+    pub fn is_content_modified(&self) -> Result<bool, ReviewNormalizationUnsupported> {
+        let working = self.normalized_working()?;
+        Ok(self.committed.as_ref().map(|old| old.bytes.as_slice()) != working.as_deref())
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorktreeSummary {
+    Unchanged,
+    ModeOnly,
+    Binary,
+    Text { added: usize, removed: usize },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorktreeSummaryUnavailable {
+    Normalization(ReviewNormalizationUnsupported),
+    NamedDiffDriver,
+    LargeText,
+}
+
+impl FileComparison {
+    /// Totals for bounded plain working-copy diffs; not a substitute for a
+    /// complete text patch. Declared filters or custom diff drivers cannot
+    /// be used by this read-only backend.
+    pub fn change_summary(&self) -> Result<WorktreeSummary, WorktreeSummaryUnavailable> {
+        use self::{Attribute::*, WorktreeSummary::*};
+        let current = self
+            .normalized_working()
+            .map_err(WorktreeSummaryUnavailable::Normalization)?;
+        let base = self.committed.as_ref().map(|old| old.bytes.as_slice());
+        if base == current.as_deref() {
+            return Ok(
+                if self.committed.as_ref().map(|v| v.executable)
+                    != self.working.as_ref().map(|v| v.executable)
+                {
+                    ModeOnly
+                } else {
+                    Unchanged
+                },
+            );
+        }
+        let old = base.unwrap_or_default();
+        let new = current.as_deref().unwrap_or_default();
+        let binary = |bytes: &[u8]| bytes[..bytes.len().min(8000)].contains(&0);
+        match self.attributes.diff {
+            Unset => return Ok(Binary),
+            Named(_) => return Err(WorktreeSummaryUnavailable::NamedDiffDriver),
+            Unspecified if binary(old) || binary(new) => return Ok(Binary),
+            _ => {}
+        }
+        let (added, removed) =
+            bounded_line_totals(old, new).ok_or(WorktreeSummaryUnavailable::LargeText)?;
+        Ok(Text { added, removed })
+    }
+}
+
+fn bounded_line_totals(old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
+    // Keep newlines to distinguish the missing newline case. First peel
+    // the common edges, since an edit to a huge file is usually localized.
+    let old: Vec<_> = old.split_inclusive(|b| *b == b'\n').collect();
+    let new: Vec<_> = new.split_inclusive(|b| *b == b'\n').collect();
+    let leading = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let old = &old[leading..];
+    let new = &new[leading..];
+    let trailing = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = &old[..old.len() - trailing];
+    let new = &new[..new.len() - trailing];
+    if old.is_empty() || new.is_empty() {
+        return Some((new.len(), old.len()));
+    }
+    if old.len().checked_mul(new.len())? > 1_000_000 {
+        return None;
+    }
+    let (iterated, indexed) = if old.len() >= new.len() {
+        (old, new)
+    } else {
+        (new, old)
+    };
+    let mut row = vec![0usize; indexed.len() + 1];
+    for element in iterated {
+        let mut previous = 0;
+        for (i, candidate) in indexed.iter().enumerate() {
+            let above = row[i + 1];
+            row[i + 1] = if element == candidate {
+                previous + 1
+            } else {
+                row[i].max(above)
+            };
+            previous = above;
+        }
+    }
+    let common = row[indexed.len()];
+    Some((new.len() - common, old.len() - common))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_stages_and_non_utf8_index_paths_are_lossless() {
+        let oid = "a".repeat(40);
+        let mut records = format!("100644 {oid} 1\tconflict\0").into_bytes();
+        records.extend(format!("100644 {oid} 2\tconflict\0").as_bytes());
+        records.extend(format!("160000 {oid} 0\tsubmodule\0").as_bytes());
+        records.extend(format!("100755 {oid} 0\t").as_bytes());
+        records.extend(b"tab\tpath\xff\0");
+        let entries = parse_index(&records).unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.stage).collect::<Vec<_>>(),
+            [1, 2, 0, 0]
+        );
+        assert_eq!(entries[2].mode, 0o160000);
+        assert_eq!(entries[3].path, b"tab\tpath\xff");
+        records.pop();
+        assert!(parse_index(&records).is_none());
+        for path in ["", "/root", "a//b", "../b", "x/.git/HEAD"] {
+            assert!(parse_index(format!("100644 {oid} 0\t{path}\0").as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn nested_directory_marker_is_not_confused_with_a_file_or_outside_path() {
+        assert_eq!(
+            parse_untracked(b"one\ttwo\0nested/\0").unwrap(),
+            vec![b"one\ttwo".to_vec(), b"nested/".to_vec()]
+        );
+        assert!(parse_untracked(b"x/../\0").is_none());
+        assert!(parse_untracked(b"missing sentinel").is_none());
+    }
+
+    #[test]
+    fn attribute_records_are_bound_to_one_literal_path() {
+        let raw = b"one\tfile\0filter\0driver\0one\tfile\0text\0set\0one\tfile\0eol\0lf\0one\tfile\0working-tree-encoding\0unspecified\0one\tfile\0diff\0unset\0";
+        let attrs = parse_review_attributes(raw, b"one\tfile").unwrap();
+        assert_eq!(attrs.filter, Attribute::Named(b"driver".to_vec()));
+        assert_eq!(attrs.text, Attribute::Set);
+        assert_eq!(attrs.eol, Attribute::Named(b"lf".to_vec()));
+        assert_eq!(attrs.diff, Attribute::Unset);
+        assert!(parse_review_attributes(raw, b"another file").is_none());
+        assert!(parse_review_attributes(&raw[..raw.len() - 2], b"one\tfile").is_none());
+    }
+
+    #[test]
+    fn edit_totals_preserve_newline_and_trim_large_unchanged_context() {
+        assert_eq!(bounded_line_totals(b"a\nb", b"a\nb\n"), Some((1, 1)));
+        assert_eq!(
+            bounded_line_totals(b"a\nold\nend\n", b"a\nnew\nend\n"),
+            Some((1, 1))
+        );
+        assert_eq!(bounded_line_totals(b"", b"a\n"), Some((1, 0)));
+        assert_eq!(bounded_line_totals(b"a\n", b""), Some((0, 1)));
+        let prefix = b"same\n".repeat(5_000);
+        let mut old = prefix.clone();
+        let mut new = prefix;
+        old.extend(b"old\n");
+        new.extend(b"new\n");
+        assert_eq!(bounded_line_totals(&old, &new), Some((1, 1)));
+        assert_eq!(
+            bounded_line_totals(&b"x\n".repeat(1001), &b"y\n".repeat(1001)),
+            None
+        );
+    }
+}

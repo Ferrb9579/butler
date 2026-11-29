@@ -2,7 +2,7 @@
 //! Scope changes invalidate in-flight work before making it visible.
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette};
-use crate::empty_workspace::{INK, MUTED, PAGE, RULE, WHITE};
+use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
@@ -303,34 +303,106 @@ impl Pane {
             _ if matches!(scope, DiffSelection::Commit { .. }) => "Commit",
             _ => "Changes",
         };
-        let header = Container::new()
+        // The reference right pane keeps the surface tab in the 40px
+        // title row and the review actions in a separate 28px subheader.
+        let tab = Container::new()
+            .height(26.0)
+            .padding(EdgeInsets::symmetric(8.0, 0.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::rgba(244, 244, 245, 255))
+                    .border_radius(BorderRadius::circular(6.0)),
+            )
+            .child(
+                Row::new([
+                    icon("file-diff", 14.0, INK),
+                    crate::empty_workspace::label("Diff", 12.0, FontWeight::W500, INK),
+                ])
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            );
+        let tabs = Container::new()
             .height(40.0)
+            .color(PAGE)
+            .padding(EdgeInsets::only(8.0, 0.0, 8.0, 0.0))
+            .child(
+                Row::new([
+                    Widget::from(tab),
+                    Expanded::new(SizedBox::shrink()).into(),
+                    close_button.into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            );
+        let short_sha = match &meta {
+            Load::Ready(diff) => diff.head().get(..7),
+            _ => None,
+        };
+        let title = Text::new(title)
+            .max_lines(Some(1))
+            .overflow(TextOverflow::Ellipsis)
+            .style(
+                crate::typography::interface()
+                    .font_size(12.0)
+                    .font_weight(FontWeight::W500)
+                    .color(INK),
+            );
+        let mono = |value: &str, color| {
+            Widget::from(
+                Text::new(value).max_lines(Some(1)).style(
+                    TextStyle::new()
+                        .font_family("Liberation Mono")
+                        .fallback_family(FontFamily::Monospace)
+                        .font_size(11.0)
+                        .color(color),
+                ),
+            )
+        };
+        let scope_title = Container::new()
+            .height(24.0)
+            .padding(EdgeInsets::symmetric(6.0, 0.0))
+            .alignment(Alignment::CENTER_LEFT)
+            .child(title);
+        let totals = match &meta {
+            Load::Ready(diff) => diff.files().ok().map(|files| {
+                files.iter().fold((0u64, 0u64), |(a, d), file| {
+                    (
+                        a.saturating_add(file.additions),
+                        d.saturating_add(file.deletions),
+                    )
+                })
+            }),
+            _ => None,
+        };
+        let mut controls = Vec::<Widget>::from([Expanded::new(scope_title).into()]);
+        if let Some(sha) = short_sha {
+            controls.push(mono(sha, MUTED));
+        }
+        if let Some((added, removed)) = totals {
+            controls.push(mono(&format!("+{added}"), Color::rgba(4, 120, 87, 255)));
+            controls.push(mono(&format!("-{removed}"), Color::rgba(185, 28, 28, 255)));
+        }
+        controls.push(
+            Button::new("Commits")
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(28.0),
+                )
+                .on_click(move || {
+                    picker.select_commit.set(!picker.select_commit.get());
+                })
+                .into(),
+        );
+        controls.push(self.layout_controls());
+        let header = Container::new()
+            .height(28.0)
             .color(PAGE)
             .padding(EdgeInsets::symmetric(8.0, 0.0))
             .child(
-                Row::new([
-                    icon("file-diff", 14.0, MUTED),
-                    Widget::from(Expanded::new(
-                        Text::new(title)
-                            .max_lines(Some(1))
-                            .overflow(TextOverflow::Ellipsis)
-                            .style(crate::typography::interface().font_size(12.0).color(INK)),
-                    )),
-                    Button::new("Commits")
-                        .style(
-                            ButtonStyle::new()
-                                .variant(ButtonVariant::Ghost)
-                                .height(28.0),
-                        )
-                        .on_click(move || {
-                            picker.select_commit.set(!picker.select_commit.get());
-                        })
-                        .into(),
-                    self.layout_controls(),
-                    close_button.into(),
-                ])
-                .spacing(8.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
+                Row::new(controls)
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
             );
         let content = if picking {
             match history {
@@ -393,8 +465,9 @@ impl Pane {
                 .color(WHITE)
                 .child(
                     Column::new(vec![
+                        Widget::from(tabs),
                         Widget::from(header),
-                        Container::new().height(1.0).color(RULE).into(),
+                        Container::new().height(12.0).color(PAGE).into(),
                         Expanded::new(SingleChildScrollView::new(content)).into(),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),

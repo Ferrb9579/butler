@@ -18,6 +18,7 @@ pub mod project_file_edit;
 pub mod project_file_views;
 pub mod projects;
 pub mod remote_projects;
+pub mod review_index;
 pub mod review_patch;
 pub mod scratch;
 pub mod threads;

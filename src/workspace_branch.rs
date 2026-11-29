@@ -146,6 +146,46 @@ pub fn review_range(root: &Path, explicit_base: Option<&str>) -> Option<ReviewRa
     }
 }
 
+/// Inventory the index and untracked paths without reading file content,
+/// refreshing the index, running clean filters or entering nested projects.
+pub fn review_worktree_inventory(root: &Path) -> Option<crate::review_index::WorktreeInventory> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::review_worktree_inventory(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+/// Compare one literal normal file to an immutable commit without executing
+/// Git worktree filters or writing to the checkout or index.
+pub fn review_worktree_file(
+    root: &Path,
+    base_oid: &str,
+    path: &[u8],
+) -> Option<crate::review_index::FileComparison> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::review_worktree_file(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+            base_oid,
+            path,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, base_oid, path);
+        None
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local {
     use super::*;
@@ -200,6 +240,138 @@ mod local {
         let directory = worktree(git, root)?;
         let head = run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"])?;
         branch(&head)
+    }
+
+    pub(super) fn review_worktree_inventory(
+        git: &Path,
+        root: &Path,
+    ) -> Option<crate::review_index::WorktreeInventory> {
+        use crate::review_index::{WorktreeInventory, parse_index, parse_untracked};
+        let directory = worktree(git, root)?;
+        let read =
+            |args: &[&str]| run_with_limit(git, &directory, args, DIFF_STAT_LIMIT, DIFF_TIMEOUT);
+        let index_args = ["ls-files", "-z", "--stage", "--"];
+        let first = read(&index_args)?;
+        let untracked = read(&["ls-files", "-z", "--others", "--exclude-standard", "--"])?;
+        if read(&index_args)? != first {
+            return None;
+        }
+        Some(WorktreeInventory {
+            index: parse_index(&first)?,
+            untracked: parse_untracked(&untracked)?,
+        })
+    }
+
+    pub(super) fn review_worktree_file(
+        git: &Path,
+        root: &Path,
+        base_oid: &str,
+        path: &[u8],
+    ) -> Option<crate::review_index::FileComparison> {
+        use crate::review_index::{FileComparison, FileVersion, parse_review_attributes};
+        use std::os::unix::fs::PermissionsExt;
+        if !full_oid(base_oid)
+            || path
+                .split(|b| *b == b'/')
+                .any(|name| name.eq_ignore_ascii_case(b".git"))
+        {
+            return None;
+        }
+        let literal = literal_pathspec(path)?;
+        let directory = worktree(git, root)?;
+        let oid = base_oid.to_ascii_lowercase();
+        if !is_exact_commit(git, &directory, &oid)? {
+            return None;
+        }
+        let args = ["ls-tree", "--full-tree", "-r", "-z", &oid, "--"];
+        let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+        args.push(&literal);
+        let tree = run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT)?;
+        let committed = if tree.is_empty() {
+            None
+        } else {
+            let record = tree.strip_suffix(b"\0")?;
+            let boundary = record.iter().position(|b| *b == b'\t')?;
+            if &record[boundary + 1..] != path {
+                return None;
+            }
+            let mut header = std::str::from_utf8(&record[..boundary]).ok()?.split(' ');
+            let mode = header.next()?;
+            if !matches!(mode, "100644" | "100755") || header.next()? != "blob" {
+                return None;
+            }
+            let blob_oid = header.next()?;
+            if header.next().is_some() || !full_oid(blob_oid) || blob_oid.len() != oid.len() {
+                return None;
+            }
+            let resolved = output_line(run(
+                git,
+                &directory,
+                &["rev-parse", "--verify", "--end-of-options", blob_oid],
+            )?)?;
+            if resolved != blob_oid
+                || run(git, &directory, &["cat-file", "-t", blob_oid])? != b"blob\n"
+            {
+                return None;
+            }
+            let bytes = run_with_limit(
+                git,
+                &directory,
+                &["cat-file", "blob", blob_oid],
+                DIFF_FILE_LIMIT,
+                DIFF_TIMEOUT,
+            )?;
+            Some(FileVersion {
+                executable: mode == "100755",
+                bytes,
+            })
+        };
+        let relative = Path::new(OsStr::from_bytes(path));
+        let working = match crate::project_file_views::open_regular_file(root, relative) {
+            Ok((file, len)) => {
+                if len > DIFF_FILE_LIMIT as u64 {
+                    return None;
+                }
+                let before = file.metadata().ok()?;
+                let mut bytes = Vec::with_capacity(len as usize);
+                (&file)
+                    .take(DIFF_FILE_LIMIT as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                let after = file.metadata().ok()?;
+                if bytes.len() as u64 != len
+                    || after.len() != len
+                    || before.modified().ok()? != after.modified().ok()?
+                {
+                    return None;
+                }
+                Some(FileVersion {
+                    executable: after.permissions().mode() & 0o100 != 0,
+                    bytes,
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        let attr = [
+            "check-attr",
+            "-z",
+            "filter",
+            "text",
+            "eol",
+            "working-tree-encoding",
+            "diff",
+            "--",
+        ];
+        let mut args: Vec<&OsStr> = attr.into_iter().map(OsStr::new).collect();
+        args.push(OsStr::from_bytes(path));
+        let attr = run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT)?;
+        let attributes = parse_review_attributes(&attr, path)?;
+        Some(FileComparison {
+            committed,
+            working,
+            attributes,
+        })
     }
 
     fn full_oid(oid: &str) -> bool {
@@ -843,6 +1015,39 @@ mod local {
             fs::write(root.join("untracked"), b"not part of the commit\n").unwrap();
             let index_path = root.join(".git/index");
             let index = fs::read(&index_path).unwrap();
+            let inventory = review_worktree_inventory(git, root).unwrap();
+            assert!(
+                inventory
+                    .index
+                    .iter()
+                    .any(|entry| entry.path == b"renamed" && entry.stage == 0)
+            );
+            assert_eq!(inventory.untracked, vec![b"untracked".to_vec()]);
+            assert_eq!(fs::read(&index_path).unwrap(), index);
+
+            let versions = review_worktree_file(git, root, &merged, b"renamed").unwrap();
+            assert_eq!(versions.committed.unwrap().bytes, b"base\n");
+            assert_eq!(versions.working.unwrap().bytes, b"dirty worktree\n");
+            let versions = review_worktree_file(git, root, &merged, b"untracked").unwrap();
+            assert!(versions.committed.is_none());
+            assert_eq!(versions.working.unwrap().bytes, b"not part of the commit\n");
+            assert!(review_worktree_file(git, root, &merged, b".git/HEAD").is_none());
+            assert!(review_worktree_file(git, root, &merged, b"../outside").is_none());
+            symlink("/dev/null", root.join("symlink-review")).unwrap();
+            assert!(review_worktree_file(git, root, &merged, b"symlink-review").is_none());
+            fs::write(
+                root.join(".gitattributes"),
+                b"renamed filter=sample text eol=lf -diff\n",
+            )
+            .unwrap();
+            let attrs = review_worktree_file(git, root, &merged, b"renamed")
+                .unwrap()
+                .attributes;
+            assert_eq!(
+                attrs.filter,
+                crate::review_index::Attribute::Named(b"sample".to_vec())
+            );
+            assert_eq!(attrs.diff, crate::review_index::Attribute::Unset);
             let info = probe_commit(git, root, &merged, false).unwrap();
             assert_eq!(info.first_parent.as_deref(), Some(main.as_str()));
             let diff = info.files().unwrap();
@@ -961,6 +1166,95 @@ mod local {
                 format!("Subproject commit {main}").as_bytes()
             );
             assert!(!root.join("nested").exists());
+        }
+
+        #[test]
+        fn explicit_crlf_checkout_only_reports_the_actual_edited_line() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(
+                root.join(".gitattributes"),
+                b"*.txt text eol=crlf\ncontrol.txt -text eol=crlf\n",
+            )
+            .unwrap();
+            fs::write(root.join("sample.txt"), b"alpha\nbeta\n").unwrap();
+            fs::write(root.join("control.txt"), b"alpha\nbeta\n").unwrap();
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Line ending fixture"]);
+            fs::remove_file(root.join("sample.txt")).unwrap();
+            fs::remove_file(root.join("control.txt")).unwrap();
+            fixture_git(
+                root,
+                &[
+                    "checkout-index",
+                    "--force",
+                    "--",
+                    "sample.txt",
+                    "control.txt",
+                ],
+            );
+            let directory = worktree(git, root).unwrap();
+            let oid = output_line(run(git, &directory, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+            let stat = |path| {
+                run(
+                    git,
+                    &directory,
+                    &[
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--numstat",
+                        "HEAD",
+                        "--",
+                        path,
+                    ],
+                )
+                .unwrap()
+            };
+            let clean = review_worktree_file(git, root, &oid, b"sample.txt").unwrap();
+            assert_eq!(clean.working.as_ref().unwrap().bytes, b"alpha\r\nbeta\r\n");
+            assert_eq!(clean.committed.as_ref().unwrap().bytes, b"alpha\nbeta\n");
+            assert!(!clean.is_content_modified().unwrap());
+            assert_eq!(
+                clean.change_summary().unwrap(),
+                crate::review_index::WorktreeSummary::Unchanged
+            );
+            assert!(stat("sample.txt").is_empty());
+            fs::write(root.join("sample.txt"), b"alpha\r\ngamma\r\n").unwrap();
+            let changed = review_worktree_file(git, root, &oid, b"sample.txt").unwrap();
+            assert!(changed.is_content_modified().unwrap());
+            assert_eq!(
+                changed.normalized_working().unwrap().unwrap().as_ref(),
+                b"alpha\ngamma\n"
+            );
+            assert_eq!(stat("sample.txt"), b"1\t1\tsample.txt\n");
+            assert_eq!(
+                changed.change_summary().unwrap(),
+                crate::review_index::WorktreeSummary::Text {
+                    added: 1,
+                    removed: 1
+                }
+            );
+            fs::write(root.join("control.txt"), b"alpha\r\nbeta\r\n").unwrap();
+            let control = review_worktree_file(git, root, &oid, b"control.txt").unwrap();
+            assert!(control.is_content_modified().unwrap());
+            assert_eq!(
+                control.normalized_working().unwrap().unwrap().as_ref(),
+                b"alpha\r\nbeta\r\n"
+            );
+            assert_eq!(stat("control.txt"), b"2\t2\tcontrol.txt\n");
+            assert_eq!(
+                control.change_summary().unwrap(),
+                crate::review_index::WorktreeSummary::Text {
+                    added: 2,
+                    removed: 2
+                }
+            );
         }
 
         #[test]

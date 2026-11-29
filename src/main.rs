@@ -3558,6 +3558,44 @@ mod ui_tests {
             assert!(ready);
             sim.click("Changes").unwrap();
             sim.focus("Close diff").unwrap();
+        });
+        let window = app.primary_window();
+        app.run_window_frame_at(
+            window,
+            Constraints::tight(Size::new(1280.0, 800.0)),
+            std::time::Instant::now(),
+        )
+        .unwrap()
+        .unwrap();
+        let (send, recv) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut todo = tree.roots().to_vec();
+            let mut centers = [None, None];
+            while let Some(id) = todo.pop() {
+                if let Some(node) = tree.node(id) {
+                    let slot = match node.label.as_deref() {
+                        Some("Close diff") => Some(0),
+                        Some("Commits") => Some(1),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot {
+                        centers[slot] = Some(node.bounds.origin.y + node.bounds.size.height * 0.5);
+                    }
+                    todo.extend(node.children.iter().copied());
+                }
+            }
+            send.send(centers).unwrap();
+        });
+        app.process_runtime_work();
+        let [Some(tab), Some(actions)] = recv.try_recv().unwrap() else {
+            panic!("native diff controls missing");
+        };
+        assert!(
+            (tab - 20.0).abs() < 1.0 && (actions - 54.0).abs() < 1.0,
+            "{tab}, {actions}"
+        );
+        interact(&mut app, |sim| {
             sim.click("Split diff view").unwrap();
             sim.click("Commits").unwrap();
             sim.click("Close diff").unwrap();

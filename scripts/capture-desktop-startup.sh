@@ -4013,8 +4013,16 @@ capture_native_committed_review() {
   read -r x y <<<"$coords"
   # The narrow caret is the leading affordance; the filename button opens
   # the working file. Scope the click to the first row of the fixture.
-  ((x >= 770 && x <= 1095 && y >= 70 && y <= 196)) || return 1
-  if [[ "$app" == t3 ]]; then x=758; else x=764; fi
+  ((x >= 770 && x <= 1095)) || return 1
+  if [[ "$app" == t3 ]]; then
+    (( y >= 70 && y <= 196 )) || return 1
+    x=758
+  else
+    # Commit 1391503 archived the first Butler file row at y57. Keep
+    # the fixture exact while the reference's two-row chrome is ported.
+    (( y >= 44 && y <= 196 )) || return 1
+    x=764
+  fi
   xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
