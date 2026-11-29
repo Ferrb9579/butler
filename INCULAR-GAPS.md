@@ -198,7 +198,7 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 ### IG-022: A handled Linux desktop shortcut can still insert its character into an editor
 
-**Status:** Reproduced on Linux/X11 in [Butler native capture 46312961573](https://github.com/Ferrb9579/butler/actions/runs/46312961573), using Incular Git `516fa0f7ff7f1170d505ebddefaa89bade4e4078`. Source inspection found the same event path on Butler's current pin `abd5c13f0b73c00ad9cde2d5d1767d738dc0a402` and the subsequently observed upstream `e5eb6ccaf6c17b9b9b3c6b24b261239bad39650b`. The latter two are not yet fresh native reproductions.
+**Status:** Reproduced on Linux/X11 in [Butler native capture 46312961573](https://github.com/Ferrb9579/butler/actions/runs/46312961573), using Incular Git `516fa0f7ff7f1170d505ebddefaa89bade4e4078`. Also reproduced in [Butler native capture 46315794527](https://github.com/Ferrb9579/butler/actions/runs/46315794527) on the current Incular Git pin `abd5c13f0b73c00ad9cde2d5d1767d738dc0a402`, with the same extra prefix. Source inspection found the same event path upstream at `e5eb6ccaf6c17b9b9b3c6b24b261239bad39650b`; that revision has not had a native reproduction.
 
 **Flutter reference:** Flutter 3.38.9 [documents the EditableText shortcut contract in pinned source](https://github.com/flutter/flutter/blob/67323de285b00232883f53b84095eb72be97d35c/packages/flutter/lib/src/widgets/editable_text.dart#L726-L746): the framework gets to handle the key first, and only keys it leaves available to text input may be inserted. This expectation is source-verified, not a live Flutter capture.
 

@@ -37,7 +37,7 @@ capture_one() (
   mkdir -p -m 700 "$runtime"/{config,cache,data,state,run}
   if [[ "$name" == t3-thread-find || "$name" == t3-compact-details || "$name" == t3-branch-details ||
         "$name" == t3-markdown-find || "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ||
-        "$name" == t3-archive-panel ]]; then
+        "$name" == t3-empty-launcher || "$name" == t3-archive-panel ]]; then
     # The upstream release smoke launches the pinned executable directly and
     # opens the thread by its DOM row. Use that known-good navigation only
     # for this optional fixture, then keep the actual Electron window alive
@@ -122,7 +122,8 @@ capture_one() (
   elif [[ "$name" == butler-file-preview ]]; then
     await_thread_draft "$window" "$out/$name-startup.png" 'Launch Check'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
-          "$name" == *-markdown-find || "$name" == t3-file-preview || "$name" == *-file-panel-toggle ]]; then
+          "$name" == *-markdown-find || "$name" == t3-file-preview || "$name" == *-file-panel-toggle ||
+          "$name" == *-empty-launcher ]]; then
     local thread_title='Release launch check'
     local thread_app=${name%%-*}
     if [[ "$thread_app" == butler ]]; then thread_title='Does the release open'; fi
@@ -250,6 +251,8 @@ capture_one() (
     fi
   elif [[ "$name" == butler-root-depth ]]; then
     capture_native_root_depth "$window"
+  elif [[ "$name" == t3-empty-launcher ]]; then
+    capture_empty_launcher "$window" t3
   elif [[ "$name" == t3-file-panel-toggle ]]; then
     capture_reference_file_preview "$window" "$out/$name-file" || return 1
     capture_file_panel_toggle "$window" t3
@@ -271,7 +274,7 @@ capture_one() (
     if ! capture_native_file_markdown "$window" t3 /tmp/t3-launch-check-workspace; then
       echo 'Optional reference file Markdown route did not verify' >&2
     fi
-  elif [[ "$name" == butler-file-panel-toggle ]]; then
+  elif [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ]]; then
     local row
     row=$(settings_phrase "$out/$name-startup.png" "$(thread_find_row_crop butler)" 'Does the release open' 11) || return 1
     local x y
@@ -284,6 +287,10 @@ capture_one() (
       sleep 0.3
     done
     (( tick < 12 )) || return 1
+    if [[ "$name" == butler-empty-launcher ]]; then
+      capture_empty_launcher "$window" butler
+      return
+    fi
     capture_native_file_preview "$window" "$out/$name-opened" || return 1
     capture_file_panel_toggle "$window" butler
   elif [[ "$name" == butler-file-preview ]]; then
@@ -2899,6 +2906,7 @@ seed_preview_workspace() {
   local root=$1 i
   # Both callers own a disposable root created by this capture runtime.
   [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == "$tmp/butler-file-panel-toggle/project" ||
+     "$root" == "$tmp/butler-empty-launcher/project" ||
      "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   [[ ! -e "$root/src" && ! -L "$root/src" ]] || return 1
   mkdir -p -m 700 "$root/src/examples" || return 1
@@ -2975,7 +2983,7 @@ verify_reference_file_preview() (
   local name=${1:-t3-file-preview} fixture=${2:-"$out/t3-file-fixture.sha256"}
   local marker="$out/$name-unverified" runtime="$tmp/$name" known_root='/tmp/t3-launch-check-workspace'
   local source="${CAPTURE_THREAD_FIND_DB:-}" code before after
-  [[ "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ]] || return 1
+  [[ "$name" == t3-file-preview || "$name" == t3-file-panel-toggle || "$name" == t3-empty-launcher ]] || return 1
   touch "$marker" || return 1
   [[ -f "$source" && ! -e "$known_root" && ! -L "$known_root" ]] || return 1
   mkdir -p -m 700 "$runtime/t3-code/userdata" "$runtime/home" || return 1
@@ -2995,6 +3003,31 @@ verify_reference_file_preview() (
   (( code == 0 )) && [[ "$before" == "$after" ]] || return 1
   rm -f -- "$marker"
 )
+
+capture_empty_launcher() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
+  local right='675x740+605+60'
+  "${capture[@]}" -window "$window" "$prefix-closed.png" || return 1
+  thread_find_transcript "$app" "$prefix-closed.png" || return 1
+  if settings_phrase "$prefix-closed.png" "$right" 'Open a surface' 11 >/dev/null; then return 1; fi
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+alt+b || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
+    if settings_phrase "$prefix-open.png" "$right" 'Open a surface' 11 >/dev/null &&
+       settings_phrase "$prefix-open.png" "$right" 'Files' 11 >/dev/null; then break; fi
+    sleep 0.3
+  done
+  (( tick < 12 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers f || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-files.png" || return 1
+    if settings_phrase "$prefix-files.png" "$right" 'Search files' 11 >/dev/null &&
+       ! settings_phrase "$prefix-files.png" "$right" 'Open a surface' 11 >/dev/null; then break; fi
+    sleep 0.3
+  done
+  (( tick < 12 )) || return 1
+  printf '%s\n' 'Native input opened the empty launcher and its Files route from the saved thread.' > "$prefix-notes.txt"
+}
 
 capture_file_panel_toggle() {
   local window=$1 app=$2 prefix="$out/$2-file-panel-toggle" tick
@@ -4310,8 +4343,9 @@ capture_native_file_resize() {
   rm -f -- "$marker"
 }
 
-verify_native_file_panel_toggle() {
-  local name='butler-file-panel-toggle' runtime root before after
+verify_native_saved_file_fixture() {
+  local name=${1:-butler-file-panel-toggle} runtime root before after
+  [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ]] || return 1
   runtime=$(realpath -m "$tmp/$name") || return 1
   root="$runtime/project"
   touch "$out/$name-unverified" || return 1
@@ -5807,7 +5841,7 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   if ! verify_native_file_preview; then
     echo 'Optional native file preview did not complete; see its unverified marker' >&2
   fi
-  if ! verify_native_file_panel_toggle; then
+  if ! verify_native_saved_file_fixture; then
     echo 'Optional native Butler File panel toggle did not complete; see its unverified marker' >&2
   fi
   if verify_reference_file_preview; then
@@ -5831,6 +5865,21 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      compare_frames t3-file-panel-toggle-hidden butler-file-panel-toggle-hidden file-panel-toggle-hidden &&
      compare_frames t3-file-panel-toggle-reopened butler-file-panel-toggle-reopened file-panel-toggle-reopened; then
     rm -f -- "$out/file-panel-toggle-pair-unverified"
+  fi
+  touch "$out/empty-launcher-pair-unverified"
+  if ! verify_native_saved_file_fixture butler-empty-launcher; then
+    echo 'Optional native Butler empty launcher did not verify' >&2
+  fi
+  if ! verify_reference_file_preview t3-empty-launcher "$out/t3-empty-launcher-fixture.sha256"; then
+    echo 'Optional native T3 empty launcher did not verify' >&2
+  fi
+  if [[ ! -e "$out/t3-empty-launcher-unverified" && ! -e "$out/butler-empty-launcher-unverified" &&
+        -f "$out/t3-empty-launcher-notes.txt" && -f "$out/butler-empty-launcher-notes.txt" ]] &&
+     cmp -s -- "$out/t3-empty-launcher-fixture.sha256" "$out/butler-empty-launcher-fixture.sha256" &&
+     compare_frames t3-empty-launcher-closed butler-empty-launcher-closed empty-launcher-closed &&
+     compare_frames t3-empty-launcher-open butler-empty-launcher-open empty-launcher-open &&
+     compare_frames t3-empty-launcher-files butler-empty-launcher-files empty-launcher-files; then
+    rm -f -- "$out/empty-launcher-pair-unverified"
   fi
   if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
     echo 'Optional breadcrumb menu image comparison failed' >&2
