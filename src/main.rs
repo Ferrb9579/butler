@@ -532,6 +532,40 @@ fn application_with_services(
                                 open_commit,
                             },
                         );
+                // The pinned T3 keyboard command is scoped to the active
+                // thread, not to whether the Details pane is currently shown.
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                shell_keys.set_diff_toggle(local_thread.and_then(|(thread, root)| {
+                    if !project
+                        .as_ref()
+                        .is_some_and(|project| project.root == *root)
+                    {
+                        return None;
+                    }
+                    let root = root.clone();
+                    let review = diff_panel.clone();
+                    let selected = selected_thread.clone();
+                    let active = active_project.clone();
+                    let visibility = details_visibility.clone();
+                    let action: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                        if !selected.get().is_some_and(|row| {
+                            row.id == thread && row.workspace == Workspace::Local(root.clone())
+                        }) || !active.get().is_some_and(|row| row.root == root)
+                            || !std::fs::symlink_metadata(root.join(".git"))
+                                .is_ok_and(|entry| entry.is_dir() || entry.is_file())
+                        {
+                            return false;
+                        }
+                        if let Some(presentation) = presentation
+                            && presentation.mode == thread_details::Mode::Popover
+                        {
+                            visibility.close_popover(presentation);
+                        }
+                        review.toggle(thread, &root);
+                        true
+                    });
+                    Some(action)
+                }));
                 let shortcut_details = details.clone();
                 if let Some(jump) = &jump {
                     jump.reveal(cx, &posted_message_jump);
@@ -4225,6 +4259,90 @@ mod ui_tests {
         );
         assert_eq!(open.get(), 0);
         assert_eq!(toggled.get(), 0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn pinned_diff_shortcut_and_custom_rebind_toggle_the_active_local_review() {
+        for customized in [false, true] {
+            let tmp = Fixture::new();
+            let state = tmp.0.join("profile");
+            let folder = tmp.0.join("Review Shortcut Fixture");
+            fs::create_dir_all(folder.join(".git")).unwrap();
+            fs::write(folder.join(".git/HEAD"), b"ref: refs/heads/fixture\n").unwrap();
+            let project = LocalProjects::new(&state).open(&folder).unwrap();
+            let profile = Profile::new(&state);
+            profile.complete_onboarding().unwrap();
+            if customized {
+                fs::write(
+                    profile.keybinding_config_path(),
+                    br#"[{"command":"diff.toggle","key":"mod+f8","when":"isDesktop"}]"#,
+                )
+                .unwrap();
+            }
+            ThreadStore::new(&state)
+                .save(&Conversation {
+                    id: uuid::Uuid::new_v4(),
+                    workspace: Workspace::Local(project.root),
+                    prompt: "Review shortcut fixture".into(),
+                    reply: "Local only".into(),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+            let mut app = application_with_services(
+                Some(state),
+                Some(tmp.0.clone()),
+                "Offline fixture".into(),
+                clone_runner::clone_https,
+                branch_lookup::Lookup::with_probe(|_| None),
+                Some(diff_panel::ReviewServices::default()),
+            )
+            .unwrap();
+            interact(&mut app, move |sim| {
+                let modifier = if cfg!(target_os = "macos") {
+                    Code::MetaLeft
+                } else {
+                    Code::ControlLeft
+                };
+                let chord = |key, code| {
+                    sim.key_down(modifier).unwrap();
+                    sim.press_key(key, code).unwrap();
+                    sim.key_up(modifier).unwrap();
+                };
+                let trigger = || {
+                    if customized {
+                        chord(KeyboardKey::Named(NamedKey::F8), Code::F8);
+                    } else {
+                        chord(KeyboardKey::Character("d".into()), Code::KeyD);
+                    }
+                };
+                trigger();
+                assert!(sim.focus("Close diff").is_err());
+                sim.click("Open thread: Review shortcut fixture").unwrap();
+                if customized {
+                    chord(KeyboardKey::Character("d".into()), Code::KeyD);
+                    assert!(
+                        sim.focus("Close diff").is_err(),
+                        "custom replaces the factory chord"
+                    );
+                }
+                trigger();
+                assert!((0..100).any(|_| {
+                    if sim.focus("Close diff").is_ok() {
+                        true
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(8));
+                        false
+                    }
+                }));
+                trigger();
+                assert!(sim.focus("Close diff").is_err());
+                sim.click("Settings").unwrap();
+                trigger();
+                sim.focus("Back to workspace").unwrap();
+                assert!(sim.focus("Close diff").is_err());
+            });
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

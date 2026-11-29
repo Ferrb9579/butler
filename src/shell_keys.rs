@@ -24,6 +24,7 @@ struct Actions {
     review_find: Option<Rc<dyn Fn(Code, bool) -> bool>>,
     modal_dismiss: Option<Rc<dyn Fn() -> bool>>,
     thread_details: Option<Action>,
+    diff_toggle: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
 }
 
@@ -38,6 +39,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "filePicker.toggle" => Some(Code::KeyP),
         "chat.newLocal" | "chat.new" | "chat.newWithoutProject" => Some(Code::KeyN),
         "thread.undo" => Some(Code::KeyZ),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "diff.toggle" => Some(Code::KeyD),
         _ => None,
     }
 }
@@ -181,6 +184,10 @@ impl ShellKeys {
                         return true;
                     }
                 }
+                if command == Some("diff.toggle") {
+                    let toggle = actions.borrow().diff_toggle.clone();
+                    return toggle.is_some_and(|toggle| toggle());
+                }
                 let action = {
                     let actions = actions.borrow();
                     if settings_accelerator {
@@ -252,6 +259,11 @@ impl ShellKeys {
         self.actions.borrow_mut().archive_undo = handler;
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_diff_toggle(&self, action: Option<Rc<dyn Fn() -> bool>>) {
+        self.actions.borrow_mut().diff_toggle = action;
+    }
+
     pub fn set_thread_view(&self, find: Option<Action>, details: Option<Action>) {
         let mut actions = self.actions.borrow_mut();
         actions.find_thread = find;
@@ -291,6 +303,7 @@ impl ShellKeys {
         actions.new_here = None;
         actions.find_thread = None;
         actions.thread_details = None;
+        actions.diff_toggle = None;
     }
 }
 

@@ -1160,6 +1160,18 @@ impl Pane {
         self.request.set(self.request.get().wrapping_add(1));
     }
 
+    pub fn toggle(&self, thread: Uuid, root: &std::path::Path) {
+        if self
+            .owner
+            .get()
+            .is_some_and(|owner| owner.thread == thread && owner.root == root)
+        {
+            self.close();
+        } else {
+            self.open(thread, root.to_owned());
+        }
+    }
+
     pub fn close(&self) {
         self.find.reset();
         self.base_menu.close();
