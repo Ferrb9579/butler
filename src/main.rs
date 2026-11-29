@@ -3,6 +3,8 @@ mod assistant_markdown;
 mod branch_lookup;
 mod composer_drafts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_file_tree;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel_lookup;
@@ -197,6 +199,8 @@ fn application_with_services(
     } else {
         diff_panel
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let diff_tree_bridge = diff_panel.tree_bridge();
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -1410,7 +1414,11 @@ fn application_with_services(
         };
         Directionality::new(TextDirection::Ltr, root).into()
     })?;
-    app.dispatch(move |runtime| details_clipboard.bind(runtime.dispatcher()));
+    app.dispatch(move |runtime| {
+        details_clipboard.bind(runtime.dispatcher());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _ = diff_tree_bridge.set(runtime.dispatcher());
+    });
     Ok(app)
 }
 
@@ -4017,6 +4025,26 @@ mod ui_tests {
             assert!(sim.focus("Open spaced.txt").is_err());
             sim.click("Show whitespace changes").unwrap();
             wait_for("Open spaced.txt");
+            sim.click("Collapse all files").unwrap();
+            wait_for("Expand all files");
+            sim.click("Show file tree").unwrap();
+            wait_for("Reveal bravo.txt in diff");
+            sim.click("Reveal bravo.txt in diff").unwrap();
+            wait_for("Collapse bravo.txt");
+            assert!(sim.focus("Expand alpha.txt").is_ok());
+            assert!(
+                (0..100).any(|_| {
+                    let seen = present(exact) == [false, true];
+                    if !seen {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    seen
+                }),
+                "file-tree selection must reveal the exact patch, not open or expand another file"
+            );
+            sim.click("Hide file tree").unwrap();
+            wait_for("Show file tree");
+            assert!(sim.focus("Reveal bravo.txt in diff").is_err());
         });
         assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
         assert_eq!(

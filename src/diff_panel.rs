@@ -1,5 +1,6 @@
 //! Committed and working-tree review surface for a saved, registered project thread.
 //! Scope changes invalidate in-flight work before making it visible.
+use crate::diff_file_tree::{Entry as FileTreeEntry, RevealBridge, TreePanel};
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette};
 use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
@@ -75,6 +76,7 @@ enum PatchSource {
 struct PatchFile {
     path: Vec<u8>,
     previous: Option<Vec<u8>>,
+    change: Option<butler::diff_metadata::ChangeType>,
 }
 
 impl PatchSource {
@@ -393,6 +395,7 @@ pub struct Pane {
     commit_scopes: MenuController,
     copies: diff_panel_view::PathCopy,
     services: ReviewServices,
+    file_tree: TreePanel,
 }
 
 impl Pane {
@@ -426,6 +429,7 @@ impl Pane {
             commit_scopes: MenuController::new(),
             copies: diff_panel_view::PathCopy::new(clipboard),
             services: ReviewServices::default(),
+            file_tree: TreePanel::default(),
         }
     }
 
@@ -487,6 +491,7 @@ impl Pane {
 
     fn select_working_scope(&self, thread: Uuid, scope: WorkingScope) {
         self.copies.reset();
+        self.file_tree.reset_selection();
         let mut selection = self.selection.get();
         match scope {
             WorkingScope::Changes => selection.select_changes(thread),
@@ -778,6 +783,7 @@ impl Pane {
 
     fn select_commit_scope(&self, thread: Uuid, sha: &str) {
         self.scopes.close();
+        self.file_tree.reset_selection();
         let mut scope = self.selection.get();
         scope.select_commit(thread, sha.to_owned());
         if let Some(profile) = &self.profile
@@ -792,6 +798,7 @@ impl Pane {
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
         self.copies.reset();
+        self.file_tree.reset_selection();
         self.select_commit.set(false);
         self.expanded.set(BTreeSet::new());
         self.owner.set(Some(Owner { thread, root }));
@@ -800,10 +807,15 @@ impl Pane {
 
     pub fn close(&self) {
         self.copies.reset();
+        self.file_tree.reset_selection();
         self.scopes.close();
         self.owner.set(None);
         self.select_commit.set(false);
         self.expanded.set(BTreeSet::new());
+    }
+
+    pub fn tree_bridge(&self) -> RevealBridge {
+        self.file_tree.bridge()
     }
 
     pub fn widget(
@@ -894,6 +906,7 @@ impl Pane {
                     .map(|file| PatchFile {
                         path: file.path.to_vec(),
                         previous: None,
+                        change: file.change,
                     })
                     .collect(),
             ),
@@ -911,6 +924,7 @@ impl Pane {
                     .map(|file| PatchFile {
                         path: file.path.clone(),
                         previous: file.previous_path.clone(),
+                        change: Some(file.change),
                     })
                     .collect(),
             ),
@@ -1038,7 +1052,7 @@ impl Pane {
                 .all(|file| !expanded.contains(&file.path));
             let expansion = self.expanded.clone();
             let candidates: BTreeSet<Vec<u8>> =
-                patch_files.into_iter().map(|file| file.path).collect();
+                patch_files.iter().map(|file| file.path.clone()).collect();
             let (label, glyph) = if closed {
                 ("Expand all files", "chevrons-up-down")
             } else {
@@ -1128,6 +1142,40 @@ impl Pane {
                     }),
             ),
         );
+        let file_tree_shown = self.file_tree.shown.get();
+        if !patch_files.is_empty() {
+            let tree_visibility = self.file_tree.shown.clone();
+            let tree_label = if file_tree_shown {
+                "Hide file tree"
+            } else {
+                "Show file tree"
+            };
+            let action = Button::with_child(tree_label, icon("list-tree", 14.0, MUTED))
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(28.0, 28.0))
+                        .padding(EdgeInsets::ZERO)
+                        .background(if file_tree_shown {
+                            Color::rgba(244, 244, 245, 255)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .on_click(move || {
+                    tree_visibility.set(!tree_visibility.get());
+                });
+            controls.push(
+                Widget::from(action).semantics(
+                    ExplicitSemantics::new(SemanticRole::Button)
+                        .label(tree_label)
+                        .state(SemanticState {
+                            toggled: Some(file_tree_shown),
+                            ..SemanticState::default()
+                        }),
+                ),
+            );
+        }
         let header = Container::new()
             .height(28.0)
             .color(PAGE)
@@ -1150,6 +1198,38 @@ impl Pane {
             Load::Unavailable => message("Could not read this commit."),
             Load::Ready(diff) => self.committed_files(&diff, &expanded, &patches, open_path),
         };
+        let content: Widget = SingleChildScrollView::new(content).into();
+        let content = if file_tree_shown && !patch_files.is_empty() {
+            let entries: Vec<_> = patch_files
+                .into_iter()
+                .map(|file| FileTreeEntry {
+                    path: file.path,
+                    change: file.change,
+                })
+                .collect();
+            let expanded = self.expanded.clone();
+            let panel = self.file_tree.view(
+                &entries,
+                (width * 0.4).clamp(145.0, 330.0),
+                Rc::new(move |path| {
+                    expanded.update(|paths| {
+                        paths.insert(path.to_vec());
+                    });
+                }),
+            );
+            Row::new([
+                Widget::from(Expanded::new(content)),
+                Container::new()
+                    .width(1.0)
+                    .color(Color::rgba(228, 228, 231, 255))
+                    .into(),
+                panel,
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+        } else {
+            content
+        };
         Some(
             Container::new()
                 .width(width)
@@ -1159,7 +1239,7 @@ impl Pane {
                         Widget::from(tabs),
                         Widget::from(header),
                         Container::new().height(12.0).color(PAGE).into(),
-                        Expanded::new(SingleChildScrollView::new(content)).into(),
+                        Expanded::new(content).into(),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 )
@@ -1198,19 +1278,22 @@ impl Pane {
             let toggle = self.expanded.clone();
             let selected = path.clone();
             let on_open = open.clone();
-            rows.push(diff_panel_view::file_header(
-                &file,
-                is_expanded,
-                move || {
-                    toggle.update(|paths| {
-                        if !paths.remove(&selected) {
-                            paths.insert(selected.clone());
-                        }
-                    });
-                },
-                move || on_open(&path),
-                Some(&self.copies),
-            ));
+            rows.push(
+                diff_panel_view::file_header(
+                    &file,
+                    is_expanded,
+                    move || {
+                        toggle.update(|paths| {
+                            if !paths.remove(&selected) {
+                                paths.insert(selected.clone());
+                            }
+                        });
+                    },
+                    move || on_open(&path),
+                    Some(&self.copies),
+                )
+                .with_key(self.file_tree.key_for(file.path)),
+            );
             if is_expanded {
                 Self::render_patch_status(
                     patches.get(file.path),
@@ -1264,19 +1347,22 @@ impl Pane {
             let selected = path.clone();
             let expand = self.expanded.clone();
             let open = open.clone();
-            rows.push(diff_panel_view::file_header(
-                &file,
-                is_open,
-                move || {
-                    expand.update(|paths| {
-                        if !paths.remove(&selected) {
-                            paths.insert(selected.clone());
-                        }
-                    });
-                },
-                move || open(&path),
-                Some(&self.copies),
-            ));
+            rows.push(
+                diff_panel_view::file_header(
+                    &file,
+                    is_open,
+                    move || {
+                        expand.update(|paths| {
+                            if !paths.remove(&selected) {
+                                paths.insert(selected.clone());
+                            }
+                        });
+                    },
+                    move || open(&path),
+                    Some(&self.copies),
+                )
+                .with_key(self.file_tree.key_for(file.path)),
+            );
             if is_open {
                 Self::render_patch_status(
                     patches.get(file.path),
@@ -1524,6 +1610,7 @@ mod tests {
                 file: PatchFile {
                     path: path.clone(),
                     previous: None,
+                    change: None,
                 },
                 ticket: 2,
                 status: PatchStatus::Reading,
