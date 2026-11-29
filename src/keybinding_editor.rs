@@ -14,10 +14,10 @@ use butler::{
 use incular::{
     gestures::KeyEventResult,
     prelude::*,
-    widgets::{MenuController, RawMenuAnchor, RawTooltip},
+    widgets::{Listener, MenuController, RawMenuAnchor, RawTooltip, StackFit},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -30,6 +30,9 @@ use recording::RecordingField;
 #[path = "keybinding_condition_editor.rs"]
 mod condition_editor;
 use condition_editor::ConditionEditor;
+#[path = "keybinding_scroll_arrows.rs"]
+mod scroll_arrows;
+use scroll_arrows::{Direction, LIST_PADDING, ScrollArrows};
 
 const SAVE_FILL: Color = Color::rgba(27, 78, 216, 255);
 
@@ -166,6 +169,9 @@ pub(super) struct Editor {
     command_index: Signal<usize>,
     command_highlight: Signal<bool>,
     command_scroll: ScrollController,
+    command_scroll_arrows: ScrollArrows,
+    command_touch_open: Signal<bool>,
+    command_touch_candidate: Rc<Cell<bool>>,
     command_prefix: Rc<RefCell<Option<(Instant, String)>>>,
     condition: ConditionEditor,
 }
@@ -173,6 +179,10 @@ pub(super) struct Editor {
 impl Editor {
     pub(super) fn new() -> Self {
         let draft = Signal::new(Draft::new());
+        let command_highlight = Signal::new(false);
+        let command_scroll = ScrollController::default();
+        let command_scroll_arrows =
+            ScrollArrows::new(command_scroll.clone(), command_highlight.clone());
         Self {
             recorder: RecordingField::new(draft.clone()),
             condition: ConditionEditor::new(draft.clone()),
@@ -184,8 +194,11 @@ impl Editor {
             commands: MenuController::new(),
             command_focus: FocusNode::new(),
             command_index: Signal::new(0),
-            command_highlight: Signal::new(false),
-            command_scroll: ScrollController::default(),
+            command_highlight,
+            command_scroll,
+            command_scroll_arrows,
+            command_touch_open: Signal::new(false),
+            command_touch_candidate: Rc::default(),
             command_prefix: Rc::default(),
         }
     }
@@ -295,6 +308,7 @@ impl Editor {
         let editor = self.clone();
         let item_height = if compact { 32.0 } else { 28.0 };
         let focus = self.command_focus.clone();
+        let dismiss_arrows = self.command_scroll_arrows.clone();
         let panel = RawMenuAnchor::new(self.commands.clone(), move |_, placement| {
             // Pinned T3 renderer: desktop popup 312.59375 × 290,
             // including a 288px scroll viewport and a 1px rim per side.
@@ -343,24 +357,48 @@ impl Editor {
                             .into()
                     })
                     .collect();
-                let view = SingleChildScrollView::new(
+                let view = SingleChildScrollView::new(Padding::new(
+                    EdgeInsets::all(LIST_PADDING),
                     Column::new(rows)
                         .main_axis_size(MainAxisSize::Min)
                         .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                )
+                ))
                 .controller(selection.command_scroll.clone());
                 let close = selection.commands.clone();
+                let background = Container::new().decoration(
+                    BoxDecoration::new()
+                        .color(Color::WHITE)
+                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
+                        .border_radius(BorderRadius::circular(8.0)),
+                );
+                let mut layers = vec![
+                    Positioned::fill(IgnorePointer::new(background)).into(),
+                    Positioned::fill(Padding::new(EdgeInsets::all(1.0), view)).into(),
+                ];
+                if !selection.command_touch_open.get()
+                    && height >= scroll_arrows::HEIGHT * 2.0 + 2.0
+                {
+                    let offset = selection.command_scroll.offset();
+                    let max = selection.command_scroll.max_offset();
+                    for direction in [Direction::Up, Direction::Down] {
+                        if direction.visible(offset, max) {
+                            layers.extend(
+                                direction
+                                    .positioned(
+                                        selection.command_scroll_arrows.clone(),
+                                        item_height,
+                                        command_options().len(),
+                                        compact,
+                                    )
+                                    .map(Widget::from),
+                            );
+                        }
+                    }
+                }
                 let card = Container::new()
                     .width(width)
                     .height(height)
-                    .padding(EdgeInsets::all(4.0))
-                    .decoration(
-                        BoxDecoration::new()
-                            .color(Color::WHITE)
-                            .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
-                            .border_radius(BorderRadius::circular(8.0)),
-                    )
-                    .child(view);
+                    .child(Stack::new(layers).fit(StackFit::Expand));
                 TapRegion::new(card)
                     .group_id(group.clone())
                     .on_tap_outside(move |_| close.close())
@@ -368,7 +406,8 @@ impl Editor {
             });
             Stack::new([Positioned::new(node).left(x).top(y).width(width)]).into()
         })
-        .child_focus_node(focus.clone());
+        .child_focus_node(focus.clone())
+        .on_close(move || dismiss_arrows.stop());
         let caption = self
             .draft
             .get()
@@ -401,6 +440,7 @@ impl Editor {
                     .padding(EdgeInsets::symmetric(9.0, 0.0)),
             )
             .on_click(move || {
+                let from_touch = toggle.command_touch_candidate.replace(false);
                 if toggle.commands.is_open() {
                     toggle.commands.close();
                 } else {
@@ -414,6 +454,8 @@ impl Editor {
                                 .position(|(candidate, _)| *candidate == id)
                         })
                         .unwrap_or(0);
+                    toggle.command_touch_open.set(from_touch);
+                    toggle.command_scroll.jump_to(0.0);
                     toggle.command_index.set(current);
                     toggle.command_highlight.set(false);
                     toggle.command_prefix.borrow_mut().take();
@@ -421,6 +463,11 @@ impl Editor {
                     toggle.commands.open(None);
                 }
             });
+        let touch_down = self.command_touch_candidate.clone();
+        let touch_cancel = self.command_touch_candidate.clone();
+        let trigger = Listener::new(trigger)
+            .on_pointer_down(move |event| touch_down.set(event.kind == PointerDeviceKind::Touch))
+            .on_pointer_cancel(move |_| touch_cancel.set(false));
         let key = self.clone();
         panel
             .child(
@@ -428,9 +475,14 @@ impl Editor {
                     .node(focus)
                     .include_semantics(false)
                     .on_key_event(move |_, event| {
-                        if !key.commands.is_open() || !event.state.is_down() {
+                        if !event.state.is_down() {
                             return KeyEventResult::Ignored;
                         }
+                        key.command_touch_candidate.set(false);
+                        if !key.commands.is_open() {
+                            return KeyEventResult::Ignored;
+                        }
+                        key.command_scroll_arrows.stop();
                         let index = key.command_index.get();
                         let highlighted = key.command_highlight.get();
                         let last = command_options().len() - 1;
@@ -650,6 +702,157 @@ mod appearance_tests {
         rendering::{Brush, PaintCommand},
         runtime::Runtime,
     };
+
+    #[test]
+    fn mounted_command_scroll_arrows_wait_for_mouse_motion_and_cancel_on_exit_or_close() {
+        use incular::{
+            animation::scheduler::next_scheduled_frame_deadline,
+            core::{InputEvent, PRIMARY_POINTER_BUTTON, PointerPhase, PointerSampleMetadata},
+            platform::{PlatformEvent, WindowEvent},
+            runtime::Application,
+        };
+        crate::typography::register();
+        let editor = Editor::new();
+        let shown = editor.clone();
+        let mut app = Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                Stack::new([Positioned::new(shown.command_choice(false))
+                    .left(48.0)
+                    .top(32.0)]),
+            )
+            .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(570.0, 420.0));
+        let at = Cell::new(Instant::now());
+        app.run_window_frame_at(window, bounds, at.get()).unwrap();
+        let packet = |app: &mut Application, phase, kind, position| {
+            let buttons = if phase == PointerPhase::Down {
+                PRIMARY_POINTER_BUTTON
+            } else {
+                0
+            };
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 1,
+                    device: 0,
+                    kind,
+                    buttons,
+                    button: matches!(phase, PointerPhase::Down | PointerPhase::Up)
+                        .then_some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position,
+                }),
+            ));
+        };
+        let trigger = Offset::new(155.0, 44.0);
+        let arrow = Offset::new(204.0, 342.0);
+        let render_pending = |app: &mut Application| {
+            for _ in 0..6 {
+                if !app.frame_requested(window) {
+                    return;
+                }
+                at.set(at.get() + Duration::from_millis(1));
+                app.run_window_frame_at(window, bounds, at.get()).unwrap();
+            }
+        };
+        packet(
+            &mut app,
+            PointerPhase::Down,
+            PointerDeviceKind::Mouse,
+            trigger,
+        );
+        packet(
+            &mut app,
+            PointerPhase::Up,
+            PointerDeviceKind::Mouse,
+            trigger,
+        );
+        render_pending(&mut app);
+        assert!(editor.commands.is_open());
+        assert_eq!(editor.command_scroll.viewport_extent(), 288.0);
+        assert!(editor.command_scroll.max_offset() > 48.0);
+        assert_eq!(next_scheduled_frame_deadline(), None);
+        packet(
+            &mut app,
+            PointerPhase::Move,
+            PointerDeviceKind::Mouse,
+            Offset::new(205.0, 335.0),
+        );
+        packet(
+            &mut app,
+            PointerPhase::Move,
+            PointerDeviceKind::Mouse,
+            arrow,
+        );
+        let due = next_scheduled_frame_deadline().expect("real hover schedules next item");
+        app.run_window_frame_at(window, bounds, due - Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(editor.command_scroll.offset(), 0.0);
+        app.run_window_frame_at(window, bounds, due).unwrap();
+        assert_eq!(editor.command_scroll.offset(), 20.0);
+        assert_eq!(
+            next_scheduled_frame_deadline(),
+            Some(due + Duration::from_millis(40))
+        );
+
+        packet(
+            &mut app,
+            PointerPhase::Move,
+            PointerDeviceKind::Mouse,
+            Offset::new(450.0, 350.0),
+        );
+        assert_eq!(next_scheduled_frame_deadline(), None);
+        packet(
+            &mut app,
+            PointerPhase::Move,
+            PointerDeviceKind::Mouse,
+            arrow,
+        );
+        assert!(next_scheduled_frame_deadline().is_some());
+        editor.commands.close();
+        assert_eq!(next_scheduled_frame_deadline(), None);
+        at.set(due + Duration::from_millis(1));
+        render_pending(&mut app);
+
+        packet(
+            &mut app,
+            PointerPhase::Down,
+            PointerDeviceKind::Touch,
+            trigger,
+        );
+        packet(
+            &mut app,
+            PointerPhase::Up,
+            PointerDeviceKind::Touch,
+            trigger,
+        );
+        render_pending(&mut app);
+        assert!(editor.commands.is_open());
+        assert!(editor.command_touch_open.get());
+        assert_eq!(editor.command_scroll.offset(), 0.0);
+        packet(
+            &mut app,
+            PointerPhase::Move,
+            PointerDeviceKind::Mouse,
+            Offset::new(205.0, 335.0),
+        );
+        packet(
+            &mut app,
+            PointerPhase::Move,
+            PointerDeviceKind::Mouse,
+            arrow,
+        );
+        assert_eq!(
+            next_scheduled_frame_deadline(),
+            None,
+            "touch-open hides hover affordances"
+        );
+    }
 
     #[test]
     fn enabled_and_disabled_save_share_reference_primary_fill_and_control_height() {
