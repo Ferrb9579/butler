@@ -34,7 +34,7 @@ struct TextView {
 struct MarkdownProjection {
     file_id: u64,
     source: String,
-    blocks: Option<Rc<Vec<butler::file_markdown_source::PlainBlock>>>,
+    blocks: Option<Rc<Vec<butler::file_markdown_source::PreviewBlock>>>,
 }
 
 type PictureView = crate::file_media::FileImage;
@@ -736,7 +736,7 @@ impl Files {
         &self,
         file_id: u64,
         source: &str,
-    ) -> Option<Rc<Vec<butler::file_markdown_source::PlainBlock>>> {
+    ) -> Option<Rc<Vec<butler::file_markdown_source::PreviewBlock>>> {
         let mut cache = self.markdown_projection.borrow_mut();
         if let Some(projection) = cache.as_ref()
             && projection.file_id == file_id
@@ -744,7 +744,7 @@ impl Files {
         {
             return projection.blocks.clone();
         }
-        let blocks = butler::file_markdown_source::plain_blocks(source).map(Rc::new);
+        let blocks = butler::file_markdown_source::preview_blocks(source).map(Rc::new);
         *cache = Some(MarkdownProjection {
             file_id,
             source: source.to_owned(),

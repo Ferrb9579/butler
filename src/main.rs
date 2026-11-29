@@ -5824,7 +5824,7 @@ mod ui_tests {
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
         let sample = root.join("sample.md");
-        let source = "---\r\nprivate-label: hidden\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n";
+        let source = "---\r\nprivate-label: hidden\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n";
         fs::write(&sample, source).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Markdown fixture")
@@ -5862,6 +5862,7 @@ mod ui_tests {
                 }
                 assert!(wait_for("Show markdown source"));
                 assert!(wait_for("Folded paragraph text."));
+                assert!(wait_for("Styled bold and italic beside strike."));
                 assert!(sim.focus("Edit file: sample.md").is_err());
                 if reopen {
                     sim.key_down(primary).unwrap();

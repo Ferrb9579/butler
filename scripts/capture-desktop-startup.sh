@@ -245,6 +245,9 @@ capture_one() (
     if ! capture_large_file_search "$window" t3; then
       echo 'Optional reference large-file search did not verify its control' >&2
     fi
+    if ! capture_native_file_markdown "$window" t3; then
+      echo 'Optional reference file Markdown route did not verify' >&2
+    fi
   elif [[ "$name" == butler-file-preview ]]; then
     local preview_done=1
     if capture_native_file_preview "$window"; then
@@ -271,6 +274,9 @@ capture_one() (
     fi
     if ! capture_native_jpeg_webp "$window"; then
       echo 'Optional native JPEG/WebP did not verify' >&2
+    fi
+    if ! capture_native_file_markdown "$window" butler; then
+      echo 'Optional Butler file Markdown route did not verify' >&2
     fi
     touch "$out/butler-file-resize-unverified" || return 1
     if capture_native_file_editor "$window" "$runtime"; then
@@ -1979,12 +1985,12 @@ seed_preview_workspace() {
 import pathlib
 import sys
 path = pathlib.Path(sys.argv[1])
-prefix = (b"A" * 127 + b"\n") * 8192
+prefix = b"Mercury starts here".ljust(127, b" ") + b"\n" + (b"A" * 127 + b"\n") * 8191
 assert len(prefix) == 1048576
 (path / "depth-control.txt").write_bytes(b"Amber control inside the short source file\n")
 # Keep the marker short enough to recognize even before read-only wrap parity.
 (path / "beyond-limit.txt").write_bytes(
-    prefix + b"Obsidian needle beyond\n" + b"Ordinary trailing source line\n" * 64
+    prefix + b"Obsidian needle beyond\n" + b"Ordinary trailing source line\n" * 63 + b"Neptune ends here\n"
 )
 PYTHON
   for ((i=1; i<=90; i++)); do
@@ -1992,6 +1998,8 @@ PYTHON
     else printf 'Ordinary search fixture line %d\n' "$i"; fi
   done >"$root/src/search-notes.txt"
   printf '%s' 'Original editing fixture' >"$root/src/editor-check.txt" || return 1
+  printf '%s\r\n' '---' 'hidden: Topazine' '---' '# Plain heading' '' 'Soft' 'line joins.' \
+    '' 'Second block.' >"$root/src/prose.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2013,7 +2021,7 @@ preview_workspace_manifest() (
   local root=$1 editable=$2
   cd -- "$root" || return 1
   sha256sum -- decoy.txt letterbox.png preview-motion.webp preview-still.jpg \
-    src/beyond-limit.txt src/depth-control.txt src/examples/deep-token.txt src/project-note.txt src/search-notes.txt || return 1
+    src/beyond-limit.txt src/depth-control.txt src/examples/deep-token.txt src/project-note.txt src/prose.md src/search-notes.txt || return 1
   if [[ "$editable" == include ]]; then sha256sum -- src/editor-check.txt || return 1; fi
 )
 
@@ -2261,6 +2269,49 @@ capture_native_large_copy() {
   return 1
 }
 
+large_file_keyboard_row_visible() {
+  local frame=$1 region=$2 line=$3 phrase=$4 observed
+  butler_file_breadcrumb "$frame" src/beyond-limit.txt || return 1
+  observed=$(
+    "${transform[@]}" "$frame" -crop "$region" +repage -resize 350% -colorspace gray png:- |
+      tesseract stdin stdout --psm 6 2>/dev/null
+  ) || return 1
+  # Both the gutter row and its unique sentinel must be visible together.
+  grep -Eq "^[[:blank:]]*$line[[:blank:]]+$phrase[[:blank:]]*$" <<<"$observed"
+}
+
+capture_native_large_keyboard() {
+  local window=$1 prefix="$out/butler-large-file-keyboard" frame tick
+  local marker="$out/butler-large-file-keyboard-unverified"
+  touch "$marker" || return 1
+  "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
+  butler_file_breadcrumb "$prefix-before.png" src/beyond-limit.txt || return 1
+  if large_file_keyboard_row_visible "$prefix-before.png" '280x300+742+110' 1 'Mercury starts here' ||
+     large_file_keyboard_row_visible "$prefix-before.png" '280x235+742+565' 8257 'Neptune ends here'; then
+    return 1
+  fi
+  # Click the isolated preview viewport to give it real keyboard focus.
+  xdotool windowfocus "$window" mousemove --window "$window" 890 283 click 1 key --clearmodifiers End || return 1
+  xdotool mousemove 1390 890 || return 1
+  frame="$prefix-end.png"
+  for ((tick=0; tick<18; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if large_file_keyboard_row_visible "$frame" '280x235+742+565' 8257 'Neptune ends here'; then break; fi
+    sleep 0.3
+  done
+  (( tick < 18 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Home || return 1
+  frame="$prefix-home.png"
+  for ((tick=0; tick<18; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if large_file_keyboard_row_visible "$frame" '280x300+742+110' 1 'Mercury starts here'; then break; fi
+    sleep 0.3
+  done
+  (( tick < 18 )) || return 1
+  printf '%s\n' 'Actual focused X11 End and Home reveal the unique indexed final row and first row, respectively.'     >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 capture_large_file_search() {
   local window=$1 app=$2 runtime=${3:-} prefix="$out/$2-large-file-search" tick found=no reveal=no
   local marker="$out/$app-large-file-search-unverified"
@@ -2270,7 +2321,9 @@ capture_large_file_search() {
   # from the search icon, which OCR can read as a leading underscore.
   if [[ "$app" == t3 ]]; then prompt='Search in Launch Check'; fi
   touch "$marker" || return 1
-  if [[ "$app" == butler ]]; then touch "$out/butler-large-file-copy-unverified" || return 1; fi
+  if [[ "$app" == butler ]]; then
+    touch "$out/butler-large-file-copy-unverified" "$out/butler-large-file-keyboard-unverified" || return 1
+  fi
   xdotool windowfocus "$window" key --clearmodifiers Escape ctrl+shift+f || return 1
   await_project_phrase "$window" "$prefix-control-picker.png" '410x37+383+85' "$prompt" 7 >/dev/null || return 1
   xdotool type --clearmodifiers 'Amber control' || return 1
@@ -2303,8 +2356,13 @@ capture_large_file_search() {
     if await_file_line_reveal "$window" "$prefix-deep-preview.png" 'src/beyond-limit.txt' 8193 \
         'Obsidian needle beyond'; then
       reveal=yes
-      if [[ "$app" == butler ]] && ! capture_native_large_copy "$window" "$runtime"; then
-        echo 'Optional native full-file copy did not verify' >&2
+      if [[ "$app" == butler ]]; then
+        if ! capture_native_large_copy "$window" "$runtime"; then
+          echo 'Optional native full-file copy did not verify' >&2
+        fi
+        if ! capture_native_large_keyboard "$window"; then
+          echo 'Optional native large-file keyboard route did not verify' >&2
+        fi
       fi
     fi
   fi
@@ -2410,6 +2468,52 @@ capture_media_file() {
   done
   (( tick < 15 )) || return 1
   xdotool windowfocus "$window" key --clearmodifiers Return || return 1
+}
+
+file_markdown_fixture_visible() {
+  local frame=$1 mode=$2 raw
+  # Use the content pane only, not the tab, breadcrumb, or search results.
+  raw=$(
+    "${transform[@]}" "$frame" -crop '270x292+746+76' +repage -resize 300% -colorspace gray png:- |
+      tesseract stdin stdout --psm 6 2>/dev/null |
+      tr -s '[:blank:]' ' '
+  ) || return 1
+  grep -qiE 'Plain[[:space:]]+heading' <<<"$raw" &&
+    grep -qiE 'Second[[:space:]]+block' <<<"$raw" || return 1
+  if [[ "$mode" == source ]]; then
+    grep -qi 'Topazine' <<<"$raw" && ! grep -qiE 'Soft[[:blank:]]+line[[:blank:]]+joins' <<<"$raw"
+  else
+    grep -qiE '^[[:blank:]]*Soft[[:blank:]]+line[[:blank:]]+joins\.' <<<"$raw" &&
+      ! grep -qi 'Topazine' <<<"$raw"
+  fi
+}
+
+capture_native_file_markdown() {
+  local window=$1 prefix="$out/$2-file-markdown" tick
+  local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
+  touch "$marker" || return 1
+  capture_media_file "$window" prose.md prose "$prefix" || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
+    if settings_phrase "$prefix-source.png" "$header" prose.md 11 >/dev/null &&
+       file_markdown_fixture_visible "$prefix-source.png" source; then break; fi
+    sleep 0.3
+  done
+  (( tick < 16 )) || return 1
+  # Raw breadcrumb: preview comes immediately before wrap and explorer in
+  # both fixed 1280px fixture toolbars. Rendered state removes the wrap slot.
+  xdotool windowfocus "$window" mousemove --window "$window" 1182 54 click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-rendered.png" || return 1
+    if settings_phrase "$prefix-rendered.png" "$header" prose.md 11 >/dev/null &&
+       file_markdown_fixture_visible "$prefix-rendered.png" rendered; then break; fi
+    sleep 0.3
+  done
+  (( tick < 16 )) || return 1
+  printf 'Verified fresh source, rendered heading and paragraphs, folded soft break, and hidden frontmatter for the same fixture file.\n' \
+    >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
 }
 
 media_color_bounds() {
@@ -3415,6 +3519,14 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
     fi
   else
     echo 'Optional paired T3 file preview did not complete; see its unverified marker' >&2
+  fi
+  touch "$out/file-markdown-pair-unverified"
+  if [[ ! -e "$out/t3-file-preview-unverified" && ! -e "$out/butler-file-preview-unverified" &&
+        ! -e "$out/t3-file-markdown-unverified" && ! -e "$out/butler-file-markdown-unverified" &&
+        -f "$out/t3-file-markdown-notes.txt" && -f "$out/butler-file-markdown-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-fixture.sha256" "$out/butler-file-fixture.sha256" &&
+     compare_frames t3-file-markdown-rendered butler-file-markdown-rendered file-markdown-rendered '284x724+740+76'; then
+    rm -f -- "$out/file-markdown-pair-unverified"
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then
