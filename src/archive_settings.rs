@@ -422,6 +422,8 @@ impl Archive {
         let dismiss = self.clone();
         let cancel_focus = self.cancel_focus.get();
         let confirm_focus = self.confirm_focus.get();
+        let cancel_ring = Signal::new(false);
+        let confirm_ring = Signal::new(false);
         let dialog = LayoutBuilder::new(move |_, viewport| {
             let narrow = viewport.max_width() < 640.0;
             let width = if narrow {
@@ -457,8 +459,12 @@ impl Archive {
             )
             .on_click(move || cancel_action.cancel_delete());
             // The reference gives initial focus to Cancel.
-            let cancel = Focus::new(cancel)
+            let cancel_ring_state = cancel_ring.clone();
+            let cancel = Focus::new(confirmation_focus_ring(cancel, cancel_ring.clone()))
                 .node(cancel_focus.clone())
+                .on_focus_change(move |focused| {
+                    cancel_ring_state.set(focused);
+                })
                 .autofocus(true)
                 .descendants_are_focusable(false)
                 .include_semantics(false)
@@ -496,8 +502,12 @@ impl Archive {
                     .padding(EdgeInsets::symmetric(11.0, 0.0)),
             )
             .on_click(move || confirm_action.confirm_delete(&confirmed));
-            let confirm = Focus::new(confirm)
+            let confirm_ring_state = confirm_ring.clone();
+            let confirm = Focus::new(confirmation_focus_ring(confirm, confirm_ring.clone()))
                 .node(confirm_focus.clone())
+                .on_focus_change(move |focused| {
+                    confirm_ring_state.set(focused);
+                })
                 .descendants_are_focusable(false)
                 .include_semantics(false)
                 .on_key_event(move |node, event| {
@@ -963,6 +973,41 @@ struct ScopeOption {
     secondary: Option<String>,
     search_key: String,
     icon: Option<Widget>,
+}
+
+/// The alert owns focus on the outer Focus nodes so its action order is fixed.
+/// Paint the pinned button's ring without giving its inner action a second tab stop.
+fn confirmation_focus_ring(button: Button, focused: Signal<bool>) -> Widget {
+    let overlay = Builder::new(move |_| {
+        if !focused.get() {
+            return Container::new().into();
+        }
+        // button.tsx: 1px ring offset then a 2px inset ring, both inside the
+        // existing 1px button border. No dimensions or text positions change.
+        let stroke = |inset, radius, width, color| -> Widget {
+            Positioned::fill(Padding::new(
+                EdgeInsets::all(inset),
+                Container::new().decoration(
+                    BoxDecoration::new()
+                        .border_radius(BorderRadius::circular(radius))
+                        .border(Border::new(width, color)),
+                ),
+            ))
+            .into()
+        };
+        Stack::new([
+            stroke(1.0, 7.0, 1.0, Color::rgba(252, 252, 252, 255)),
+            stroke(2.0, 6.0, 2.0, Color::rgba(27, 78, 216, 255)),
+        ])
+        .fit(StackFit::Expand)
+        .into()
+    });
+    Stack::new([
+        Widget::from(button),
+        Positioned::fill(IgnorePointer::new(overlay)).into(),
+    ])
+    .fit(StackFit::Passthrough)
+    .into()
 }
 
 fn scope_row(prefix: &str, trigger: Widget) -> Widget {

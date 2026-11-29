@@ -232,6 +232,21 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
                 .and_then(|node| node.debug_label())
         };
         assert_eq!(focused(&runtime).as_deref(), Some("archive-cancel"));
+        let focus_ring_width = |runtime: &mut incular::runtime::Runtime| {
+            use incular::rendering::PaintCommand;
+            let (paint, _) = runtime.run_frame(Constraints::tight(viewport)).unwrap();
+            let widths: Vec<f32> = paint.commands().iter().filter_map(|command| {
+                match command {
+                    PaintCommand::Border { rrect, border }
+                        if border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255) =>
+                            Some(rrect.rect.size.width),
+                    _ => None,
+                }
+            }).collect();
+            assert_eq!(widths.len(), 1, "only the active modal action paints a ring: {widths:?}");
+            widths[0]
+        };
+        let cancel_ring_width = focus_ring_width(&mut runtime);
         {
             let semantics = runtime.tree().semantics();
             let mut pending = semantics.roots().to_vec();
@@ -304,6 +319,12 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
         ] {
             step_tab(&mut runtime, reverse);
             assert_eq!(focused(&runtime).as_deref(), Some(expected));
+            let ring_width = focus_ring_width(&mut runtime);
+            if expected == "archive-cancel" {
+                assert_eq!(ring_width, cancel_ring_width);
+            } else {
+                assert!(ring_width > cancel_ring_width, "the longer Confirm button should own the ring");
+            }
         }
         let key = incular::core::KeyboardKey::Named(incular::core::NamedKey::Enter);
         for event in [
