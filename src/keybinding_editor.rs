@@ -172,6 +172,7 @@ pub(super) struct Editor {
     command_scroll_arrows: ScrollArrows,
     command_touch_open: Signal<bool>,
     command_touch_candidate: Rc<Cell<bool>>,
+    command_initial_reveal: Rc<Cell<Option<usize>>>,
     command_prefix: Rc<RefCell<Option<(Instant, String)>>>,
     condition: ConditionEditor,
 }
@@ -199,6 +200,7 @@ impl Editor {
             command_scroll_arrows,
             command_touch_open: Signal::new(false),
             command_touch_candidate: Rc::default(),
+            command_initial_reveal: Rc::default(),
             command_prefix: Rc::default(),
         }
     }
@@ -304,6 +306,31 @@ impl Editor {
         }
     }
 
+    fn open_command_menu(&self, from_touch: bool, from_arrow: Option<Code>) {
+        let selected = self.draft.get().command().and_then(|id| {
+            command_options()
+                .iter()
+                .position(|(candidate, _)| *candidate == id)
+        });
+        let initial = selected.unwrap_or_else(|| {
+            if from_arrow == Some(Code::ArrowUp) {
+                command_options().len() - 1
+            } else {
+                0
+            }
+        });
+        let keyboard_open = from_arrow.is_some();
+        self.command_touch_open.set(from_touch);
+        self.command_scroll.jump_to(0.0);
+        self.command_initial_reveal
+            .set(keyboard_open.then_some(initial));
+        self.command_index.set(initial);
+        self.command_highlight.set(keyboard_open);
+        self.command_prefix.borrow_mut().take();
+        self.command_focus.request_focus();
+        self.commands.open(None);
+    }
+
     fn command_choice(&self, compact: bool) -> Widget {
         let editor = self.clone();
         let item_height = if compact { 32.0 } else { 28.0 };
@@ -322,6 +349,17 @@ impl Editor {
                 .min((placement.overlay_size.width - width - 8.0).max(8.0));
             let y = (placement.anchor_rect.origin.y + placement.anchor_rect.size.height + 4.0)
                 .min((placement.overlay_size.height - height - 8.0).max(8.0));
+            // The overlay may first build at its pre-layout zero size.
+            // Consume the request only once real viewport geometry exists.
+            if height > 2.0
+                && let Some(initial) = editor.command_initial_reveal.take()
+            {
+                let viewport = height - 2.0;
+                let bottom = LIST_PADDING + (initial + 1) as f32 * item_height;
+                editor
+                    .command_scroll
+                    .deferred_jump_to((bottom - viewport).max(0.0));
+            }
             let selection = editor.clone();
             let group = placement.tap_region_group_id.clone();
             let node = Builder::new(move |_| {
@@ -444,23 +482,7 @@ impl Editor {
                 if toggle.commands.is_open() {
                     toggle.commands.close();
                 } else {
-                    let current = toggle
-                        .draft
-                        .get()
-                        .command()
-                        .and_then(|id| {
-                            command_options()
-                                .iter()
-                                .position(|(candidate, _)| *candidate == id)
-                        })
-                        .unwrap_or(0);
-                    toggle.command_touch_open.set(from_touch);
-                    toggle.command_scroll.jump_to(0.0);
-                    toggle.command_index.set(current);
-                    toggle.command_highlight.set(false);
-                    toggle.command_prefix.borrow_mut().take();
-                    toggle.command_focus.request_focus();
-                    toggle.commands.open(None);
+                    toggle.open_command_menu(from_touch, None);
                 }
             });
         let touch_down = self.command_touch_candidate.clone();
@@ -480,6 +502,10 @@ impl Editor {
                         }
                         key.command_touch_candidate.set(false);
                         if !key.commands.is_open() {
+                            if matches!(event.code, Code::ArrowUp | Code::ArrowDown) {
+                                key.open_command_menu(false, Some(event.code));
+                                return KeyEventResult::Handled;
+                            }
                             return KeyEventResult::Ignored;
                         }
                         key.command_scroll_arrows.stop();
@@ -935,6 +961,93 @@ mod appearance_tests {
         key(&mut app, NamedKey::Escape, Code::Escape);
         assert!(!editor.commands.is_open());
         assert!(editor.draft.get().command().is_none());
+    }
+
+    #[test]
+    fn mounted_keyboard_opener_selects_initial_highlight_without_editing_the_binding() {
+        use incular::{
+            core::{InputEvent, KeyboardEvent, NamedKey},
+            platform::{PlatformEvent, WindowEvent},
+            runtime::Application,
+        };
+        crate::typography::register();
+        let editor = Editor::new();
+        let control = editor.clone();
+        let mut app = Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                Stack::new([Positioned::new(control.command_choice(false))
+                    .left(48.0)
+                    .top(32.0)]),
+            )
+            .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(570.0, 230.0));
+        let render = |app: &mut Application| {
+            for _ in 0..4 {
+                app.run_window_frame_at(window, bounds, Instant::now())
+                    .unwrap();
+            }
+        };
+        let key = |app: &mut Application, named, code| {
+            for packet in [
+                KeyboardEvent::key_down(KeyboardKey::Named(named), code),
+                KeyboardEvent::key_up(KeyboardKey::Named(named), code),
+            ] {
+                app.handle_window_event(WindowEvent::platform(
+                    window,
+                    PlatformEvent::Input(InputEvent::Key(packet)),
+                ));
+            }
+            render(app);
+        };
+        render(&mut app);
+        key(&mut app, NamedKey::Tab, Code::Tab);
+        key(&mut app, NamedKey::ArrowDown, Code::ArrowDown);
+        assert!(
+            editor.commands.is_open(),
+            "open from a keyboard-only focus route"
+        );
+        assert!(editor.command_highlight.get());
+        assert_eq!(editor.command_index.get(), 0);
+        assert_eq!(editor.command_scroll.offset(), 0.0);
+        assert!(editor.draft.get().command().is_none());
+        key(&mut app, NamedKey::Escape, Code::Escape);
+        assert!(!editor.commands.is_open());
+
+        key(&mut app, NamedKey::ArrowUp, Code::ArrowUp);
+        let last = command_options().len() - 1;
+        assert!(editor.commands.is_open());
+        assert_eq!(editor.command_index.get(), last);
+        assert_eq!(editor.command_scroll.viewport_extent(), 212.0);
+        assert_eq!(
+            editor.command_scroll.offset(),
+            editor.command_scroll.max_offset() - LIST_PADDING
+        );
+        assert!(editor.draft.get().command().is_none());
+
+        key(&mut app, NamedKey::Enter, Code::Enter);
+        assert!(!editor.commands.is_open());
+        assert_eq!(
+            editor.draft.get().command(),
+            Some(command_options()[last].0)
+        );
+        key(&mut app, NamedKey::ArrowDown, Code::ArrowDown);
+        assert!(editor.commands.is_open());
+        assert_eq!(editor.command_index.get(), last);
+        assert!(editor.command_highlight.get());
+        assert_eq!(
+            editor.command_scroll.offset(),
+            editor.command_scroll.max_offset() - LIST_PADDING
+        );
+        key(&mut app, NamedKey::Escape, Code::Escape);
+        assert!(!editor.commands.is_open());
+        assert_eq!(
+            editor.draft.get().command(),
+            Some(command_options()[last].0)
+        );
     }
 
     #[test]
