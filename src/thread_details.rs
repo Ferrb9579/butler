@@ -191,6 +191,7 @@ pub struct Visibility {
     content_focus: FocusNode,
     path_menu_focus: FocusNode,
     branch_menu_focus: FocusNode,
+    commit_menu: MenuController,
 }
 
 impl Default for Visibility {
@@ -218,6 +219,7 @@ impl Visibility {
             content_focus,
             path_menu_focus,
             branch_menu_focus,
+            commit_menu: MenuController::new(),
         }
     }
 
@@ -447,6 +449,7 @@ pub struct LocalDetails {
     pub branch: Option<String>,
     pub open_review: Option<std::rc::Rc<dyn Fn()>>,
     pub changes: Option<std::rc::Rc<butler::git_action_state::ChangesTotals>>,
+    pub open_commit: Option<std::rc::Rc<dyn Fn()>>,
 }
 
 impl LocalDetails {
@@ -692,6 +695,114 @@ impl LocalDetails {
         .into()
     }
 
+    fn commit_row(&self, open: Rc<dyn Fn()>, menu_available: bool) -> Widget {
+        let action = open.clone();
+        let primary = Button::with_child(
+            "Commit",
+            Row::new([
+                icon("git-commit-horizontal", 16.0, MUTED),
+                crate::empty_workspace::label(
+                    "Commit",
+                    13.0,
+                    FontWeight::W500,
+                    Color::rgba(24, 24, 27, 204),
+                ),
+            ])
+            .spacing(10.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(32.0)
+                .padding(EdgeInsets::symmetric(10.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT),
+        )
+        .on_click(move || action());
+        if !menu_available {
+            return primary.into();
+        }
+        let menu = self.visibility.commit_menu.clone();
+        let toggle = menu.clone();
+        let arrow = Button::with_child("Git action options", icon("chevron-down", 16.0, MUTED))
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .padding(EdgeInsets::ZERO)
+                    .fixed_size(Size::new(32.0, 32.0)),
+            )
+            .on_click(move || {
+                if toggle.is_open() {
+                    toggle.close();
+                } else {
+                    toggle.open(None);
+                }
+            });
+        let group = Row::new([
+            Widget::from(Expanded::new(primary)),
+            RawTooltip::new("Git action options", arrow)
+                .prefer_below(false)
+                .into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Center);
+        let row_close = menu.clone();
+        RawMenuAnchor::new(menu, move |_, layout| {
+            let open = open.clone();
+            let menu = row_close.clone();
+            let item = Button::with_child(
+                "Review local commit",
+                Row::new([
+                    icon("git-commit-horizontal", 16.0, MUTED),
+                    crate::empty_workspace::label("Commit", 13.0, FontWeight::W500, MUTED),
+                ])
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .height(28.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .alignment(Alignment::CENTER_LEFT),
+            )
+            .on_click(move || {
+                menu.close();
+                open();
+            });
+            let width = layout
+                .anchor_rect
+                .size
+                .width
+                .min(layout.overlay_size.width - 8.0)
+                .max(0.0);
+            let max_x = (layout.overlay_size.width - width - 4.0).max(4.0);
+            let x = layout.anchor_rect.origin.x.clamp(4.0, max_x);
+            let max_y = (layout.overlay_size.height - 40.0).max(4.0);
+            let y = (layout.anchor_rect.origin.y + layout.anchor_rect.size.height + 4.0)
+                .clamp(4.0, max_y);
+            let panel = Container::new()
+                .width(width)
+                .height(36.0)
+                .padding(EdgeInsets::all(4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(GLASS)
+                        .border(Border::new(1.0, BORDER))
+                        .border_radius(BorderRadius::circular(8.0)),
+                )
+                .child(item);
+            let dismiss = row_close.clone();
+            let body = TapRegion::new(panel)
+                .group_id(layout.tap_region_group_id.clone())
+                .on_tap_outside(move |_| dismiss.close());
+            Stack::new([Positioned::new(body).left(x).top(y).width(width)]).into()
+        })
+        .child(group)
+        .into()
+    }
+
     fn card_sections(&self, workspace: Widget, contextual_copy: bool) -> (Widget, f32) {
         let section = |row: Widget| -> Widget {
             Container::new()
@@ -716,6 +827,10 @@ impl LocalDetails {
             sections.push(section(row));
         }
         let mut content_height = if sections.len() == 1 { 52.0 } else { 103.0 };
+        let mut git_rows = Vec::new();
+        if let Some(open) = &self.open_commit {
+            git_rows.push(self.commit_row(open.clone(), contextual_copy));
+        }
         if let Some(open) = &self.open_review {
             let open = open.clone();
             let label = crate::empty_workspace::label(
@@ -783,8 +898,16 @@ impl LocalDetails {
             } else {
                 button
             };
-            sections.push(section(button));
-            content_height += 50.0;
+            git_rows.push(button);
+        }
+        if !git_rows.is_empty() {
+            content_height += 18.0 + 32.0 * git_rows.len() as f32;
+            sections.push(section(
+                Column::new(git_rows)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .into(),
+            ));
         }
         let content = Column::new(sections)
             .main_axis_size(MainAxisSize::Min)

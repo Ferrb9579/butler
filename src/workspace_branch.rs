@@ -13,6 +13,7 @@ pub enum WorkingTreeState {
 /// default branch are cached refs only. Change-request state is separate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitActionFacts {
+    pub head: String,
     pub branch: Option<String>,
     pub primary_remote: Option<String>,
     pub upstream: Option<String>,
@@ -643,6 +644,7 @@ mod local {
             WorkingTreeState::Clean
         };
         Some(GitActionFacts {
+            head: snapshot_head,
             branch: initial_branch,
             primary_remote: primary.map(str::to_owned),
             upstream: upstream.map(|(name, _)| name),

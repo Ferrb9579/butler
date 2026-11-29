@@ -1,0 +1,588 @@
+//! Pinned T3 Commit dialog surface. Application wiring supplies the commit
+//! intent handler after an action has been reviewed and explicitly confirmed.
+
+use crate::{
+    empty_workspace::{INK, MUTED, PAGE},
+    settings_icons::icon,
+    typography,
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
+use butler::{
+    git_action_state::format_count,
+    git_commit_selection::{AllFiles, Selection},
+};
+use incular::{prelude::*, widgets::internal::ExplicitSemantics};
+use std::rc::Rc;
+
+const BORDER: Color = Color::rgba(0, 0, 0, 13);
+const SURFACE: Color = Color::rgba(250, 250, 250, 255);
+const ADD: Color = Color::rgba(4, 120, 87, 255);
+const REMOVE: Color = Color::rgba(185, 28, 28, 255);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Intent {
+    pub files: Vec<Vec<u8>>,
+    pub message: Option<String>,
+    pub on_new_branch: bool,
+}
+
+#[derive(Clone)]
+pub struct Dialog {
+    pub selection: Signal<Selection>,
+    pub message: TextEditingController,
+    pub branch: Option<String>,
+    pub default_branch: bool,
+}
+
+type OpenFile = Rc<dyn Fn(&[u8])>;
+type Cancel = Rc<dyn Fn()>;
+type Submit = Rc<dyn Fn(Intent)>;
+
+impl Dialog {
+    pub fn new(selection: Selection, branch: Option<String>, default_branch: bool) -> Self {
+        Self {
+            selection: Signal::new(selection),
+            message: TextEditingController::new(),
+            branch,
+            default_branch,
+        }
+    }
+
+    fn intent(&self, on_new_branch: bool) -> Option<Intent> {
+        let files = self
+            .selection
+            .get()
+            .included()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        if files.is_empty() {
+            return None;
+        }
+        let text = self.message.text();
+        let message = text.trim();
+        if message.contains('\0') {
+            return None;
+        }
+        Some(Intent {
+            files,
+            message: (!message.is_empty()).then(|| message.to_owned()),
+            on_new_branch,
+        })
+    }
+
+    pub fn view(
+        &self,
+        open_file: OpenFile,
+        cancel: Cancel,
+        submit: Option<Submit>,
+        allow_new_branch: bool,
+        compact: bool,
+    ) -> Widget {
+        let dialog = self.clone();
+        Builder::new(move |_| {
+            dialog.body(
+                open_file.clone(),
+                cancel.clone(),
+                submit.clone(),
+                allow_new_branch,
+                compact,
+            )
+        })
+        .into()
+    }
+
+    fn body(
+        &self,
+        open_file: OpenFile,
+        cancel: Cancel,
+        submit: Option<Submit>,
+        allow_new_branch: bool,
+        compact: bool,
+    ) -> Widget {
+        let selection = self.selection.get();
+        let branch = self.branch.as_deref().unwrap_or("(detached HEAD)");
+        let mut branch_cells = vec![
+            text("Branch", 14.0, MUTED, FontWeight::W400),
+            Expanded::new(text(branch, 14.0, INK, FontWeight::W500)).into(),
+        ];
+        if self.default_branch {
+            branch_cells.push(text(
+                "Default branch",
+                14.0,
+                Color::rgba(161, 98, 7, 255),
+                FontWeight::W400,
+            ));
+        }
+        let mut files_label = Vec::new();
+        if selection.editing && !selection.files().is_empty() {
+            let all = self.selection.clone();
+            files_label.push(tick("Include all files", selection.checkbox(), move || {
+                all.update(Selection::toggle_all);
+            }));
+        }
+        files_label.push(text("Files", 14.0, MUTED, FontWeight::W400));
+        if let Some((selected, total)) = selection.counts() {
+            files_label.push(text(
+                &format!("({selected} of {total})"),
+                14.0,
+                MUTED,
+                FontWeight::W400,
+            ));
+        }
+        let mut files_header = vec![Widget::from(Expanded::new(
+            Row::new(files_label)
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+        ))];
+        if !selection.files().is_empty() {
+            let toggle = self.selection.clone();
+            files_header.push(
+                Button::new(if selection.editing { "Done" } else { "Edit" })
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .height(24.0),
+                    )
+                    .on_click(move || {
+                        toggle.update(|state| state.editing = !state.editing);
+                    })
+                    .into(),
+            );
+        }
+        let mut grid = vec![
+            Widget::from(Row::new(branch_cells).spacing(8.0)),
+            Row::new(files_header)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+        ];
+        if selection.files().is_empty() {
+            grid.push(text("none", 14.0, INK, FontWeight::W500));
+        } else {
+            let rows = selection
+                .files()
+                .iter()
+                .map(|file| {
+                    let path = file.path.clone();
+                    let display = diagnostic_path(&path);
+                    let included = selection.is_included(&path);
+                    let mut row = Vec::new();
+                    if selection.editing {
+                        let choices = self.selection.clone();
+                        let change = path.clone();
+                        row.push(tick(
+                            &format!("Include {display}"),
+                            if included {
+                                AllFiles::All
+                            } else {
+                                AllFiles::None
+                            },
+                            move || {
+                                choices.update(|state| {
+                                    state.toggle(&change);
+                                });
+                            },
+                        ));
+                    }
+                    let open = open_file.clone();
+                    let name = Text::new(&display)
+                        .style(mono(if included { INK } else { MUTED }))
+                        .soft_wrap(false)
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Ellipsis);
+                    row.push(
+                        Expanded::new(
+                            Button::with_child(format!("Open {display}"), name.into())
+                                .style(
+                                    ButtonStyle::new()
+                                        .variant(ButtonVariant::Ghost)
+                                        .height(26.0)
+                                        .padding(EdgeInsets::ZERO)
+                                        .alignment(Alignment::CENTER_LEFT),
+                                )
+                                .on_click(move || open(&path)),
+                        )
+                        .into(),
+                    );
+                    row.push(line_count('+', file.additions));
+                    row.push(line_count('-', file.deletions));
+                    Container::new()
+                        .padding(EdgeInsets::symmetric(8.0, 2.0))
+                        .child(
+                            Row::new(row)
+                                .spacing(8.0)
+                                .cross_axis_alignment(CrossAxisAlignment::Center),
+                        )
+                        .into()
+                })
+                .collect::<Vec<Widget>>();
+            grid.push(
+                Container::new()
+                    .height(176.0)
+                    .padding(EdgeInsets::all(4.0))
+                    .decoration(card(PAGE, 8.0))
+                    .child(SingleChildScrollView::new(
+                        Column::new(rows)
+                            .spacing(4.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    ))
+                    .into(),
+            );
+            let (added, removed) = selection.totals();
+            grid.push(
+                Row::new([
+                    line_count('+', added),
+                    Widget::from(Text::new(" / ").style(mono(MUTED))),
+                    line_count('-', removed),
+                ])
+                .main_axis_alignment(MainAxisAlignment::End)
+                .into(),
+            );
+        }
+        let summary = Container::new()
+            .padding(EdgeInsets::all(12.0))
+            .decoration(card(SURFACE, 12.0))
+            .child(
+                Column::new(grid)
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            );
+        let can_submit =
+            submit.is_some() && !matches!(selection.checkbox(), AllFiles::Empty | AllFiles::None);
+        let submit_button = |caption: &str, is_new: bool, variant: ButtonVariant| {
+            let dialog = self.clone();
+            let handler = submit.clone();
+            Widget::from(
+                Button::new(caption)
+                    .style(ButtonStyle::new().variant(variant))
+                    .enabled(can_submit && (!is_new || allow_new_branch))
+                    .on_click(move || {
+                        if let Some(handler) = &handler
+                            && let Some(intent) = dialog.intent(is_new)
+                        {
+                            handler(intent);
+                        }
+                    }),
+            )
+        };
+        let field = Container::new()
+            .padding(EdgeInsets::all(8.0))
+            .decoration(card(PAGE, 8.0))
+            .child(
+                EditableText::new(self.message.clone())
+                    .placeholder("Leave empty to auto-generate")
+                    .style(typography::interface().font_size(14.0))
+                    .min_lines(Some(3))
+                    .max_lines(Some(5)),
+            );
+        let button_set = [
+            Widget::from(Button::new("Cancel").on_click(move || cancel())),
+            submit_button("Commit on new branch", true, ButtonVariant::Outline),
+            submit_button("Commit", false, ButtonVariant::Primary),
+        ];
+        let footer = if compact {
+            Widget::from(
+                Column::new(button_set.into_iter().rev())
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+        } else {
+            Row::new(button_set)
+                .spacing(8.0)
+                .main_axis_alignment(MainAxisAlignment::End)
+                .into()
+        };
+        Column::new(vec![
+            text("Commit changes", 20.0, INK, FontWeight::W600),
+            text(
+                "Review and confirm your commit. Leave the message blank to auto-generate one.",
+                14.0,
+                MUTED,
+                FontWeight::W400,
+            ),
+            summary.into(),
+            text("Commit message (optional)", 14.0, INK, FontWeight::W500),
+            field.into(),
+            footer,
+        ])
+        .spacing(12.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }
+}
+
+/// The source dialog can be audited before Git writes are capable. The
+/// explicit preview notice prevents a disabled submit from implying a send.
+pub fn preview_overlay(
+    workspace: Widget,
+    load: crate::git_commit_session::Load,
+    open_file: OpenFile,
+    close: Cancel,
+) -> Widget {
+    use crate::git_commit_session::Load;
+    if matches!(load, Load::Hidden) {
+        return workspace;
+    }
+    let cancel = close.clone();
+    let dismiss_key = close.clone();
+    let pointer_close = close.clone();
+    let dialog_frame = LayoutBuilder::new(move |_, constraints| {
+        let body: Widget = match &load {
+            Load::Ready(dialog) => dialog.view(
+                open_file.clone(),
+                cancel.clone(),
+                None,
+                false,
+                constraints.max_width() < 640.0,
+            ),
+            Load::Waiting | Load::Unavailable => {
+                let cancel = cancel.clone();
+                let message = if matches!(load, Load::Waiting) {
+                    "Reading local changes…"
+                } else {
+                    "Could not verify a complete list of local changes."
+                };
+                Column::new([
+                    text("Commit changes", 20.0, INK, FontWeight::W600),
+                    text(message, 14.0, MUTED, FontWeight::W400),
+                    Button::new("Cancel").on_click(move || cancel()).into(),
+                ])
+                .spacing(12.0)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+            }
+            Load::Hidden => SizedBox::shrink().into(),
+        };
+        let panel = Column::new([
+            body,
+            text(
+                "Preview only. No Git changes will be made.",
+                12.0,
+                MUTED,
+                FontWeight::W400,
+            ),
+        ])
+        .spacing(12.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+        let width = (constraints.max_width() - 32.0).clamp(0.0, 512.0);
+        let available_height = (constraints.max_height() - 32.0).max(0.0);
+        let scrim = GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 153)))
+            .behavior(incular::widgets::HitTestBehavior::Opaque)
+            .on_tap({
+                let close = pointer_close.clone();
+                move || close()
+            });
+        let content = Container::new()
+            .width(width)
+            .constraints(Constraints::new(0.0, width, 0.0, available_height))
+            .decoration(card(PAGE, 16.0))
+            .padding(EdgeInsets::all(24.0))
+            .child(SingleChildScrollView::new(panel));
+        let enclosed =
+            GestureDetector::new(content).behavior(incular::widgets::HitTestBehavior::Opaque);
+        let shell = Widget::from(FocusScope::new(enclosed).include_semantics(false))
+            .semantics(ExplicitSemantics::new(SemanticRole::Dialog).label("Commit changes"));
+        Stack::new([
+            Widget::from(
+                Focus::new(workspace.clone())
+                    .can_request_focus(false)
+                    .descendants_are_focusable(false)
+                    .include_semantics(false),
+            ),
+            Widget::from(incular::widgets::BackdropFilter::blur(4.0, scrim)),
+            incular::widgets::BlockSemantics::new(
+                Container::new().alignment(Alignment::CENTER).child(shell),
+            )
+            .into(),
+        ])
+        .fit(incular::widgets::StackFit::Expand)
+        .into()
+    });
+    KeyboardListener::new(dialog_frame)
+        .include_semantics(false)
+        .on_key(move |event| {
+            if event.state.is_down() && !event.is_composing && event.code == Code::Escape {
+                dismiss_key();
+                true
+            } else {
+                false
+            }
+        })
+        .into()
+}
+
+fn card(color: Color, radius: f32) -> BoxDecoration {
+    BoxDecoration::new()
+        .color(color)
+        .border(Border::new(1.0, BORDER))
+        .border_radius(BorderRadius::circular(radius))
+}
+
+fn text(value: &str, size: f32, color: Color, weight: FontWeight) -> Widget {
+    Text::new(value)
+        .style(
+            typography::interface()
+                .font_size(size)
+                .font_weight(weight)
+                .line_height_absolute(size + 5.0)
+                .color(color),
+        )
+        .into()
+}
+
+fn mono(color: Color) -> TextStyle {
+    TextStyle::new()
+        .font_family("Liberation Mono")
+        .fallback_family(FontFamily::Monospace)
+        .font_size(13.0)
+        .line_height_absolute(18.0)
+        .color(color)
+}
+
+fn line_count(sign: char, count: u64) -> Widget {
+    let color = if count == 0 {
+        MUTED
+    } else if sign == '+' {
+        ADD
+    } else {
+        REMOVE
+    };
+    Text::new(format!("{sign}{}", format_count(count)))
+        .style(mono(color))
+        .soft_wrap(false)
+        .max_lines(Some(1))
+        .into()
+}
+
+fn diagnostic_path(path: &[u8]) -> String {
+    match std::str::from_utf8(path) {
+        Ok(path) => path
+            .chars()
+            .flat_map(|c| {
+                if c.is_control() {
+                    c.escape_default().collect::<Vec<_>>()
+                } else {
+                    vec![c]
+                }
+            })
+            .collect(),
+        Err(_) => path
+            .iter()
+            .flat_map(|&byte| std::ascii::escape_default(byte))
+            .map(char::from)
+            .collect(),
+    }
+}
+
+fn tick(label: &str, state: AllFiles, action: impl Fn() + 'static) -> Widget {
+    let (checked, symbol) = match state {
+        AllFiles::All => (incular::semantics::CheckedState::Checked, Some("check")),
+        AllFiles::Some => (
+            incular::semantics::CheckedState::Indeterminate,
+            Some("minus"),
+        ),
+        AllFiles::None | AllFiles::Empty => (incular::semantics::CheckedState::Unchecked, None),
+    };
+    let mark = Container::new()
+        .height(16.0)
+        .width(16.0)
+        .alignment(Alignment::CENTER)
+        .decoration(card(
+            if symbol.is_some() {
+                Color::rgba(27, 78, 216, 255)
+            } else {
+                PAGE
+            },
+            4.0,
+        ))
+        .child(
+            symbol
+                .map(|name| icon(name, 12.0, PAGE))
+                .unwrap_or_else(|| SizedBox::shrink().into()),
+        );
+    let button = Button::with_child(label, mark.into())
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(16.0, 16.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .enabled(state != AllFiles::Empty)
+        .on_click(action);
+    Widget::from(button).semantics(
+        ExplicitSemantics::new(SemanticRole::Checkbox)
+            .label(label)
+            .state(SemanticState {
+                checked: Some(checked),
+                ..Default::default()
+            }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use butler::{
+        diff_metadata::ChangeType,
+        review_index::WorktreeSummary,
+        workspace_branch::{WorkingFileRow, WorkingReview},
+    };
+
+    fn draft() -> Dialog {
+        let review = WorkingReview {
+            head: "fixture".into(),
+            baseline: "fixture".into(),
+            omitted: 0,
+            files: [b"alpha".as_slice(), b"bravo"]
+                .into_iter()
+                .map(|path| WorkingFileRow {
+                    path: path.to_vec(),
+                    previous_path: None,
+                    summary: WorktreeSummary::Text {
+                        added: 1,
+                        removed: 0,
+                    },
+                    change: ChangeType::Change,
+                })
+                .collect(),
+        };
+        Dialog::new(
+            Selection::from_review(&review).unwrap(),
+            Some("main".into()),
+            true,
+        )
+    }
+
+    #[test]
+    fn commit_intent_contains_only_selected_literal_paths_and_trimmed_message() {
+        let dialog = draft();
+        assert_eq!(dialog.intent(false).unwrap().message, None);
+        dialog.selection.update(|files| {
+            files.toggle(b"alpha");
+        });
+        dialog.message.set_text("  Restricted to one file  ");
+        let request = dialog.intent(true).unwrap();
+        assert_eq!(
+            request,
+            Intent {
+                files: vec![b"bravo".to_vec()],
+                message: Some("Restricted to one file".into()),
+                on_new_branch: true
+            }
+        );
+        dialog.selection.update(|files| {
+            files.toggle(b"bravo");
+        });
+        assert!(dialog.intent(false).is_none());
+    }
+
+    #[test]
+    fn escaped_diagnostic_labels_do_not_replace_the_paths_sent_to_the_callback() {
+        assert_eq!(diagnostic_path(b"file\nname.rs"), "file\\nname.rs");
+        assert_ne!(
+            diagnostic_path(b"n\xf8t"),
+            diagnostic_path("n�t".as_bytes())
+        );
+    }
+}

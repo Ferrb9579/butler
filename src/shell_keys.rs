@@ -20,6 +20,7 @@ struct Actions {
     new_here: Option<Action>,
     find_thread: Option<Action>,
     review_find: Option<Rc<dyn Fn(Code, bool) -> bool>>,
+    modal_dismiss: Option<Rc<dyn Fn() -> bool>>,
     thread_details: Option<Action>,
 }
 
@@ -61,6 +62,10 @@ impl ShellKeys {
                     && !modifiers.alt()
                     && !modifiers.shift()
                 {
+                    let modal = actions.borrow().modal_dismiss.clone();
+                    if modal.is_some_and(|modal| modal()) {
+                        return true;
+                    }
                     let search = actions.borrow().review_find.clone();
                     if search.is_some_and(|search| search(event.code, false)) {
                         return true;
@@ -128,6 +133,11 @@ impl ShellKeys {
 
     pub fn set_settings(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().settings = Some(Rc::new(action));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_modal_dismiss(&self, callback: impl Fn() -> bool + 'static) {
+        self.actions.borrow_mut().modal_dismiss = Some(Rc::new(callback));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

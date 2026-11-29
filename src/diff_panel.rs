@@ -21,10 +21,10 @@ use butler::{
     review_search::{InvalidQuery, Query as ReviewQuery},
     threads::{Conversation, Workspace},
     workspace_branch::{
-        CommitDiff, ComparisonRefs, ReviewCommitList, WorkingReview, WorkingScope,
-        commit_file_patch, commit_file_patch_with_context, comparison_refs, review_commits,
-        review_range, review_worktree_changes_with_whitespace, working_review_patch_with_context,
-        working_review_patch_with_whitespace,
+        CommitDiff, ComparisonRefs, GitActionFacts, ReviewCommitList, WorkingReview, WorkingScope,
+        WorkingTreeState, commit_file_patch, commit_file_patch_with_context, comparison_refs,
+        git_action_facts, review_commits, review_range, review_worktree_changes_with_whitespace,
+        working_review_patch_with_context, working_review_patch_with_whitespace,
     },
 };
 use incular::{
@@ -161,6 +161,7 @@ pub struct ReviewServices {
     pub working_context: Arc<ReadWorkingPatch>,
     pub history: Arc<ReadHistory>,
     pub comparison_refs: Arc<ReadComparisonRefs>,
+    pub action_facts: Arc<dyn Fn(&Path) -> Option<GitActionFacts> + Send + Sync>,
 }
 impl Default for ReviewServices {
     fn default() -> Self {
@@ -173,6 +174,7 @@ impl Default for ReviewServices {
                 )
             }),
             comparison_refs: Arc::new(comparison_refs),
+            action_facts: Arc::new(git_action_facts),
             history: Arc::new(|root, base| {
                 let range = review_range(root, base)?;
                 review_commits(root, &range.merge_base, &range.head)
@@ -720,6 +722,7 @@ pub struct Pane {
     patches: PatchQueue,
     worktree: Lookup<WorktreeKey, WorkingReview>,
     summary: Lookup<WorktreeKey, ChangesTotals>,
+    action_status: Lookup<crate::git_commit_session::Target, GitActionFacts>,
     scopes: MenuController,
     commit_scopes: MenuController,
     base_menu: BaseMenu,
@@ -772,6 +775,7 @@ impl Pane {
             patches: PatchQueue::default(),
             worktree: Lookup::default(),
             summary: Lookup::default(),
+            action_status: Lookup::default(),
             scopes: MenuController::new(),
             commit_scopes: MenuController::new(),
             base_menu: BaseMenu::new(),
@@ -1223,6 +1227,19 @@ impl Pane {
             Query::Done(total) => total,
             Query::Hidden | Query::Loading => None,
         }
+    }
+
+    pub fn can_preview_local_commit(
+        &self,
+        cx: &BuildContext,
+        owner: Option<crate::git_commit_session::Target>,
+    ) -> bool {
+        let key = owner.clone();
+        let reader = self.services.action_facts.clone();
+        matches!(self.action_status.poll(cx, owner, move || reader(&key?.root)),
+            Query::Done(Some(facts)) if facts.branch.is_some()
+                && facts.primary_remote.is_none()
+                && facts.worktree == WorkingTreeState::Dirty)
     }
 
     pub fn tree_bridge(&self) -> RevealBridge {

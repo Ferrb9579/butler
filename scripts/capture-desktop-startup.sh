@@ -322,6 +322,10 @@ capture_one() (
     if ! capture_native_branch_totals "$window" "$thread_app"; then
       echo "$thread_app: optional Details branch line totals did not verify" >&2
     fi
+    if ! capture_native_commit_preview "$window" "$thread_app"; then
+      echo "$thread_app: optional read-only Commit dialog did not verify" >&2
+      xdotool key --clearmodifiers Escape || true
+    fi
     if ! capture_native_committed_review "$window" "$thread_app" "$ready"; then
       echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
     else
@@ -4029,6 +4033,47 @@ capture_native_branch_details() {
   return 1
 }
 
+capture_native_commit_preview() {
+  local window=$1 app=$2 prefix="$out/$2-commit-preview"
+  local marker="$out/$2-commit-preview-unverified" details='253x250+1000+85'
+  local modal='520x540+380+112' coords x y tick menu
+  touch "$marker" || return 1
+  coords=$(await_project_phrase "$window" "$prefix-before.png" "$details" 'Commit' 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 1020 && x <= 1110 && y >= 133 && y <= 303 )) || return 1
+  ! settings_phrase "$prefix-before.png" "$modal" 'Commit changes' 11 >/dev/null || return 1
+  # Open the split button's options arrow, never the quick Commit action.
+  xdotool windowfocus "$window" mousemove --window "$window" 1242 "$y" click 1 || return 1
+  menu="253x140+1000+$((y + 15))"
+  coords=$(await_project_phrase "$window" "$prefix-menu.png" "$menu" 'Commit' 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 1010 && x <= 1220 && y >= 155 && y <= 388 )) || return 1
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
+    if settings_phrase "$prefix-open.png" "$modal" 'Commit changes' 11 >/dev/null &&
+       settings_phrase "$prefix-open.png" "$modal" 'working-review.txt' 11 >/dev/null &&
+       settings_phrase "$prefix-open.png" "$modal" 'zz-review-file.txt' 11 >/dev/null &&
+       settings_phrase "$prefix-open.png" "$modal" 'Commit message optional' 11 >/dev/null; then break; fi
+    sleep 0.25
+  done
+  (( tick < 10 )) || return 1
+  if [[ "$app" == butler ]]; then
+    settings_phrase "$prefix-open.png" "$modal" 'Preview only no Git changes will be made' 11 >/dev/null || return 1
+  fi
+  xdotool key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<9; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-closed.png" || return 1
+    if ! settings_phrase "$prefix-closed.png" "$modal" 'Commit changes' 11 >/dev/null &&
+       settings_phrase "$prefix-closed.png" "$details" 'Changes' 11 >/dev/null; then break; fi
+    sleep 0.23
+  done
+  (( tick < 9 )) || return 1
+  printf '%s\n' 'The real Git menu opened Commit changes with both exact untracked fixture paths and the message field. Closed without executing.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 branch_totals_in_frame() {
   local frame=$1 label base x y bx by tokens crop='253x260+1001+84'
   label=$(settings_phrase "$frame" "$crop" 'Changes' 11) || return 1
@@ -4442,7 +4487,8 @@ verify_native_branch_details() {
     "$out/t3-branch-totals-unverified" "$out/butler-branch-totals-unverified" \
     "$out/branch-totals-pair-unverified" "$out/committed-toolbar-pair-unverified" \
     "$out/committed-find-pair-unverified" "$out/t3-committed-find-unverified" \
-    "$out/butler-committed-find-unverified" || return 1
+    "$out/butler-committed-find-unverified" "$out/t3-commit-preview-unverified" \
+    "$out/butler-commit-preview-unverified" "$out/commit-preview-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
@@ -4514,6 +4560,12 @@ verify_native_branch_details() {
   compare_frames t3-branch-details-open butler-branch-details-open branch-details-open || return 1
   rm -f -- "$out/branch-details-pair-unverified" || return 1
   echo 'Branch details: verified same-fixture native route pair (raw diagnostic diff).' | tee -a "$notes"
+  if [[ ! -e "$out/t3-commit-preview-unverified" && ! -e "$out/butler-commit-preview-unverified" ]] &&
+     cmp -s -- "$out/t3-commit-preview-notes.txt" "$out/butler-commit-preview-notes.txt" &&
+     compare_frames t3-commit-preview-open butler-commit-preview-open commit-preview-open '555x555+355+106'; then
+    rm -f -- "$out/commit-preview-pair-unverified" || return 1
+    echo 'Commit dialog: both exact file rows and message field verified; no submit was attempted.' >>"$notes"
+  fi
   if [[ ! -e "$out/t3-branch-totals-unverified" && ! -e "$out/butler-branch-totals-unverified" ]] &&
      cmp -s -- "$out/t3-branch-totals-notes.txt" "$out/butler-branch-totals-notes.txt" &&
      compare_frames t3-branch-totals butler-branch-totals branch-totals '280x300+990+52'; then

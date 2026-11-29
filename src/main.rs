@@ -35,6 +35,10 @@ mod file_picker;
 mod file_resize;
 mod folder_paste;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod git_commit_dialog;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod git_commit_session;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod large_file_pane;
 mod message_jump;
 mod message_search;
@@ -201,6 +205,14 @@ fn application_with_services(
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let commit_session = git_commit_session::Session::default();
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    let commit_session = if let Some(services) = review_services.as_ref() {
+        commit_session.with_test_services(services)
+    } else {
+        commit_session
+    };
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     let diff_panel = if let Some(services) = review_services {
         diff_panel.with_test_services(services)
@@ -248,6 +260,18 @@ fn application_with_services(
         let review = diff_panel.clone();
         move |code, shift| review.find_shortcut(code, shift)
     });
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    shell_keys.set_modal_dismiss({
+        let session = commit_session.clone();
+        move || {
+            if session.is_open() {
+                session.close();
+                true
+            } else {
+                false
+            }
+        }
+    });
     let error = Signal::new(completed.err().map(|error| error.to_string()));
     let agents_open = Signal::new(true);
     let scratch_open = Signal::new(false);
@@ -262,7 +286,13 @@ fn application_with_services(
         let command_settings = settings_open.clone();
         let command_picker = picker.clone();
         let command_busy = project_busy.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let command_commit = commit_session.clone();
         shell_keys.install(cx, move |code| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if command_commit.is_open() {
+                return code == Code::Escape;
+            }
             let picker = command_picker.get();
             command_route.get() != Route::Welcome
                 && !command_settings.get()
@@ -295,6 +325,24 @@ fn application_with_services(
             })
         } else {
             let project = active_project.get();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let commit_target = selected_thread.get().and_then(|turn| {
+                let Workspace::Local(root) = turn.workspace else {
+                    return None;
+                };
+                if project.as_ref().is_none_or(|project| project.root != root) {
+                    return None;
+                }
+                Some(git_commit_session::Target {
+                    thread: turn.id,
+                    workspace_revision: files.workspace_revision(&root),
+                    root,
+                })
+            });
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let commit_load = commit_session.poll(cx, commit_target.as_ref());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let commit_selected_thread = selected_thread.clone();
             let show_sidebar = sidebar_open.get();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             files.poll(cx, picker.get() == Picker::Files);
@@ -412,6 +460,40 @@ fn application_with_services(
                 );
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let changes = None;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let open_commit = {
+                    let target = commit_target
+                        .clone()
+                        .filter(|_| details_open && open_review.is_some());
+                    if diff_panel.can_preview_local_commit(cx, target.clone()) {
+                        target.map(|target| {
+                            let session = commit_session.clone();
+                            let selected = selected_thread.clone();
+                            let project = active_project.clone();
+                            let visibility = details_visibility.clone();
+                            let action: Rc<dyn Fn()> = Rc::new(move || {
+                                if !selected.get().is_some_and(|turn| {
+                                    turn.id == target.thread
+                                        && turn.workspace == Workspace::Local(target.root.clone())
+                                }) || !project.get().is_some_and(|row| row.root == target.root)
+                                {
+                                    return;
+                                }
+                                if let Some(presentation) = presentation
+                                    && presentation.mode == thread_details::Mode::Popover
+                                {
+                                    visibility.close_popover(presentation);
+                                }
+                                session.open(target.clone());
+                            });
+                            action
+                        })
+                    } else {
+                        None
+                    }
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let open_commit = None;
                 let details =
                     local_thread
                         .zip(presentation)
@@ -428,6 +510,7 @@ fn application_with_services(
                                 branch,
                                 open_review,
                                 changes,
+                                open_commit,
                             },
                         );
                 let shortcut_details = details.clone();
@@ -1421,6 +1504,40 @@ fn application_with_services(
                 )
             } else {
                 desktop
+            };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let desktop = {
+                let close = commit_session.clone();
+                let dismiss = commit_session.clone();
+                let file_picker = files.clone();
+                let source = commit_target.clone();
+                let latest_thread = commit_selected_thread;
+                let latest_project = menu_active_project.clone();
+                git_commit_dialog::preview_overlay(
+                    desktop,
+                    commit_load,
+                    Rc::new(move |path| {
+                        use std::os::unix::ffi::OsStrExt;
+                        let Some(target) = &source else { return };
+                        if !latest_thread.get().is_some_and(|turn| {
+                            turn.id == target.thread
+                                && turn.workspace == Workspace::Local(target.root.clone())
+                        }) || !latest_project
+                            .get()
+                            .is_some_and(|row| row.root == target.root)
+                        {
+                            return;
+                        }
+                        file_picker.open_path(
+                            target.root.clone(),
+                            Some(target.thread),
+                            PathBuf::from(std::ffi::OsStr::from_bytes(path)),
+                            None,
+                        );
+                        close.close();
+                    }),
+                    Rc::new(move || dismiss.close()),
+                )
             };
             if settings_open.get() {
                 let settings_open = settings_open.clone();
@@ -4013,6 +4130,69 @@ mod ui_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn commit_dialog_edit_selection_sends_one_explicit_disposable_intent() {
+        use butler::{
+            diff_metadata::ChangeType,
+            git_commit_selection::Selection,
+            review_index::WorktreeSummary,
+            workspace_branch::{WorkingFileRow, WorkingReview},
+        };
+        let review = WorkingReview {
+            head: "fixture".into(),
+            baseline: "fixture".into(),
+            omitted: 0,
+            files: [b"alpha".as_slice(), b"bravo"]
+                .into_iter()
+                .map(|path| WorkingFileRow {
+                    path: path.to_vec(),
+                    previous_path: None,
+                    summary: WorktreeSummary::Text {
+                        added: 1,
+                        removed: 0,
+                    },
+                    change: ChangeType::Change,
+                })
+                .collect(),
+        };
+        let dialog = git_commit_dialog::Dialog::new(
+            Selection::from_review(&review).unwrap(),
+            Some("main".into()),
+            true,
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut app = Application::new(move |_| {
+            let send = send.clone();
+            Directionality::new(
+                TextDirection::Ltr,
+                dialog.view(
+                    Rc::new(|_| {}),
+                    Rc::new(|| {}),
+                    Some(Rc::new(move |intent| send.send(intent).unwrap())),
+                    true,
+                    false,
+                ),
+            )
+            .into()
+        })
+        .unwrap();
+        interact_with_frames(&mut app, Size::new(600.0, 620.0), move |sim| {
+            sim.click("Edit").unwrap();
+            sim.click("Include alpha").unwrap();
+            sim.click("Done").unwrap();
+            sim.focus("(1 of 2)").unwrap();
+            sim.type_into("Leave empty to auto-generate", "Explicit test message")
+                .unwrap();
+            assert!(receive.try_recv().is_err());
+            sim.click("Commit").unwrap();
+            let intent = receive.recv_timeout(Duration::from_millis(300)).unwrap();
+            assert_eq!(intent.files, [b"bravo".to_vec()]);
+            assert_eq!(intent.message.as_deref(), Some("Explicit test message"));
+            assert!(!intent.on_new_branch);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn diff_keeps_two_file_bodies_open_and_supports_the_bulk_toggle() {
         let git = std::path::Path::new("/usr/bin/git");
         if !git.is_file() {
@@ -4076,6 +4256,14 @@ mod ui_tests {
             clone_runner::clone_https,
             branch_lookup::Lookup::with_probe(|_| Some("main".into())),
             Some(diff_panel::ReviewServices {
+                action_facts: std::sync::Arc::new(|_| {
+                    use butler::workspace_branch::{GitActionFacts, WorkingTreeState};
+                    Some(GitActionFacts {
+                        head: "fixture-head".into(), branch: Some("main".into()),
+                        primary_remote: None, upstream: None, default_ref: true,
+                        ahead: 0, behind: 0, ahead_of_default: 0, worktree: WorkingTreeState::Dirty,
+                    })
+                }),
                 // The test container remaps trusted system binary ownership.
                 // Exercise UI/worker state with a fixed provider; separate
                 // Rust Git fixtures verify the real filesystem behavior.
@@ -4158,7 +4346,10 @@ mod ui_tests {
                     while let Some(id) = ids.pop() {
                         if let Some(node) = tree.node(id) {
                             for (i, want) in wants.iter().enumerate() {
-                                if *want != "focused search input" {
+                                if *want == "disabled commit submission" {
+                                    hits[i] |= node.label.as_deref() == Some("Commit")
+                                        && !node.state.enabled;
+                                } else if *want != "focused search input" {
                                     hits[i] |= node.value.as_deref() == Some(want)
                                         || node.label.as_deref() == Some(want);
                                 }
@@ -4181,6 +4372,35 @@ mod ui_tests {
                 }),
                 "Details must show the exact independent working-tree totals before opening review"
             );
+            wait_for("Git action options");
+            sim.click("Git action options").unwrap();
+            wait_for("Review local commit");
+            sim.click("Review local commit").unwrap();
+            assert!(
+                (0..90).any(|_| {
+                    let loaded = present(&[
+                        "Preview only. No Git changes will be made.",
+                        "Open alpha.txt",
+                        "Commit message (optional)",
+                        "Changes",
+                        "disabled commit submission",
+                    ]) == [true, true, true, false, true];
+                    if !loaded {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    loaded
+                }),
+                "the real Details menu must mount the reviewed local Commit dialog"
+            );
+            sim.press_key(KeyboardKey::Named(NamedKey::Escape), Code::Escape)
+                .unwrap();
+            assert!((0..60).any(|_| {
+                let closed = present(&["Preview only. No Git changes will be made."]) == [false];
+                if !closed {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                closed
+            }));
             sim.click("Changes").unwrap();
             sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();
