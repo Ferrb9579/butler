@@ -570,3 +570,7 @@
 - Ported editor-side data mutations without touching a user config: recognize rules by parsed shortcut and condition, preserve unrecognized values unchanged, keep sibling defaults when unassigning one default chord, and trim over-limit entries from the oldest end. Fixture tests cover malformed rules, future-schema values, null versus absent conditions, aliases and precedence. This does not write files or expose the connected editor. Reading lenient JSON, atomic writes, environment scope and notifications still need their product integration.
 
 - Added the T3 settings-search destination for Keybindings, including its pinned shortcut/hotkey/bindings aliases. The mounted command-palette keyboard flow opens the actual Keybindings catalog through that result. Per-command deep links and connected edits are not yet exposed.
+
+### 2026-11-29: Local keybinding persistence port
+
+- Added the local profile load/edit port for the same lenient JSON accepted by T3. It accepts comments and trailing commas without altering literal text, diagnoses unknown entries, and uses a serialized atomically replaced file for edits. A malformed document serves default rules to the reader and rejects writes without changing the original bytes. Tests use disposable profiles and cover simultaneous writes, malformed documents, and preservation of unknown values. This does not enable connected settings or install the shortcut dispatcher.

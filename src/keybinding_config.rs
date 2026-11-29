@@ -4,8 +4,10 @@
 //! atomic replacement, and broadcasting the committed configuration.
 
 use crate::keybindings::{MAX_RULES, Rule};
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Entry {
@@ -46,6 +48,30 @@ enum DocumentEntry {
 pub struct Document(Vec<DocumentEntry>);
 
 impl Document {
+    /// Reference lenient JSON accepts comments and trailing commas, without
+    /// altering the content of string literals (including URLs).
+    pub fn parse(input: &str, known: &impl Fn(&str) -> bool) -> Result<Self, serde_json::Error> {
+        static COMMENTS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"("(?:[^"\\]|\\.)*")|//[^\r\n]*|/\*[\s\S]*?\*/"#).unwrap()
+        });
+        static TRAILING: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#"("(?:[^"\\]|\\.)*")|,(\s*[}\]])"#).unwrap());
+        let input = COMMENTS.replace_all(input, |captured: &Captures<'_>| {
+            captured
+                .get(1)
+                .map_or(" ", |literal| literal.as_str())
+                .to_owned()
+        });
+        let input = TRAILING.replace_all(&input, |captured: &Captures<'_>| {
+            captured
+                .get(1)
+                .or_else(|| captured.get(2))
+                .map_or("", |matched| matched.as_str())
+                .to_owned()
+        });
+        Ok(Self::from_array(serde_json::from_str(&input)?, known))
+    }
+
     pub fn from_array(values: Vec<Value>, known: &impl Fn(&str) -> bool) -> Self {
         Self(
             values

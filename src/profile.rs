@@ -13,11 +13,26 @@ const PREFERRED_EDITOR_FILE: &str = "preferred-editor-v1";
 const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
 const DIFF_SELECTIONS_FILE: &str = "diff-selections-v1.json";
 const DIFF_SELECTIONS_LIMIT: u64 = 1024 * 1024;
+const KEYBINDING_CONFIG_FILE: &str = "keybindings.json";
+// Larger than a full valid config; leave room for retained opaque values.
+const KEYBINDING_CONFIG_LIMIT: u64 = 4 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct Profile {
     directory: PathBuf,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum KeybindingConfigIssue {
+    Malformed(String),
+    UnrecognizedEntry(usize),
+}
+
+#[derive(Debug)]
+pub struct KeybindingSnapshot {
+    pub rules: Vec<crate::keybindings::Rule>,
+    pub issues: Vec<KeybindingConfigIssue>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -561,6 +576,93 @@ impl Profile {
         self.write_setting(FILE_TREE_PREFS, &data)
     }
 
+    /// Reads the profile's local keybinding file. Missing means no custom
+    /// rules. A malformed document is an error (the read side may surface the
+    /// error alongside the defaults; the write side must not overwrite it).
+    pub fn keybinding_config(
+        &self,
+        known: &impl Fn(&str) -> bool,
+    ) -> io::Result<crate::keybinding_config::Document> {
+        use crate::keybinding_config::Document;
+        let file = match File::open(self.directory.join(KEYBINDING_CONFIG_FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Document::from_array(Vec::new(), known));
+            }
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(KEYBINDING_CONFIG_LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > KEYBINDING_CONFIG_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Keybindings configuration exceeds the size limit.",
+            ));
+        }
+        let raw = std::str::from_utf8(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Document::parse(raw, known)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    /// Runtime reload rejects invalid entries individually and falls back to
+    /// the pinned defaults if the JSON document is malformed. An I/O error
+    /// remains distinct from a syntactically malformed document.
+    pub fn keybinding_snapshot(
+        &self,
+        defaults: &[crate::keybindings::Rule],
+        known: &impl Fn(&str) -> bool,
+    ) -> io::Result<KeybindingSnapshot> {
+        use crate::keybindings::merge;
+        match self.keybinding_config(known) {
+            Ok(document) => {
+                let custom = document.custom_rules().cloned().collect::<Vec<_>>();
+                Ok(KeybindingSnapshot {
+                    rules: merge(defaults, &custom),
+                    issues: document
+                        .unrecognized_indices()
+                        .map(KeybindingConfigIssue::UnrecognizedEntry)
+                        .collect(),
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(KeybindingSnapshot {
+                rules: merge(defaults, &[]),
+                issues: vec![KeybindingConfigIssue::Malformed(error.to_string())],
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Internal local-environment persistence port. Authorization still
+    /// belongs to the caller, before invoking any mutation on a live profile.
+    pub fn edit_keybinding_config<T>(
+        &self,
+        known: &impl Fn(&str) -> bool,
+        edit: impl FnOnce(&mut crate::keybinding_config::Document) -> io::Result<T>,
+    ) -> io::Result<T> {
+        fs::create_dir_all(&self.directory)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.directory.join(".keybindings.lock"))?;
+        lock.lock()?;
+        let mut document = self.keybinding_config(known)?;
+        let response = edit(&mut document)?;
+        let mut out = serde_json::to_vec_pretty(&document.into_array()?)?;
+        out.push(b'\n');
+        if out.len() as u64 > KEYBINDING_CONFIG_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Keybindings configuration exceeds the size limit.",
+            ));
+        }
+        self.write_setting(KEYBINDING_CONFIG_FILE, &out)?;
+        Ok(response)
+    }
+
     fn write_setting(&self, filename: &str, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.directory)?;
         let (path, mut file) = self.create_pending_file("setting")?;
@@ -707,6 +809,107 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn malformed_keybinding_config_refuses_edits_without_changing_bytes() {
+        let root = TestRoot::create();
+        let profile = Profile::new(root.0.clone());
+        let path = root.0.join(KEYBINDING_CONFIG_FILE);
+        let known = |command: &str| command == "chat.find";
+        assert_eq!(
+            profile
+                .keybinding_config(&known)
+                .unwrap()
+                .custom_rules()
+                .count(),
+            0
+        );
+        for invalid in [b"not json".as_slice(), b"{}", b"[\xff]", b"null"] {
+            fs::write(&path, invalid).unwrap();
+            let result = profile.edit_keybinding_config(&known, |_| -> io::Result<()> {
+                panic!("the edit must not run")
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(fs::read(&path).unwrap(), invalid);
+            let default = crate::keybindings::Rule::compile("chat.find", "mod+f", None).unwrap();
+            let snapshot = profile
+                .keybinding_snapshot(std::slice::from_ref(&default), &known)
+                .unwrap();
+            assert_eq!(snapshot.rules, [default]);
+            assert!(matches!(
+                snapshot.issues.as_slice(),
+                [KeybindingConfigIssue::Malformed(_)]
+            ));
+        }
+    }
+
+    #[test]
+    fn keybinding_config_keeps_json_strings_and_serializes_simultaneous_edits() {
+        use crate::keybinding_config::Entry;
+        use std::{sync::Barrier, thread};
+
+        let root = TestRoot::create();
+        let profile = Profile::new(root.0.clone());
+        let path = root.0.join(KEYBINDING_CONFIG_FILE);
+        let known = |command: &str| command == "chat.find";
+        fs::write(
+            &path,
+            r#"[
+                // Human notes and trailing commas are accepted.
+                {"command":"chat.find","key":"mod+f",},
+                /* Keep the unknown value. */
+                {"future":"https://invalid.example/path/*literal*/"},
+            ]"#,
+        )
+        .unwrap();
+        let initial = profile.keybinding_config(&known).unwrap();
+        assert_eq!(initial.custom_rules().count(), 1);
+        assert_eq!(initial.unrecognized_indices().collect::<Vec<_>>(), [1]);
+        let snapshot = profile.keybinding_snapshot(&[], &known).unwrap();
+        assert_eq!(snapshot.rules.len(), 1);
+        assert_eq!(
+            snapshot.issues,
+            [KeybindingConfigIssue::UnrecognizedEntry(1)]
+        );
+
+        let start = Barrier::new(2);
+        thread::scope(|scope| {
+            for key in ["mod+x", "mod+y"] {
+                let profile = &profile;
+                let start = &start;
+                let known = &known;
+                scope.spawn(move || {
+                    start.wait();
+                    profile
+                        .edit_keybinding_config(known, |doc| {
+                            doc.upsert(
+                                Entry {
+                                    command: "chat.find".into(),
+                                    key: key.into(),
+                                    when: None,
+                                },
+                                None,
+                                &[],
+                                known,
+                            )
+                            .unwrap();
+                            Ok(())
+                        })
+                        .unwrap();
+                });
+            }
+        });
+        let values: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            values[1]["future"],
+            "https://invalid.example/path/*literal*/"
+        );
+        let result = profile.keybinding_config(&known).unwrap();
+        let mut keys: Vec<_> = result.custom_rules().map(|r| r.shortcut.input()).collect();
+        keys.sort();
+        assert_eq!(keys, ["mod+f", "mod+x", "mod+y"]);
     }
 
     #[test]
