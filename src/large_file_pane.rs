@@ -6,8 +6,14 @@ use crate::{
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::large_text::{PAGE_ROWS, PageIndex};
-use incular::prelude::*;
+use butler::{
+    large_scroll::SourceTrack,
+    large_text::{FIRST_SCREEN_BYTES, PAGE_ROWS, PageIndex},
+};
+use incular::{
+    prelude::*,
+    widgets::{ClipRect, IgnorePointer},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -98,6 +104,8 @@ struct State {
     pages: RefCell<Cache>,
     pending: RefCell<BTreeSet<usize>>,
     scroll: ScrollController,
+    horizontal: ScrollController,
+    scroll_initialized: Cell<bool>,
     wake: Signal<u64>,
     copy: Signal<Copy>,
     copy_requested: Cell<bool>,
@@ -121,6 +129,8 @@ impl Pane {
             pages: RefCell::new(pages),
             pending: RefCell::new(BTreeSet::new()),
             scroll,
+            horizontal: ScrollController::new(),
+            scroll_initialized: Cell::new(false),
             wake: Signal::new(0),
             copy: Signal::new(Copy::Idle),
             copy_requested: Cell::new(false),
@@ -133,26 +143,8 @@ impl Pane {
         }))
     }
 
-    pub fn view(&self, target: Option<usize>) -> Widget {
-        let pane = self.clone();
-        let list = ListView::builder(self.0.source.index.rows(), move |row| {
-            let page = row / PAGE_ROWS;
-            let pane = pane.clone();
-            let number = row + 1;
-            Widget::stateful_builder(pane.0.revision.clone(), move |_| {
-                match pane.page(page).as_deref() {
-                    Some(Ok(lines)) => source_row(
-                        number,
-                        lines.get(row % PAGE_ROWS).map_or("", String::as_str),
-                        target == Some(number),
-                    ),
-                    Some(Err(reason)) if row % PAGE_ROWS == 0 => source_row(number, reason, false),
-                    _ => source_row(number, "", false),
-                }
-            })
-        })
-        .item_extent(SOURCE_ROW_HEIGHT)
-        .controller(self.0.scroll.clone());
+    pub fn view(&self, target: Option<usize>, wrap: bool) -> Widget {
+        let list = self.scaled_view(target, wrap);
         let status = self.0.copy.get();
         let pane = self.clone();
         let busy = matches!(status, Copy::Reading | Copy::AwaitingClipboard);
@@ -210,9 +202,117 @@ impl Pane {
                         .cross_axis_alignment(CrossAxisAlignment::Center),
                     ),
             ),
+            source_status(
+                self.0.source.index.rows(),
+                Some(self.0.source.index.len_bytes()),
+            ),
             Expanded::new(list).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }
+
+    fn scaled_view(&self, target: Option<usize>, wrap: bool) -> Widget {
+        let pane = self.clone();
+        LayoutBuilder::new(move |_, bounds| {
+            pane.0.wake.get();
+            let count = pane.0.source.index.rows();
+            let view = SourceTrack::new(count, f64::from(bounds.max_height()));
+            let mut offset = f64::from(pane.0.scroll.offset());
+            if !pane.0.scroll_initialized.replace(true)
+                && let Some(line) = target
+            {
+                offset = view.reveal(line);
+                let _ = pane
+                    .0
+                    .scroll
+                    .clone()
+                    .with_initial_scroll_offset(offset as f32);
+            }
+            let (first, fraction) = view.first(offset);
+            let width = bounds.max_width().max(1.0);
+            let text_width = (width - SOURCE_GUTTER_WIDTH - 24.0).max(1.0);
+            let visible = (bounds.max_height() / SOURCE_ROW_HEIGHT).ceil() as usize + 2;
+            let last = first.saturating_add(visible).min(count);
+            let mut heights = Vec::new();
+            let mut rows = Vec::new();
+            let mut number_rows = Vec::new();
+            let mut content_width = width;
+            for row in first..last {
+                let cached = pane.page(row / PAGE_ROWS);
+                let text = cached
+                    .as_deref()
+                    .and_then(|page| page.as_ref().ok())
+                    .and_then(|page| page.get(row % PAGE_ROWS))
+                    .map_or("", String::as_str);
+                let height = if wrap {
+                    wrapped_row_height(text, text_width)
+                } else {
+                    SOURCE_ROW_HEIGHT
+                };
+                heights.push(height);
+                if !wrap {
+                    content_width =
+                        content_width.max(source_width(text) + SOURCE_GUTTER_WIDTH + 24.0);
+                    number_rows.push(number_gutter(row + 1, height));
+                }
+                rows.push(source_row_with_height(
+                    row + 1,
+                    text,
+                    target == Some(row + 1),
+                    height,
+                    wrap,
+                ));
+            }
+            let tail = first == view.max_first;
+            let first_height = heights.first().copied().unwrap_or(SOURCE_ROW_HEIGHT);
+            let landing = if tail {
+                (view.height - view.viewport).max(0.0)
+            } else {
+                (offset - fraction * f64::from(first_height)).max(0.0)
+            };
+            let occupied = f64::from(heights.iter().sum::<f32>());
+            let scroll_height = view.height.max(if tail { landing + occupied } else { 0.0 });
+            let children: Vec<Widget> = vec![
+                SizedBox::new()
+                    .width(content_width)
+                    .height(scroll_height as f32)
+                    .into(),
+                Positioned::new(
+                    Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .top(landing as f32)
+                .left(0.0)
+                .right(0.0)
+                .into(),
+            ];
+            let vertical =
+                SingleChildScrollView::new(Stack::new(children)).controller(pane.0.scroll.clone());
+            if wrap {
+                vertical.into()
+            } else {
+                let exposed = SingleChildScrollView::new(
+                    SizedBox::new()
+                        .width(content_width)
+                        .height(bounds.max_height())
+                        .child(vertical),
+                )
+                .scroll_direction(Axis::Horizontal)
+                .controller(pane.0.horizontal.clone());
+                let sticky = IgnorePointer::new(
+                    Column::new(number_rows).cross_axis_alignment(CrossAxisAlignment::Stretch),
+                );
+                ClipRect::new(Stack::new([
+                    Widget::from(exposed),
+                    Positioned::new(sticky)
+                        .left(0.0)
+                        .top((landing - offset) as f32)
+                        .width(SOURCE_GUTTER_WIDTH)
+                        .into(),
+                ]))
+                .into()
+            }
+        })
         .into()
     }
 
@@ -291,8 +391,11 @@ impl Pane {
         if viewport <= 0.0 || rows == 0 {
             return;
         }
-        let top = (offset / SOURCE_ROW_HEIGHT) as usize / PAGE_ROWS;
-        let bottom = ((offset + viewport) / SOURCE_ROW_HEIGHT).ceil() as usize / PAGE_ROWS;
+        let track = SourceTrack::new(rows, f64::from(viewport));
+        let first = track.first(f64::from(offset)).0;
+        let end = first.saturating_add((viewport / SOURCE_ROW_HEIGHT).ceil() as usize + 2);
+        let top = first / PAGE_ROWS;
+        let bottom = end / PAGE_ROWS;
         let last = (rows - 1) / PAGE_ROWS;
         let first_needed = top.saturating_sub(1).min(last);
         let last_needed = bottom.saturating_add(1).min(last);
@@ -338,39 +441,150 @@ impl Pane {
     }
 }
 
+/// The browser first paints at most 64 complete rows from a 16 KiB
+/// prefix while its full text worker builds the sparse row metadata.
+pub(crate) fn first_screen(text: &str) -> Vec<String> {
+    let mut limit = text.len().min(FIRST_SCREEN_BYTES);
+    while !text.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    let prefix = &text[..limit];
+    let prefix = prefix
+        .strip_suffix("\r\n")
+        .or_else(|| prefix.strip_suffix(['\r', '\n']))
+        .unwrap_or(prefix);
+    let mut lines = Vec::new();
+    let mut position = 0;
+    while lines.len() <= PAGE_ROWS * 2 {
+        let remaining = &prefix[position..];
+        let Some(end) = remaining.find(['\r', '\n']) else {
+            lines.push(remaining.to_owned());
+            break;
+        };
+        lines.push(remaining[..end].to_owned());
+        let separator = remaining.as_bytes()[end];
+        position += end + 1;
+        if separator == b'\r' && prefix.as_bytes().get(position) == Some(&b'\n') {
+            position += 1;
+        }
+    }
+    // The final prefix row may be truncated inside a long line.
+    lines.pop();
+    lines.truncate(PAGE_ROWS * 2);
+    lines
+}
+
+pub(crate) fn first_screen_view(lines: Vec<String>, scroll: ScrollController) -> Widget {
+    let provisional_rows = lines.len();
+    let list = ListView::builder(lines.len(), move |row| {
+        source_row(row + 1, &lines[row], false)
+    })
+    .item_extent(SOURCE_ROW_HEIGHT)
+    .controller(scroll);
+    Column::new([
+        Widget::from(
+            Container::new()
+                .height(32.0)
+                .alignment(Alignment::CENTER_LEFT)
+                .padding(EdgeInsets::symmetric(12.0, 0.0))
+                .child(label("Full file", 12.0, FontWeight::W400, MUTED)),
+        ),
+        source_status(provisional_rows, None),
+        Expanded::new(list).into(),
+    ])
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into()
+}
+
+fn source_status(rows: usize, bytes: Option<u64>) -> Widget {
+    Container::new()
+        .height(40.0)
+        .alignment(Alignment::CENTER_LEFT)
+        .padding(EdgeInsets::symmetric(12.0, 0.0))
+        .decoration(BoxDecoration::new().border(Border {
+            bottom: BorderSide::solid(Color::rgba(228, 228, 231, 153), 1.0),
+            ..Border::default()
+        }))
+        .child(label(
+            &source_status_text(rows, bytes),
+            12.0,
+            FontWeight::W400,
+            MUTED,
+        ))
+        .into()
+}
+
+fn source_status_text(rows: usize, bytes: Option<u64>) -> String {
+    let digits = rows.to_string();
+    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            formatted.push(',');
+        }
+        formatted.push(digit);
+    }
+    let suffix = match bytes {
+        None => "Indexing…".into(),
+        Some(0) => "0 bytes".into(),
+        Some(bytes) if bytes.div_ceil(1024) >= 1024 => {
+            let tenths = (bytes * 10 + 524_288) / 1_048_576;
+            format!("{}.{} MB", tenths / 10, tenths % 10)
+        }
+        Some(bytes) => format!("{} KB", bytes.div_ceil(1024)),
+    };
+    format!(
+        "{formatted} {} · {suffix}",
+        if rows == 1 { "line" } else { "lines" }
+    )
+}
+
+fn wrapped_row_height(text: &str, width: f32) -> f32 {
+    use incular::text::TextPainter;
+    let mut painter = TextPainter::with_span(
+        TextSpan::new(text).style(source_style(INK)),
+        TextDirection::Ltr,
+    );
+    if painter.layout(0.0, width).is_ok()
+        && let Ok(lines) = painter.line_metrics()
+    {
+        return (lines.len() as f32 * 16.0 + 8.0).max(SOURCE_ROW_HEIGHT);
+    }
+    SOURCE_ROW_HEIGHT
+}
+
 fn source_row(number: usize, text: &str, highlighted: bool) -> Widget {
+    source_row_with_height(number, text, highlighted, SOURCE_ROW_HEIGHT, false)
+}
+
+fn source_row_with_height(
+    number: usize,
+    text: &str,
+    highlighted: bool,
+    height: f32,
+    wrap: bool,
+) -> Widget {
     // The reference gives plain source rows min-h-[29px], a fixed 56px
     // number lane with its own background and right border, and a px-3 py-1
-    // content cell. A separate wrapping viewport is still to follow.
+    // content cell. The single number gutter stays sticky in wide rows.
     Container::new()
-        .height(SOURCE_ROW_HEIGHT)
+        .height(height)
+        // Resolved bg-primary/10 on the pinned light source viewport.
         .color(if highlighted {
-            Color::rgba(254, 249, 195, 255)
+            Color::rgba(229, 234, 248, 255)
         } else {
             Color::TRANSPARENT
         })
         .child(
             Row::new([
-                Widget::from(
-                    Container::new()
-                        .width(SOURCE_GUTTER_WIDTH)
-                        .height(SOURCE_ROW_HEIGHT)
-                        .alignment(Alignment::TOP_RIGHT)
-                        .padding(EdgeInsets::only(8.0, 6.0, 8.0, 0.0))
-                        .decoration(BoxDecoration::new().color(PAGE).border(Border {
-                            right: BorderSide::solid(RULE, 1.0),
-                            ..Border::default()
-                        }))
-                        .child(Text::new(number.to_string()).style(source_style(MUTED))),
-                ),
+                number_gutter(number, height),
                 Expanded::new(
                     Container::new()
                         .alignment(Alignment::TOP_LEFT)
                         .padding(EdgeInsets::only(12.0, 4.0, 12.0, 0.0))
                         .child(
                             Text::new(text)
-                                .soft_wrap(false)
-                                .max_lines(Some(1))
+                                .soft_wrap(wrap)
+                                .max_lines(if wrap { None } else { Some(1) })
                                 .overflow(TextOverflow::Clip)
                                 .style(source_style(INK)),
                         ),
@@ -379,6 +593,30 @@ fn source_row(number: usize, text: &str, highlighted: bool) -> Widget {
             ])
             .cross_axis_alignment(CrossAxisAlignment::Stretch),
         )
+        .into()
+}
+
+fn source_width(text: &str) -> f32 {
+    incular::text::TextPainter::compute_max_intrinsic_width(
+        TextSpan::new(text).style(source_style(INK)),
+        TextDirection::Ltr,
+        0.0,
+        f32::INFINITY,
+    )
+    .map_or(0.0, |width| width.ceil())
+}
+
+fn number_gutter(number: usize, height: f32) -> Widget {
+    Container::new()
+        .width(SOURCE_GUTTER_WIDTH)
+        .height(height)
+        .alignment(Alignment::TOP_RIGHT)
+        .padding(EdgeInsets::only(8.0, 6.0, 8.0, 0.0))
+        .decoration(BoxDecoration::new().color(PAGE).border(Border {
+            right: BorderSide::solid(RULE, 1.0),
+            ..Border::default()
+        }))
+        .child(Text::new(number.to_string()).style(source_style(MUTED)))
         .into()
 }
 
@@ -436,6 +674,31 @@ pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_matches_source_units_and_counts_for_the_default_english_fixture() {
+        assert_eq!(
+            source_status_text(8_257, Some(1_050_111)),
+            "8,257 lines · 1.0 MB"
+        );
+        assert_eq!(source_status_text(1, Some(1)), "1 line · 1 KB");
+        assert_eq!(source_status_text(64, None), "64 lines · Indexing…");
+        assert_eq!(source_status_text(1, Some(1_310_720)), "1 line · 1.3 MB");
+    }
+
+    #[test]
+    fn first_screen_caps_complete_rows_and_leaves_a_split_scalar_unpublished() {
+        let input = format!(
+            "First row\r\nSecond row\r{}🙂not complete",
+            "x".repeat(16_362)
+        );
+        assert_eq!(first_screen(&input), ["First row", "Second row"]);
+        let mut many = (1..=80).map(|n| format!("Row {n}\n")).collect::<String>();
+        many.push_str(&"q".repeat(16_384));
+        let first = first_screen(&many);
+        assert_eq!(first.len(), 64);
+        assert_eq!(first.last().unwrap(), "Row 64");
+    }
 
     #[test]
     fn rich_reference_formats_do_not_take_the_plain_large_source_route() {

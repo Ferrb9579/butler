@@ -11,6 +11,7 @@ pub const PAGE_ROWS: usize = 32;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ROWS: usize = 5_000_000;
 const MAX_LINE_BYTES: u64 = 1024 * 1024;
+pub const FIRST_SCREEN_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
@@ -26,6 +27,33 @@ impl From<&Metadata> for Stamp {
             modified: (value.mtime(), value.mtime_nsec()),
             changed: (value.ctime(), value.ctime_nsec()),
         }
+    }
+}
+
+/// Read exactly the same initial raw byte window as the reference range
+/// request. A cut inside a UTF-8 scalar contributes no provisional glyph.
+pub fn prefix_text(root: &Path, relative: &Path) -> io::Result<String> {
+    let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
+    let stamp = Stamp::from(&file.metadata()?);
+    let mut bytes = Vec::with_capacity(FIRST_SCREEN_BYTES);
+    (&file)
+        .take(FIRST_SCREEN_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    if stamp != Stamp::from(&file.metadata()?) {
+        return Err(changed());
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    if bytes.contains(&0) {
+        return Err(binary());
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.to_owned()),
+        Err(error) if error.error_len().is_none() && stamp.bytes > FIRST_SCREEN_BYTES as u64 => {
+            Ok(std::str::from_utf8(&bytes[..error.valid_up_to()])
+                .expect("known UTF-8 prefix")
+                .to_owned())
+        }
+        Err(_) => Err(binary()),
     }
 }
 
@@ -118,6 +146,10 @@ impl PageIndex {
 
     pub fn rows(&self) -> usize {
         self.rows
+    }
+
+    pub fn len_bytes(&self) -> u64 {
+        self.stamp.bytes
     }
 
     /// Exact decoded source for a later explicit Copy contents action.
@@ -268,6 +300,20 @@ mod tests {
                 .to_string()
                 .contains("changed")
         );
+    }
+
+    #[test]
+    fn first_range_counts_raw_bom_bytes_and_cuts_a_partial_scalar() {
+        let fixture = Fixture::create();
+        let path = Path::new("range.txt");
+        let prefix_len = FIRST_SCREEN_BYTES - 5;
+        let text = format!("\u{feff}{}🙂after", "a".repeat(prefix_len));
+        fs::write(fixture.0.join(path), &text).unwrap();
+        assert_eq!(
+            prefix_text(&fixture.0, path).unwrap(),
+            "a".repeat(prefix_len)
+        );
+        assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), text);
     }
 
     #[test]

@@ -4555,6 +4555,64 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn opening_large_source_by_name_finishes_prefix_loading_and_keeps_it_read_only() {
+        use std::{io::Write, thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("lantern.txt");
+        let mut file = fs::File::create(&source).unwrap();
+        file.write_all(b"Pale lantern on the first source row\r\n")
+            .unwrap();
+        let mut line = [b'F'; 128];
+        line[127] = b'\n';
+        for _ in 0..8192 {
+            file.write_all(&line).unwrap();
+        }
+        drop(file);
+        let original = fs::read(&source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Full source fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("lantern").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open file: lantern.txt").is_ok() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
+            }));
+            sim.press(Code::Enter).unwrap();
+            assert!(
+                (0..120).any(|_| {
+                    if sim.focus("Copy contents").is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                }),
+                "only the completely indexed pane has the full-file copy control"
+            );
+            assert!(sim.focus("Edit file: lantern.txt").is_err());
+        });
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn content_palette_exposes_a_real_match_past_the_editable_preview_limit() {
         use std::{io::Write, thread, time::Duration};
         let tmp = Fixture::new();
@@ -4635,7 +4693,7 @@ mod ui_tests {
         let lazy_line = shape("Lazily paged sentinel");
         use incular::rendering::{Brush, PaintCommand};
         let window = app.primary_window();
-        let target_visible = |commands: &[PaintCommand]| {
+        let target_visible = |commands: &[PaintCommand], wrapped: bool| {
             let mut translations = vec![Offset::ZERO];
             let mut highlighted = None;
             let mut visible = false;
@@ -4651,9 +4709,17 @@ mod ui_tests {
                     PaintCommand::RRect {
                         rrect,
                         brush: Brush::Solid(color),
-                    } if *color == Color::rgba(254, 249, 195, 255) => {
+                    } if *color == Color::rgba(229, 234, 248, 255) => {
                         let at = rrect.rect.origin + *translations.last().unwrap();
-                        if at.y >= 100.0 && at.y + rrect.rect.size.height <= 1200.0 {
+                        let height = rrect.rect.size.height;
+                        if at.y >= 100.0
+                            && at.y + height <= 1200.0
+                            && if wrapped {
+                                height >= 40.0
+                            } else {
+                                height == 29.0
+                            }
+                        {
                             highlighted = Some((at.y, at.y + rrect.rect.size.height));
                         }
                     }
@@ -4677,7 +4743,7 @@ mod ui_tests {
             }
             visible && lazy_visible
         };
-        assert!(
+        let wait_for_layout = |app: &mut Application, wrapped| {
             (0..100).any(|_| {
                 app.process_runtime_work();
                 let (paint, _) = app
@@ -4688,13 +4754,88 @@ mod ui_tests {
                     )
                     .unwrap()
                     .unwrap();
-                let hit = target_visible(paint.commands());
+                let hit = target_visible(paint.commands(), wrapped);
                 if !hit {
                     thread::sleep(Duration::from_millis(10));
                 }
                 hit
+            })
+        };
+        assert!(
+            wait_for_layout(&mut app, true),
+            "the initially wrapped target and a row from the following uncached page must paint in view"
+        );
+        interact(&mut app, |sim| {
+            sim.click("Disable word wrap").unwrap();
+            sim.focus("Enable word wrap").unwrap();
+        });
+        assert!(
+            wait_for_layout(&mut app, false),
+            "the same target must remain in view on a single source row after disabling word wrap"
+        );
+        let digit_shape = shape("8193");
+        let lane_positions = |app: &mut Application| {
+            app.process_runtime_work();
+            let (display, _) = app
+                .run_window_frame_at(
+                    window,
+                    Constraints::tight(Size::new(1280.0, 1200.0)),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![Offset::ZERO];
+            let mut source = None;
+            let mut gutter = None;
+            for command in display.commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => transforms.push(
+                        *transforms.last().unwrap() + transform.transform_point(Offset::ZERO),
+                    ),
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
+                        let point = run.origin + *transforms.last().unwrap();
+                        let starts = |ids: &[u16]| {
+                            run.glyphs
+                                .iter()
+                                .map(|g| g.id)
+                                .take(ids.len())
+                                .eq(ids.iter().copied())
+                        };
+                        if (130.0..250.0).contains(&point.y) && starts(&expected) {
+                            source = Some(point.x);
+                        }
+                        if (130.0..250.0).contains(&point.y)
+                            && (740.0..796.0).contains(&point.x)
+                            && starts(&digit_shape)
+                        {
+                            gutter = Some(point.x);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            source.zip(gutter)
+        };
+        let before = lane_positions(&mut app).expect("large source and gutter before scroll");
+        interact(&mut app, |sim| {
+            sim.move_mouse_to(Offset::new(920.0, 220.0)).unwrap();
+            sim.scroll(Offset::new(72.0, 0.0)).unwrap();
+        });
+        assert!(
+            (0..45).any(|_| {
+                if let Some((source, gutter)) = lane_positions(&mut app)
+                    && source <= before.0 - 40.0
+                    && (gutter - before.1).abs() < 0.1
+                {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+                false
             }),
-            "both the highlighted target and a row from the following uncached page must paint in view"
+            "horizontal input must move source text but not its sticky line number"
         );
         use incular::platform::{TransferFormat, TransferReadRequest};
         let read_clipboard = |app: &mut Application| {

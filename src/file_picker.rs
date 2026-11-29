@@ -36,6 +36,7 @@ type PictureView = crate::file_media::FileImage;
 enum PaneContent {
     Text(TextView),
     Large(crate::large_file_pane::Source),
+    LargePrefix(Vec<String>),
     Picture(PictureView),
 }
 
@@ -110,6 +111,7 @@ pub struct Files {
     pending_index: Rc<RefCell<Option<(u64, PathBuf)>>>,
     generation: Rc<Cell<u64>>,
     pending_file: Rc<RefCell<Vec<PendingFile>>>,
+    pending_large_files: Rc<RefCell<Vec<PendingFile>>>,
     large_files: Rc<RefCell<std::collections::HashMap<FileKey, crate::large_file_pane::Pane>>>,
     file_generation: Rc<Cell<u64>>,
     opened: Signal<Vec<Rc<OpenedFile>>>,
@@ -157,6 +159,7 @@ impl Files {
             pending_index: Default::default(),
             generation: Default::default(),
             pending_file: Default::default(),
+            pending_large_files: Default::default(),
             large_files: Default::default(),
             file_generation: Default::default(),
             opened: Signal::new(Vec::new()),
@@ -213,6 +216,7 @@ impl Files {
 
     pub fn poll(&self, cx: &incular::runtime::BuildContext, open: bool) {
         self.poll_content(cx, open);
+        self.poll_large_indexes(cx);
         let tabs = self.opened.get();
         for pane in self.large_files.borrow().values() {
             pane.poll(cx);
@@ -275,6 +279,15 @@ impl Files {
                         if preview.truncated
                             && crate::large_file_pane::supports_plain_source(&read.path)
                         {
+                            if line.is_none()
+                                && let Ok(prefix) =
+                                    butler::large_text::prefix_text(&read.root, &read.path)
+                            {
+                                let first = crate::large_file_pane::first_screen(&prefix);
+                                if !first.is_empty() {
+                                    return Ok((PaneContent::LargePrefix(first), None));
+                                }
+                            }
                             return Ok((
                                 PaneContent::Large(crate::large_file_pane::Source::open(
                                     &read.root, &read.path, line,
@@ -311,25 +324,18 @@ impl Files {
                     };
                     let body = match result {
                         Ok(Ok((content, snapshot))) => {
-                            if let PaneContent::Large(source) = &content {
-                                let scroll = store
-                                    .preview_scrolls
-                                    .borrow()
-                                    .get(&key)
-                                    .cloned()
-                                    .unwrap_or_default()
-                                    .scroll
-                                    .with_initial_scroll_offset(
-                                        crate::large_file_pane::reveal_offset(line),
-                                    );
-                                store.large_files.borrow_mut().insert(
-                                    key.clone(),
-                                    crate::large_file_pane::Pane::new(
-                                        source.clone(),
-                                        scroll,
-                                        store.clipboard.clone(),
-                                    ),
-                                );
+                            match &content {
+                                PaneContent::Large(source) => {
+                                    store.attach_large(&key, source.clone(), line);
+                                }
+                                PaneContent::LargePrefix(_) => {
+                                    store.pending_large_files.borrow_mut().push(PendingFile {
+                                        key: key.clone(),
+                                        id,
+                                        line,
+                                    });
+                                }
+                                _ => {}
                             }
                             if let Some(snapshot) = snapshot {
                                 let mut editors = store.editors.borrow_mut();
@@ -359,6 +365,66 @@ impl Files {
                         body,
                     });
                     store.opened.set(tabs);
+                },
+            );
+        }
+    }
+
+    fn attach_large(
+        &self,
+        key: &FileKey,
+        source: crate::large_file_pane::Source,
+        line: Option<usize>,
+    ) {
+        let scroll = self
+            .preview_scrolls
+            .borrow()
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+            .scroll;
+        let scroll = match line {
+            Some(line) => {
+                scroll.with_initial_scroll_offset(crate::large_file_pane::reveal_offset(Some(line)))
+            }
+            None => scroll,
+        };
+        self.large_files.borrow_mut().insert(
+            key.clone(),
+            crate::large_file_pane::Pane::new(source, scroll, self.clipboard.clone()),
+        );
+    }
+
+    fn poll_large_indexes(&self, cx: &incular::runtime::BuildContext) {
+        let waiting = std::mem::take(&mut *self.pending_large_files.borrow_mut());
+        for PendingFile { key, id, line } in waiting {
+            let read = key.clone();
+            let state = self.clone();
+            cx.spawn_blocking(
+                move || crate::large_file_pane::Source::open(&read.root, &read.path, line),
+                move |value, _| {
+                    let mut tabs = state.opened.get();
+                    let Some(at) = tabs.iter().position(|tab| tab.key == key && tab.id == id)
+                    else {
+                        return;
+                    };
+                    let body = match value {
+                        Ok(Ok(source)) => {
+                            state.attach_large(&key, source.clone(), line);
+                            Loading::Ready(Rc::new(PaneContent::Large(source)))
+                        }
+                        Ok(Err(error)) => {
+                            Loading::Failed(format!("Could not preview file: {error}"))
+                        }
+                        Err(_) => Loading::Failed("Could not preview file.".into()),
+                    };
+                    tabs[at] = Rc::new(OpenedFile {
+                        key,
+                        id,
+                        line,
+                        body,
+                    });
+                    state.opened.set(tabs);
                 },
             );
         }
@@ -739,11 +805,19 @@ impl Files {
             .unwrap_or(true);
         let wrap_updates = self.wrap_overrides.clone();
         let wrap_root = root.to_owned();
-        let has_text = self
-            .editors
-            .borrow()
-            .contains_key(&(active.key.root.clone(), active.key.path.clone()));
-        let wrap_button: Widget = if has_text {
+        let opened_text_is_editable = matches!(
+            &active.body,
+            Loading::Ready(content) if matches!(content.as_ref(), PaneContent::Text(preview)
+                if !preview.truncated)
+        );
+        let has_text = opened_text_is_editable
+            && self
+                .editors
+                .borrow()
+                .contains_key(&(active.key.root.clone(), active.key.path.clone()));
+        let is_large = matches!(&active.body, Loading::Ready(content)
+            if matches!(content.as_ref(), PaneContent::Large(_) | PaneContent::LargePrefix(_)));
+        let wrap_button: Widget = if has_text || is_large {
             Button::with_child(
                 if wrap {
                     "Disable word wrap"
@@ -830,19 +904,23 @@ impl Files {
             Loading::Failed(reason) => center_message(reason.as_str()),
             Loading::Ready(content) => match content.as_ref() {
                 PaneContent::Picture(image) => self.picture(&active.key, image.clone()),
+                PaneContent::LargePrefix(lines) => crate::large_file_pane::first_screen_view(
+                    lines.clone(),
+                    self.preview_scrolls
+                        .borrow()
+                        .get(&active.key)
+                        .cloned()
+                        .unwrap_or_default()
+                        .scroll,
+                ),
                 PaneContent::Large(_) => {
                     let pane = self.large_files.borrow().get(&active.key).cloned();
                     pane.map_or_else(
                         || center_message("Loading file…"),
-                        |pane| pane.view(active.line),
+                        |pane| pane.view(active.line, wrap),
                     )
                 }
-                PaneContent::Text(_)
-                    if self
-                        .editors
-                        .borrow()
-                        .contains_key(&(active.key.root.clone(), active.key.path.clone())) =>
-                {
+                PaneContent::Text(_) if has_text => {
                     let editor = self
                         .editors
                         .borrow()
@@ -906,11 +984,14 @@ impl Files {
             let content_focus = viewport.content_focus.clone();
             let check = content_focus.clone();
             let selected_line = active.line;
-            let editor = self
-                .editors
-                .borrow()
-                .get(&(active.key.root.clone(), active.key.path.clone()))
-                .cloned();
+            let editor = has_text
+                .then(|| {
+                    self.editors
+                        .borrow()
+                        .get(&(active.key.root.clone(), active.key.path.clone()))
+                        .cloned()
+                })
+                .flatten();
             Widget::from(
                 Focus::new(body)
                     .node(content_focus)
