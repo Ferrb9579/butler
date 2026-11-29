@@ -6208,7 +6208,10 @@ mod ui_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn markdown_code_chip_copies_its_backticks_and_opens_a_workspace_root_path() {
-        verify_markdown_chip("See `src/notes.txt:75` today.\n", "src/notes.txt");
+        verify_markdown_chip(
+            "See `src/many_monospace_path_components_for_the_fixture/more_long_folder_names_for_testing/a_third_long_folder_name_for_rendering/some_other_long_directory_component/notes.txt:75` today.\n",
+            "src/many_monospace_path_components_for_the_fixture/more_long_folder_names_for_testing/a_third_long_folder_name_for_rendering/some_other_long_directory_component/notes.txt",
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -6403,6 +6406,19 @@ mod ui_tests {
             .unwrap();
         let mut transforms = vec![incular::core::Transform::IDENTITY];
         let mut reveal_bands = Vec::new();
+        let leaf_crumb = incular::text::TextEngine::with_shared(|engine| {
+            let style = crate::typography::interface()
+                .font_size(12.0)
+                .font_weight(FontWeight::W500);
+            engine
+                .layout("notes.txt", &style, None, TextAlign::Start)
+                .lines[0]
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+                .collect::<Vec<_>>()
+        });
+        let mut current_crumb_is_visible = false;
         for command in paint.commands() {
             match command {
                 incular::rendering::PaintCommand::PushTransform { transform } => {
@@ -6423,9 +6439,25 @@ mod ui_tests {
                         .transform_point(rrect.rect.origin);
                     reveal_bands.push((at.y, rrect.rect.size.width));
                 }
+                incular::rendering::PaintCommand::GlyphRun { run, color }
+                    if *color == Color::rgba(24, 24, 27, 255) && run.font_size == 12.0 =>
+                {
+                    let origin = transforms.last().unwrap().transform_point(run.origin);
+                    current_crumb_is_visible |= (740.0..1160.0).contains(&origin.x)
+                        && (38.0..72.0).contains(&origin.y)
+                        && run
+                            .glyphs
+                            .iter()
+                            .map(|glyph| glyph.id)
+                            .eq(leaf_crumb.iter().copied());
+                }
                 _ => {}
             }
         }
+        assert!(
+            current_crumb_is_visible,
+            "the exact active filename should paint in the visible breadcrumb lane"
+        );
         assert_eq!(reveal_bands.len(), 2, "expected line and gutter bands");
         assert!(
             (340.0..515.0).contains(&reveal_bands[0].0),

@@ -48,6 +48,7 @@ capture_one() (
       "$out/$name-renderer-diagnostic.png"
     if [[ "$name" == t3-branch-details ]]; then set -- "$@" "$BRANCH_DETAILS_REF"; fi
     if [[ "$name" == t3-markdown-find ]]; then set -- "$@" --markdown-fixture; fi
+    if [[ "$name" == t3-file-preview ]]; then set -- "$@" --file-preview-styles; fi
     # Do not upload raw helper or Chromium logs.
     log=/dev/null
   elif [[ "$name" == butler-compact-details ]]; then
@@ -2009,7 +2010,7 @@ PYTHON
   printf '%s\n' '| Route | Count |' '| --- | ---: |' '| **Maple** | 12 |' \
     '| Cedar | 3 |' >"$root/src/table-layout.md" || return 1
   printf '%s\n' '| Name | Value |' '| --- | ---: |' '| Alpha | Beta |' \
-    '> irrelevant' >"$root/src/table-selection.md" || return 1
+    '| Gamma | Delta |' '> irrelevant' >"$root/src/table-selection.md" || return 1
   printf '%s\n' 'See [search-notes.txt](./search-notes.txt#L64).' \
     >"$root/src/link-guide.md" || return 1
   printf '%s\n' 'See `src/search-notes.txt:64`.' >"$root/src/token-route.md" || return 1
@@ -2511,6 +2512,30 @@ file_markdown_fixture_visible() {
   fi
 }
 
+request_reference_file_style() {
+  local phase=$1 tick marker
+  [[ "${CAPTURE_PROFILE:-}" == t3-file-preview && -n "${ready:-}" ]] || return 0
+  case "$phase" in
+    prose|nested|table|tableMenu|code|alert|fileChip|fileReveal) ;;
+    *) return 1 ;;
+  esac
+  # Exact sizes are supplementary evidence from the same live reference
+  # window. Do not change focus or navigation and never substitute them
+  # for the independent native X11 screenshot checks.
+  marker="$out/t3-file-style-$phase-unverified"
+  touch "$marker" || return 0
+  : >"$ready.style-$phase" || return 0
+  for ((tick=0; tick<12; tick++)); do
+    if [[ -e "$ready.style-$phase.done" ]]; then
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.06
+  done
+  rm -f -- "$ready.style-$phase"
+  return 0
+}
+
 capture_native_file_markdown() {
   local window=$1 prefix="$out/$2-file-markdown" tick
   local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
@@ -2520,7 +2545,7 @@ capture_native_file_markdown() {
     "$out/$2-file-markdown-table-menu-unverified" "$out/$2-file-markdown-table-keyboard-unverified" \
     "$out/$2-file-markdown-table-feedback-unverified" "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" \
     "$out/$2-file-markdown-inline-code-unverified" "$out/$2-file-markdown-code-link-unverified" \
-    "$out/$2-file-markdown-alert-unverified" || return 1
+    "$out/$2-file-markdown-alert-unverified" "$out/$2-file-markdown-table-multirow-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2540,6 +2565,7 @@ capture_native_file_markdown() {
     sleep 0.3
   done
   (( tick < 16 )) || return 1
+  request_reference_file_style prose
   printf 'Verified fresh source, rendered heading and paragraphs, folded soft break, and hidden frontmatter for the same fixture file.\n' \
     >"$prefix-notes.txt" || return 1
   rm -f -- "$marker" || return 1
@@ -2563,7 +2589,11 @@ capture_native_file_markdown() {
   else
     echo "Optional $2 Markdown table pane did not verify" >&2
   fi
-  if ! capture_native_markdown_table_selection "$window" "$2" "$3"; then
+  if capture_native_markdown_table_selection "$window" "$2" "$3"; then
+    if ! capture_native_markdown_table_multirow "$window" "$2" "$3"; then
+      echo "Optional $2 multi-row selection did not capture both live table rows" >&2
+    fi
+  else
     echo "Optional $2 cross-cell selection did not capture both live table cells" >&2
   fi
   if ! capture_native_markdown_inline_code "$window" "$2" "$3"; then
@@ -2732,6 +2762,7 @@ capture_native_file_markdown_nested() {
     sleep 0.35
   done
   (( tick < 18 )) || return 1
+  request_reference_file_style nested
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'Rendered the three actual nested ordered levels with increasing native indentation and visible task content; fixture bytes unchanged.' \
     >"$prefix-notes.txt" || return 1
@@ -2766,6 +2797,7 @@ capture_native_file_markdown_table() {
     sleep 0.35
   done
   (( tick < 18 )) || return 1
+  request_reference_file_style table
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'The rendered table uses two distinct header columns on one visual row, with the two data rows visible below; source bytes unchanged.'     >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
@@ -2798,6 +2830,7 @@ capture_native_file_markdown_table_menu() {
       sleep 0.22
     done
     (( tick < 14 )) || return 1
+    if [[ "$format" == markdown ]]; then request_reference_file_style tableMenu; fi
     read -r option_x option_y <<<"$coords"
     xdotool mousemove --window "$window" "$option_x" "$option_y" click 1 || return 1
     for ((tick=0; tick<12; tick++)); do
@@ -2932,6 +2965,49 @@ PYTHON
   rm -f -- "$marker"
 }
 
+capture_native_markdown_table_multirow() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-table-multirow"
+  local file="$root/src/table-selection.md" marker="$prefix-unverified"
+  local frame="$out/$2-file-markdown-table-selection-before.png" alpha delta x1 y1 w1 h1 x2 y2 w2 h2
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  alpha=$(markdown_table_word_bounds "$frame" Alpha) || return 1
+  delta=$(markdown_table_word_bounds "$frame" Delta) || return 1
+  [[ -n "$alpha" && -n "$delta" ]] || return 1
+  read -r x1 y1 w1 h1 <<<"$alpha"
+  read -r x2 y2 w2 h2 <<<"$delta"
+  (( x2 - x1 >= 65 && y2 - y1 >= 20 && w1 >= 15 && w2 >= 15 )) || return 1
+  local start=$((x1 + w1 * 2 / 5)) end=$((x2 + w2 / 2))
+  xdotool windowfocus "$window" mousemove --window "$window" "$start" "$((y1 + h1 / 2))" mousedown 1 || return 1
+  xdotool mousemove --window "$window" "$((start + 8))" "$((y1 + h1 / 2))" || return 1
+  sleep 0.1
+  xdotool mousemove --window "$window" "$end" "$((y2 + h2 / 2))" || return 1
+  sleep 0.1
+  xdotool mouseup 1 key --clearmodifiers ctrl+c || return 1
+  "${capture[@]}" -window "$window" "$prefix-selected.png" || return 1
+  timeout 3s xclip -selection clipboard -out >"$prefix.txt" 2>/dev/null || return 1
+  timeout 3s xclip -selection clipboard -target text/html -out >"$prefix.html" 2>/dev/null || return 1
+  python3 - "$prefix.txt" "$prefix.html" >"$prefix-observations.json" <<'PYTHON' || return 1
+import json
+from pathlib import Path
+import re
+import sys
+text, html = (Path(p).read_bytes().decode("utf-8") for p in sys.argv[1:])
+assert re.search(r"pha.*Beta.*Gamma.*De", text, re.S), repr(text)
+assert len(re.findall(r"<tr[\s>]", html, re.I)) == 2, repr(html)
+print(json.dumps({"raw_selection":text, "table_wrapper":bool(re.search(r"<table[\s>]",html,re.I)),
+                  "body_wrapper":bool(re.search(r"<tbody[\s>]",html,re.I)),
+                  "heading_wrapper":bool(re.search(r"<thead[\s>]",html,re.I))}))
+PYTHON
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  rm -f -- "$marker"
+}
+
 capture_native_markdown_inline_code() {
   local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-inline-code"
   local file="$root/src/inline-style.md" marker="$prefix-unverified" tick coords x y
@@ -2951,6 +3027,7 @@ capture_native_markdown_inline_code() {
     sleep 0.35
   done
   (( tick < 16 )) || return 1
+  request_reference_file_style code
   read -r x y <<<"$coords"
   (( x >= 746 && x <= 1016 && y >= 76 && y <= 231 )) || return 1
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 \
@@ -3015,6 +3092,7 @@ capture_native_markdown_alert() {
     sleep 0.3
   done
   (( tick < 16 )) || return 1
+  request_reference_file_style alert
   read -r x y <<<"$coords"
   (( x >= 746 && x <= 1016 && y >= 76 && y <= 371 )) || return 1
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 \
@@ -3057,6 +3135,7 @@ capture_native_markdown_file_link() {
     sleep 0.35
   done
   (( tick < 16 )) || return 1
+  if [[ "$mode" == explicit ]]; then request_reference_file_style fileChip; fi
   if [[ "$mode" == implicit ]]; then
     read -r x y <<<"$prose"
     expected='See `src/search-notes.txt:64`.'
@@ -3074,6 +3153,7 @@ capture_native_markdown_file_link() {
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
   xdotool mousemove 1390 890 || return 1
   await_file_line_reveal "$window" "$prefix-revealed.png" src/search-notes.txt 64 'Hidden quartz marks the exact line' || return 1
+  if [[ "$mode" == explicit ]]; then request_reference_file_style fileReveal; fi
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'The actual rendered relative file chip opens the existing workspace file at line 64.' >"$prefix-notes.txt" || return 1
   if [[ "$mode" == implicit ]]; then

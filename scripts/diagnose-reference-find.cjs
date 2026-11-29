@@ -7,6 +7,114 @@ const path = require("node:path");
 const fs = require("node:fs");
 const { setTimeout: delay } = require("node:timers/promises");
 
+// Only these synthetic file states may request renderer measurements. Keep
+// all live text, paths, DOM, URLs and environment data out of the artifact.
+const FILE_STYLE_STATES = Object.freeze({
+  prose: "prose.md",
+  nested: "nested-layout.md",
+  table: "table-layout.md",
+  tableMenu: "table-layout.md",
+  code: "inline-style.md",
+  alert: "callout-tone.md",
+  fileChip: "link-guide.md",
+  fileReveal: "search-notes.txt",
+});
+
+async function readFileStyles(page, kind, filename) {
+  if (!Object.hasOwn(FILE_STYLE_STATES, kind) || FILE_STYLE_STATES[kind] !== filename) return null;
+  return page.evaluate(({ kind, filename }) => {
+    const crumb = [...document.querySelectorAll('[data-current-file-crumb="true"]')]
+      .find((candidate) => candidate.textContent.trim() === filename);
+    if (!crumb) return null;
+    const pane = crumb.closest("[data-preview-panel-mode]");
+    if (!pane) return null;
+    const markup = pane.querySelector(".chat-markdown");
+    const rectOf = (node) => {
+      const rect = node.getBoundingClientRect();
+      return Object.fromEntries(["x", "y", "width", "height"].map((key) => [
+        key, Number(rect[key].toFixed(3)),
+      ]));
+    };
+    const sample = (node, extras = []) => {
+      if (!node) return null;
+      const rect = rectOf(node);
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const css = getComputedStyle(node);
+      const fields = [
+        "display", "box-sizing", "color", "background-color",
+        "font-family", "font-size", "font-weight", "font-style", "line-height",
+        "letter-spacing", "vertical-align", "text-align", "white-space",
+        "column-gap", "row-gap", "overflow-x", "overflow-y", "opacity",
+        "width", "height", "min-width", "max-width", "margin", "padding",
+        "border-top", "border-right", "border-bottom", "border-left",
+        "border-radius", "box-shadow", "backdrop-filter", "text-decoration-line",
+        "text-underline-offset", ...extras,
+      ];
+      return { rect, css: Object.fromEntries(fields.map((key) => [
+        key, css.getPropertyValue(key).trim().slice(0, 256),
+      ])) };
+    };
+    const one = (base, selector) => base?.querySelector(selector) ?? null;
+    const table = one(markup, "table");
+    const alert = one(markup, '[data-markdown-alert="note"]');
+    const warning = one(markup, '[data-markdown-alert="warning"]');
+    const link = one(markup, ".chat-markdown-file-link");
+    const popup = [...document.querySelectorAll('[data-slot="menu-popup"]')]
+      .find((candidate) => candidate.textContent.includes("Copy as Markdown"));
+    const editor = pane.querySelector("diffs-container");
+    const editorRoot = editor?.shadowRoot ?? editor;
+    const line = one(editorRoot, '[data-file-link-reveal][data-line="64"]');
+    const gutter = one(editorRoot, '[data-file-link-reveal][data-column-number="64"]') ??
+      one(editorRoot, "[data-file-link-reveal][data-column-number]");
+    const byKind = {
+      prose: () => markup && { root: sample(markup), heading: sample(one(markup, "h1")), paragraph: sample(one(markup, "p")) },
+      nested: () => one(markup, "ol ol ol") && {
+        outer: sample(one(markup, "ol")), item: sample(one(markup, "li")),
+        inner: sample(one(markup, "ol ol")), leaf: sample(one(markup, "ol ol ol")),
+        checkbox: sample(one(markup, 'input[type="checkbox"]')),
+      },
+      table: () => table && {
+        root: sample(table), wrapper: sample(one(markup, ".chat-markdown-table-container")),
+        header: sample(one(table, "th")), cell: sample(one(table, "td")),
+        copyButton: sample(one(markup, 'button[aria-label="Copy table"]')),
+      },
+      tableMenu: () => popup && {
+        popup: sample(popup), option: sample(one(popup, '[role="menuitem"]')),
+      },
+      code: () => one(markup, "code") && {
+        paragraph: sample(one(markup, "p")), code: sample(one(markup, "code"), ["box-decoration-break"]),
+      },
+      alert: () => alert && warning && {
+        note: sample(alert), noteTitle: sample(one(alert, "[data-markdown-alert-label]")),
+        warning: sample(warning), warningTitle: sample(one(warning, "[data-markdown-alert-label]")),
+      },
+      fileChip: () => link && {
+        paragraph: sample(one(markup, "p")), chip: sample(link, ["--context-chip-ink"]),
+        icon: sample(one(link, "svg")), label: sample(one(link, '[data-slot="context-chip-label"]')),
+      },
+      fileReveal: () => line && {
+        editor: sample(editor, ["--diffs-bg", "--diffs-font-family"]),
+        line: sample(line, ["--diffs-line-bg"]),
+        gutter: sample(gutter, ["--diffs-selection-number-fg"]),
+        breadcrumbs: sample(one(pane, "[data-file-breadcrumbs]")),
+        activeCrumb: sample(one(crumb, '[aria-current="page"] span')),
+      },
+    };
+    const result = byKind[kind]();
+    const required = {
+      prose: ["root", "heading", "paragraph"],
+      nested: ["outer", "item", "inner", "leaf", "checkbox"],
+      table: ["root", "wrapper", "header", "cell"],
+      tableMenu: ["popup", "option"],
+      code: ["paragraph", "code"],
+      alert: ["note", "noteTitle", "warning", "warningTitle"],
+      fileChip: ["paragraph", "chip", "icon", "label"],
+      fileReveal: ["editor", "line"],
+    };
+    return result && required[kind].every((key) => result[key]) ? result : null;
+  }, { kind, filename });
+}
+
 async function main() {
   let app;
   const stop = new AbortController();
@@ -17,7 +125,8 @@ async function main() {
   const size = { width: Number(process.argv[5]), height: Number(process.argv[6]) };
   const diagnosticPng = process.argv[7];
   const markdown = process.argv[8] === "--markdown-fixture";
-  const branch = markdown ? undefined : process.argv[8];
+  const fileStyles = process.argv[8] === "--file-preview-styles";
+  const branch = markdown || fileStyles ? undefined : process.argv[8];
   const failures = { page: 0, console: 0 };
   const report = (summary) => fs.writeFileSync(process.argv[3], JSON.stringify(summary) + "\n", {
     mode: 0o600,
@@ -232,7 +341,25 @@ async function main() {
       app.once("close", onStop);
       const expires = Date.now() + 155_000;
       let diagnosed = false;
+      const fileStyleResults = {};
+      const processedStyles = new Set();
       while (!stop.signal.aborted && Date.now() < expires) {
+        if (fileStyles) {
+          for (const [kind, filename] of Object.entries(FILE_STYLE_STATES)) {
+            const request = `${ready}.style-${kind}`;
+            if (processedStyles.has(kind) || !fs.existsSync(request)) continue;
+            try {
+              const result = await readFileStyles(page, kind, filename);
+              if (!result || !fs.existsSync(request)) continue;
+              fileStyleResults[kind] = result;
+              const target = process.argv[3].replace(/renderer-diagnostic\.json$/, "style-audit.json");
+              fs.writeFileSync(`${target}.tmp`, JSON.stringify(fileStyleResults, null, 2) + "\n", { mode: 0o600 });
+              fs.renameSync(`${target}.tmp`, target);
+              processedStyles.add(kind);
+              fs.writeFileSync(`${request}.done`, "", { mode: 0o600, flag: "wx" });
+            } catch {}
+          }
+        }
         if (!diagnosed && diagnosticPng && fs.existsSync(`${ready}.diagnostic`)) {
           diagnosed = true;
           // Triggered only if the physical transcript is blank. Capture the
@@ -269,4 +396,5 @@ async function main() {
   }
 }
 
-void main();
+if (require.main === module) void main();
+module.exports = { FILE_STYLE_STATES, readFileStyles };

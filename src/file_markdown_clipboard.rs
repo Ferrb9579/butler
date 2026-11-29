@@ -816,22 +816,24 @@ fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
     }
 }
 
-fn same_table_row_selection(
+fn table_row_fragment(
     table: &PreviewTable,
     row: &[Vec<InlineRun>],
     header: bool,
     range: &Range<usize>,
-) -> Option<Payload> {
+) -> Option<Fragment> {
     let mut offset = 0;
     let mut copied = 0;
     let mut fragment = Fragment::default();
     let tag = if header { "th" } else { "td" };
     for (column, cell) in row.iter().enumerate() {
         let length = runs_len(cell);
-        if range.start >= offset && range.end <= offset + length {
-            return inline_selection(cell, &(range.start - offset..range.end - offset));
-        }
-        if let Some(selected) = relative_range(range, offset, length) {
+        // Empty cells crossed in the interior have no selectable text but
+        // remain real DOM cells in the copied HTML fragment.
+        let selected = relative_range(range, offset, length).or_else(|| {
+            (length == 0 && range.start < offset && offset < range.end).then_some(0..0)
+        });
+        if let Some(selected) = selected {
             let clipped = clip_runs(cell, &selected);
             let included = runs_len(&clipped);
             if included != selected.len() {
@@ -850,10 +852,79 @@ fn same_table_row_selection(
         }
         offset += length;
     }
-    (copied == range.len()).then_some(())?;
+    (copied == range.len()).then_some(fragment)
+}
+
+fn same_table_row_selection(
+    table: &PreviewTable,
+    row: &[Vec<InlineRun>],
+    header: bool,
+    range: &Range<usize>,
+) -> Option<Payload> {
+    let mut offset = 0;
+    for cell in row {
+        let length = runs_len(cell);
+        if range.start >= offset && range.end <= offset + length {
+            return inline_selection(cell, &(range.start - offset..range.end - offset));
+        }
+        offset += length;
+    }
     // A browser Range wholly across a single row clones only the cells.
     // T3 serializes those contents without a table wrapper or separators.
-    payload_from_fragment(fragment)
+    payload_from_fragment(table_row_fragment(table, row, header, range)?)
+}
+
+fn inside_table(table: &PreviewTable, range: &Range<usize>) -> Option<Payload> {
+    let mut offset = 0;
+    let mut copied = 0;
+    let mut pieces = Vec::new();
+    for (index, row) in table_rows(table).enumerate() {
+        let length = row.iter().map(|runs| runs_len(runs)).sum::<usize>();
+        if range.start >= offset && range.end <= offset + length {
+            return same_table_row_selection(
+                table,
+                row,
+                index == 0,
+                &(range.start - offset..range.end - offset),
+            );
+        }
+        if let Some(part) = relative_range(range, offset, length) {
+            copied += part.len();
+            pieces.push((
+                index == 0,
+                table_row_fragment(table, row, index == 0, &part)?,
+            ));
+        }
+        offset += length;
+    }
+    if copied != range.len() || pieces.len() < 2 {
+        return None;
+    }
+    // A range crossing body rows omits its common TBODY ancestor. If it
+    // crosses from header to body instead, preserve those two sections,
+    // not the common TABLE ancestor and not a manufactured Markdown table.
+    let crosses_sections = pieces[0].0 && pieces.iter().any(|(header, _)| !*header);
+    let mut output = Fragment::default();
+    let mut body = false;
+    for (header, part) in pieces {
+        if crosses_sections {
+            if header {
+                output.html.push_str("<thead>");
+            } else if !body {
+                output.html.push_str("<tbody>");
+                body = true;
+            }
+        }
+        output.text.push_str(&part.text);
+        let _ = write!(output.html, "<tr>{}</tr>", part.html);
+        if crosses_sections && header {
+            output.html.push_str("</thead>");
+        }
+    }
+    if crosses_sections && body {
+        output.html.push_str("</tbody>");
+    }
+    payload_from_fragment(output)
 }
 
 fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
@@ -926,26 +997,7 @@ fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
                 html: format!("<meta charset=\"utf-8\">{}", html_text(selected)),
             })
         }
-        PreviewBlock::Table(table) => {
-            let mut offset = 0;
-            for (index, row) in table_rows(table).enumerate() {
-                let length = row.iter().map(|runs| runs_len(runs)).sum::<usize>();
-                if range.start >= offset && range.end <= offset + length {
-                    return same_table_row_selection(
-                        table,
-                        row,
-                        index == 0,
-                        &(range.start - offset..range.end - offset),
-                    );
-                }
-                offset += length;
-            }
-            let selected = clip_table(table, range);
-            if table_units(&selected) != range.len() {
-                return None;
-            }
-            full_document(&[PreviewBlock::Table(selected)])
-        }
+        PreviewBlock::Table(table) => inside_table(table, range),
         PreviewBlock::Rule => None,
     }
 }
@@ -1046,6 +1098,34 @@ mod tests {
                 .unwrap()
                 .text
                 .contains("| --- | ---: |")
+        );
+    }
+
+    #[test]
+    fn inside_table_copy_keeps_rows_or_sections_without_inventing_a_table() {
+        let blocks =
+            preview_blocks("| Name | Value |\n| --- | ---: |\n| Alpha | Beta |\n| Gamma | Delta |")
+                .unwrap();
+        let rows = range_selection(&blocks, 11..25).unwrap();
+        assert_eq!(rows.text, "phaBetaGammaDe");
+        assert_eq!(
+            rows.html,
+            r#"<meta charset="utf-8"><tr><td>pha</td><td style="text-align: right;">Beta</td></tr><tr><td>Gamma</td><td style="text-align: right;">De</td></tr>"#
+        );
+        let sections = range_selection(&blocks, 2..14).unwrap();
+        assert_eq!(sections.text, "meValueAlpha");
+        let empty =
+            preview_blocks("| First | Empty | Third |\n| --- | --- | --- |\n| Alpha | | Beta |")
+                .unwrap();
+        let selected = range_selection(&empty, 17..22).unwrap();
+        assert_eq!(selected.text, "phaBe");
+        assert_eq!(
+            selected.html,
+            r#"<meta charset="utf-8"><td>pha</td><td></td><td>Be</td>"#
+        );
+        assert_eq!(
+            sections.html,
+            r#"<meta charset="utf-8"><thead><tr><th>me</th><th style="text-align: right;">Value</th></tr></thead><tbody><tr><td>Alpha</td></tr></tbody>"#
         );
     }
 

@@ -249,8 +249,9 @@ impl Editor {
         reveal_positioned: &Cell<bool>,
         viewport: Size,
     ) -> Widget {
-        let text_width = viewport.width;
-        use crate::empty_workspace::{MUTED, label};
+        let inset = code_inset();
+        let text_width = (viewport.width - 2.0 * inset).max(1.0);
+        use crate::empty_workspace::label;
         self.revision.get();
         let (geometry, flat_width) = {
             let session = self.queue.borrow();
@@ -292,7 +293,9 @@ impl Editor {
         } else {
             None
         };
-        let normal_numbers = monospace(12.0).color(MUTED);
+        // Pierre's 65% Lab foreground mix resolves to #565656 in the
+        // pinned light desktop image, separate from the general UI muted ink.
+        let normal_numbers = monospace(12.0).color(Color::rgba(86, 86, 86, 255));
         let numbers: Widget = if let Some((top, _)) = reveal_range.filter(|_| from_markdown_link) {
             let (before, number, after) =
                 split_gutter_label(&geometry.numbers, (top / 20.0) as usize);
@@ -314,7 +317,7 @@ impl Editor {
         let gutter = Container::new()
             .width(GUTTER)
             .alignment(Alignment::TOP_RIGHT)
-            .padding(EdgeInsets::only(0.0, 0.0, 10.0, 0.0))
+            .padding(EdgeInsets::only(0.0, 0.0, inset, 0.0))
             .child(numbers);
 
         let editor = self.clone();
@@ -353,12 +356,18 @@ impl Editor {
             SingleActivator::new(KeyboardKey::Character("s".into()), primary).with_repeats(false),
             move || request.flush(),
         );
+        // The shipped Pierre [data-line] cell owns padding-inline: 1ch.
+        // Measure the zero's advance through the same face as EditableText.
+        let padding = EdgeInsets::symmetric(inset, 0.0);
         let text_field: Widget = if wrap {
-            field.into()
+            Container::new().padding(padding).child(field).into()
         } else {
-            // Give the editor its measured finite intrinsic width. The
-            // scroll viewport can then reveal the remainder of each line.
-            SingleChildScrollView::new(SizedBox::new().width(flat_width).child(field))
+            // Give the editor its measured finite intrinsic width. Padding
+            // scrolls with the same line content rather than the fixed gutter.
+            let code = Container::new()
+                .padding(padding)
+                .child(SizedBox::new().width(flat_width).child(field));
+            SingleChildScrollView::new(code)
                 .scroll_direction(Axis::Horizontal)
                 .into()
         };
@@ -534,6 +543,28 @@ fn monospace(size: f32) -> TextStyle {
         .line_height_absolute(20.0)
 }
 
+fn code_inset() -> f32 {
+    thread_local! {
+        static WIDTH: Cell<Option<f32>> = const { Cell::new(None) };
+    }
+    WIDTH.with(|cache| {
+        if let Some(width) = cache.get() {
+            return width;
+        }
+        let width = incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new("0").style(monospace(13.0)),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or(0.0);
+        if width > 0.0 {
+            cache.set(Some(width));
+        }
+        width
+    })
+}
+
 fn unwrapped_width(text: &str, viewport: f32) -> f32 {
     // An additional caret width avoids wrapping the last glyph on a
     // subpixel boundary. The editor, not the gutter, owns horizontal scroll.
@@ -623,6 +654,19 @@ mod tests {
         assert_eq!(centered_reveal_scroll(880.0, 20.0, 400.0, 900.0), 500.0);
         assert_eq!(centered_reveal_scroll(100.0, 20.0, 400.0, 140.0), 0.0);
         assert_eq!(split_gutter_label("1\n\n2\n3", 2), ("1\n\n", "2", "\n3"));
+    }
+
+    #[test]
+    fn source_code_padding_is_exactly_one_measured_monospace_character() {
+        let expected = incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new("0").style(monospace(13.0)),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap();
+        assert_eq!(code_inset(), expected);
+        assert!((7.0..9.0).contains(&expected));
     }
 
     #[test]

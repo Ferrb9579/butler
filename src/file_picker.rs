@@ -875,7 +875,7 @@ impl Files {
         let toggle_explorer = self.show_explorer.clone();
         let explorer_profile = self.explorer_profile.clone();
         let explorer_resize = self.explorer_resize.clone();
-        let breadcrumb_title = format!("{project}  ›  {}", location.replace('/', "  ›  "));
+        let breadcrumb_path = file_breadcrumbs(project, &location);
         let wrap = self
             .wrap_overrides
             .get()
@@ -989,22 +989,7 @@ impl Files {
             .child(
                 Row::new(
                     Vec::<Option<Widget>>::from([
-                        Some(
-                            Expanded::new(
-                                Widget::from(
-                                    Text::new(breadcrumb_title)
-                                        .max_lines(Some(1))
-                                        .overflow(TextOverflow::Ellipsis)
-                                        .style(
-                                            crate::typography::interface()
-                                                .font_size(12.0)
-                                                .color(MUTED),
-                                        ),
-                                )
-                                .accessibility_label(location),
-                            )
-                            .into(),
-                        ),
+                        Some(Expanded::new(breadcrumb_path).into()),
                         render_button,
                         Some(wrap_button),
                         Some(
@@ -1995,6 +1980,88 @@ impl Files {
         .alignment(Alignment::TOP_CENTER)
         .into()
     }
+}
+
+fn file_breadcrumbs(project: &str, location: &str) -> Widget {
+    let paths = std::iter::once(project)
+        .chain(
+            location
+                .split(['/', '\\'])
+                .filter(|section| !section.is_empty()),
+        )
+        .collect::<Vec<_>>();
+    let mut labels: Vec<Widget> = Vec::with_capacity(paths.len() * 2);
+    for (index, name) in paths.iter().enumerate() {
+        let active = index + 1 == paths.len();
+        if index != 0 {
+            // Shipped FolderContentsMenu trigger: mx-0.5, 16×20 box,
+            // with the same original 14px chevron within it.
+            labels.push(
+                Container::new()
+                    .width(16.0)
+                    .height(20.0)
+                    .margin(EdgeInsets::symmetric(2.0, 0.0))
+                    .alignment(Alignment::CENTER)
+                    .child(icon("chevron-right", 14.0, Color::rgba(113, 113, 122, 153)))
+                    .into(),
+            );
+        }
+        let style = crate::typography::interface()
+            .font_size(12.0)
+            .line_height_absolute(16.0)
+            .font_weight(if active {
+                FontWeight::W500
+            } else {
+                FontWeight::W400
+            })
+            .color(if active {
+                Color::rgba(24, 24, 27, 255)
+            } else {
+                MUTED
+            });
+        let text = Text::new(*name)
+            .soft_wrap(false)
+            .max_lines(Some(1))
+            .overflow(TextOverflow::Ellipsis)
+            .style(style);
+        labels.push(
+            ConstrainedBox::new(
+                Constraints::new(0.0, 160.0, 0.0, f32::INFINITY),
+                Container::new()
+                    .padding(EdgeInsets::symmetric(2.0, 0.0))
+                    .child(text),
+            )
+            .into(),
+        );
+    }
+    let contents = Widget::from(
+        Row::new(labels)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+    );
+    let view = LayoutBuilder::new(move |_, constraints| {
+        let width = if constraints.max_width().is_finite() {
+            constraints.max_width()
+        } else {
+            0.0
+        };
+        // w-max min-w-full: short paths stay leading-aligned, and long
+        // paths start scrolled to the current file rather than hiding it.
+        let scene = ConstrainedBox::new(
+            Constraints::new(width, f32::INFINITY, 0.0, f32::INFINITY),
+            contents.clone(),
+        );
+        SingleChildScrollView::new(scene)
+            .scroll_direction(Axis::Horizontal)
+            .reverse(true)
+            .into()
+    });
+    incular::widgets::Semantics::new(view)
+        .container(true)
+        .explicit_child_nodes(true)
+        .role(SemanticRole::Group)
+        .label(location)
+        .into()
 }
 
 fn highlighted_excerpt(text: &str, start: usize, end: usize) -> Widget {

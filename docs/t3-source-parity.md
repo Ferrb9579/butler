@@ -449,3 +449,12 @@ that message. Older records and cross-project indexing are still unported.
   and Escape focus restoration, both clipboard formats, and the
   confirmed-copy state reset. Paired X11 keyboard and hover tests are
   independent of the already verified native pointer route.
+- `FileBreadcrumbs.tsx:52–73,255–313` and
+  `FilePreviewPanel.tsx:1534–1556`: source file paths use 12 px labels
+  capped at 160 px, with 2 px insets, 14 px shipped chevrons inside
+  16 × 20 px boxes and semibold-looking W500 on the active filename.
+  The file viewport uses Pierre's own bundled `[data-line]`
+  one-character horizontal padding and native light gutter ink.
+  A deep-path application fixture proves the active filename is
+  actually painted after horizontal scrolling and the full path
+  remains exposed. Folder navigation and the dropdown remain open.

@@ -9,6 +9,7 @@ on:
       - 'Cargo.lock'
       - 'scripts/capture-desktop-startup.sh'
       - 'scripts/diagnose-reference-find.cjs'
+      - 'scripts/reference-style-audit.test.cjs'
       - 'src/**'
   workflow_dispatch:
 
@@ -17,7 +18,9 @@ permissions:
 
 concurrency:
   group: native-startup-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep the running native evidence when the next checkpoint is pushed.
+  # The single concurrency group still prevents overlapping desktop captures.
+  cancel-in-progress: false
 
 jobs:
   capture:
@@ -39,6 +42,8 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           cargo +1.100.0 build --locked
           cargo +1.100.0 test --locked
+      - name: Test bounded reference style audit
+        run: node --test scripts/reference-style-audit.test.cjs
       - name: Verify and extract pinned reference
         run: |
           mkdir -p artifacts/reference
