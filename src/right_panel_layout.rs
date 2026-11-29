@@ -13,6 +13,7 @@ pub(crate) struct Scope {
 #[derive(Clone)]
 pub(crate) struct Layout {
     maximized: Signal<BTreeSet<Scope>>,
+    hidden: Signal<BTreeSet<Scope>>,
     panel_focus: FocusNode,
 }
 
@@ -20,12 +21,35 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             maximized: Signal::new(BTreeSet::new()),
+            hidden: Signal::new(BTreeSet::new()),
             panel_focus: FocusNode::new(),
         }
     }
 }
 
 impl Layout {
+    pub fn hidden(&self, scope: &Scope) -> bool {
+        self.hidden.get().contains(scope)
+    }
+
+    pub fn show(&self, scope: &Scope) {
+        let mut hidden = self.hidden.get();
+        if hidden.remove(scope) {
+            self.hidden.set(hidden);
+        }
+    }
+
+    fn hide(&self, scope: &Scope) {
+        let mut maximized = self.maximized.get();
+        if maximized.remove(scope) {
+            self.maximized.set(maximized);
+        }
+        let mut hidden = self.hidden.get();
+        if hidden.insert(scope.clone()) {
+            self.hidden.set(hidden);
+        }
+    }
+
     pub fn control(&self, scope: Scope, width: f32, sidebar_open: bool) -> Control {
         // The primary workspace Row keeps the sidebar and both dividers.
         let available = (width - if sidebar_open { 256.0 } else { 0.0 } - 1.0).max(1.0);
@@ -45,6 +69,18 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    pub fn hidden(&self) -> bool {
+        self.layout.hidden(&self.scope)
+    }
+
+    pub fn toggle_visibility(&self) {
+        if self.hidden() {
+            self.layout.show(&self.scope);
+        } else {
+            self.layout.hide(&self.scope);
+        }
+    }
+
     pub fn maximized(&self) -> bool {
         self.layout.maximized.get().contains(&self.scope)
     }
@@ -142,6 +178,34 @@ fn glyph(maximized: bool) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visibility_is_scoped_and_hiding_clears_maximize() {
+        let layout = Layout::default();
+        let scope = Scope {
+            root: "project".into(),
+            thread: Uuid::new_v4(),
+        };
+        let a = layout.control(scope.clone(), 1280.0, true);
+        let b = layout.control(
+            Scope {
+                root: scope.root,
+                thread: Uuid::new_v4(),
+            },
+            1280.0,
+            true,
+        );
+        assert!(!a.hidden());
+        a.toggle();
+        assert!(a.maximized());
+        a.toggle_visibility();
+        assert!(a.hidden());
+        assert!(!a.maximized());
+        assert!(!b.hidden());
+        a.toggle_visibility();
+        assert!(!a.hidden());
+        assert_eq!(a.width(540.0), 540.0);
+    }
 
     #[test]
     fn maximize_is_scoped_and_restores_the_portion_without_touching_normal_width() {

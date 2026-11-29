@@ -212,11 +212,13 @@ fn application_with_services(
     let picker = Signal::new(Picker::Closed);
     let root_palette = root_palette::RootPalette::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let files = file_picker::Files::new(profile.clone(), details_clipboard.clone())
+        .with_panel_layout(right_layout.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
+        .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let commit_session = git_commit_session::Session::default();
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -275,7 +277,22 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_review_find({
         let review = diff_panel.clone();
-        move |code, shift| review.find_shortcut(code, shift)
+        let selected = selected_thread.clone();
+        let project = active_project.clone();
+        move |code, shift| {
+            let Some(turn) = selected.get() else {
+                return false;
+            };
+            let Workspace::Local(root) = turn.workspace else {
+                return false;
+            };
+            project.get().is_some_and(|row| row.root == root)
+                && review.active_in(&right_panel_layout::Scope {
+                    root,
+                    thread: turn.id,
+                })
+                && review.find_shortcut(code, shift)
+        }
     });
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_modal_dismiss({
@@ -730,6 +747,38 @@ fn application_with_services(
                         .or(file_panel)
                 };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let right_hidden = right_control
+                    .as_ref()
+                    .is_some_and(|control| control.hidden());
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                shell_keys.set_right_panel_toggle(
+                    right_control
+                        .clone()
+                        .filter(|_| file_panel.is_some())
+                        .map(|control| {
+                            let project = active_project.clone();
+                            let selected = selected_thread.clone();
+                            let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                                if !project
+                                    .get()
+                                    .is_some_and(|row| row.root == control.scope.root)
+                                    || !selected.get().is_some_and(|turn| {
+                                        turn.id == control.scope.thread
+                                            && turn.workspace
+                                                == Workspace::Local(control.scope.root.clone())
+                                    })
+                                {
+                                    return false;
+                                }
+                                control.toggle_visibility();
+                                true
+                            });
+                            run
+                        }),
+                );
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel = file_panel.filter(|_| !right_hidden);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = right_control.filter(|_| file_panel.is_some());
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_maximized = right_control
@@ -770,6 +819,7 @@ fn application_with_services(
                     let selected = selected_thread.clone();
                     let review = diff_panel.clone();
                     let file_views = files.clone();
+                    let layout = right_layout.clone();
                     let close: Rc<dyn Fn() -> bool> = Rc::new(move || {
                         if !active
                             .get()
@@ -779,6 +829,14 @@ fn application_with_services(
                         }
                         let selection = selected.get();
                         if selection.as_ref().map(|turn| turn.id) != current_thread {
+                            return false;
+                        }
+                        if let Some(turn) = &selection
+                            && layout.hidden(&right_panel_layout::Scope {
+                                root: expected_root.clone(),
+                                thread: turn.id,
+                            })
+                        {
                             return false;
                         }
                         // A Diff surface covers a file preview while visible.
@@ -7476,6 +7534,26 @@ mod ui_tests {
             wait_for("Maximize panel");
             wait_for("Preserve this chat body.");
 
+            restore();
+            wait_for("Restore panel size");
+            chord(KeyboardKey::Character("f".into()), Code::KeyF);
+            wait_for("Search diff");
+            let toggle = || {
+                sim.key_down(Code::AltLeft).unwrap();
+                chord(KeyboardKey::Character("b".into()), Code::KeyB);
+                sim.key_up(Code::AltLeft).unwrap();
+            };
+            toggle();
+            wait_for("Preserve this chat body.");
+            assert!(sim.focus("Search diff").is_err());
+            chord(KeyboardKey::Character("w".into()), Code::KeyW);
+            chord(KeyboardKey::Character("f".into()), Code::KeyF);
+            wait_for("Find in thread");
+            sim.press_key(KeyboardKey::Named(NamedKey::Escape), Code::Escape)
+                .unwrap();
+            toggle();
+            wait_for("Maximize panel");
+            wait_for("Search diff");
             restore();
             wait_for("Restore panel size");
             sim.click("Close diff").unwrap();

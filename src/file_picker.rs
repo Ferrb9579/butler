@@ -138,6 +138,7 @@ pub struct Files {
     large_files: Rc<RefCell<std::collections::HashMap<FileKey, crate::large_file_pane::Pane>>>,
     file_generation: Rc<Cell<u64>>,
     opened: Signal<Vec<Rc<OpenedFile>>>,
+    panel_layout: Option<crate::right_panel_layout::Layout>,
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, FileViewport>>>,
     image_zoom: Signal<Vec<(FileKey, f32)>>,
@@ -194,6 +195,7 @@ impl Files {
             large_files: Default::default(),
             file_generation: Default::default(),
             opened: Signal::new(Vec::new()),
+            panel_layout: None,
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
             image_zoom: Signal::new(Vec::new()),
@@ -607,6 +609,11 @@ impl Files {
         }
     }
 
+    pub fn with_panel_layout(mut self, layout: crate::right_panel_layout::Layout) -> Self {
+        self.panel_layout = Some(layout);
+        self
+    }
+
     pub fn open_path(
         &self,
         root: PathBuf,
@@ -625,6 +632,12 @@ impl Files {
         line: Option<usize>,
         from_markdown_link: bool,
     ) {
+        if let (Some(layout), Some(thread)) = (&self.panel_layout, thread) {
+            layout.show(&crate::right_panel_layout::Scope {
+                root: root.clone(),
+                thread,
+            });
+        }
         let key = FileKey { root, thread, path };
         let standalone = self
             .opened

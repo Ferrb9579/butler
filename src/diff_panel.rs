@@ -709,6 +709,7 @@ impl PatchQueue {
 pub struct Pane {
     profile: Option<Profile>,
     owner: Signal<Option<Owner>>,
+    panel_layout: Option<crate::right_panel_layout::Layout>,
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
     wrap: Signal<bool>,
@@ -767,6 +768,7 @@ impl Pane {
             ignore_whitespace: Signal::new(false),
             hide_test_files: Signal::new(hide_test_files),
             owner: Signal::new(None),
+            panel_layout: None,
             select_commit: Signal::new(false),
             expanded: Signal::new(BTreeSet::new()),
             request: Signal::new(0),
@@ -1149,7 +1151,29 @@ impl Pane {
         self.expanded.set(BTreeSet::new());
     }
 
+    pub fn with_panel_layout(mut self, layout: crate::right_panel_layout::Layout) -> Self {
+        self.panel_layout = Some(layout);
+        self
+    }
+
+    pub fn active_in(&self, scope: &crate::right_panel_layout::Scope) -> bool {
+        !self
+            .panel_layout
+            .as_ref()
+            .is_some_and(|layout| layout.hidden(scope))
+            && self
+                .owner
+                .get()
+                .is_some_and(|owner| owner.thread == scope.thread && owner.root == scope.root)
+    }
+
     pub fn open(&self, thread: Uuid, root: PathBuf) {
+        if let Some(layout) = &self.panel_layout {
+            layout.show(&crate::right_panel_layout::Scope {
+                root: root.clone(),
+                thread,
+            });
+        }
         self.find.reset();
         self.base_menu.close();
         self.copies.reset();
@@ -1173,7 +1197,24 @@ impl Pane {
     }
 
     pub fn toggle(&self, thread: Uuid, root: &std::path::Path) {
-        if !self.close_for(thread, root) {
+        let scope = crate::right_panel_layout::Scope {
+            root: root.to_owned(),
+            thread,
+        };
+        if self
+            .panel_layout
+            .as_ref()
+            .is_some_and(|layout| layout.hidden(&scope))
+            && self
+                .owner
+                .get()
+                .is_some_and(|owner| owner.thread == thread && owner.root == scope.root)
+        {
+            // Revealing the retained Diff does not rebuild its search or selection.
+            if let Some(layout) = &self.panel_layout {
+                layout.show(&scope);
+            }
+        } else if !self.close_for(thread, root) {
             self.open(thread, root.to_owned());
         }
     }
