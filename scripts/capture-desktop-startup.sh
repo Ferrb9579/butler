@@ -947,10 +947,21 @@ capture_native_populated_archive() {
 # Butler-only smoke capture. T3's packaged local backend can grant write
 # access; its connected route is not a visual comparison for this state.
 capture_native_keybindings_catalog() {
-  local window=$1 prefix="$out/butler-keybindings-disconnected" tick
-  local body='920x470+300+95' input='580x46+304+132'
+  local window=$1 prefix="$out/butler-keybindings-disconnected" tick point x y
+  local body='920x470+300+95' input='675x160+297+110'
   touch "$prefix-unverified" || return 1
-  click_settings_phrase "$window" "$prefix-target.png" '218x350+52+48' 'Keybindings' 180 161 || return 1
+  "${capture[@]}" -window "$window" "$prefix-target.png" || return 1
+  # Archive leaves the Settings rail scrolled. In the native failure artifact
+  # Keybindings was visible at the very top but outside broad OCR's text lines.
+  if point=$(settings_phrase "$prefix-target.png" '205x28+64+43' 'Keybindings' 7); then
+    read -r x y <<<"$point"
+    xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  else
+    # If it is completely above the viewport, scroll the verified sidebar area
+    # to the top first. Do not click a guessed row coordinate.
+    xdotool windowfocus "$window" mousemove --window "$window" 165 180 click --repeat 12 4 || return 1
+    click_settings_phrase "$window" "$prefix-target.png" '218x430+52+48' 'Keybindings' 165 180 || return 1
+  fi
   wait_for_settings_view "$window" "$prefix-open.png" 'Keybindings' 'Navigation' || return 1
   settings_phrase "$prefix-open.png" "$body" 'Connect an environment to change keybindings' 11 >/dev/null || return 1
   settings_phrase "$prefix-open.png" "$body" 'Command Palette Toggle' 11 >/dev/null || return 1

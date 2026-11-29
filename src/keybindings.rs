@@ -155,6 +155,22 @@ impl When {
         p.rest.trim_start().is_empty().then_some(ast)
     }
 
+    pub fn input_expression(&self) -> String {
+        fn operand(value: &When) -> String {
+            if matches!(value, When::And(..) | When::Or(..)) {
+                format!("({})", value.input_expression())
+            } else {
+                value.input_expression()
+            }
+        }
+        match self {
+            Self::Name(name) => name.clone(),
+            Self::Not(inner) => format!("!{}", operand(inner)),
+            Self::And(a, b) => format!("{} && {}", operand(a), operand(b)),
+            Self::Or(a, b) => format!("{} || {}", operand(a), operand(b)),
+        }
+    }
+
     pub fn matches(&self, context: &impl Fn(&str) -> bool) -> bool {
         match self {
             Self::Name(name) if name == "true" => true,
