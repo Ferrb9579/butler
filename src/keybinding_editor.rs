@@ -54,7 +54,7 @@ impl Scope {
                 profile,
                 grant: EnvironmentAccess {
                     keybindings_write: true,
-                    editor_operate: false,
+                    editor_operate: cfg!(any(target_os = "linux", target_os = "macos")),
                     keybindings_path_known: true,
                 },
             }],
@@ -72,6 +72,16 @@ impl Scope {
             connected: &connected,
         }
         .can_save_or_remove()
+    }
+
+    pub(super) fn editor_profile(&self) -> Option<&Profile> {
+        let id = self.primary.as_deref()?;
+        let target = self.targets.iter().find(|target| target.id == id)?;
+        let scope = ScopeAccess {
+            primary: Some(target.grant),
+            connected: &[],
+        };
+        scope.can_open_config().then_some(&target.profile)
     }
 
     pub(super) fn read_only_reason(&self) -> butler::keybinding_rows::ReadOnlyReason {

@@ -580,6 +580,62 @@ impl Profile {
         self.directory.join(KEYBINDING_CONFIG_FILE)
     }
 
+    /// Returns only the known, existing profile-owned file for a local
+    /// editor action. A directory or symlink is not the registered file.
+    pub fn existing_keybinding_editor_target(&self) -> io::Result<(PathBuf, PathBuf)> {
+        let profile = fs::canonicalize(&self.directory)?;
+        let target = profile.join(KEYBINDING_CONFIG_FILE);
+        let metadata = fs::symlink_metadata(&target)?;
+        if !metadata.is_file() || fs::canonicalize(&target)? != target {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The keybindings file is not a regular file in this profile.",
+            ));
+        }
+        Ok((profile, target))
+    }
+
+    /// Materialize factory rules only when an explicitly requested local
+    /// editor needs a missing file. Existing bytes are never changed.
+    pub fn prepare_keybinding_editor_target(&self) -> io::Result<(PathBuf, PathBuf)> {
+        use crate::{
+            keybinding_config::Entry,
+            keybindings::{When, defaults},
+        };
+        match self.existing_keybinding_editor_target() {
+            Ok(target) => return Ok(target),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let entries: Vec<_> = defaults()
+            .into_iter()
+            .map(|rule| Entry {
+                command: rule.command,
+                key: rule.shortcut.input(),
+                when: rule.when.as_ref().map(When::input_expression),
+            })
+            .collect();
+        let mut bytes = serde_json::to_vec_pretty(&entries)?;
+        bytes.push(b'\n');
+        // Publish a complete file under an exclusive name. If an editor or
+        // concurrent settings save wins, keep their content unchanged.
+        let (temporary, mut file) = self.create_pending_file("keybindings")?;
+        let target = self.keybinding_config_path();
+        let result = (|| {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            match fs::hard_link(&temporary, &target) {
+                Ok(()) => sync_directory(&self.directory)?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
+            self.existing_keybinding_editor_target()
+        })();
+        let _ = fs::remove_file(temporary);
+        result
+    }
+
     /// Reads the profile's local keybinding file. Missing means no custom
     /// rules. A malformed document is an error (the read side may surface the
     /// error alongside the defaults; the write side must not overwrite it).

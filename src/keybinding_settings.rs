@@ -8,13 +8,19 @@ use butler::{
     keybinding_rows::{self, Row as BindingRow, Source},
     keybindings::{RowData, Rule, catalog as default_rows, command_options, defaults, merge},
 };
-use incular::{prelude::*, runtime::Memo, widgets::StackFit};
+use incular::{
+    prelude::*,
+    runtime::Memo,
+    widgets::{RawTooltip, StackFit},
+};
 use std::{collections::HashSet, rc::Rc};
 
 #[path = "reference_keybindings_icon.rs"]
 mod artwork;
 #[path = "keybinding_editor.rs"]
 mod editor;
+#[path = "keybinding_open_config.rs"]
+mod open_config;
 #[path = "keybinding_row_menu.rs"]
 mod row_menu;
 use editor::{Editor, Scope};
@@ -133,6 +139,7 @@ pub(super) struct Keybindings {
     local: Memo<Option<Rc<[LocalRow]>>>,
     factory: Rc<[LocalRow]>,
     editor: Editor,
+    open_config: open_config::OpenConfig,
     scope: Signal<Option<Rc<Scope>>>,
     row_menus: row_menu::Menus,
     inline_editors: editor::inline::Sessions,
@@ -152,6 +159,7 @@ impl Keybindings {
             }),
             factory: profile_catalog(&[]).unwrap_or_default(),
             editor: Editor::new(),
+            open_config: open_config::OpenConfig::new(),
             scope: Signal::new(None),
             row_menus: row_menu::Menus::default(),
             inline_editors: editor::inline::Sessions::default(),
@@ -163,11 +171,14 @@ impl Keybindings {
     }
 
     pub(super) fn poll(&self, cx: &BuildContext) {
-        self.editor.poll(cx, self.scope.get_untracked().as_deref());
+        let scope = self.scope.get_untracked();
+        self.editor.poll(cx, scope.as_deref());
+        self.open_config.poll(cx, scope.as_deref());
     }
 
     pub(super) fn reset(&self) {
         self.editor.cancel();
+        self.open_config.clear_error();
         self.inline_editors.retain(|_| false);
         self.row_menus.retain(|_| false);
         self.input.set_text("");
@@ -189,8 +200,15 @@ impl Keybindings {
             };
             let editor_active = search.editor.active.get();
             let begin = search.editor.clone();
-            let inline_controls =
-                action_buttons(compact, writable && !editor_active, move || begin.begin());
+            let open = search.open_config.clone();
+            let enable_open = open.can_start(scope.as_deref());
+            let inline_controls = action_buttons(
+                compact,
+                writable && !editor_active,
+                move || begin.begin(),
+                enable_open,
+                move || open.request(),
+            );
             let controls: Widget = if compact {
                 Column::new([field, inline_controls])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -231,6 +249,15 @@ impl Keybindings {
             if !editor_active && let Some(error) = search.editor.failure() {
                 sections.push(label(
                     format!("Unable to change keybinding: {error}"),
+                    12.0,
+                    18.0,
+                    FontWeight::W400,
+                    crate::ui::DESTRUCTIVE,
+                ));
+            }
+            if let Some(error) = search.open_config.error() {
+                sections.push(label(
+                    format!("Unable to open keybindings file: {error}"),
                     12.0,
                     18.0,
                     FontWeight::W400,
@@ -399,7 +426,13 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
         .into()
 }
 
-fn action_buttons(compact: bool, enable_add: bool, add_keybinding: impl Fn() + 'static) -> Widget {
+fn action_buttons(
+    compact: bool,
+    enable_add: bool,
+    add_keybinding: impl Fn() + 'static,
+    enable_open: bool,
+    open_config: impl Fn() + 'static,
+) -> Widget {
     let height = if compact { 36.0 } else { 32.0 };
     let add = Row::new([
         icon("plus", 16.0, INK),
@@ -425,15 +458,19 @@ fn action_buttons(compact: bool, enable_add: bool, add_keybinding: impl Fn() + '
                 .enabled(enable_add)
                 .on_click(add_keybinding),
         ),
-        Widget::from(
+        RawTooltip::new(
+            "Open keybindings.json",
             Button::with_child("Open keybindings.json", artwork::file_json(INK))
                 .style(
                     ButtonStyle::new()
                         .fixed_size(Size::new(height, height))
                         .padding(EdgeInsets::ZERO),
                 )
-                .enabled(false),
-        ),
+                .enabled(enable_open)
+                .on_click(open_config),
+        )
+        .prefer_below(false)
+        .into(),
     ])
     .main_axis_size(MainAxisSize::Min)
     .spacing(8.0)
@@ -1286,6 +1323,129 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn open_json_needs_editor_permission_not_settings_write_and_surfaces_failure() {
+        use butler::{keybinding_rows::EnvironmentAccess, profile::Profile};
+        use std::{
+            fs,
+            path::PathBuf,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            thread,
+            time::{Duration, Instant},
+        };
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(
+            std::env::temp_dir().join(format!("butler-open-keybindings-{}", uuid::Uuid::new_v4())),
+        );
+        let profile = Profile::new(&temp.0);
+        profile.complete_onboarding().unwrap();
+        let mut settings = Keybindings::new(crate::local_keybindings::LocalKeybindings::new(Some(
+            &profile,
+        )));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let launched = calls.clone();
+        let intended = profile.clone();
+        settings.open_config = settings.open_config.with_open(Arc::new(move |profile| {
+            assert_eq!(*profile, intended);
+            launched.fetch_add(1, Ordering::SeqCst);
+            let (_, path) = profile
+                .prepare_keybinding_editor_target()
+                .map_err(|error| error.to_string())?;
+            assert_eq!(path.file_name().unwrap(), "keybindings.json");
+            Err("fixture editor could not launch".into())
+        }));
+        let grant = EnvironmentAccess {
+            keybindings_write: false,
+            editor_operate: true,
+            keybindings_path_known: true,
+        };
+        let allowed = Scope {
+            primary: Some("test".into()),
+            targets: vec![editor::Target {
+                id: "test".into(),
+                profile: profile.clone(),
+                grant,
+            }],
+        };
+        let mut revoked = allowed.clone();
+        revoked.targets[0].grant.editor_operate = false;
+        settings.scope.set(Some(Rc::new(allowed)));
+        let revoked = Rc::new(revoked);
+        let mut app = Application::new(move |cx| {
+            settings.poll(cx);
+            let gate = settings.scope.clone();
+            let revoked = revoked.clone();
+            Directionality::new(
+                TextDirection::Ltr,
+                Column::new([
+                    Widget::from(Button::new("Revoke fixture editor permission").on_click(
+                        move || {
+                            gate.set(Some(revoked.clone()));
+                        },
+                    )),
+                    Expanded::new(SingleChildScrollView::new(settings.view(false))).into(),
+                ]),
+            )
+            .into()
+        })
+        .unwrap();
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || {
+            let until = |name: &str| {
+                assert!(
+                    (0..120).any(|_| {
+                        if simulation.focus(name).is_ok() {
+                            true
+                        } else {
+                            thread::sleep(Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "could not focus {name}"
+                );
+            };
+            until("This connection can view keybindings but cannot change them.");
+            assert!(!profile.keybinding_config_path().exists());
+            assert!(simulation.click("Add keybinding").is_err());
+            simulation.click("Open keybindings.json").unwrap();
+            until("Unable to open keybindings file: fixture editor could not launch");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let entries: Vec<butler::keybinding_config::Entry> =
+                serde_json::from_slice(&fs::read(profile.keybinding_config_path()).unwrap())
+                    .unwrap();
+            assert_eq!(entries.len(), defaults().len());
+            simulation
+                .click("Revoke fixture editor permission")
+                .unwrap();
+            assert!(simulation.click("Open keybindings.json").is_err());
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(Size::new(1280.0, 800.0)), now)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("Open JSON fixture did not finish");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn workspace_keybindings_show_and_search_the_owned_desktop_catalog() {
         workspace_catalog_fixture(false);
     }
@@ -1353,7 +1513,7 @@ mod tests {
             simulation.click("Add keybinding").unwrap();
             simulation.focus("New keybinding").unwrap();
             simulation.click("Cancel new keybinding").unwrap();
-            assert!(simulation.click("Open keybindings.json").is_err());
+            simulation.focus("Open keybindings.json").unwrap();
             if saved_override {
                 simulation.type_into("Search keybindings", "f9").unwrap();
                 simulation.focus("Sidebar: Toggle").unwrap();

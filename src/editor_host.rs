@@ -148,6 +148,38 @@ impl Host {
         self.open_with(editor, Target::Folder(&self.workspace), launch)
     }
 
+    /// Open a validated file in this registered editor host after an
+    /// explicit app action. The filesystem and executable are revalidated
+    /// by the same plan as a workspace launch.
+    pub fn open_file(&self, editor: Editor, path: &Path) -> io::Result<()> {
+        self.open_file_with(editor, path, launch)
+    }
+
+    fn open_file_with(
+        &self,
+        editor: Editor,
+        path: &Path,
+        run: impl FnOnce(&LaunchPlan, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !path.starts_with(&self.workspace)
+            || !std::fs::symlink_metadata(path)?.is_file()
+            || path.canonicalize()?.as_path() != path
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The editor target changed.",
+            ));
+        }
+        self.open_with(
+            editor,
+            Target::File {
+                path,
+                position: None,
+            },
+            run,
+        )
+    }
+
     fn open_with(
         &self,
         editor: Editor,
@@ -225,6 +257,23 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        let file = workspace.join("keybindings.json");
+        fs::write(&file, "[]").unwrap();
+        host.open_file_with(selected, &file, |plan, workdir| {
+            assert_eq!(plan.executable, fake);
+            assert_eq!(plan.arguments, [file.as_os_str().to_owned()]);
+            assert_eq!(workdir, workspace);
+            Ok(())
+        })
+        .unwrap();
+        fs::remove_file(&file).unwrap();
+        let moved = workspace.join("unrelated.json");
+        fs::write(&moved, "[]").unwrap();
+        std::os::unix::fs::symlink(&moved, &file).unwrap();
+        assert!(
+            host.open_file_with(selected, &file, |_, _| panic!("symlink cannot launch"))
+                .is_err()
+        );
         fs::remove_file(&fake).unwrap();
         assert!(
             host.open_with(selected, Target::Folder(&workspace), |_, _| panic!(
