@@ -337,12 +337,7 @@ pub fn resolve_native<'a>(
         .flatten()
         .filter(|s| matches!(s.as_bytes(), [b'A'..=b'Z']))
         .map(str::to_ascii_lowercase);
-    let zoom_plus = logical == "+" && !event.modifiers.shift() && !event.modifiers.alt();
-    let position_key = if letter || zoom_plus && !physical.starts_with("Digit") {
-        logical
-    } else {
-        punctuation(event.code).unwrap_or(logical)
-    };
+    let position_key = native_shortcut_key(event, logical, &physical);
     resolve(
         rules,
         &[
@@ -359,6 +354,107 @@ pub fn resolve_native<'a>(
         mac,
         context,
     )
+}
+
+fn native_shortcut_key<'a>(event: &KeyboardEvent, logical: &'a str, code: &str) -> &'a str {
+    let letter = matches!(logical.as_bytes(), [b'a'..=b'z']);
+    let zoom_plus = logical == "+" && !event.modifiers.shift() && !event.modifiers.alt();
+    if letter || zoom_plus && !code.starts_with("Digit") {
+        logical
+    } else {
+        punctuation(event.code).unwrap_or(logical)
+    }
+}
+
+/// Recorder used by the Keybindings editor, which records layout punctuation
+/// except for Alt and US shifted glyphs at their own unshifted position.
+pub fn record_input(event: &KeyboardEvent, mac: bool, layout_character: bool) -> Option<String> {
+    if !event.state.is_down() || event.is_composing {
+        return None;
+    }
+    let logical = event.key.to_string().to_lowercase();
+    let logical = if logical == "esc" { "escape" } else { &logical };
+    let native = native_shortcut_key(event, logical, &event.code.to_string());
+    let recorded =
+        if layout_character && !event.modifiers.alt() && logical.encode_utf16().count() == 1 {
+            if event.modifiers.shift() && unshifted_us_key(logical) == Some(native) {
+                native
+            } else {
+                logical
+            }
+        } else {
+            native
+        };
+    if !supported_recorded_token(recorded) {
+        return None;
+    }
+    let modifiers = event.modifiers;
+    Some(
+        Shortcut {
+            key: recorded.to_owned(),
+            modifiers: Modifiers {
+                meta: !mac && modifiers.meta(),
+                ctrl: mac && modifiers.ctrl(),
+                shift: modifiers.shift(),
+                alt: modifiers.alt(),
+            },
+            primary: if mac {
+                modifiers.meta()
+            } else {
+                modifiers.ctrl()
+            },
+        }
+        .input(),
+    )
+}
+
+fn supported_recorded_token(token: &str) -> bool {
+    matches!(
+        token,
+        "escape"
+            | "arrowup"
+            | "arrowdown"
+            | "arrowleft"
+            | "arrowright"
+            | "enter"
+            | "tab"
+            | "backspace"
+            | "delete"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+    ) || token.encode_utf16().count() == 1
+        || token.strip_prefix('f').is_some_and(|digits| {
+            matches!(digits.len(), 1 | 2) && digits.bytes().all(|digit| digit.is_ascii_digit())
+        })
+}
+
+fn unshifted_us_key(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        "~" => "\x60",
+        "_" => "-",
+        "+" => "=",
+        "{" => "[",
+        "}" => "]",
+        "|" => "\\",
+        ":" => ";",
+        "\"" => "'",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
+        _ => return None,
+    })
 }
 
 fn punctuation(code: Code) -> Option<&'static str> {
@@ -493,6 +589,76 @@ mod tests {
         );
         alt_gr.is_composing = true;
         assert_eq!(resolve_native(&rules, &alt_gr, false, &ctx), None);
+    }
+
+    #[test]
+    fn recorder_round_trips_layout_punctuation_alt_and_platform_mod() {
+        use incular::core::{KeyboardKey, NamedKey};
+
+        let press = |logical: &str, code, modifiers| KeyboardEvent {
+            modifiers,
+            ..KeyboardEvent::key_down(KeyboardKey::Character(logical.into()), code)
+        };
+        let ctrl = NativeModifiers::CONTROL;
+        let mac = NativeModifiers::META;
+        let shift = NativeModifiers::SHIFT;
+        let alt = NativeModifiers::ALT;
+        for (event, is_mac, layout, expected) in [
+            (
+                press("K", Code::KeyK, mac | shift),
+                true,
+                false,
+                "mod+shift+k",
+            ),
+            (
+                press("K", Code::KeyK, ctrl | shift),
+                false,
+                false,
+                "mod+shift+k",
+            ),
+            (
+                press("@", Code::Digit2, mac | shift),
+                true,
+                false,
+                "mod+shift+2",
+            ),
+            (
+                press("@", Code::Digit2, mac | shift),
+                true,
+                true,
+                "mod+shift+2",
+            ),
+            (
+                press("@", Code::Quote, mac | shift),
+                true,
+                true,
+                "mod+shift+@",
+            ),
+            (press("#", Code::Backslash, mac), true, true, "mod+#"),
+            (press("'", Code::Backslash, shift), true, true, "shift+'"),
+            (press("¡", Code::Digit1, alt), true, true, "alt+1"),
+            (press("+", Code::NumpadAdd, ctrl), false, true, "mod++"),
+        ] {
+            let input = record_input(&event, is_mac, layout).unwrap();
+            assert_eq!(input, expected);
+            let rule = Rule::compile("fixture", &input, None).unwrap();
+            assert_eq!(
+                resolve_native(&[rule], &event, is_mac, &|_| false),
+                Some("fixture")
+            );
+        }
+        let alone = KeyboardEvent {
+            modifiers: mac,
+            ..KeyboardEvent::key_down(NamedKey::Meta, Code::MetaLeft)
+        };
+        assert_eq!(record_input(&alone, true, true), None);
+        let cancel = KeyboardEvent::key_down(NamedKey::Escape, Code::Escape);
+        assert_eq!(record_input(&cancel, true, true).as_deref(), Some("esc"));
+        let composing = KeyboardEvent {
+            is_composing: true,
+            ..cancel
+        };
+        assert_eq!(record_input(&composing, true, true), None);
     }
 
     #[test]
