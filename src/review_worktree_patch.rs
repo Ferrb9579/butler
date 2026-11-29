@@ -35,6 +35,14 @@ pub fn working_patch_with_whitespace(
     comparison: &FileComparison,
     hide_whitespace: bool,
 ) -> Result<Vec<u8>, WorktreeSummaryUnavailable> {
+    working_patch_with_context(comparison, hide_whitespace, false)
+}
+
+pub(super) fn working_patch_with_context(
+    comparison: &FileComparison,
+    hide_whitespace: bool,
+    expanded_context: bool,
+) -> Result<Vec<u8>, WorktreeSummaryUnavailable> {
     let summary = comparison.change_summary_with_whitespace(hide_whitespace)?;
     if summary == WorktreeSummary::Unchanged {
         return Ok(Vec::new());
@@ -121,18 +129,18 @@ pub fn working_patch_with_whitespace(
     .unwrap();
     let mut first = 0;
     let mut consumed = (0, 0);
-    const CONTEXT: usize = 3;
+    let context = if expanded_context { edits.len() } else { 3 };
     while let Some(next) = first_change(&edits, first) {
-        let start = next.saturating_sub(CONTEXT).max(first);
+        let start = next.saturating_sub(context).max(first);
         consumed = count(&edits[first..start], consumed);
         let mut last = next;
         while let Some(next) = first_change(&edits, last + 1) {
-            if next - last > CONTEXT * 2 + 1 {
+            if next - last > context * 2 + 1 {
                 break;
             }
             last = next;
         }
-        let end = (last + CONTEXT + 1).min(edits.len());
+        let end = (last + context + 1).min(edits.len());
         let counts = count(&edits[start..end], (0, 0));
         let range_start = |used, length| if length == 0 { used } else { used + 1 };
         writeln!(

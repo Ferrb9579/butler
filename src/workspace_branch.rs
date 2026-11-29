@@ -75,19 +75,32 @@ pub fn commit_file_patch(
     path: &[u8],
     ignore_whitespace: bool,
 ) -> Option<Vec<u8>> {
+    commit_file_patch_with_context(root, diff, path, ignore_whitespace, false)
+}
+
+/// Request collapsed context explicitly; the same path and immutable commit
+/// checks still apply. The bounded command never reads the working tree.
+pub fn commit_file_patch_with_context(
+    root: &Path,
+    diff: &CommitDiff,
+    path: &[u8],
+    ignore_whitespace: bool,
+    expanded_context: bool,
+) -> Option<Vec<u8>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        local::file_patch(
+        local::file_patch_with_context(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
             diff,
             path,
             ignore_whitespace,
+            expanded_context,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (root, diff, path, ignore_whitespace);
+        let _ = (root, diff, path, ignore_whitespace, expanded_context);
         None
     }
 }
@@ -295,9 +308,29 @@ pub fn working_review_patch_with_whitespace(
     previous: Option<&[u8]>,
     ignore_whitespace: bool,
 ) -> Option<Vec<u8>> {
+    working_review_patch_with_context(
+        root,
+        head,
+        baseline,
+        path,
+        previous,
+        ignore_whitespace,
+        false,
+    )
+}
+
+pub fn working_review_patch_with_context(
+    root: &Path,
+    head: &str,
+    baseline: &str,
+    path: &[u8],
+    previous: Option<&[u8]>,
+    ignore_whitespace: bool,
+    expanded_context: bool,
+) -> Option<Vec<u8>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        local::working_review_patch_with_whitespace(
+        local::working_review_patch_with_context(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
             head,
@@ -305,11 +338,20 @@ pub fn working_review_patch_with_whitespace(
             path,
             previous,
             ignore_whitespace,
+            expanded_context,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (root, head, baseline, path, previous, ignore_whitespace);
+        let _ = (
+            root,
+            head,
+            baseline,
+            path,
+            previous,
+            ignore_whitespace,
+            expanded_context,
+        );
         None
     }
 }
@@ -705,7 +747,8 @@ mod local {
         working_review_patch_with_whitespace(git, root, head, baseline, path, previous, false)
     }
 
-    pub(super) fn working_review_patch_with_whitespace(
+    #[cfg(test)]
+    fn working_review_patch_with_whitespace(
         git: &Path,
         root: &Path,
         head: &str,
@@ -713,6 +756,28 @@ mod local {
         path: &[u8],
         previous: Option<&[u8]>,
         ignore_whitespace: bool,
+    ) -> Option<Vec<u8>> {
+        working_review_patch_with_context(
+            git,
+            root,
+            head,
+            baseline,
+            path,
+            previous,
+            ignore_whitespace,
+            false,
+        )
+    }
+
+    pub(super) fn working_review_patch_with_context(
+        git: &Path,
+        root: &Path,
+        head: &str,
+        baseline: &str,
+        path: &[u8],
+        previous: Option<&[u8]>,
+        ignore_whitespace: bool,
+        expanded_context: bool,
     ) -> Option<Vec<u8>> {
         let directory = worktree(git, root)?;
         if review_head(git, &directory)? != head {
@@ -732,9 +797,15 @@ mod local {
             }
             value.committed = Some(original);
         }
-        let mut patch =
-            crate::review_worktree_patch::working_patch_with_whitespace(&value, ignore_whitespace)
-                .ok()?;
+        let mut patch = crate::review_worktree_patch::working_patch_with_context(
+            &value,
+            ignore_whitespace,
+            expanded_context,
+        )
+        .ok()?;
+        if expanded_context && patch.len() > DIFF_FILE_LIMIT {
+            return None;
+        }
         if previous.is_some() && patch.is_empty() {
             patch.extend_from_slice(
                 b"diff --git a/working-file b/working-file\nsimilarity index 100%\n",
@@ -1399,12 +1470,24 @@ mod local {
         ))
     }
 
-    pub(super) fn file_patch(
+    #[cfg(test)]
+    fn file_patch(
         git: &Path,
         root: &Path,
         diff: &CommitDiff,
         path: &[u8],
         ignore_whitespace: bool,
+    ) -> Option<Vec<u8>> {
+        file_patch_with_context(git, root, diff, path, ignore_whitespace, false)
+    }
+
+    pub(super) fn file_patch_with_context(
+        git: &Path,
+        root: &Path,
+        diff: &CommitDiff,
+        path: &[u8],
+        ignore_whitespace: bool,
+        expanded_context: bool,
     ) -> Option<Vec<u8>> {
         let file = diff
             .files()
@@ -1423,6 +1506,11 @@ mod local {
         }
         let mut args = diff_tree_args();
         args.push("--patch");
+        if expanded_context {
+            // The display reads bounded output and later proves exactly
+            // which line ranges the expansion may add to the current patch.
+            args.push("--unified=1048576");
+        }
         if ignore_whitespace {
             args.push("--ignore-all-space");
         }
@@ -1644,6 +1732,98 @@ mod local {
             fs::create_dir(&bare).unwrap();
             fixture_git(&bare, &["init", "--bare", "--template="]);
             assert_eq!(probe(git, &bare), None);
+        }
+
+        #[test]
+        fn complete_context_reads_keep_the_git_baseline_and_reject_a_stale_working_patch() {
+            use crate::review_context::expanded_gaps;
+            use crate::review_patch::parse_file_patch;
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let temp = Fixture::new();
+            let root = &temp.0;
+            const NAME: &str = "context source.txt";
+            let base: String = (1..=36)
+                .map(|n| format!("original line {n:02}\n"))
+                .collect();
+            let committed = base
+                .replace("original line 09", "committed amber line 09")
+                .replace("original line 26", "committed copper line 26");
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            let path = root.join(NAME);
+            fs::write(&path, &base).unwrap();
+            fixture_git(root, &["add", "--", NAME]);
+            fixture_git(root, &["commit", "-m", "Baseline"]);
+            fs::write(&path, &committed).unwrap();
+            fixture_git(root, &["add", "--", NAME]);
+            fixture_git(root, &["commit", "-m", "Two exact changes"]);
+            let directory = worktree(git, root).unwrap();
+            let head = read_head(git, &directory).unwrap();
+            let index = fs::read(root.join(".git/index")).unwrap();
+            let commit = probe_commit(git, root, &head, false).unwrap();
+            let partial =
+                file_patch_with_context(git, root, &commit, NAME.as_bytes(), false, false).unwrap();
+            let local = committed.replace("original line 18", "working teal line 18");
+            fs::write(&path, &local).unwrap();
+            let full =
+                file_patch_with_context(git, root, &commit, NAME.as_bytes(), false, true).unwrap();
+            let full = parse_file_patch(&full).unwrap();
+            let old = parse_file_patch(&partial).unwrap();
+            let gaps = expanded_gaps(&old, &full).unwrap();
+            assert_eq!(
+                gaps.iter().map(|gap| gap.lines.len()).collect::<Vec<_>>(),
+                [5, 10, 7]
+            );
+            assert_eq!(gaps[1].lines[5].text, b"original line 18");
+            assert!(
+                file_patch_with_context(git, root, &commit, b"not registered", false, true)
+                    .is_none()
+            );
+            let first = working_review_patch_with_context(
+                git,
+                root,
+                &head,
+                &head,
+                NAME.as_bytes(),
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            let full_live = working_review_patch_with_context(
+                git,
+                root,
+                &head,
+                &head,
+                NAME.as_bytes(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            let first = parse_file_patch(&first).unwrap();
+            let live = parse_file_patch(&full_live).unwrap();
+            let working_gaps = expanded_gaps(&first, &live).unwrap();
+            assert!(!working_gaps.is_empty());
+            assert_eq!(working_gaps[0].lines[0].text, b"original line 01");
+            let second = local.replace("original line 34", "new external edit");
+            fs::write(&path, &second).unwrap();
+            let stale = working_review_patch_with_context(
+                git,
+                root,
+                &head,
+                &head,
+                NAME.as_bytes(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            assert!(expanded_gaps(&first, &parse_file_patch(&stale).unwrap()).is_none());
+            assert_eq!(fs::read(&path).unwrap(), second.as_bytes());
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         }
 
         #[test]
