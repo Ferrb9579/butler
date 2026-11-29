@@ -1956,6 +1956,7 @@ mod offline_fixture {
 
 #[cfg(test)]
 mod ui_tests {
+    include!("archive_scope_ui_test.rs");
     use super::*;
     use incular::testing::Simulation;
     use std::{fs, thread, time::Duration};

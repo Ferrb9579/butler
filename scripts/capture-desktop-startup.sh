@@ -538,6 +538,15 @@ capture_archive_settings_empty() {
   rm -f -- "$marker"
 }
 
+archive_scope_header_in_frame() {
+  local screenshot=$1
+  local header='790x66+292+99'
+  settings_phrase "$screenshot" "$header" 'Applying settings for' 11 >/dev/null &&
+    settings_phrase "$screenshot" "$header" 'All projects' 11 >/dev/null &&
+    settings_phrase "$screenshot" "$header" 'across' 11 >/dev/null &&
+    settings_phrase "$screenshot" "$header" 'All environments' 11 >/dev/null
+}
+
 capture_native_populated_archive() {
   local window=$1 app=$2 prefix="$out/$2-archive-panel"
   local marker="$prefix-unverified" content='920x400+300+102'
@@ -548,6 +557,9 @@ capture_native_populated_archive() {
   settings_phrase "$prefix-open.png" "$content" 'Archived' 11 >/dev/null || return 1
   settings_phrase "$prefix-open.png" "$content" 'Created' 11 >/dev/null || return 1
   ! settings_phrase "$prefix-open.png" "$content" 'No archived threads' 11 >/dev/null || return 1
+  if archive_scope_header_in_frame "$prefix-open.png"; then
+    cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
+  fi
   printf '%s
 ' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No action was executed.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
@@ -574,6 +586,11 @@ verify_native_archive_panels() {
   cmp -s -- "$out/t3-archive-panel-notes.txt" "$out/butler-archive-panel-notes.txt" || return 1
   compare_frames t3-archive-panel-open butler-archive-panel-open archive-panel '926x408+304+95' || return 1
   rm -f -- "$out/archive-panel-pair-unverified"
+  if [[ -f "$out/t3-archive-scope-default.png" && -f "$out/butler-archive-scope-default.png" ]]; then
+    compare_frames t3-archive-scope-default butler-archive-scope-default archive-scope '790x66+292+99' || return 1
+  else
+    touch "$out/archive-scope-pair-unverified" || return 1
+  fi
 }
 
 assert_provider_gate() {

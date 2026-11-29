@@ -5,10 +5,15 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::{
-    projects::LocalProjects,
+    projects::{LocalProject, LocalProjects},
     threads::{ArchivedThread, ThreadStore, Workspace},
 };
-use incular::{image::ImageHandle, prelude::*, runtime::BuildContext, widgets::RawTooltip};
+use incular::{
+    image::ImageHandle,
+    prelude::*,
+    runtime::BuildContext,
+    widgets::{MenuController, RawMenuAnchor, RawTooltip, TapRegion},
+};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -31,10 +36,30 @@ struct Group {
     rows: Vec<ArchivedThread>,
 }
 
-#[derive(Default)]
-struct ViewState {
+#[derive(Clone, Default)]
+struct Snapshot {
+    projects: Vec<LocalProject>,
     groups: Vec<Group>,
     marks: BTreeMap<PathBuf, ImageHandle>,
+}
+
+impl Snapshot {
+    fn scoped_groups(&self, project: Option<&std::path::Path>) -> Vec<Group> {
+        self.groups
+            .iter()
+            .filter(|group| match (project, &group.workspace) {
+                (None, _) => true,
+                (Some(project), Workspace::Local(root)) => project == root,
+                (Some(_), Workspace::Scratch) => false,
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+#[derive(Default)]
+struct ViewState {
+    snapshot: Snapshot,
     error: Option<String>,
     settled: Option<u64>,
     busy: Option<u64>,
@@ -48,6 +73,10 @@ pub struct Archive {
     request: Signal<u64>,
     changed: Signal<u64>,
     action_error: Signal<Option<String>>,
+    project: Signal<Option<PathBuf>>,
+    local_only: Signal<bool>,
+    project_menu: MenuController,
+    environment_menu: MenuController,
 }
 
 impl Archive {
@@ -59,26 +88,19 @@ impl Archive {
             request: Signal::new(0),
             changed: Signal::new(0),
             action_error: Signal::new(None),
+            project: Signal::new(None),
+            local_only: Signal::new(false),
+            project_menu: MenuController::new(),
+            environment_menu: MenuController::new(),
         }
     }
 
-    fn snapshot(
-        store: Option<ThreadStore>,
-        projects: Option<LocalProjects>,
-    ) -> io::Result<Vec<Group>> {
-        let Some(store) = &store else {
-            return Ok(Vec::new());
-        };
-        let local = projects
-            .as_ref()
-            .map(LocalProjects::list)
-            .transpose()?
-            .unwrap_or_default();
+    fn snapshot_groups(store: &ThreadStore, local: &[LocalProject]) -> io::Result<Vec<Group>> {
         let mut groups = local
-            .into_iter()
+            .iter()
             .map(|project| Group {
                 title: project.title(),
-                workspace: Workspace::Local(project.root),
+                workspace: Workspace::Local(project.root.clone()),
                 rows: Vec::new(),
             })
             .collect::<Vec<_>>();
@@ -106,8 +128,17 @@ impl Archive {
     fn snapshot_with_marks(
         store: Option<ThreadStore>,
         projects: Option<LocalProjects>,
-    ) -> io::Result<(Vec<Group>, BTreeMap<PathBuf, ImageHandle>)> {
-        let groups = Self::snapshot(store, projects)?;
+    ) -> io::Result<Snapshot> {
+        let projects = projects
+            .as_ref()
+            .map(LocalProjects::list)
+            .transpose()?
+            .unwrap_or_default();
+        let groups = store
+            .as_ref()
+            .map(|store| Self::snapshot_groups(store, &projects))
+            .transpose()?
+            .unwrap_or_default();
         let marks = groups
             .iter()
             .filter_map(|group| match &group.workspace {
@@ -117,7 +148,11 @@ impl Archive {
                 Workspace::Scratch => None,
             })
             .collect();
-        Ok((groups, marks))
+        Ok(Snapshot {
+            projects,
+            groups,
+            marks,
+        })
     }
 
     pub fn refresh(&self) {
@@ -149,14 +184,12 @@ impl Archive {
                             .map_err(|_| "Could not read local archive.".into())
                             .and_then(|result| result.map_err(|error| error.to_string()));
                         match result {
-                            Ok((groups, marks)) => {
-                                state.groups = groups;
-                                state.marks = marks;
+                            Ok(snapshot) => {
+                                state.snapshot = snapshot;
                                 state.error = None;
                             }
                             Err(error) => {
-                                state.groups.clear();
-                                state.marks.clear();
+                                state.snapshot = Snapshot::default();
                                 state.error = Some(error);
                             }
                         }
@@ -169,26 +202,18 @@ impl Archive {
         }
     }
 
-    fn loaded(
-        &self,
-    ) -> (
-        Vec<Group>,
-        BTreeMap<PathBuf, ImageHandle>,
-        Option<String>,
-        bool,
-    ) {
+    fn loaded(&self) -> (Snapshot, Option<String>, bool) {
         self.changed.get();
         let request = self.request.get();
         let state = self.state.borrow();
         if state.settled == Some(request) {
             (
-                state.groups.clone(),
-                state.marks.clone(),
+                state.snapshot.clone(),
                 state.error.clone().or_else(|| self.action_error.get()),
                 false,
             )
         } else {
-            (Vec::new(), BTreeMap::new(), None, true)
+            (state.snapshot.clone(), None, true)
         }
     }
 
@@ -220,8 +245,19 @@ impl Archive {
     pub fn view(
         &self,
         refresh_active_history: impl Fn(uuid::Uuid, &Workspace) + Clone + 'static,
+        device: String,
+        compact: bool,
     ) -> Widget {
-        let (groups, marks, error, loading) = self.loaded();
+        let (snapshot, error, loading) = self.loaded();
+        let project = self.project.get();
+        let local_only = self.local_only.get();
+        let groups = if loading {
+            Vec::new()
+        } else {
+            snapshot.scoped_groups(project.as_deref())
+        };
+        let marks = snapshot.marks;
+        let projects = snapshot.projects;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -234,6 +270,17 @@ impl Archive {
                 // SettingsRow switches from a stacked group at 32rem of
                 // available row content. Section headings share its inset.
                 let pad = if width >= 600.0 { 16.0 } else { 12.0 };
+                let header = scope_header(
+                    &source,
+                    &projects,
+                    &marks,
+                    project.as_ref(),
+                    local_only,
+                    &device,
+                    compact,
+                    if compact { 12.0 } else { 16.0 },
+                );
+                let mut sections = vec![header];
                 if groups.is_empty() {
                     let title = if loading {
                         "Loading archived threads"
@@ -261,16 +308,16 @@ impl Archive {
                     let heading = Row::new([glyph, text(title, 14.0, 20.0, FontWeight::W500, INK)])
                         .spacing(8.0)
                         .cross_axis_alignment(CrossAxisAlignment::Center);
-                    return section(
+                    sections.push(section(
                         "Archived threads",
                         None,
                         vec![row(heading.into(), description, None, width, pad)],
                         pad,
-                    );
+                    ));
                 }
-
-                let mut sections = Vec::new();
-                if let Some(error) = error.as_deref() {
+                if !groups.is_empty()
+                    && let Some(error) = error.as_deref()
+                {
                     sections.push(text(error, 13.0, 18.0, FontWeight::W400, RED));
                 }
                 for group in &groups {
@@ -331,6 +378,269 @@ impl Archive {
         })
         .into()
     }
+}
+
+#[derive(Clone)]
+struct ScopeOption {
+    title: String,
+    secondary: Option<String>,
+    icon: Option<Widget>,
+}
+
+fn scope_row(prefix: &str, trigger: Widget) -> Widget {
+    Row::new([text(prefix, 14.0, 20.0, FontWeight::W400, MUTED), trigger])
+        .main_axis_size(MainAxisSize::Min)
+        .spacing(6.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scope_header(
+    archive: &Archive,
+    projects: &[LocalProject],
+    marks: &BTreeMap<PathBuf, ImageHandle>,
+    selected_project: Option<&PathBuf>,
+    local_only: bool,
+    device: &str,
+    compact: bool,
+    inset: f32,
+) -> Widget {
+    let mut project_paths = vec![None];
+    let mut projects_menu = vec![ScopeOption {
+        title: "All projects".into(),
+        secondary: None,
+        icon: None,
+    }];
+    let mut selected = selected_project.is_none().then_some(0);
+    for project in projects {
+        let title = project.title();
+        let secondary = projects
+            .iter()
+            .any(|other| other.root != project.root && other.title() == title)
+            .then(|| format!("{device} · {}", project.root.display()));
+        if selected_project == Some(&project.root) {
+            selected = Some(projects_menu.len());
+        }
+        project_paths.push(Some(project.root.clone()));
+        projects_menu.push(ScopeOption {
+            icon: Some(crate::project_icon_view::project_mark(
+                &title,
+                marks.get(&project.root),
+                14.0,
+            )),
+            title,
+            secondary,
+        });
+    }
+    let project_signal = archive.project.clone();
+    let project_menu = scope_menu(
+        archive.project_menu.clone(),
+        "Project scope",
+        "Unavailable project",
+        projects_menu,
+        selected,
+        compact,
+        move |index| {
+            if let Some(path) = project_paths.get(index) {
+                project_signal.set(path.clone());
+            }
+        },
+    );
+    let env_signal = archive.local_only.clone();
+    let env_menu = scope_menu(
+        archive.environment_menu.clone(),
+        "Environment scope",
+        "Unavailable environment",
+        vec![
+            ScopeOption {
+                title: "All environments".into(),
+                secondary: None,
+                icon: None,
+            },
+            ScopeOption {
+                title: device.into(),
+                secondary: None,
+                icon: Some(icon("monitor", 14.0, MUTED)),
+            },
+        ],
+        Some(usize::from(local_only)),
+        compact,
+        move |index| {
+            env_signal.set(index == 1);
+        },
+    );
+    // T3 SettingsScopeSentence: independent inline groups, gap-x-1.5, gap-y-1.
+    Container::new()
+        .padding(EdgeInsets::symmetric(inset, 0.0))
+        .child(
+            Wrap::new([
+                scope_row("Applying settings for", project_menu),
+                scope_row(if local_only { "on" } else { "across" }, env_menu),
+            ])
+            .spacing(6.0)
+            .run_spacing(4.0),
+        )
+        .into()
+}
+
+fn scope_menu(
+    controller: MenuController,
+    axis: &'static str,
+    unavailable: &'static str,
+    options: Vec<ScopeOption>,
+    selected: Option<usize>,
+    compact: bool,
+    on_select: impl Fn(usize) + 'static,
+) -> Widget {
+    let current = selected.and_then(|index| options.get(index));
+    let caption = current.map_or(unavailable, |option| option.title.as_str());
+    let mut items = Vec::new();
+    if let Some(glyph) = current.and_then(|option| option.icon.clone()) {
+        items.push(glyph);
+    }
+    items.push(text(
+        caption,
+        if compact { 16.0 } else { 14.0 },
+        20.0,
+        FontWeight::W500,
+        INK,
+    ));
+    items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
+    let toggle = controller.clone();
+    let trigger = Button::with_child(
+        format!("{axis}: {caption}"),
+        Row::new(items)
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+    )
+    .style(
+        ButtonStyle::new()
+            .height(if compact { 32.0 } else { 28.0 })
+            .padding(EdgeInsets::symmetric(9.0, 0.0)),
+    )
+    .on_click(move || {
+        if toggle.is_open() {
+            toggle.close();
+        } else {
+            toggle.open(None);
+        }
+    });
+    let choose = Rc::new(on_select);
+    let close = controller.clone();
+    RawMenuAnchor::new(controller, move |_, layout| {
+        let width = 296.0_f32.min((layout.overlay_size.width - 32.0).max(0.0));
+        let height_per_row = if compact { 32.0 } else { 28.0 };
+        let mut rows = Vec::new();
+        let mut total_height = 8.0;
+        for (index, option) in options.iter().enumerate() {
+            let row_height = if option.secondary.is_some() {
+                height_per_row + 16.0
+            } else {
+                height_per_row
+            };
+            let close = close.clone();
+            let choose = choose.clone();
+            let mut label = vec![text(
+                &option.title,
+                if compact { 16.0 } else { 14.0 },
+                20.0,
+                FontWeight::W400,
+                INK,
+            )];
+            if let Some(secondary) = &option.secondary {
+                label.push(text(secondary, 12.0, 16.0, FontWeight::W400, MUTED));
+            }
+            let mut items = Vec::new();
+            items.extend(option.icon.clone());
+            items.push(
+                Expanded::new(
+                    Column::new(label)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start),
+                )
+                .into(),
+            );
+            if selected == Some(index) {
+                items.push(icon("check", 14.0, MUTED));
+            }
+            let accessible = option.secondary.as_ref().map_or_else(
+                || option.title.clone(),
+                |detail| format!("{}, {detail}", option.title),
+            );
+            rows.push(Widget::from(
+                Button::with_child(
+                    accessible,
+                    Row::new(items)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .spacing(8.0)
+                        .into(),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .background(Color::TRANSPARENT)
+                        .height(row_height)
+                        .border_radius(4.0)
+                        .padding(EdgeInsets::symmetric(8.0, 0.0)),
+                )
+                .on_click(move || {
+                    close.close();
+                    choose(index);
+                }),
+            ));
+            total_height += row_height;
+            if index == 0 && options.len() > 1 {
+                rows.push(Container::new().height(1.0).color(DIVIDER).into());
+                total_height += 1.0;
+            }
+        }
+        let anchor = layout.anchor_rect;
+        let available = layout.overlay_size;
+        let below = anchor.origin.y + anchor.size.height + 4.0;
+        let space_below = (available.height - below - 8.0).max(0.0);
+        let space_above = (anchor.origin.y - 12.0).max(0.0);
+        let place_below = total_height <= space_below || space_below >= space_above;
+        let height = total_height.min(if place_below {
+            space_below
+        } else {
+            space_above
+        });
+        let y = if place_below {
+            below
+        } else {
+            anchor.origin.y - height - 4.0
+        };
+        let x = anchor
+            .origin
+            .x
+            .clamp(16.0, (available.width - width - 16.0).max(16.0));
+        let plate = Container::new()
+            .height(height)
+            .width(width)
+            .padding(EdgeInsets::all(4.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::rgba(255, 255, 255, 235))
+                    .border(Border::new(1.0, BORDER))
+                    .border_radius(BorderRadius::circular(8.0)),
+            )
+            .child(SingleChildScrollView::new(
+                Column::new(rows)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .main_axis_size(MainAxisSize::Min),
+            ));
+        let dismiss = close.clone();
+        let grouped = TapRegion::new(plate)
+            .group_id(layout.tap_region_group_id.clone())
+            .on_tap_outside(move |_| dismiss.close());
+        Stack::new([Positioned::new(grouped).left(x).top(y).width(width)]).into()
+    })
+    .use_root_overlay(true)
+    .child(trigger)
+    .into()
 }
 
 fn action_style(border: Color) -> ButtonStyle {
@@ -481,7 +791,16 @@ mod tests {
                     .unwrap();
             }
         }
-        let (groups, marks) = Archive::snapshot_with_marks(Some(threads), Some(projects)).unwrap();
+        let snapshot = Archive::snapshot_with_marks(Some(threads), Some(projects)).unwrap();
+        assert_eq!(
+            snapshot.projects.len(),
+            2,
+            "scope includes a registered project without archived threads"
+        );
+        assert_eq!(snapshot.scoped_groups(Some(&active_only)).len(), 0);
+        assert_eq!(snapshot.scoped_groups(Some(&foreign)).len(), 0);
+        assert_eq!(snapshot.scoped_groups(Some(&visible)).len(), 1);
+        let Snapshot { groups, marks, .. } = snapshot;
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].title, "Named archive group");
         assert_eq!(groups[0].workspace, Workspace::Local(visible.clone()));

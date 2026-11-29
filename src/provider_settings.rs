@@ -344,7 +344,11 @@ pub fn overlay(
                 fixture_enabled.clone(),
             ),
             Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
-            Section::Archive => navigation.archive.view(archive_restored.clone()),
+            Section::Archive => {
+                navigation
+                    .archive
+                    .view(archive_restored.clone(), device.clone(), compact)
+            }
             Section::About => {
                 let nav = navigation.clone();
                 about_settings::about(compact, move || nav.navigate(Section::Licenses))
