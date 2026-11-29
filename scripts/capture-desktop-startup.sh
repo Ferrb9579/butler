@@ -1013,7 +1013,7 @@ capture_native_keybindings_catalog() {
 # over the affordance; do not select a command or click a Settings control.
 capture_native_keybindings_hover_end() {
   local window=$1 prefix=$2 trigger_x=$3 trigger_y=$4 tick x y point last_x last_y
-  local marker="$prefix-hover-unverified" candidate="$tmp/keybindings-hover-probe.png"
+  local marker="$prefix-hover-unverified" candidate="$prefix-hover-probe.png"
   touch "$marker" || return 1
   # The fixture is the 1280x800 non-clamped popup. The 28 px trigger,
   # 4 px offset, 290 px menu and 24 px hit area put its center here.
@@ -1024,20 +1024,22 @@ capture_native_keybindings_hover_end() {
   xdotool mousemove --window "$window" "$x" "$y" || return 1
   # The roughly 100 selectable commands step every 40ms. The positive
   # last-option OCR check, not the delay alone, verifies displacement.
+  # The broad sparse crop missed this exact row on the successful T3 still;
+  # recognize the expected footer line and preserve the last probe on failure.
   for ((tick=0; tick<20; tick++)); do
     sleep 0.25
     "${capture[@]}" -window "$window" "$candidate" || return 1
-    if point=$(settings_phrase "$candidate" '308x280+664+366' 'Usage Period 90 days' 11); then
+    if point=$(settings_phrase "$candidate" '185x26+668+616' 'Usage Period 90 days' 7); then
       read -r last_x last_y <<<"$point"
       # At the list end the final row center is seven pixels above the
       # arrow center (1 px rim, 4 px list padding and 14 px half row).
       (( last_x > 664 && last_y >= y - 11 && last_y <= y - 3 )) || continue
       xdotool mousemove 1390 890 || return 1
       "${capture[@]}" -window "$window" "$prefix-hover-end.png" || return 1
-      point=$(settings_phrase "$prefix-hover-end.png" '308x280+664+366' 'Usage Period 90 days' 11) || return 1
+      point=$(settings_phrase "$prefix-hover-end.png" '185x26+668+616' 'Usage Period 90 days' 7) || return 1
       read -r last_x last_y <<<"$point"
       (( last_x > 664 && last_y >= y - 11 && last_y <= y - 3 )) || return 1
-      rm -f -- "$marker"
+      rm -f -- "$marker" "$candidate"
       return 0
     fi
   done
