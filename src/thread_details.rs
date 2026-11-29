@@ -446,6 +446,7 @@ pub struct LocalDetails {
     pub clipboard: ClipboardWriter,
     pub branch: Option<String>,
     pub open_review: Option<std::rc::Rc<dyn Fn()>>,
+    pub changes: Option<std::rc::Rc<butler::git_action_state::ChangesTotals>>,
 }
 
 impl LocalDetails {
@@ -717,16 +718,48 @@ impl LocalDetails {
         let mut content_height = if sections.len() == 1 { 52.0 } else { 103.0 };
         if let Some(open) = &self.open_review {
             let open = open.clone();
+            let label = crate::empty_workspace::label(
+                "Changes",
+                13.0,
+                FontWeight::W500,
+                Color::rgba(24, 24, 27, 204),
+            );
+            let mut items = vec![label];
+            if let Some(total) = &self.changes {
+                let caption = total.base_caption();
+                let label = Text::new(&caption)
+                    .style(
+                        typography::interface()
+                            .font_size(13.0)
+                            .line_height_absolute(18.0)
+                            .color(MUTED),
+                    )
+                    .max_lines(Some(1))
+                    .soft_wrap(false)
+                    .overflow(TextOverflow::Ellipsis);
+                items.extend([
+                    Expanded::new(RawTooltip::new(&caption, label).prefer_below(false)).into(),
+                    Padding::new(
+                        EdgeInsets::only(8.0, 0.0, 0.0, 0.0),
+                        Row::new([
+                            changes_count('+', total.additions),
+                            changes_count('-', total.deletions),
+                        ])
+                        .spacing(8.0),
+                    )
+                    .into(),
+                ]);
+            }
             let button = Button::with_child(
                 "Changes",
                 Row::new([
                     icon("file-diff", 16.0, MUTED),
-                    crate::empty_workspace::label(
-                        "Changes",
-                        13.0,
-                        FontWeight::W500,
-                        Color::rgba(24, 24, 27, 204),
-                    ),
+                    Expanded::new(
+                        Row::new(items)
+                            .spacing(6.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center),
+                    )
+                    .into(),
                 ])
                 .spacing(10.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -740,7 +773,17 @@ impl LocalDetails {
                     .alignment(Alignment::CENTER_LEFT),
             )
             .on_click(move || open());
-            sections.push(section(button.into()));
+            let button = Widget::from(button);
+            let button = if let Some(total) = &self.changes {
+                button.semantics(
+                    ExplicitSemantics::new(SemanticRole::Button)
+                        .label("Changes")
+                        .value(total.accessibility_summary()),
+                )
+            } else {
+                button
+            };
+            sections.push(section(button));
             content_height += 50.0;
         }
         let content = Column::new(sections)
@@ -783,6 +826,30 @@ impl LocalDetails {
         )
         .semantics(ExplicitSemantics::new(SemanticRole::Text).label(format!("Branch: {branch}")))
     }
+}
+
+fn changes_count(sign: char, value: u64) -> Widget {
+    let color = match (sign, value) {
+        (_, 0) => MUTED,
+        ('+', _) => Color::rgba(4, 120, 87, 255),
+        _ => Color::rgba(185, 28, 28, 255),
+    };
+    Text::new(format!(
+        "{sign}{}",
+        butler::git_action_state::format_count(value)
+    ))
+    .style(
+        TextStyle::new()
+            .font_family("Liberation Mono")
+            .fallback_family(FontFamily::Monospace)
+            .font_size(13.0)
+            .line_height_absolute(18.0)
+            .font_features(r#""tnum" 1"#)
+            .color(color),
+    )
+    .max_lines(Some(1))
+    .soft_wrap(false)
+    .into()
 }
 
 #[cfg(test)]

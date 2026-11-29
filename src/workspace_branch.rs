@@ -1,6 +1,43 @@
 //! Read branch and commit metadata for a registered worktree without changing it.
 use std::path::Path;
 
+/// A bounded worktree scan does not infer a clean tree from omitted paths.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkingTreeState {
+    Clean,
+    Dirty,
+    Incomplete,
+}
+
+/// Local facts used to derive Git action presentation. The upstream and
+/// default branch are cached refs only. Change-request state is separate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitActionFacts {
+    pub branch: Option<String>,
+    pub primary_remote: Option<String>,
+    pub upstream: Option<String>,
+    pub default_ref: bool,
+    pub ahead: u64,
+    pub behind: u64,
+    pub ahead_of_default: u64,
+    pub worktree: WorkingTreeState,
+}
+
+pub fn git_action_facts(root: &Path) -> Option<GitActionFacts> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::action_facts(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = root;
+        None
+    }
+}
+
 /// A missing, detached, unsupported or non-UTF-8 branch has no read-only label.
 pub fn named(root: &Path) -> Option<String> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -442,6 +479,179 @@ mod local {
         let directory = worktree(git, root)?;
         let head = run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"])?;
         branch(&head)
+    }
+
+    pub(super) fn action_facts(git: &Path, root: &Path) -> Option<GitActionFacts> {
+        use std::collections::BTreeSet;
+        let directory = worktree(git, root)?;
+        let symref = || {
+            run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"])
+                .and_then(|full| branch(&full))
+        };
+        let initial_branch = symref();
+        let snapshot_head = review_head(git, &directory)?;
+        let remotes = String::from_utf8(run(git, &directory, &["remote"])?).ok()?;
+        if remotes
+            .lines()
+            .any(|remote| remote.chars().any(char::is_control))
+        {
+            return None;
+        }
+        let primary = if remotes.lines().any(|remote| remote == "origin") {
+            Some("origin")
+        } else {
+            remotes.lines().next()
+        };
+        let default_branch = primary.and_then(|remote| remote_head(git, &directory, remote));
+        let default_ref = initial_branch.as_deref().is_some_and(|name| {
+            default_branch
+                .as_deref()
+                .map_or(matches!(name, "main" | "master"), |base| name == base)
+        });
+        let read_upstream = || {
+            initial_branch.as_deref()?;
+            let full = output_line(run(
+                git,
+                &directory,
+                &[
+                    "rev-parse",
+                    "--symbolic-full-name",
+                    "--verify",
+                    "--end-of-options",
+                    "@{upstream}",
+                ],
+            )?)?;
+            let oid = exact_ref(git, &directory, &full)?;
+            Some((full, oid))
+        };
+        let upstream = read_upstream();
+        let (mut ahead, behind) = match &upstream {
+            Some((_, oid)) if full_oid(&snapshot_head) => {
+                let divergence = format!("{snapshot_head}...{oid}");
+                let counts = run(
+                    git,
+                    &directory,
+                    &[
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        "--end-of-options",
+                        &divergence,
+                        "--",
+                    ],
+                )?;
+                let mut fields = std::str::from_utf8(&counts).ok()?.split_ascii_whitespace();
+                let pair = (
+                    fields.next()?.parse::<u64>().ok()?,
+                    fields.next()?.parse::<u64>().ok()?,
+                );
+                if fields.next().is_some() {
+                    return None;
+                }
+                pair
+            }
+            _ => (0, 0),
+        };
+        let against_default = if initial_branch.is_some()
+            && (!default_ref || upstream.is_none())
+            && full_oid(&snapshot_head)
+        {
+            if let Some((_, base)) =
+                comparison_base(git, &directory, initial_branch.as_deref()?, false)
+            {
+                let span = format!("{base}..{snapshot_head}");
+                let raw = run(
+                    git,
+                    &directory,
+                    &["rev-list", "--count", "--end-of-options", &span, "--"],
+                )?;
+                std::str::from_utf8(&raw).ok()?.trim().parse::<u64>().ok()?
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        if upstream.is_none() {
+            ahead = against_default;
+        }
+        let include_untracked = run(
+            git,
+            &directory,
+            &["config", "--local", "--get", "status.showUntrackedFiles"],
+        )
+        .and_then(output_line)
+        .is_none_or(|flag| {
+            matches!(
+                flag.to_ascii_lowercase().as_str(),
+                "all" | "normal" | "yes" | "on" | "true" | "1"
+            )
+        });
+        let ignored = if include_untracked {
+            BTreeSet::<Vec<u8>>::new()
+        } else {
+            inventory_from_dir(git, &directory)?
+                .untracked
+                .into_iter()
+                .collect()
+        };
+        let staged_paths = || {
+            // Compare the index to committed objects without reading worktree
+            // content. A staged edit remains dirty even if an unstaged
+            // reversal makes the working file match HEAD again.
+            let mut args = vec![
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+            ];
+            if full_oid(&snapshot_head) {
+                args.push(&snapshot_head);
+            }
+            args.push("--");
+            run_with_limit(git, &directory, &args, DIFF_STAT_LIMIT, DIFF_TIMEOUT)
+        };
+        let index_changes = staged_paths()?;
+        let snapshot = review_worktree_changes_with_whitespace(
+            git,
+            root,
+            WorkingScope::Uncommitted,
+            None,
+            false,
+        )?;
+        if snapshot.head != snapshot_head
+            || symref() != initial_branch
+            || review_head(git, &directory)? != snapshot_head
+            || read_upstream() != upstream
+            || staged_paths()? != index_changes
+        {
+            return None;
+        }
+        let worktree = if !index_changes.is_empty()
+            || snapshot
+                .files
+                .iter()
+                .any(|entry| !ignored.contains(&entry.path))
+        {
+            WorkingTreeState::Dirty
+        } else if snapshot.omitted > 0 {
+            WorkingTreeState::Incomplete
+        } else {
+            WorkingTreeState::Clean
+        };
+        Some(GitActionFacts {
+            branch: initial_branch,
+            primary_remote: primary.map(str::to_owned),
+            upstream: upstream.map(|(name, _)| name),
+            default_ref,
+            ahead,
+            behind,
+            ahead_of_default: if default_ref { 0 } else { against_default },
+            worktree,
+        })
     }
 
     pub(super) fn review_worktree_inventory(
@@ -1250,7 +1460,27 @@ mod local {
         Some((short, exact_ref(git, directory, &full)?))
     }
 
+    fn remote_head(git: &Path, directory: &File, remote: &str) -> Option<String> {
+        let prefix = format!("refs/remotes/{remote}/");
+        let full = output_line(run(
+            git,
+            directory,
+            &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")],
+        )?)?;
+        exact_ref(git, directory, &full)?;
+        full.strip_prefix(&prefix).map(str::to_owned)
+    }
+
     fn automatic_base(git: &Path, directory: &File, current: &str) -> Option<(String, String)> {
+        comparison_base(git, directory, current, true)
+    }
+
+    fn comparison_base(
+        git: &Path,
+        directory: &File,
+        current: &str,
+        allow_current: bool,
+    ) -> Option<(String, String)> {
         let setting = |suffix: &str| {
             let key = format!("branch.{current}.{suffix}");
             output_line(run(git, directory, &["config", "--local", "--get", &key])?)
@@ -1291,16 +1521,7 @@ mod local {
         } else {
             remotes.lines().next()
         };
-        let remote_default = primary.and_then(|remote| {
-            let prefix = format!("refs/remotes/{remote}/");
-            let full = output_line(run(
-                git,
-                directory,
-                &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")],
-            )?)?;
-            exact_ref(git, directory, &full)?;
-            full.strip_prefix(&prefix).map(str::to_owned)
-        });
+        let remote_default = primary.and_then(|remote| remote_head(git, directory, remote));
         for name in [
             configured.as_deref(),
             remote_default.as_deref(),
@@ -1319,10 +1540,13 @@ mod local {
                         .and_then(|prefix| name.strip_prefix(prefix))
                 })
                 .unwrap_or(name);
-            if candidate == current
-                && let Some(base) = tracked_base(git, directory, current)
-            {
-                return Some(base);
+            if candidate == current {
+                if !allow_current {
+                    continue;
+                }
+                if let Some(base) = tracked_base(git, directory, current) {
+                    return Some(base);
+                }
             }
             if let Some(remote) = primary {
                 let label = format!("{remote}/{candidate}");
@@ -2224,6 +2448,121 @@ mod local {
                 format!("Subproject commit {main}").as_bytes()
             );
             assert!(!root.join("nested").exists());
+        }
+
+        #[test]
+        fn git_action_facts_distinguish_real_cached_divergence_and_worktree_state() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            let initial = action_facts(git, root).unwrap();
+            assert_eq!(initial.branch.as_deref(), Some("main"));
+            assert!(initial.default_ref);
+            assert_eq!(initial.worktree, WorkingTreeState::Clean);
+            fs::write(root.join("notes.txt"), b"alpha\n").unwrap();
+            fixture_git(root, &["add", "notes.txt"]);
+            assert_eq!(
+                action_facts(git, root).unwrap().worktree,
+                WorkingTreeState::Dirty
+            );
+            fixture_git(root, &["commit", "-m", "Common fixture root"]);
+            let directory = worktree(git, root).unwrap();
+            let original = read_head(git, &directory).unwrap();
+            fixture_git(
+                root,
+                &["remote", "add", "origin", "https://offline.invalid/project"],
+            );
+            fixture_git(root, &["update-ref", "refs/remotes/origin/main", &original]);
+            fixture_git(
+                root,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/main",
+                ],
+            );
+            fixture_git(root, &["switch", "-c", "local-work"]);
+            let probe = || {
+                let bytes = fs::read(root.join(".git/index")).unwrap();
+                let facts = action_facts(git, root).unwrap();
+                assert_eq!(fs::read(root.join(".git/index")).unwrap(), bytes);
+                facts
+            };
+            assert!(!probe().default_ref);
+            assert_eq!(probe().primary_remote.as_deref(), Some("origin"));
+            fs::write(
+                root.join("scratch.txt"),
+                b"ignored from status config only\n",
+            )
+            .unwrap();
+            assert_eq!(probe().worktree, WorkingTreeState::Dirty);
+            fixture_git(root, &["config", "status.showUntrackedFiles", "no"]);
+            assert_eq!(probe().worktree, WorkingTreeState::Clean);
+            fs::write(root.join("notes.txt"), b"staged\n").unwrap();
+            fixture_git(root, &["add", "notes.txt"]);
+            fs::write(root.join("notes.txt"), b"alpha\n").unwrap();
+            assert_eq!(probe().worktree, WorkingTreeState::Dirty);
+            fs::write(root.join("notes.txt"), b"staged\n").unwrap();
+            fixture_git(root, &["commit", "-m", "The local side"]);
+            let without_tracking = probe();
+            assert_eq!(
+                (
+                    without_tracking.ahead,
+                    without_tracking.behind,
+                    without_tracking.ahead_of_default
+                ),
+                (1, 0, 1)
+            );
+            assert!(without_tracking.upstream.is_none());
+            fixture_git(
+                root,
+                &["update-ref", "refs/remotes/origin/local-work", &original],
+            );
+            fixture_git(
+                root,
+                &[
+                    "branch",
+                    "--set-upstream-to=origin/local-work",
+                    "local-work",
+                ],
+            );
+            let ahead = probe();
+            assert_eq!((ahead.ahead, ahead.behind), (1, 0));
+            assert_eq!(
+                ahead.upstream.as_deref(),
+                Some("refs/remotes/origin/local-work")
+            );
+
+            fixture_git(root, &["switch", "-c", "peer-work", &original]);
+            fs::write(root.join("notes.txt"), b"peer\n").unwrap();
+            fixture_git(root, &["add", "notes.txt"]);
+            fixture_git(root, &["commit", "-m", "The peer side"]);
+            let peer = read_head(git, &directory).unwrap();
+            assert_ne!(peer.as_bytes(), original.as_bytes());
+            fixture_git(
+                root,
+                &["update-ref", "refs/remotes/origin/local-work", &peer],
+            );
+            fixture_git(root, &["switch", "local-work"]);
+            let diverged = probe();
+            assert_eq!(
+                (diverged.ahead, diverged.behind, diverged.ahead_of_default),
+                (1, 1, 1)
+            );
+            assert_eq!(diverged.worktree, WorkingTreeState::Clean);
+
+            fixture_git(
+                root,
+                &["update-ref", "-d", "refs/remotes/origin/local-work"],
+            );
+            assert!(probe().upstream.is_none());
+            fixture_git(root, &["checkout", "--detach", &original]);
+            assert!(probe().branch.is_none());
+            assert_eq!(fs::read(root.join("notes.txt")).unwrap(), b"alpha\n");
         }
 
         #[test]

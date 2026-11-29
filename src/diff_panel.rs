@@ -13,6 +13,7 @@ use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
     diff_metadata::DiffFileStat,
     diff_selection::{DiffSelection, DiffSelections},
+    git_action_state::ChangesTotals,
     profile::Profile,
     review_context::{Reveal, RevealDirection, expanded_gaps},
     review_index::WorktreeSummary,
@@ -627,6 +628,7 @@ pub struct Pane {
     metadata: CommitLookup,
     patches: PatchQueue,
     worktree: Lookup<WorktreeKey, WorkingReview>,
+    summary: Lookup<WorktreeKey, ChangesTotals>,
     scopes: MenuController,
     commit_scopes: MenuController,
     base_menu: BaseMenu,
@@ -678,6 +680,7 @@ impl Pane {
             metadata: CommitLookup::default(),
             patches: PatchQueue::default(),
             worktree: Lookup::default(),
+            summary: Lookup::default(),
             scopes: MenuController::new(),
             commit_scopes: MenuController::new(),
             base_menu: BaseMenu::new(),
@@ -1094,6 +1097,51 @@ impl Pane {
             (Code::Escape, false) => self.find.escape(),
             (Code::KeyG, previous) => self.find.step(previous),
             _ => false,
+        }
+    }
+
+    /// Match the separate branch-range source in the T3 Details row.
+    /// This does not follow the current patch scope or borrow its open-file state.
+    pub fn details_totals(
+        &self,
+        cx: &BuildContext,
+        target: Option<(Uuid, &Path)>,
+        workspace_revision: u64,
+    ) -> Option<Rc<ChangesTotals>> {
+        let key = target.map(|(thread, root)| WorktreeKey {
+            owner: Owner {
+                thread,
+                root: root.to_path_buf(),
+            },
+            scope: WorkingScope::Changes,
+            base: self.selection.get().base_ref(thread).map(str::to_owned),
+            request: self.request.get(),
+            workspace_revision,
+            ignore_whitespace: self.ignore_whitespace.get(),
+        });
+        let captured = key.clone();
+        let services = self.services.clone();
+        match self.summary.poll(cx, key, move || {
+            let key = captured?;
+            let review = |scope, base| {
+                (services.worktree)(&key.owner.root, scope, base, key.ignore_whitespace)
+            };
+            if let Some(branch) = review(WorkingScope::Changes, key.base.as_deref()) {
+                let resolved_base = review_range(&key.owner.root, key.base.as_deref())
+                    .filter(|range| {
+                        range.head == branch.head && range.merge_base == branch.baseline
+                    })
+                    .and_then(|range| range.base_label);
+                if let Some(base) = resolved_base
+                    && let Some(total) = ChangesTotals::from_review(&branch, Some(base))
+                {
+                    return Some(total);
+                }
+            }
+            ChangesTotals::from_review(&review(WorkingScope::Uncommitted, None)?, None)
+        }) {
+            Query::Done(total) => total,
+            Query::Hidden | Query::Loading => None,
         }
     }
 

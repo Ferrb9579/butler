@@ -353,18 +353,20 @@ fn application_with_services(
                 );
                 let presentation = details_visibility
                     .present(local_thread.map(|(thread, _)| (thread, details_mode)));
+                let details_open =
+                    presentation.is_some_and(|presentation| match presentation.mode {
+                        thread_details::Mode::Inline => local_thread
+                            .is_some_and(|(thread, _)| details_visibility.is_open(thread)),
+                        thread_details::Mode::Popover => {
+                            details_visibility.popover_open(presentation)
+                        }
+                    });
                 let branch = workspace_branch.poll(
                     cx,
                     branch_lookup::visible_target(
                         current.as_ref(),
                         project.as_ref().map(|project| project.root.as_path()),
-                        presentation.is_some_and(|presentation| match presentation.mode {
-                            thread_details::Mode::Inline => local_thread
-                                .is_some_and(|(thread, _)| details_visibility.is_open(thread)),
-                            thread_details::Mode::Popover => {
-                                details_visibility.popover_open(presentation)
-                            }
-                        }),
+                        details_open,
                     ),
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -400,6 +402,16 @@ fn application_with_services(
                     });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let open_review = None;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let changes = diff_panel.details_totals(
+                    cx,
+                    local_thread
+                        .filter(|_| details_open && open_review.is_some())
+                        .map(|(thread, root)| (thread, root.as_path())),
+                    local_thread.map_or(0, |(_, root)| files.workspace_revision(root)),
+                );
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let changes = None;
                 let details =
                     local_thread
                         .zip(presentation)
@@ -415,6 +427,7 @@ fn application_with_services(
                                 clipboard: clipboard_for_rows.clone(),
                                 branch,
                                 open_review,
+                                changes,
                             },
                         );
                 let shortcut_details = details.clone();
@@ -4158,6 +4171,16 @@ mod ui_tests {
                 receive.recv_timeout(Duration::from_millis(200)).unwrap()
             };
             wait_for("Changes");
+            assert!(
+                (0..90).any(|_| {
+                    let counts = present(&["Uncommitted, 6 lines added, 1 line removed"]) == [true];
+                    if !counts {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    counts
+                }),
+                "Details must show the exact independent working-tree totals before opening review"
+            );
             sim.click("Changes").unwrap();
             sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();

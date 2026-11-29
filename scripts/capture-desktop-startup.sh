@@ -319,6 +319,9 @@ capture_one() (
     capture_native_compact_details "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == t3-branch-details || "$name" == butler-branch-details ]]; then
     capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF" || return 1
+    if ! capture_native_branch_totals "$window" "$thread_app"; then
+      echo "$thread_app: optional Details branch line totals did not verify" >&2
+    fi
     if ! capture_native_committed_review "$window" "$thread_app" "$ready"; then
       echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
     else
@@ -4026,6 +4029,33 @@ capture_native_branch_details() {
   return 1
 }
 
+branch_totals_in_frame() {
+  local frame=$1 label base x y bx by tokens crop='253x260+1001+84'
+  label=$(settings_phrase "$frame" "$crop" 'Changes' 11) || return 1
+  base=$(settings_phrase "$frame" "$crop" 'vs main' 11) || return 1
+  read -r x y <<<"$label"; read -r bx by <<<"$base"
+  (( x >= 1018 && x <= 1110 && bx > x && bx <= 1180 && y >= 105 && y <= 342 &&
+     by >= y - 4 && by <= y + 4 )) || return 1
+  tokens=$("${transform[@]}" "$frame" -crop "75x24+1185+$((y - 12))" +repage \
+    -filter point -resize 600% -colorspace gray png:- | \
+    tesseract stdin stdout --psm 7 -c 'tessedit_char_whitelist=+0123456789-' 2>/dev/null | tr -d '[:space:]')
+  [[ "$tokens" == '+3-1' ]]
+}
+
+capture_native_branch_totals() {
+  local window=$1 app=$2 frame="$out/$2-branch-totals.png" tick
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if branch_totals_in_frame "$frame"; then
+      printf '%s\n' 'Exact Details row: Changes vs main, +3 and -1.' >"$out/$app-branch-totals-notes.txt" || return 1
+      rm -f -- "$out/$app-branch-totals-unverified"
+      return
+    fi
+    sleep 0.28
+  done
+  return 1
+}
+
 # Read the two exact fixture lines in order, in separate line-height crops.
 # Both archived review panes in run 46232953481 paint them at y112 and
 # y132, but whole-pane OCR loses Butler's text against saturated diff colors.
@@ -4341,7 +4371,9 @@ verify_native_branch_details() {
     "$out/working-review-pair-unverified" "$out/working-multiple-pair-unverified" \
     "$out/committed-review-word-marks-unverified" "$out/committed-context-pair-unverified" \
     "$out/t3-committed-context-unverified" "$out/butler-committed-context-unverified" \
-    "$out/t3-committed-hover-unverified" "$out/butler-committed-hover-unverified" || return 1
+    "$out/t3-committed-hover-unverified" "$out/butler-committed-hover-unverified" \
+    "$out/t3-branch-totals-unverified" "$out/butler-branch-totals-unverified" \
+    "$out/branch-totals-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
@@ -4413,6 +4445,12 @@ verify_native_branch_details() {
   compare_frames t3-branch-details-open butler-branch-details-open branch-details-open || return 1
   rm -f -- "$out/branch-details-pair-unverified" || return 1
   echo 'Branch details: verified same-fixture native route pair (raw diagnostic diff).' | tee -a "$notes"
+  if [[ ! -e "$out/t3-branch-totals-unverified" && ! -e "$out/butler-branch-totals-unverified" ]] &&
+     cmp -s -- "$out/t3-branch-totals-notes.txt" "$out/butler-branch-totals-notes.txt" &&
+     compare_frames t3-branch-totals butler-branch-totals branch-totals '280x300+990+52'; then
+    rm -f -- "$out/branch-totals-pair-unverified" || return 1
+    echo 'Branch line totals: both Details panels verified vs main, +3/-1, for the unchanged fixture.' >>"$notes"
+  fi
   if [[ ! -e "$out/t3-committed-review-unverified" && ! -e "$out/butler-committed-review-unverified" ]] &&
      cmp -s -- "$out/t3-committed-review-notes.txt" "$out/butler-committed-review-notes.txt" &&
      compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-review-expanded '530x259+744+40'; then
