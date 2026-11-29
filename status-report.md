@@ -539,3 +539,8 @@
 
 - The short Project and Environment triggers now expose expanded/collapsed state and identify the menu they control, like the pinned Base UI trigger. Screen-reader activation opens with real first-option focus, while pointer activation still lands on the menu before an item is hovered.
 - The mounted flow requires exactly one trigger node, checks its controlled menu identifier and both expanded states, and separately dispatches accessibility Activate. Searchable scope behavior stays on its existing route.
+
+### 2026-11-29: Nested Commits hover redraw gap
+
+- The native Commits menu capture separates hover from click; Butler's click works, but pointer hover remains unverified. A desktop-shaped mounted pointer probe reached the actual handler and opened its submenu controller. The commit item had no usable geometry until extra frames were drawn.
+- Reduced to a standalone nested RawMenuAnchor fixture and recorded IG-020: requested frames leave the action at default coordinates, and an unsolicited frame corrects it without input. The normal positive control checks the correct geometry; the opt-in scheduling regression remains red. No forced redraw or Incular source change was added.
