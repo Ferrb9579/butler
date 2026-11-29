@@ -321,6 +321,8 @@ capture_one() (
     capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF" || return 1
     if ! capture_native_committed_review "$window" "$thread_app" "$ready"; then
       echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
+    elif ! capture_native_review_context "$window" "$thread_app"; then
+      echo "$thread_app: optional committed context expansion did not verify" >&2
     fi
     if ! capture_native_worktree_review "$window" "$thread_app" "$ready"; then
       echo "$thread_app: optional Uncommitted fixture did not verify" >&2
@@ -4110,6 +4112,35 @@ capture_native_committed_review() {
   return 0
 }
 
+capture_native_review_context() {
+  local window=$1 app=$2 prefix="$out/$2-committed-context"
+  local marker="$out/$2-committed-context-unverified"
+  local pane='530x390+744+89' controls='370x177+744+134' coordinates x y tick
+  local first='Quartz context sentinel' second='Slate context ending'
+  touch "$marker" || return 1
+  cp -- "$out/$app-committed-review-expanded.png" "$prefix-before.png" || return 1
+  ! settings_phrase "$prefix-before.png" "$pane" "$first" 6 >/dev/null &&
+    ! settings_phrase "$prefix-before.png" "$pane" "$second" 6 >/dev/null || return 1
+  coordinates=$(settings_phrase "$prefix-before.png" "$controls" 'More unchanged context may be available' 11) ||
+    coordinates=$(settings_phrase "$prefix-before.png" "$controls" 'More unchanged context may be available' 6) || return 1
+  read -r x y <<<"$coordinates"
+  (( x >= 782 && x <= 1030 && y >= 150 && y <= 245 )) || return 1
+  # The text is deliberately not clicked; the real expand glyph sits in the
+  # separate lane immediately to its left, inside the measured file pane.
+  xdotool windowfocus "$window" mousemove --window "$window" 764 "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-after.png" || return 1
+    if settings_phrase "$prefix-after.png" "$pane" "$first" 6 >/dev/null &&
+       settings_phrase "$prefix-after.png" "$pane" "$second" 6 >/dev/null &&
+       ! settings_phrase "$prefix-after.png" "$controls" 'More unchanged context may be available' 6 >/dev/null; then break; fi
+    sleep 0.30
+  done
+  (( tick < 14 )) || return 1
+  printf '%s\n' 'Expanded the real trailing context control; both exact previously hidden lines appeared.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 working_review_line() {
   local frame=$1 pane=$2 row_y=$3 phrase=${4:-Golden working draft} delta y
   if settings_phrase "$frame" "$pane" "$phrase" 11 >/dev/null; then return 0; fi
@@ -4231,6 +4262,14 @@ print(json.dumps(result, sort_keys=True))
 '
 }
 
+append_review_context_fixture() {
+  # Match these bytes in both revisions. Git's default three context lines
+  # don't include the two separate sentinels.
+  printf '%s\n' 'Common stable line two' 'Common stable line three' 'Common stable line four' \
+    'Quartz context sentinel' 'Common stable line six' 'Common stable line seven' \
+    'Slate context ending'
+}
+
 verify_native_branch_details() {
   local source=$1 app name runtime binary before after repo git_home fingerprint
   local branch='copperleaf' fixture_sha='e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'
@@ -4238,7 +4277,8 @@ verify_native_branch_details() {
   touch "$out/t3-branch-details-unverified" "$out/butler-branch-details-unverified" \
     "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" \
     "$out/working-review-pair-unverified" "$out/working-multiple-pair-unverified" \
-    "$out/committed-review-word-marks-unverified" || return 1
+    "$out/committed-review-word-marks-unverified" "$out/committed-context-pair-unverified" \
+    "$out/t3-committed-context-unverified" "$out/butler-committed-context-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
@@ -4251,12 +4291,12 @@ verify_native_branch_details() {
   git_home="$tmp/branch-git-home"
   mkdir -m 700 -- "$git_home" || return 1
   branch_fixture_git "$git_home" init --quiet --template= --initial-branch=main "$repo" || return 1
-  printf '%s\n' 'Vermilion before review' >"$repo/review-note.txt" || return 1
+  { printf '%s\n' 'Vermilion before review'; append_review_context_fixture; } >"$repo/review-note.txt" || return 1
   branch_fixture_git "$git_home" -C "$repo" add -- review-note.txt || return 1
   branch_fixture_git "$git_home" -C "$repo" -c user.name='Native Fixture' -c user.email='fixture@example.invalid' \
     commit --quiet --no-gpg-sign -m 'Synthetic base' || return 1
   branch_fixture_git "$git_home" -C "$repo" checkout --quiet -b "$branch" || return 1
-  printf '%s\n' 'Turquoise after review' >"$repo/review-note.txt" || return 1
+  { printf '%s\n' 'Turquoise after review'; append_review_context_fixture; } >"$repo/review-note.txt" || return 1
   branch_fixture_git "$git_home" -C "$repo" add -- review-note.txt || return 1
   branch_fixture_git "$git_home" -C "$repo" -c user.name='Native Fixture' -c user.email='fixture@example.invalid' \
     commit --quiet --no-gpg-sign -m 'Amber review checkpoint' || return 1
@@ -4321,6 +4361,12 @@ verify_native_branch_details() {
       rm -f -- "$out/committed-review-word-marks-unverified" || return 1
       echo 'Committed review: both narrow word spans painted; neither appeared in the collapsed controls.' >>"$notes"
     fi
+  fi
+  if [[ ! -e "$out/committed-review-pair-unverified" && ! -e "$out/t3-committed-context-unverified" &&
+        ! -e "$out/butler-committed-context-unverified" ]] &&
+     cmp -s -- "$out/t3-committed-context-notes.txt" "$out/butler-committed-context-notes.txt" &&
+     compare_frames t3-committed-context-after butler-committed-context-after committed-context-after '530x390+744+89'; then
+    rm -f -- "$out/committed-context-pair-unverified" || return 1
   fi
   if [[ ! -e "$out/t3-working-review-unverified" && ! -e "$out/butler-working-review-unverified" ]] &&
      cmp -s -- "$out/t3-working-review-notes.txt" "$out/butler-working-review-notes.txt" &&

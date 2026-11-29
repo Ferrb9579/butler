@@ -1,5 +1,6 @@
 //! Committed and working-tree review surface for a saved, registered project thread.
 //! Scope changes invalidate in-flight work before making it visible.
+use crate::diff_base_refs::BaseMenu;
 use crate::diff_file_tree::{Entry as FileTreeEntry, RevealBridge, TreePanel};
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette};
@@ -17,9 +18,9 @@ use butler::{
     review_patch::{DiffLayout, parse_file_patch},
     threads::{Conversation, Workspace},
     workspace_branch::{
-        CommitDiff, ReviewCommitList, WorkingReview, WorkingScope, commit_file_patch,
-        commit_file_patch_with_context, review_commits, review_range,
-        review_worktree_changes_with_whitespace, working_review_patch_with_context,
+        CommitDiff, ComparisonRefs, ReviewCommitList, WorkingReview, WorkingScope,
+        commit_file_patch, commit_file_patch_with_context, comparison_refs, review_commits,
+        review_range, review_worktree_changes_with_whitespace, working_review_patch_with_context,
         working_review_patch_with_whitespace,
     },
 };
@@ -148,6 +149,7 @@ type ReadWorktree =
 type ReadWorkingPatch =
     dyn Fn(&Path, &str, &str, &[u8], Option<&[u8]>, bool) -> Option<Vec<u8>> + Send + Sync;
 type ReadHistory = dyn Fn(&Path, Option<&str>) -> Option<ReviewCommitList> + Send + Sync;
+type ReadComparisonRefs = dyn Fn(&Path) -> Option<ComparisonRefs> + Send + Sync;
 
 #[derive(Clone)]
 pub struct ReviewServices {
@@ -155,6 +157,7 @@ pub struct ReviewServices {
     pub working_patch: Arc<ReadWorkingPatch>,
     pub working_context: Arc<ReadWorkingPatch>,
     pub history: Arc<ReadHistory>,
+    pub comparison_refs: Arc<ReadComparisonRefs>,
 }
 impl Default for ReviewServices {
     fn default() -> Self {
@@ -166,6 +169,7 @@ impl Default for ReviewServices {
                     root, head, baseline, path, previous, whitespace, true,
                 )
             }),
+            comparison_refs: Arc::new(comparison_refs),
             history: Arc::new(|root, base| {
                 let range = review_range(root, base)?;
                 review_commits(root, &range.merge_base, &range.head)
@@ -596,6 +600,8 @@ pub struct Pane {
     worktree: Lookup<WorktreeKey, WorkingReview>,
     scopes: MenuController,
     commit_scopes: MenuController,
+    base_menu: BaseMenu,
+    refs: Lookup<(Owner, u64), ComparisonRefs>,
     copies: diff_panel_view::PathCopy,
     services: ReviewServices,
     file_tree: TreePanel,
@@ -644,6 +650,8 @@ impl Pane {
             worktree: Lookup::default(),
             scopes: MenuController::new(),
             commit_scopes: MenuController::new(),
+            base_menu: BaseMenu::new(),
+            refs: Lookup::default(),
             copies: diff_panel_view::PathCopy::new(clipboard),
             services: ReviewServices::default(),
             file_tree: TreePanel::new(tree_shown),
@@ -709,6 +717,7 @@ impl Pane {
     }
 
     fn select_working_scope(&self, thread: Uuid, scope: WorkingScope) {
+        self.base_menu.close();
         self.copies.reset();
         self.file_tree.reset_selection();
         let mut selection = self.selection.get();
@@ -736,6 +745,7 @@ impl Pane {
         pane_width: f32,
     ) -> Widget {
         let menu = self.scopes.clone();
+        let base_menu = self.base_menu.clone();
         let label = format!("Diff scope: {title}");
         let text_style = crate::typography::interface()
             .font_size(12.0)
@@ -785,6 +795,7 @@ impl Pane {
                 .alignment(Alignment::CENTER_LEFT),
         )
         .on_click(move || {
+            base_menu.close();
             if menu.is_open() {
                 menu.close();
             } else {
@@ -1005,6 +1016,7 @@ impl Pane {
     }
 
     fn select_commit_scope(&self, thread: Uuid, sha: &str) {
+        self.base_menu.close();
         self.scopes.close();
         self.file_tree.reset_selection();
         let mut scope = self.selection.get();
@@ -1020,6 +1032,7 @@ impl Pane {
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
+        self.base_menu.close();
         self.copies.reset();
         self.file_tree.reset_selection();
         self.select_commit.set(false);
@@ -1029,6 +1042,7 @@ impl Pane {
     }
 
     pub fn close(&self) {
+        self.base_menu.close();
         self.tree_resize.cancel();
         self.copies.reset();
         self.file_tree.reset_selection();
@@ -1066,6 +1080,16 @@ impl Pane {
             .as_ref()
             .map(|owner| options.selected(owner.thread))
             .unwrap_or_default();
+        let refs_key = owner
+            .as_ref()
+            .filter(|_| matches!(scope, DiffSelection::Changes { .. }))
+            .map(|owner| (owner.clone(), request));
+        let refs_input = refs_key.clone();
+        let load_refs = self.services.comparison_refs.clone();
+        let refs = self.refs.poll(cx, refs_key, move || {
+            let (owner, _) = refs_input?;
+            load_refs(&owner.root)
+        });
         let picking = self.select_commit.get();
         let history_key = owner.as_ref().filter(|_| picking).map(|owner| HistoryKey {
             owner: owner.clone(),
@@ -1260,6 +1284,53 @@ impl Pane {
         let mut controls = vec![scope_title];
         if let Some(sha) = short_sha {
             controls.push(mono(sha, MUTED));
+        }
+        // The wide reference can show both refs. In the normal compact
+        // header T3 retains the target and replaces the current head with “vs”.
+        if width >= 418.0
+            && let Query::Done(Some(refs)) = refs
+        {
+            let pane = self.clone();
+            let expected = owner.clone();
+            let selected = options.base_ref(owner.thread);
+            let label = crate::empty_workspace::label("vs", 12.0, FontWeight::W400, MUTED);
+            let base = selected
+                .or(refs.automatic.as_deref())
+                .unwrap_or("Automatic");
+            let shown = base
+                .strip_prefix("refs/heads/")
+                .or_else(|| base.strip_prefix("refs/remotes/"))
+                .unwrap_or(base);
+            controls.push(
+                incular::widgets::RawTooltip::new(format!("{} → {shown}", refs.head), label)
+                    .prefer_below(false)
+                    .vertical_offset(4.0)
+                    .into(),
+            );
+            controls.push(self.base_menu.view(
+                &refs,
+                selected,
+                (width - 400.0).clamp(45.0, 192.0),
+                Rc::new(move |chosen| {
+                    if pane.owner.get().as_ref() != Some(&expected) {
+                        return;
+                    }
+                    let mut scope = pane.selection.get();
+                    if scope.base_ref(expected.thread) == chosen.as_deref() {
+                        return;
+                    }
+                    scope.select_base_ref(expected.thread, chosen.as_deref());
+                    if let Some(profile) = &pane.profile
+                        && let Err(error) = profile.save_diff_selections(&scope)
+                    {
+                        eprintln!("Could not save comparison base: {error}");
+                    }
+                    pane.file_tree.reset_selection();
+                    pane.copies.reset();
+                    pane.expanded.set(BTreeSet::new());
+                    pane.selection.set(scope);
+                }),
+            ));
         }
         controls.push(Expanded::new(SizedBox::shrink()).into());
         if let Some((added, removed)) = totals {

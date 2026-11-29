@@ -164,6 +164,38 @@ pub fn review_range(root: &Path, explicit_base: Option<&str>) -> Option<ReviewRa
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComparisonRef {
+    pub name: String,
+    pub full: String,
+    pub remote: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComparisonRefs {
+    pub head: String,
+    pub automatic: Option<String>,
+    pub local: Vec<ComparisonRef>,
+    pub remote: Vec<ComparisonRef>,
+}
+
+/// Names from this checkout only. Remote rows are cached tracking refs;
+/// this function never fetches from the associated remote.
+pub fn comparison_refs(root: &Path) -> Option<ComparisonRefs> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        local::comparison_refs(
+            &crate::clone_runner::local::system_git_for_local_builtins()?,
+            root,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = root;
+        None
+    }
+}
+
 /// Inventory the index and untracked paths without reading file content,
 /// refreshing the index, running clean filters or entering nested projects.
 pub fn review_worktree_inventory(root: &Path) -> Option<crate::review_index::WorktreeInventory> {
@@ -1307,6 +1339,72 @@ mod local {
         None
     }
 
+    pub(super) fn comparison_refs(git: &Path, root: &Path) -> Option<ComparisonRefs> {
+        let directory = worktree(git, root)?;
+        let current =
+            run(git, &directory, &["symbolic-ref", "--quiet", "HEAD"]).and_then(|raw| branch(&raw));
+        let automatic = current
+            .as_deref()
+            .and_then(|head| automatic_base(git, &directory, head))
+            .map(|(name, _)| name);
+        let refs = run_with_limit(
+            git,
+            &directory,
+            &[
+                "for-each-ref",
+                "--sort=refname",
+                "--format=%(refname)%00%(symref)%00%(objecttype)",
+                "--",
+                "refs/heads",
+                "refs/remotes",
+            ],
+            1024 * 1024,
+            DIFF_TIMEOUT,
+        )?;
+        let mut local = Vec::new();
+        let mut remote = Vec::new();
+        for row in refs.split(|ch| *ch == b'\n').filter(|row| !row.is_empty()) {
+            let [full, symbolic, object_type]: [&[u8]; 3] = row
+                .split(|ch| *ch == 0)
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()?;
+            if !symbolic.is_empty() || object_type != b"commit" {
+                continue;
+            }
+            let Ok(full) = std::str::from_utf8(full) else {
+                continue;
+            };
+            if full.chars().any(char::is_control) {
+                continue;
+            }
+            if let Some(name) = full.strip_prefix("refs/heads/") {
+                if Some(name) != current.as_deref() {
+                    local.push(ComparisonRef {
+                        name: name.into(),
+                        full: full.into(),
+                        remote: None,
+                    });
+                }
+            } else if let Some(name) = full.strip_prefix("refs/remotes/")
+                && let Some((host, branch)) = name.split_once('/')
+                && branch != "HEAD"
+            {
+                remote.push(ComparisonRef {
+                    name: name.into(),
+                    full: full.into(),
+                    remote: Some(host.into()),
+                });
+            }
+        }
+        Some(ComparisonRefs {
+            head: current.unwrap_or_else(|| "HEAD".into()),
+            automatic,
+            local,
+            remote,
+        })
+    }
+
     pub(super) fn review_range(
         git: &Path,
         root: &Path,
@@ -1732,6 +1830,63 @@ mod local {
             fs::create_dir(&bare).unwrap();
             fixture_git(&bare, &["init", "--bare", "--template="]);
             assert_eq!(probe(git, &bare), None);
+        }
+
+        #[test]
+        fn comparison_targets_are_exact_distinct_local_and_cached_remote_refs() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let temp = Fixture::new();
+            let root = &temp.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fixture_git(root, &["commit", "--allow-empty", "-m", "Baseline"]);
+            fixture_git(root, &["branch", "stable"]);
+            fixture_git(root, &["branch", "origin/stable"]);
+            fixture_git(root, &["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+            fixture_git(
+                root,
+                &["update-ref", "refs/remotes/upstream/stable", "HEAD"],
+            );
+            fixture_git(
+                root,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/stable",
+                ],
+            );
+            fixture_git(root, &["checkout", "-b", "feature/current"]);
+            let index_before = fs::read(root.join(".git/index")).ok();
+            let found = comparison_refs(git, root).unwrap();
+            assert_eq!(found.head, "feature/current");
+            assert_eq!(found.automatic.as_deref(), Some("main"));
+            assert_eq!(
+                found
+                    .local
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["main", "origin/stable", "stable"]
+            );
+            assert_eq!(
+                found
+                    .remote
+                    .iter()
+                    .map(|item| (item.name.as_str(), item.remote.as_deref()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("origin/stable", Some("origin")),
+                    ("upstream/stable", Some("upstream"))
+                ]
+            );
+            for target in found.local.iter().chain(&found.remote) {
+                let result = review_range(git, root, Some(&target.full)).unwrap();
+                assert_eq!(result.base_label.as_deref(), Some(target.full.as_str()));
+            }
+            assert_eq!(probe(git, root).as_deref(), Some("feature/current"));
+            assert_eq!(fs::read(root.join(".git/index")).ok(), index_before);
         }
 
         #[test]

@@ -3,6 +3,8 @@ mod assistant_markdown;
 mod branch_lookup;
 mod composer_drafts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_base_refs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_file_tree;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel;
@@ -3744,6 +3746,30 @@ mod ui_tests {
                         truncated: false,
                     })
                 }),
+                comparison_refs: std::sync::Arc::new(|_| {
+                    use butler::workspace_branch::{ComparisonRef, ComparisonRefs};
+                    Some(ComparisonRefs {
+                        head: "review".into(),
+                        automatic: Some("main".into()),
+                        local: vec![
+                            ComparisonRef {
+                                name: "main".into(),
+                                full: "refs/heads/main".into(),
+                                remote: None,
+                            },
+                            ComparisonRef {
+                                name: "stable".into(),
+                                full: "refs/heads/stable".into(),
+                                remote: None,
+                            },
+                        ],
+                        remote: vec![ComparisonRef {
+                            name: "origin/stable".into(),
+                            full: "refs/remotes/origin/stable".into(),
+                            remote: Some("origin".into()),
+                        }],
+                    })
+                }),
                 ..Default::default()
             }),
         )
@@ -3843,6 +3869,31 @@ mod ui_tests {
             "{tab}, {actions}"
         );
         interact(&mut app, |sim| {
+            assert!((0..100).any(|_| {
+                if sim
+                    .focus("Change comparison target. Currently main")
+                    .is_ok()
+                {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(6));
+                    false
+                }
+            }));
+            sim.click("Change comparison target. Currently main")
+                .unwrap();
+            sim.type_into("Search refs...", "STAB").unwrap();
+            assert!(sim.focus("Compare with main").is_err());
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Change comparison target. Currently stable")
+                .unwrap();
+            sim.click("Change comparison target. Currently stable")
+                .unwrap();
+            sim.click("Use remote version of stable").unwrap();
+            sim.focus("Compare with stable").unwrap();
+            sim.press(Code::Escape).unwrap();
+            sim.focus("Change comparison target. Currently origin/stable")
+                .unwrap();
             assert!(sim.focus("Commits").is_err());
             sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();
@@ -3885,6 +3936,13 @@ mod ui_tests {
                 .unwrap()
                 .selected(thread[0].id),
             butler::diff_selection::DiffSelection::Uncommitted
+        );
+        assert_eq!(
+            Profile::new(&state)
+                .diff_selections()
+                .unwrap()
+                .base_ref(thread[0].id),
+            Some("refs/remotes/origin/stable")
         );
         assert_eq!(
             Profile::new(&state).diff_layout().unwrap(),
