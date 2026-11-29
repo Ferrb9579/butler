@@ -246,6 +246,11 @@ fn application_with_services(
         .as_ref()
         .map(Profile::onboarding_completed)
         .transpose();
+    if matches!(completed, Ok(Some(true)))
+        && let Some(profile) = &profile
+    {
+        settings_navigation.attach_owned_keybindings(profile.clone());
+    }
     let initial_route = StartupEvidence {
         enabled: true,
         hydrated: true,
@@ -316,6 +321,7 @@ fn application_with_services(
             let route = route.clone();
             let error_signal = error.clone();
             let profile = profile.clone();
+            let attach_settings = settings_navigation.clone();
             welcome::view(&device, agents_open.clone(), error.get(), move || {
                 let result = profile
                     .as_ref()
@@ -325,6 +331,9 @@ fn application_with_services(
                     .and_then(Profile::complete_onboarding);
                 match result {
                     Ok(()) => {
+                        if let Some(profile) = &profile {
+                            attach_settings.attach_owned_keybindings(profile.clone());
+                        }
                         error_signal.set(None);
                         route.set(Route::Workspace);
                     }

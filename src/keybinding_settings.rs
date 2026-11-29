@@ -1,4 +1,4 @@
-//! The pinned T3 default catalog, in the disconnected/read-only settings state.
+//! The pinned T3 shortcut catalog and its environment-scoped editing surface.
 use crate::{
     settings_icons::icon,
     typography,
@@ -13,6 +13,9 @@ use std::rc::Rc;
 
 #[path = "reference_keybindings_icon.rs"]
 mod artwork;
+#[path = "keybinding_editor.rs"]
+mod editor;
+use editor::{Editor, Scope};
 
 const INK: Color = Color::rgba(24, 24, 27, 255);
 const MUTED: Color = Color::rgba(113, 113, 123, 255);
@@ -127,6 +130,8 @@ pub(super) struct Keybindings {
     query: Signal<String>,
     focus: FocusNode,
     local: Memo<Option<Rc<[LocalRow]>>>,
+    editor: Editor,
+    scope: Signal<Option<Rc<Scope>>>,
 }
 
 impl Keybindings {
@@ -136,10 +141,21 @@ impl Keybindings {
             query: Signal::new(String::new()),
             focus: FocusNode::new(),
             local: Memo::new(move || profile_catalog(&local_keys.custom())),
+            editor: Editor::new(),
+            scope: Signal::new(None),
         }
     }
 
+    pub(super) fn attach_owned_desktop(&self, profile: butler::profile::Profile) {
+        self.scope.set(Some(Rc::new(Scope::owned_desktop(profile))));
+    }
+
+    pub(super) fn poll(&self, cx: &BuildContext) {
+        self.editor.poll(cx, self.scope.get_untracked().as_deref());
+    }
+
     pub(super) fn reset(&self) {
+        self.editor.cancel();
         self.input.set_text("");
         self.query.set(String::new());
     }
@@ -150,7 +166,11 @@ impl Keybindings {
             let local = search.local.get();
             let pane_inset = if compact { 12.0 } else { 16.0 };
             let field = search_field(&search, compact);
-            let inline_controls = action_buttons(compact);
+            let writable = search.scope.get().is_some_and(|scope| scope.can_save());
+            let editor_active = search.editor.active.get();
+            let begin = search.editor.clone();
+            let inline_controls =
+                action_buttons(compact, writable && !editor_active, move || begin.begin());
             let controls: Widget = if compact {
                 Column::new([field, inline_controls])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -165,9 +185,9 @@ impl Keybindings {
             let controls = Container::new()
                 .padding(EdgeInsets::symmetric(pane_inset, 12.0))
                 .child(controls);
-            let mut sections = vec![
-                section("Keybindings", vec![controls.into()], pane_inset),
-                label(
+            let mut sections = vec![section("Keybindings", vec![controls.into()], pane_inset)];
+            if !writable {
+                sections.push(label(
                     if local.is_some() {
                         keybinding_rows::ReadOnlyReason::InsufficientScope.message()
                     } else {
@@ -177,8 +197,16 @@ impl Keybindings {
                     16.0,
                     FontWeight::W400,
                     MUTED,
-                ),
-            ];
+                ));
+            } else if editor_active {
+                let rows = if let Some(local) = &local {
+                    local.iter().map(|row| row.binding.clone()).collect()
+                } else {
+                    let defaults = defaults();
+                    keybinding_rows::build(&defaults, &defaults)
+                };
+                sections.push(group(vec![search.editor.view(compact, pane_inset, rows)]));
+            }
             let query = search.query.get();
             let mut grouped = Vec::new();
             let mut title = "";
@@ -311,7 +339,7 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
         .into()
 }
 
-fn action_buttons(compact: bool) -> Widget {
+fn action_buttons(compact: bool, enable_add: bool, add_keybinding: impl Fn() + 'static) -> Widget {
     let height = if compact { 36.0 } else { 32.0 };
     let add = Row::new([
         icon("plus", 16.0, INK),
@@ -334,7 +362,8 @@ fn action_buttons(compact: bool) -> Widget {
                         .height(height)
                         .padding(EdgeInsets::symmetric(11.0, 0.0)),
                 )
-                .enabled(false),
+                .enabled(enable_add)
+                .on_click(add_keybinding),
         ),
         Widget::from(
             Button::with_child("Open keybindings.json", artwork::file_json(INK))
@@ -709,13 +738,151 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn workspace_keybindings_show_and_search_the_disconnected_catalog() {
+    fn owned_desktop_add_saves_and_dispatches_a_recorded_shortcut_without_restart() {
+        use butler::profile::Profile;
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp =
+            Temp(std::env::temp_dir().join(format!("butler-scope-add-{}", uuid::Uuid::new_v4())));
+        let profile = Profile::new(&temp.0);
+        profile.complete_onboarding().unwrap();
+        let mut app =
+            crate::application(Some(temp.0.clone()), Some(temp.0.clone()), "Fixture".into())
+                .unwrap();
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || {
+            let until = |name: &str| {
+                assert!(
+                    (0..100).any(|_| {
+                        if simulation.focus(name).is_ok() {
+                            true
+                        } else {
+                            thread::sleep(Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "could not focus {name}"
+                );
+            };
+            until("Settings");
+            simulation.click("Settings").unwrap();
+            simulation.click("Keybindings").unwrap();
+            until("Add keybinding");
+            simulation.click("Add keybinding").unwrap();
+            until("New keybinding");
+            assert!(simulation.click("Save").is_err());
+            simulation.click("Command").unwrap();
+            simulation.press(Code::Home).unwrap();
+            simulation
+                .press_key(KeyboardKey::Character("s".into()), Code::KeyS)
+                .unwrap();
+            simulation
+                .press_key(KeyboardKey::Character("i".into()), Code::KeyI)
+                .unwrap();
+            simulation.press(Code::Enter).unwrap();
+            let (id, caption) = ("sidebar.toggle", "Sidebar: Toggle");
+            let field = format!("Keybinding for {caption}");
+            until(&field);
+            simulation.click(&field).unwrap();
+            simulation.key_down(Code::ControlLeft).unwrap();
+            simulation
+                .press_key(KeyboardKey::Named(NamedKey::F9), Code::F9)
+                .unwrap();
+            simulation.key_up(Code::ControlLeft).unwrap();
+            simulation
+                .click("Edit when clause for new keybinding")
+                .unwrap();
+            until("When expression");
+            simulation
+                .type_into("When expression", "isDesktop &&")
+                .unwrap();
+            until("Use variables with !, &&, ||, and parentheses.");
+            assert!(simulation.click("Save").is_err());
+            assert!(!profile.keybinding_config_path().exists());
+            simulation
+                .click("Edit when clause for new keybinding")
+                .unwrap();
+            assert!(simulation.focus("When expression").is_err());
+            simulation
+                .click("Edit when clause for new keybinding")
+                .unwrap();
+            simulation
+                .type_into("When expression", "isDesktop")
+                .unwrap();
+            assert!(
+                simulation
+                    .focus("Use variables with !, &&, ||, and parentheses.")
+                    .is_err()
+            );
+            simulation
+                .click("Edit when clause for new keybinding")
+                .unwrap();
+            until("Save");
+            simulation.click("Save").unwrap();
+            until("Add keybinding");
+            assert!(simulation.focus("New keybinding").is_err());
+            let document = profile.keybinding_config(&|command| command == id).unwrap();
+            assert!(
+                document.custom_rules().any(|rule| {
+                    rule.command == id
+                        && rule.shortcut.input() == "mod+f9"
+                        && rule
+                            .when
+                            .as_ref()
+                            .map(butler::keybindings::When::input_expression)
+                            .as_deref()
+                            == Some("isDesktop")
+                }),
+                "saved synthetic fixture: {}",
+                fs::read_to_string(profile.keybinding_config_path()).unwrap()
+            );
+
+            simulation.type_into("Search keybindings", "f9").unwrap();
+            until("Custom");
+            simulation.click("Back to workspace").unwrap();
+            simulation.key_down(Code::ControlLeft).unwrap();
+            simulation
+                .press_key(KeyboardKey::Named(NamedKey::F9), Code::F9)
+                .unwrap();
+            simulation.key_up(Code::ControlLeft).unwrap();
+            assert!(!profile.sidebar_open().unwrap());
+        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(Size::new(1280.0, 800.0)), now)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("connected add keybinding fixture did not finish");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn workspace_keybindings_show_and_search_the_owned_desktop_catalog() {
         workspace_catalog_fixture(false);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn workspace_keybindings_show_loaded_custom_rows_in_read_only_local_settings() {
+    fn workspace_keybindings_show_loaded_custom_rows_in_owned_desktop_settings() {
         workspace_catalog_fixture(true);
     }
 
@@ -773,12 +940,11 @@ mod tests {
             );
             simulation.click("Keybindings").unwrap();
             simulation.focus("Search keybindings").unwrap();
-            assert!(simulation.click("Add keybinding").is_err());
+            simulation.click("Add keybinding").unwrap();
+            simulation.focus("New keybinding").unwrap();
+            simulation.click("Cancel new keybinding").unwrap();
             assert!(simulation.click("Open keybindings.json").is_err());
             if saved_override {
-                simulation
-                    .focus("This connection can view keybindings but cannot change them.")
-                    .unwrap();
                 simulation.type_into("Search keybindings", "f9").unwrap();
                 simulation.focus("Sidebar: Toggle").unwrap();
                 simulation.focus("Custom").unwrap();

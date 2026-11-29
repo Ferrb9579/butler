@@ -159,14 +159,61 @@ mod tests {
     use butler::keybinding_config::Entry;
     use std::{path::PathBuf, thread, time::Instant};
 
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn watch_read_errors_keep_the_last_snapshot_and_recover_on_the_next_change() {
+        let temp = Temp(
+            std::env::temp_dir().join(format!("butler-live-keys-error-{}", uuid::Uuid::new_v4())),
+        );
+        let profile = Profile::new(&temp.0);
+        profile.complete_onboarding().unwrap();
+        let path = profile.keybinding_config_path();
+        fs::write(&path, r#"[{"command":"sidebar.toggle","key":"mod+f9"}]"#).unwrap();
+        let source = Source::new(profile.clone()).unwrap();
+        let original = Rc::new(load(&profile).unwrap());
+        let snapshot = Signal::new(Rc::clone(&original));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let wait = || {
+            runtime.block_on(async {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(3), Source::changed(&source.events))
+                        .await
+                        .unwrap()
+                );
+            });
+        };
+
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        wait();
+        let result = load(&profile);
+        assert!(result.is_err());
+        publish(&snapshot, result);
+        assert!(Rc::ptr_eq(&original, &snapshot.get_untracked()));
+
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"[{"command":"sidebar.toggle","key":"mod+f10"}]"#).unwrap();
+        wait();
+        publish(&snapshot, load(&profile));
+        assert_eq!(snapshot.get_untracked()[0].shortcut.input(), "mod+f10");
+
+        fs::write(&path, "{malformed").unwrap();
+        wait();
+        publish(&snapshot, load(&profile));
+        assert!(snapshot.get_untracked().is_empty());
+    }
+
     #[test]
     fn running_workspace_reloads_atomic_saves_in_settings_and_shortcut_dispatch() {
-        struct Temp(PathBuf);
-        impl Drop for Temp {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
         let temp =
             Temp(std::env::temp_dir().join(format!("butler-live-keys-{}", uuid::Uuid::new_v4())));
         let profile_path = temp.0.join("profile");

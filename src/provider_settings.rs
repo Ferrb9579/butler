@@ -272,6 +272,11 @@ impl Navigation {
         }
     }
 
+    /// Called only by the local application's successful desktop bootstrap.
+    pub(crate) fn attach_owned_keybindings(&self, profile: butler::profile::Profile) {
+        self.keybindings.attach_owned_desktop(profile);
+    }
+
     pub fn open_providers(&self) {
         self.sidebar_scroll.jump_to(0.0);
         self.navigate(Section::Providers);
@@ -296,6 +301,7 @@ impl Navigation {
     ) {
         // Explicit Archive actions still settle if Settings is closed.
         self.archive.poll_mutations(cx, archive_restored);
+        self.keybindings.poll(cx);
         if visible && self.section.get() == Section::Archive {
             self.archive.poll(cx);
         } else {

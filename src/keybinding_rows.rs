@@ -163,7 +163,7 @@ pub enum RecordResult {
 
 /// Draft and focused recorder state shared by the Add and replacement forms.
 /// Escape restores an existing row's chord without undoing a separate condition edit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Draft {
     original: Option<Row>,
     command: Option<String>,
@@ -206,6 +206,14 @@ impl Draft {
         if self.original.is_none() {
             self.command = Some(command.into());
         }
+    }
+
+    pub fn command(&self) -> Option<&str> {
+        self.command.as_deref()
+    }
+
+    pub fn condition_node(&self) -> Option<When> {
+        self.condition.clone()
     }
 
     pub fn key(&self) -> &str {

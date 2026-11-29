@@ -18,7 +18,7 @@ const KEYBINDING_CONFIG_FILE: &str = "keybindings.json";
 const KEYBINDING_CONFIG_LIMIT: u64 = 4 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
     directory: PathBuf,
 }

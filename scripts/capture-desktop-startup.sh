@@ -358,7 +358,7 @@ capture_one() (
     capture_native_populated_archive "$window" "${name%%-*}" "$ready" || exit 1
     if [[ "$name" == butler-archive-panel ]]; then
       capture_native_keybindings_catalog "$window" ||
-        printf '%s\n' 'Butler: optional disconnected Keybindings catalog did not verify' >&2
+        printf '%s\n' 'Butler: optional owned-desktop Keybindings catalog did not verify' >&2
     else
       capture_reference_keybindings_editor "$ready" ||
         printf '%s\n' 'T3: optional connected Keybindings editor did not verify' >&2
@@ -963,10 +963,9 @@ capture_reference_keybindings_editor() {
   return 1
 }
 
-# Butler-only smoke capture. T3's packaged local backend can grant write
-# access; its connected route is not a visual comparison for this state.
+# Positive owned-desktop catalog and unsaved editor, without a config write.
 capture_native_keybindings_catalog() {
-  local window=$1 prefix="$out/butler-keybindings-disconnected" tick point x y
+  local window=$1 prefix="$out/butler-keybindings-connected" tick point x y
   local body='920x470+300+95' input='675x160+297+110'
   touch "$prefix-unverified" || return 1
   "${capture[@]}" -window "$window" "$prefix-target.png" || return 1
@@ -982,7 +981,7 @@ capture_native_keybindings_catalog() {
     click_settings_phrase "$window" "$prefix-target.png" '218x430+52+48' 'Keybindings' 165 180 || return 1
   fi
   wait_for_settings_view "$window" "$prefix-open.png" 'Keybindings' 'Navigation' || return 1
-  settings_phrase "$prefix-open.png" "$body" 'Connect an environment to change keybindings' 11 >/dev/null || return 1
+  ! settings_phrase "$prefix-open.png" "$body" 'Connect an environment to change keybindings' 11 >/dev/null || return 1
   settings_phrase "$prefix-open.png" "$body" 'Command Palette Toggle' 11 >/dev/null || return 1
   click_settings_phrase "$window" "$prefix-search.png" "$input" 'Search keybindings' 540 151 || return 1
   xdotool type --clearmodifiers "file picker" || return 1
@@ -1001,9 +1000,37 @@ capture_native_keybindings_catalog() {
     if settings_phrase "$prefix-cleared.png" "$body" 'Command Palette Toggle' 11 >/dev/null &&
        settings_phrase "$prefix-cleared.png" "$input" 'Search keybindings' 11 >/dev/null; then
       rm -f -- "$prefix-unverified"
+      capture_native_keybindings_editor "$window" ||
+        printf '%s\n' 'Butler: optional owned Keybindings Add form did not verify' >&2
       return 0
     fi
     sleep 0.22
+  done
+  return 1
+}
+
+capture_native_keybindings_editor() {
+  local window=$1 prefix="$out/butler-keybindings-editor" tick point x y
+  touch "$prefix-unverified" || return 1
+  click_settings_phrase "$window" "$prefix-target.png" '500x115+740+105' 'Add keybinding' 1030 147 || return 1
+  wait_for_settings_view "$window" "$prefix-draft.png" 'Keybindings' 'New keybinding' || return 1
+  settings_phrase "$prefix-draft.png" '920x220+302+165' 'Unassigned' 11 >/dev/null || return 1
+  if ! point=$(settings_phrase "$prefix-draft.png" '680x130+553+155' 'Command' 11); then
+    return 1
+  fi
+  read -r x y <<<"$point"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-command.png" || return 1
+    if settings_phrase "$prefix-command.png" '895x390+328+197' 'Appearance Cycle' 11 >/dev/null &&
+       settings_phrase "$prefix-command.png" '895x390+328+197' 'Chat Find' 11 >/dev/null; then
+      # No command is selected and Save was never activated.
+      xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+      rm -f -- "$prefix-unverified"
+      return 0
+    fi
+    sleep 0.25
   done
   return 1
 }
