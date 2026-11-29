@@ -535,6 +535,19 @@ mod local {
             let patch = String::from_utf8(file_patch(git, root, &info, b"renamed", false).unwrap())
                 .unwrap();
             assert!(patch.contains("rename from same\nrename to renamed"));
+            assert!(
+                crate::review_patch::parse_file_patch(patch.as_bytes())
+                    .unwrap()
+                    .hunks
+                    .is_empty()
+            );
+            let root_patch = file_patch(git, root, &added, b"same", false).unwrap();
+            let root_hunk = &crate::review_patch::parse_file_patch(&root_patch)
+                .unwrap()
+                .hunks[0];
+            assert_eq!(root_hunk.lines[0].old, None);
+            assert_eq!(root_hunk.lines[0].new, Some(1));
+            assert_eq!(root_hunk.lines[0].text, b"base");
             assert!(!patch.contains("dirty worktree"));
             assert!(file_patch(git, root, &info, b"*", false).is_none());
             assert!(file_patch(git, root, &info, b"untracked", false).is_none());
@@ -547,6 +560,58 @@ mod local {
             let not_an_oid = "a".repeat(merged.len());
             fixture_git(root, &["branch", &not_an_oid]);
             assert!(probe_commit(git, root, &not_an_oid, false).is_none());
+
+            fs::write(root.join("tool.sh"), b"fixture only\n").unwrap();
+            fixture_git(root, &["add", "--", "tool.sh"]);
+            fixture_git(root, &["update-index", "--chmod=-x", "--", "tool.sh"]);
+            fixture_git(
+                root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "160000",
+                    &first,
+                    "nested",
+                ],
+            );
+            fixture_git(root, &["commit", "-m", "Seed the two metadata-only routes"]);
+            fixture_git(root, &["update-index", "--chmod=+x", "--", "tool.sh"]);
+            fixture_git(
+                root,
+                &["update-index", "--cacheinfo", "160000", &main, "nested"],
+            );
+            fixture_git(
+                root,
+                &["commit", "-m", "Change executable mode and gitlink"],
+            );
+            let head = head();
+            let info = probe_commit(git, root, &head, false).unwrap();
+            let files = info.files().unwrap();
+            let mode_only = files.iter().find(|f| f.path == b"tool.sh").unwrap();
+            assert_eq!((mode_only.additions, mode_only.deletions), (0, 0));
+            assert_eq!(mode_only.change, Some(ChangeType::Change));
+            let bytes = file_patch(git, root, &info, b"tool.sh", false).unwrap();
+            let patch = crate::review_patch::parse_file_patch(&bytes).unwrap();
+            assert_eq!(
+                patch.mode_change,
+                Some(crate::review_patch::ModeChange {
+                    old: 0o100644,
+                    new: 0o100755
+                })
+            );
+            assert!(patch.hunks.is_empty());
+            let gitlink = file_patch(git, root, &info, b"nested", false).unwrap();
+            let parsed = crate::review_patch::parse_file_patch(&gitlink).unwrap();
+            assert_eq!(
+                parsed.hunks[0].lines[0].text,
+                format!("Subproject commit {first}").as_bytes()
+            );
+            assert_eq!(
+                parsed.hunks[0].lines[1].text,
+                format!("Subproject commit {main}").as_bytes()
+            );
+            assert!(!root.join("nested").exists());
         }
 
         #[test]

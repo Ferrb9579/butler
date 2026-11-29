@@ -247,11 +247,11 @@ capture_one() (
       if ! capture_native_file_breadcrumb_label "$window" t3; then
         echo 'Optional native t3 breadcrumb label navigation did not verify' >&2
       fi
-      if ! capture_native_breadcrumb_tooltips "$window" t3 /tmp/t3-launch-check-workspace; then
-        echo 'Optional T3 long breadcrumb tooltips did not verify' >&2
-      fi
     else
       echo 'Optional native T3 breadcrumb menu did not verify' >&2
+    fi
+    if ! capture_native_breadcrumb_tooltips "$window" t3 /tmp/t3-launch-check-workspace; then
+      echo 'Optional T3 long breadcrumb tooltips did not verify' >&2
     fi
     if ! capture_large_file_search "$window" t3; then
       echo 'Optional reference large-file search did not verify its control' >&2
@@ -267,9 +267,6 @@ capture_one() (
         if ! capture_native_file_breadcrumb_label "$window" butler; then
           echo 'Optional native butler breadcrumb label navigation did not verify' >&2
         fi
-        if ! capture_native_breadcrumb_tooltips "$window" butler "$runtime/project"; then
-          echo 'Optional Butler long breadcrumb tooltips did not verify' >&2
-        fi
       else
         echo 'Optional native Butler breadcrumb menu did not verify' >&2
       fi
@@ -283,6 +280,11 @@ capture_one() (
       if ! capture_native_png_preview "$window"; then
         echo 'Optional native PNG preview did not verify' >&2
       fi
+    fi
+    # This opens its own exact file from the palette; a failed optional
+    # breadcrumb menu must not prevent an independent hover proof.
+    if ! capture_native_breadcrumb_tooltips "$window" butler "$runtime/project"; then
+      echo 'Optional Butler long breadcrumb tooltips did not verify' >&2
     fi
     if ! capture_large_file_search "$window" butler "$runtime"; then
       echo 'Optional Butler large-file search did not verify its control' >&2
