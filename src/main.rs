@@ -4870,6 +4870,66 @@ mod ui_tests {
             read_clipboard(&mut app).as_bytes() == initial,
             "the explicit copy must include the entire source beyond the visible page"
         );
+        let number_in_view = |app: &mut Application, number| {
+            let target_shape = shape(number);
+            (0..90).any(|_| {
+                app.process_runtime_work();
+                let (paint, _) = app
+                    .run_window_frame_at(
+                        window,
+                        Constraints::tight(Size::new(1280.0, 1200.0)),
+                        std::time::Instant::now(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let mut transforms = vec![Offset::ZERO];
+                let visible = paint.commands().iter().any(|command| match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(
+                            *transforms.last().unwrap() + transform.transform_point(Offset::ZERO),
+                        );
+                        false
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                        false
+                    }
+                    PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
+                        let at = run.origin + *transforms.last().unwrap();
+                        (740.0..796.0).contains(&at.x)
+                            && (151.0..1198.0).contains(&at.y)
+                            && run
+                                .glyphs
+                                .iter()
+                                .map(|g| g.id)
+                                .eq(target_shape.iter().copied())
+                    }
+                    _ => false,
+                });
+                if !visible {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                visible
+            })
+        };
+        interact(&mut app, |sim| {
+            sim.focus("src/beyond-limit.txt").unwrap();
+            sim.press(Code::End).unwrap();
+        });
+        let last_number = initial
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count()
+            .to_string();
+        assert!(
+            number_in_view(&mut app, &last_number),
+            "the last actual indexed row must appear after End"
+        );
+        interact(&mut app, |sim| sim.press(Code::Home).unwrap());
+        assert!(
+            number_in_view(&mut app, "1"),
+            "the first actual source row must appear after Home"
+        );
         assert_eq!(fs::read(&entry).unwrap(), initial);
     }
 

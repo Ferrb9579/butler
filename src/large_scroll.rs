@@ -54,6 +54,16 @@ impl SourceTrack {
         (first, fraction)
     }
 
+    /// T3 scales an input in physical pixels by the current row height.
+    /// The measured tail uses native physical units.
+    pub fn scroll_delta(&self, pixels: f32, physical_row_height: f32, tail: bool) -> f32 {
+        if tail {
+            pixels
+        } else {
+            (f64::from(pixels) * self.step / f64::from(physical_row_height.max(29.0))) as f32
+        }
+    }
+
     /// Deterministic line reveal in logical units. The physical viewport
     /// constrains the tail after it measures the visible wrapped rows.
     pub fn reveal(&self, line: usize) -> f64 {
@@ -73,6 +83,14 @@ mod tests {
         assert_eq!(track.max_first, 4_999_977);
         assert_eq!(track.first(track.reveal(8193)).0, 8192);
         assert_eq!(track.first(track.reveal(5_000_000)).0, track.max_first);
+    }
+
+    #[test]
+    fn keyboard_delta_uses_the_measured_wrap_height_except_at_the_native_tail() {
+        let track = SourceTrack::new(9_000, 580.0);
+        assert_eq!(track.scroll_delta(29.0, 58.0, false), 14.5);
+        assert_eq!(track.scroll_delta(-29.0, 58.0, false), -14.5);
+        assert_eq!(track.scroll_delta(29.0, 58.0, true), 29.0);
     }
 
     #[test]

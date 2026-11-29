@@ -106,6 +106,9 @@ struct State {
     scroll: ScrollController,
     horizontal: ScrollController,
     scroll_initialized: Cell<bool>,
+    first_height: Cell<f32>,
+    input_epoch: Cell<u64>,
+    requested_end: Cell<Option<u64>>,
     wake: Signal<u64>,
     copy: Signal<Copy>,
     copy_requested: Cell<bool>,
@@ -131,6 +134,9 @@ impl Pane {
             scroll,
             horizontal: ScrollController::new(),
             scroll_initialized: Cell::new(false),
+            first_height: Cell::new(SOURCE_ROW_HEIGHT),
+            input_epoch: Cell::new(0),
+            requested_end: Cell::new(None),
             wake: Signal::new(0),
             copy: Signal::new(Copy::Idle),
             copy_requested: Cell::new(false),
@@ -266,6 +272,7 @@ impl Pane {
             }
             let tail = first == view.max_first;
             let first_height = heights.first().copied().unwrap_or(SOURCE_ROW_HEIGHT);
+            pane.0.first_height.set(first_height);
             let landing = if tail {
                 (view.height - view.viewport).max(0.0)
             } else {
@@ -304,7 +311,7 @@ impl Pane {
                 );
                 ClipRect::new(Stack::new([
                     Widget::from(exposed),
-                    Positioned::new(sticky)
+                    Positioned::new(Widget::from(sticky).exclude_semantics())
                         .left(0.0)
                         .top((landing - offset) as f32)
                         .width(SOURCE_GUTTER_WIDTH)
@@ -381,6 +388,77 @@ impl Pane {
         }
     }
 
+    pub fn cancel_deferred_end(&self) {
+        self.0
+            .input_epoch
+            .set(self.0.input_epoch.get().wrapping_add(1));
+        self.0.requested_end.set(None);
+    }
+
+    pub fn keyboard_scroll(&self, event: KeyboardEvent) -> bool {
+        if !event.state.is_down() || event.is_composing {
+            return false;
+        }
+        let scroll = &self.0.scroll;
+        let viewport = scroll.viewport_extent();
+        if viewport <= 0.0 {
+            return false;
+        }
+        let raw = match event.code {
+            Code::ArrowDown => SOURCE_ROW_HEIGHT,
+            Code::ArrowUp => -SOURCE_ROW_HEIGHT,
+            Code::PageDown => viewport,
+            Code::PageUp => -viewport,
+            Code::Home | Code::End => 0.0,
+            _ => return false,
+        };
+        let epoch = self.0.input_epoch.get().wrapping_add(1);
+        self.0.input_epoch.set(epoch);
+        self.0
+            .requested_end
+            .set((event.code == Code::End).then_some(epoch));
+        let current = scroll.offset();
+        let maximum = scroll.max_offset();
+        let next = match event.code {
+            Code::Home => 0.0,
+            Code::End => maximum,
+            _ => {
+                let track = SourceTrack::new(self.0.source.index.rows(), f64::from(viewport));
+                let tail = track.first(f64::from(current)).0 == track.max_first;
+                (current + track.scroll_delta(raw, self.0.first_height.get(), tail))
+                    .clamp(0.0, maximum)
+            }
+        };
+        scroll.jump_to(next);
+        true
+    }
+
+    fn complete_end_after_last_page(&self, cx: &incular::runtime::BuildContext, last: usize) {
+        let Some(request) = self.0.requested_end.get() else {
+            return;
+        };
+        if !self
+            .0
+            .pages
+            .borrow()
+            .get(&last)
+            .is_some_and(|(_, hit)| hit.is_ok())
+        {
+            return;
+        }
+        self.0.requested_end.set(None);
+        let pane = self.clone();
+        cx.spawn_into(
+            incular::runtime::sleep(Duration::from_millis(16)),
+            move |value, _| {
+                if value.is_ok() && pane.0.input_epoch.get() == request {
+                    let scroll = &pane.0.scroll;
+                    scroll.jump_to(scroll.max_offset());
+                }
+            },
+        );
+    }
+
     pub fn poll(&self, cx: &incular::runtime::BuildContext) {
         const MAX_PENDING: usize = 4;
         self.poll_copy(cx);
@@ -397,6 +475,7 @@ impl Pane {
         let top = first / PAGE_ROWS;
         let bottom = end / PAGE_ROWS;
         let last = (rows - 1) / PAGE_ROWS;
+        self.complete_end_after_last_page(cx, last);
         let first_needed = top.saturating_sub(1).min(last);
         let last_needed = bottom.saturating_add(1).min(last);
         let max_cached = 8.max(last_needed.saturating_sub(first_needed).saturating_add(3));

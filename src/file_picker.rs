@@ -992,11 +992,44 @@ impl Files {
                         .cloned()
                 })
                 .flatten();
-            Widget::from(
+            let semantic_focus = content_focus.clone();
+            let keyboard_pane = self.large_files.borrow().get(&active.key).cloned();
+            let body: Widget = if is_large {
+                let pointer_focus = content_focus.clone();
+                let pointer_scroll = keyboard_pane.clone();
+                incular::widgets::Listener::new(body)
+                    .behavior(incular::widgets::HitTestBehavior::Translucent)
+                    .on_pointer_down(move |press| {
+                        if press.button == Some(incular::core::PRIMARY_POINTER_BUTTON) {
+                            pointer_focus.request_focus();
+                        }
+                    })
+                    .on_pointer_signal(move |event| {
+                        if event.scroll_delta != Offset::ZERO
+                            && let Some(pane) = &pointer_scroll
+                        {
+                            pane.cancel_deferred_end();
+                        }
+                    })
+                    .into()
+            } else {
+                body
+            };
+            let focused = Widget::from(
                 Focus::new(body)
                     .node(content_focus)
-                    .include_semantics(false)
-                    .skip_traversal(true)
+                    .include_semantics(is_large)
+                    .skip_traversal(!is_large)
+                    .on_key_event(move |_, event| {
+                        if keyboard_pane
+                            .as_ref()
+                            .is_some_and(|pane| pane.keyboard_scroll(event))
+                        {
+                            KeyEventResult::Handled
+                        } else {
+                            KeyEventResult::Ignored
+                        }
+                    })
                     .on_focus_change(move |focused| {
                         if focused
                             && check.has_primary_focus()
@@ -1005,7 +1038,18 @@ impl Files {
                             editor.focus_open_content(selected_line);
                         }
                     }),
-            )
+            );
+            if is_large {
+                incular::widgets::Semantics::new(focused)
+                    .container(true)
+                    .explicit_child_nodes(true)
+                    .focusable(true)
+                    .label(active.key.path.display().to_string())
+                    .on_focus(move || semantic_focus.request_focus())
+                    .into()
+            } else {
+                focused
+            }
         } else {
             body
         };
