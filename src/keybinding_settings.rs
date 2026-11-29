@@ -600,6 +600,18 @@ mod tests {
             simulation.click("Providers").unwrap();
             simulation.click("Keybindings").unwrap();
             simulation.focus("Command Palette: Toggle").unwrap();
+
+            simulation.click("Back to workspace").unwrap();
+            simulation.key_down(Code::ControlLeft).unwrap();
+            simulation
+                .press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                .unwrap();
+            simulation.key_up(Code::ControlLeft).unwrap();
+            simulation.type_text("hotkeys").unwrap();
+            simulation.focus("Open setting: Keybindings").unwrap();
+            simulation.press(Code::Enter).unwrap();
+            simulation.focus("Search keybindings").unwrap();
+            simulation.focus("Command Palette: Toggle").unwrap();
         });
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {

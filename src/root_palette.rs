@@ -111,8 +111,8 @@ pub fn entries(
     actions
 }
 
-/// Only show source rows that have a real settings editor in Butler.
-pub fn settings_entries() -> [Entry; 4] {
+/// Only show source rows that open a working destination in Butler.
+pub fn settings_entries() -> [Entry; 5] {
     use PaletteTarget::*;
     [
         (
@@ -132,6 +132,12 @@ pub fn settings_entries() -> [Entry; 4] {
             "Open source licenses",
             "About",
             "third-party notices dependencies",
+        ),
+        (
+            Keybindings,
+            "Keybindings",
+            "Keybindings",
+            "keyboard shortcuts hotkeys commands bindings json",
         ),
         (
             Providers,

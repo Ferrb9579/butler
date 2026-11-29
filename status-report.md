@@ -568,3 +568,5 @@
 ### 2026-11-29: Keybinding config edit rules
 
 - Ported editor-side data mutations without touching a user config: recognize rules by parsed shortcut and condition, preserve unrecognized values unchanged, keep sibling defaults when unassigning one default chord, and trim over-limit entries from the oldest end. Fixture tests cover malformed rules, future-schema values, null versus absent conditions, aliases and precedence. This does not write files or expose the connected editor. Reading lenient JSON, atomic writes, environment scope and notifications still need their product integration.
+
+- Added the T3 settings-search destination for Keybindings, including its pinned shortcut/hotkey/bindings aliases. The mounted command-palette keyboard flow opens the actual Keybindings catalog through that result. Per-command deep links and connected edits are not yet exposed.

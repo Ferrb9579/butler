@@ -244,6 +244,7 @@ pub enum PaletteTarget {
     CloneHostFolders,
     OpenSourceLicenses,
     Providers,
+    Keybindings,
 }
 
 #[derive(Clone)]
@@ -279,6 +280,7 @@ impl Navigation {
             PaletteTarget::AddProjectStartsIn | PaletteTarget::CloneHostFolders => Section::Threads,
             PaletteTarget::OpenSourceLicenses => Section::About,
             PaletteTarget::Providers => Section::Providers,
+            PaletteTarget::Keybindings => Section::Keybindings,
         };
         self.navigate(section);
     }
