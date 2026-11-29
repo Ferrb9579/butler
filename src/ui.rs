@@ -13,6 +13,8 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 const ACCENT: Color = Color::rgba(244, 244, 245, 255);
 const PRIMARY: Color = Color::rgba(27, 78, 216, 255);
 const INPUT: Color = Color::rgba(212, 212, 216, 255);
+// Light-mode --destructive resolves to Tailwind red-500.
+pub(crate) const DESTRUCTIVE: Color = Color::rgba(251, 44, 54, 255);
 
 #[derive(Clone, Copy, Default)]
 pub enum ButtonVariant {
@@ -21,6 +23,7 @@ pub enum ButtonVariant {
     Ghost,
     Primary,
     Destructive,
+    DestructiveOutline,
 }
 
 #[derive(Clone)]
@@ -184,12 +187,33 @@ impl From<Button> for Widget {
                     ),
                     ButtonVariant::Destructive => (
                         if s.hovered || s.pressed {
-                            Color::rgba(233, 25, 35, 255)
+                            // button.tsx hover/data-pressed bg-destructive/90.
+                            Color {
+                                alpha: 230,
+                                ..style.background
+                            }
                         } else {
                             style.background
                         },
                         style.background,
                     ),
+                    ButtonVariant::DestructiveOutline => {
+                        if s.hovered || s.pressed {
+                            // bg-destructive/4 and border-destructive/32.
+                            (
+                                Color {
+                                    alpha: 10,
+                                    ..DESTRUCTIVE
+                                },
+                                Color {
+                                    alpha: 82,
+                                    ..DESTRUCTIVE
+                                },
+                            )
+                        } else {
+                            (style.background, INPUT)
+                        }
+                    }
                 };
                 let decoration = BoxDecoration::new()
                     .color(fill)
@@ -290,5 +314,105 @@ pub(crate) fn outside_dialog_path(size: Size) -> Path {
 impl CustomClipper for OutsideDialog {
     fn get_clip(&self, size: Size) -> ClipShape {
         ClipShape::Path(Arc::new(outside_dialog_path(size)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use incular::{
+        core::{InputEvent, PointerPhase, time::Instant},
+        rendering::{Brush, PaintCommand},
+        runtime::Runtime,
+    };
+
+    #[test]
+    fn destructive_buttons_paint_the_reference_idle_and_hover_fills() {
+        for (variant, idle, hover, idle_border, hover_border) in [
+            (
+                ButtonVariant::DestructiveOutline,
+                Color::WHITE,
+                Color::rgba(251, 44, 54, 10),
+                INPUT,
+                Color::rgba(251, 44, 54, 82),
+            ),
+            (
+                ButtonVariant::Destructive,
+                DESTRUCTIVE,
+                Color::rgba(251, 44, 54, 230),
+                DESTRUCTIVE,
+                DESTRUCTIVE,
+            ),
+        ] {
+            let button = Button::new("Act")
+                .style(
+                    ButtonStyle::new()
+                        .variant(variant)
+                        .background(idle)
+                        .fixed_size(Size::new(80.0, 32.0)),
+                )
+                .on_click(|| panic!("hover must not activate the action"));
+            let root =
+                Directionality::new(TextDirection::Ltr, Align::new(Alignment::CENTER, button));
+            let mut runtime = Runtime::new(root.into()).unwrap();
+            let start = Instant::now();
+            let bounds = Constraints::tight(Size::new(180.0, 100.0));
+            let has_colors = |runtime: &mut Runtime, elapsed, fill, edge: Color| {
+                let (paint, _) = runtime.run_frame_at(bounds, start + elapsed).unwrap();
+                let fill_size = if edge.alpha == 255 {
+                    Size::new(79.0, 31.0)
+                } else {
+                    Size::new(80.0, 32.0)
+                };
+                let painted_fill = paint.commands().iter().any(|command| {
+                    matches!(command, PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } if *color == fill && rrect.rect.size == fill_size)
+                });
+                let painted_border = paint.commands().iter().any(|command| {
+                    matches!(command, PaintCommand::Border {
+                        rrect,
+                        border,
+                    } if border.color == edge && border.width == 1.0
+                        && rrect.rect.size == Size::new(80.0, 32.0))
+                });
+                if !(painted_fill && painted_border) {
+                    eprintln!(
+                        "Expected fill {fill:?} and edge {edge:?}: {:?}",
+                        paint
+                            .commands()
+                            .iter()
+                            .filter(|c| matches!(
+                                c,
+                                PaintCommand::RRect { .. } | PaintCommand::Border { .. }
+                            ))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                painted_fill && painted_border
+            };
+            assert!(has_colors(&mut runtime, Duration::ZERO, idle, idle_border));
+            let _ = runtime.handle_input(InputEvent::Pointer {
+                phase: PointerPhase::Move,
+                position: Offset::new(90.0, 50.0),
+            });
+            assert!(has_colors(
+                &mut runtime,
+                Duration::from_millis(16),
+                hover,
+                hover_border
+            ));
+            let _ = runtime.handle_input(InputEvent::Pointer {
+                phase: PointerPhase::Move,
+                position: Offset::new(8.0, 8.0),
+            });
+            assert!(has_colors(
+                &mut runtime,
+                Duration::from_millis(32),
+                idle,
+                idle_border
+            ));
+        }
     }
 }

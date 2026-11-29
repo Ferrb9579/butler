@@ -480,3 +480,10 @@
 
 - Archive's Archived and Created labels now update at the same minute, hour and day boundaries as T3 Code's RelativeTime. One Incular frame deadline serves the nearest affected label; it does not redraw continuously or keep running after leaving Archive. Only rows in the selected scope set a deadline.
 - Tests exercise boundary arithmetic and a mounted runtime deadline, including no early firing, cancellation when the selected scope has no rows, cancellation on leaving Archive and unchanged stored data. Native menu and screenshot checks are tracked separately.
+
+### 2026-11-29: Archive action sizing and destructive states
+
+- Matched the T3 Code button source's 28px desktop / 32px compact Archive icon controls. The Delete control uses a neutral resting border, then the reference red at 4% fill and 32% border on hover/press; Confirm uses the same red at 90% fill on hover/press. Unarchive uses the shared neutral input border.
+- A retained paint test drives hover into and out of each destructive variant and checks the rendered fill and border without activating the action. Native screenshots, platform context menus, and full design parity remain pending.
+
+- In the [verified Linux artifact for da8d081](https://github.com/Ferrb9579/butler/actions/runs/46270161780), both product windows show the scope header and Delete confirmation. Header raw differences: 4,458 pixels; populated pane: 14,755. T3 closes on a real X11 Escape and its live DOM returns focus. Butler's attempted post-Escape screenshot still shows the unchanged dialog. This is an observed native behavior mismatch despite the in-process Escape test passing. Butler's subsequent project-menu probe could not get past that still-open dialog. The pair remains unverified and needs a native keyboard-path investigation; no confirmed deletion was attempted in this run.

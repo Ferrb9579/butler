@@ -2,7 +2,7 @@
 use crate::{
     settings_icons::icon,
     typography,
-    ui::{Button, ButtonStyle, ButtonVariant},
+    ui::{Button, ButtonStyle, ButtonVariant, DESTRUCTIVE},
 };
 use butler::{
     projects::{LocalProject, LocalProjects},
@@ -488,7 +488,7 @@ impl Archive {
                 ButtonStyle::new()
                     .variant(ButtonVariant::Destructive)
                     // Light mode --destructive maps to Tailwind red-500.
-                    .background(Color::rgba(251, 44, 54, 255))
+                    .background(DESTRUCTIVE)
                     .height(button_height)
                     .padding(EdgeInsets::symmetric(11.0, 0.0)),
             )
@@ -688,6 +688,7 @@ impl Archive {
         title: &str,
         enabled: bool,
         restore: bool,
+        compact: bool,
     ) -> Widget {
         let id = row.thread.summary.id;
         let focus = self
@@ -722,7 +723,7 @@ impl Archive {
                 icon("trash-2", 14.0, Color::rgba(193, 0, 7, 255)),
             )
             .enabled(enabled)
-            .style(action_style(Color::rgba(212, 212, 216, 255)))
+            .style(action_style(compact).variant(ButtonVariant::DestructiveOutline))
             .on_click(move || click()),
         )
         .exclude_semantics();
@@ -863,7 +864,7 @@ impl Archive {
                         let restore =
                             Button::with_child(restore_label, icon("archive-x", 14.0, INK))
                                 .enabled(enabled)
-                                .style(action_style(DIVIDER))
+                                .style(action_style(compact))
                                 .on_click(move || {
                                     archive.enqueue(archived.clone(), Disposition::Unarchive)
                                 });
@@ -872,6 +873,7 @@ impl Archive {
                             title,
                             enabled,
                             return_to.as_ref() == Some(thread),
+                            compact,
                         );
                         let controls = Row::new([
                             Widget::from(RawTooltip::new("Unarchive", restore)),
@@ -1399,12 +1401,13 @@ fn scope_menu(
     .into()
 }
 
-fn action_style(border: Color) -> ButtonStyle {
+fn action_style(compact: bool) -> ButtonStyle {
+    // T3's icon-sm buttons use 32px below sm and 28px above it.
+    let size = if compact { 32.0 } else { 28.0 };
     ButtonStyle::new()
         .variant(ButtonVariant::Outline)
-        .fixed_size(Size::new(28.0, 28.0))
+        .fixed_size(Size::new(size, size))
         .border_radius(8.0)
-        .border_color(border)
         .padding(EdgeInsets::ZERO)
 }
 
