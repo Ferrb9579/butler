@@ -2008,6 +2008,10 @@ PYTHON
     '   2. [ ] Next task' '2. Peer maple' >"$root/src/nested-layout.md" || return 1
   printf '%s\n' '| Route | Count |' '| --- | ---: |' '| **Maple** | 12 |' \
     '| Cedar | 3 |' >"$root/src/table-layout.md" || return 1
+  printf '%s\n' '| Name | Value |' '| --- | ---: |' '| Alpha | Beta |' \
+    '> irrelevant' >"$root/src/table-selection.md" || return 1
+  printf '%s\n' 'See [search-notes.txt](./search-notes.txt#L64).' \
+    >"$root/src/link-guide.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2501,7 +2505,8 @@ capture_native_file_markdown() {
   local marker="$out/$2-file-markdown-unverified" header='280x31+743+38'
   touch "$marker" "$out/$2-file-markdown-clipboard-unverified" \
     "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" \
-    "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" || return 1
+    "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" \
+    "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2535,6 +2540,12 @@ capture_native_file_markdown() {
   fi
   if ! capture_native_file_markdown_table "$window" "$2" "$3"; then
     echo "Optional $2 Markdown table pane did not verify" >&2
+  fi
+  if ! capture_native_markdown_table_selection "$window" "$2" "$3"; then
+    echo "Optional $2 cross-cell selection did not capture both live table cells" >&2
+  fi
+  if ! capture_native_markdown_file_link "$window" "$2" "$3"; then
+    echo "Optional $2 Markdown file link did not verify its exact line reveal" >&2
   fi
 }
 
@@ -2726,6 +2737,93 @@ capture_native_file_markdown_table() {
   (( tick < 18 )) || return 1
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'The rendered table uses two distinct header columns on one visual row, with the two data rows visible below; source bytes unchanged.'     >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+markdown_table_word_bounds() {
+  local frame=$1 word=$2
+  "${transform[@]}" "$frame" -crop '270x236+746+76' +repage -resize 300% -colorspace gray png:- |
+    tesseract stdin stdout --psm 11 tsv 2>/dev/null |
+    awk -v word="$word" 'tolower($12) == tolower(word) && $1 == 5 {
+      printf "%d %d %d %d\n", 746+$7/3, 76+$8/3, $9/3, $10/3; exit
+    }'
+}
+
+capture_native_markdown_table_selection() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-table-selection"
+  local marker="$out/$2-file-markdown-table-selection-unverified"
+  local file="$root/src/table-selection.md" tick alpha beta x1 y1 w1 h1 x2 y2 w2 h2 start end
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  capture_media_file "$window" table-selection.md table-selection "$prefix" || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
+    alpha=$(markdown_table_word_bounds "$prefix-before.png" Alpha) || return 1
+    beta=$(markdown_table_word_bounds "$prefix-before.png" Beta) || return 1
+    if [[ -n "$alpha" && -n "$beta" ]] &&
+       settings_phrase "$prefix-before.png" '280x31+743+38' table-selection.md 11 >/dev/null; then
+      read -r x1 y1 w1 h1 <<<"$alpha"
+      read -r x2 y2 w2 h2 <<<"$beta"
+      if (( x2 - x1 >= 60 && y2 - y1 >= -4 && y2 - y1 <= 4 && w1 >= 15 && w2 >= 15 )); then break; fi
+    fi
+    sleep 0.35
+  done
+  (( tick < 16 )) || return 1
+  start=$((x1 + w1 * 2 / 5)); end=$((x2 + w2 / 2))
+  xdotool windowfocus "$window" mousemove --window "$window" "$start" "$((y1 + h1 / 2))" mousedown 1 || return 1
+  xdotool mousemove --window "$window" "$((start + 8))" "$((y1 + h1 / 2))" || return 1
+  sleep 0.1
+  xdotool mousemove --window "$window" "$end" "$((y2 + h2 / 2))" || return 1
+  sleep 0.1
+  xdotool mouseup 1 key --clearmodifiers ctrl+c || return 1
+  "${capture[@]}" -window "$window" "$prefix-selected.png" || return 1
+  timeout 3s xclip -selection clipboard -out >"$prefix.txt" 2>/dev/null || return 1
+  timeout 3s xclip -selection clipboard -target text/html -out >"$prefix.html" 2>/dev/null || return 1
+  python3 - "$prefix.txt" "$prefix.html" >"$prefix-observations.json" <<'PYTHON' || return 1
+import json
+import pathlib
+import re
+import sys
+text, html = (pathlib.Path(filename).read_bytes().decode("utf-8") for filename in sys.argv[1:])
+assert re.search(r"ph?a", text, re.I) and re.search(r"Be", text, re.I)
+assert "<table" in html.lower() or "<td" in html.lower()
+print(json.dumps({"raw_selection": text, "markdown_separator": bool(re.search(r"^\|\s*:?---", text, re.M)),
+                  "html_table_wrapper": bool(re.search(r"<table[\s>]", html, re.I))}))
+PYTHON
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_markdown_file_link() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-link" tick coords x y
+  local file="$root/src/link-guide.md" marker="$out/$2-file-markdown-link-unverified"
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  capture_media_file "$window" link-guide.md link-guide "$prefix" || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-chip.png" || return 1
+    if settings_phrase "$prefix-chip.png" '280x31+743+38' link-guide.md 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-chip.png" '270x155+746+76' search-notes.txt 11); then break; fi
+    sleep 0.35
+  done
+  (( tick < 16 )) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 746 && x <= 1016 && y >= 76 && y <= 231 )) || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  await_file_line_reveal "$window" "$prefix-revealed.png" src/search-notes.txt 64 'Hidden quartz marks the exact line' || return 1
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  printf '%s\n' 'The actual rendered relative file chip opens the existing workspace file at line 64.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 

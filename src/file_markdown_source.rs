@@ -1,7 +1,8 @@
 //! Byte-accurate file Markdown source utilities for the pinned T3 preview.
 //! Rendering and saving are separate so source offsets cannot be guessed
 //! from already-rendered text or changed by normalization.
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use crate::file_markdown_links::FileReference;
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +136,22 @@ pub struct InlineRun {
     // the source's actual line ending within the cloned text node.
     pub soft_breaks: Vec<(usize, &'static str)>,
     pub hard_breaks: Vec<usize>,
+    pub link: Option<InlineFileLink>,
+}
+
+pub const FILE_CHIP_PLACEHOLDER: char = '\u{fffc}';
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineFileLink {
+    pub target: FileReference,
+    pub authored_label: String,
+    pub markdown: String,
+}
+
+struct LinkBuilder {
+    target: FileReference,
+    label: String,
+    source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +267,7 @@ impl TableBuilder {
                     self.rows.push(row.cells);
                 }
             }
+            Event::Start(Tag::Link { .. }) => return None, // inline chips in tables are a separate state
             event => inline_event(self.active.as_mut()?.active.as_mut()?, event, raw)?,
         }
         Some(())
@@ -287,6 +305,7 @@ struct BlockBuilder {
     runs: Vec<InlineRun>,
     styles: Vec<((u16, InlineFormat), InlineStyle)>,
     sequence: u16,
+    link: Option<LinkBuilder>,
 }
 
 impl BlockBuilder {
@@ -312,7 +331,8 @@ impl BlockBuilder {
             .map(|(_, style)| *style)
             .unwrap_or_default();
         if let Some(last) = self.runs.last_mut().filter(|last| {
-            last.style == style
+            last.link.is_none()
+                && last.style == style
                 && last.path.len() == self.styles.len()
                 && last
                     .path
@@ -327,6 +347,7 @@ impl BlockBuilder {
                 path: self.styles.iter().map(|(format, _)| *format).collect(),
                 soft_breaks: vec![],
                 hard_breaks: vec![],
+                link: None,
             });
         }
     }
@@ -350,8 +371,35 @@ impl BlockBuilder {
         run.hard_breaks.push(run.text.len() - 1);
     }
 
+    fn finish_link(&mut self) -> Option<()> {
+        let link = self.link.take()?;
+        let names_file = link.target.label_names_file(&link.label);
+        let visible = if names_file {
+            FILE_CHIP_PLACEHOLDER.to_string()
+        } else {
+            format!("{} {FILE_CHIP_PLACEHOLDER}", link.label)
+        };
+        self.runs.push(InlineRun {
+            text: visible,
+            style: self
+                .styles
+                .last()
+                .map(|(_, style)| *style)
+                .unwrap_or_default(),
+            path: self.styles.iter().map(|(token, _)| *token).collect(),
+            soft_breaks: vec![],
+            hard_breaks: vec![],
+            link: Some(InlineFileLink {
+                target: link.target,
+                authored_label: link.label,
+                markdown: link.source,
+            }),
+        });
+        Some(())
+    }
+
     fn finish(self, level: u8) -> Option<PreviewBlock> {
-        if self.level != level || !self.styles.is_empty() {
+        if self.level != level || !self.styles.is_empty() || self.link.is_some() {
             return None;
         }
         Some(if level == 0 {
@@ -411,7 +459,10 @@ impl ListItemBuilder {
     }
 
     fn finish(self) -> Option<PreviewListItem> {
-        if self.loose_paragraph == Some(true) || !self.body.styles.is_empty() {
+        if self.loose_paragraph == Some(true)
+            || !self.body.styles.is_empty()
+            || self.body.link.is_some()
+        {
             return None;
         }
         Some(PreviewListItem {
@@ -424,7 +475,27 @@ impl ListItemBuilder {
 }
 
 fn inline_event(block: &mut BlockBuilder, event: Event<'_>, raw: &str) -> Option<()> {
+    if let Some(link) = block.link.as_mut() {
+        match event {
+            Event::Text(text) if !text.chars().any(char::is_control) => link.label.push_str(&text),
+            Event::End(TagEnd::Link) => block.finish_link()?,
+            _ => return None,
+        }
+        return Some(());
+    }
     match event {
+        Event::Start(Tag::Link {
+            link_type: LinkType::Inline,
+            dest_url,
+            title,
+            ..
+        }) if title.is_empty() && raw.starts_with('[') && raw.contains("](") => {
+            block.link = Some(LinkBuilder {
+                target: FileReference::parse(&dest_url)?,
+                label: String::new(),
+                source: raw.into(),
+            });
+        }
         Event::Start(Tag::Strong) => block.push_style(InlineFormat::Strong),
         Event::Start(Tag::Emphasis) => block.push_style(InlineFormat::Emphasis),
         Event::Start(Tag::Strikethrough) => block.push_style(InlineFormat::Strikethrough),
@@ -652,6 +723,7 @@ mod tests {
             path: vec![],
             soft_breaks: vec![],
             hard_breaks: vec![],
+            link: None,
         }
     }
 
@@ -772,6 +844,30 @@ mod tests {
         assert_eq!(items[1].marker.unwrap().byte, input.find("[x]").unwrap());
         assert_eq!(items[2].runs, vec![plain("Third")]);
         assert!(items.iter().all(|item| !item.loose));
+    }
+
+    #[test]
+    fn markdown_local_link_keeps_source_and_maps_visible_file_chip_to_one_placeholder() {
+        let source = "See [notes.md](./notes.md#L14) or [Read next](../spec.md).";
+        let blocks = preview_blocks(source).unwrap();
+        let [PreviewBlock::Paragraph(runs)] = blocks.as_slice() else {
+            panic!("paragraph");
+        };
+        let chips = runs
+            .iter()
+            .filter(|run| run.link.is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(chips[0].text, FILE_CHIP_PLACEHOLDER.to_string());
+        assert_eq!(
+            chips[0].link.as_ref().unwrap().markdown,
+            "[notes.md](./notes.md#L14)"
+        );
+        assert_eq!(
+            chips[0].link.as_ref().unwrap().target.chip_label(),
+            "notes.md · L14"
+        );
+        assert_eq!(chips[1].text, format!("Read next {FILE_CHIP_PLACEHOLDER}"));
+        assert!(preview_blocks("[web](https://example.test)").is_none());
     }
 
     #[test]

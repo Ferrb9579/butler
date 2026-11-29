@@ -377,3 +377,13 @@ that message. Older records and cross-project indexing are still unported.
   end-aligned non-selectable footer, with separately tested Markdown
   and CSV menu actions. Formula cells and native scroll chrome remain
   separate cases.
+- `ChatMarkdown.tsx:922–968,1507–1528`, `MarkdownFileLink.tsx:335–373`,
+  `ContextChip.tsx:8–27` and `packages/shared/src/fileLinks.ts:44–72,184–198`:
+  an explicit relative file link resolves from the active Markdown file's
+  directory, uses an inline 1em shipped file icon with a 0.2em gap, and
+  labels the original basename and line/column/range. Additional authored
+  words remain visible before the chip. Click opens that exact workspace
+  file at the first specified line. Copy reconstructs the authored Markdown.
+  The initial route rejects host/network destinations and parent traversal
+  outside the workspace; open-in-external-editor, menu/tooltip behavior,
+  table-cell chips and native link metrics remain separate checks.

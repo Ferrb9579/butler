@@ -6143,6 +6143,269 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(path).unwrap(), source);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn markdown_file_chip_copies_authored_link_and_opens_the_exact_relative_line() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let markdown = root.join("docs/guide.md");
+        let source = "See [notes.txt](../notes.txt#L75) today.\n";
+        fs::write(&markdown, source).unwrap();
+        let file = root.join("notes.txt");
+        let note = (1..=130)
+            .map(|i| format!("Note line {i}\n"))
+            .collect::<String>();
+        fs::write(&file, &note).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Link fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("guide").unwrap();
+            let wait = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait("Open file: docs/guide.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait("Show markdown source"));
+            assert!(wait("notes.txt · L75"));
+        });
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(1280.0, 800.0));
+        let flush = |app: &mut Application| {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, bounds, Instant::now())
+                .unwrap()
+                .unwrap();
+        };
+        flush(&mut app);
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if node.role == SemanticRole::Link
+                    && node.label.as_deref() == Some("notes.txt · L75")
+                {
+                    send.send(node.bounds).unwrap();
+                    return;
+                }
+                ids.extend(node.children.iter().copied());
+            }
+        });
+        app.process_runtime_work();
+        let bounds_chip = receive.try_recv().unwrap();
+        let point = Offset::new(
+            bounds_chip.origin.x - 12.0,
+            bounds_chip.origin.y + bounds_chip.size.height / 2.0,
+        );
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                incular::platform::PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 1,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Down {
+                        PRIMARY_POINTER_BUTTON
+                    } else {
+                        0
+                    },
+                    button: Some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position: point,
+                }),
+            ));
+        }
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.press_key(KeyboardKey::Character("c".into()), Code::KeyC)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let copied = runtime
+                .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                .unwrap()
+                .plain_text_value()
+                .unwrap()
+                .unwrap();
+            send.send(copied).unwrap();
+        });
+        app.process_runtime_work();
+        assert_eq!(receive.try_recv().unwrap().as_ref(), source.trim_end());
+        interact(&mut app, |sim| {
+            sim.click("notes.txt · L75").unwrap();
+            for _ in 0..95 {
+                if sim.focus("Edit file: notes.txt").is_ok() {
+                    sim.type_text("Checked ").unwrap();
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the chip did not open its workspace-relative file");
+        });
+        let expected = note.replacen("Note line 75\n", "Checked Note line 75\n", 1);
+        let start = Instant::now();
+        loop {
+            flush(&mut app);
+            if fs::read_to_string(&file).unwrap() == expected {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "the file link did not focus its exact line"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(fs::read_to_string(markdown).unwrap(), source);
+    }
+
+    #[test]
+    fn wide_markdown_table_responds_to_real_horizontal_wheel_without_editing() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("wide-table.md");
+        let source = format!(
+            "| First header | Second header |\n| --- | --- |\n| {} | {} |\n",
+            "M".repeat(105),
+            "W".repeat(105)
+        );
+        fs::write(&file, &source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Wide table fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        Profile::new(&profile)
+            .save_rendered_file_markdown(true)
+            .unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("wide-table").unwrap();
+            let wait = |name| {
+                (0..95).any(|_| {
+                    if sim.focus(name).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            assert!(wait("Open file: wide-table.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait("Show markdown source"));
+            assert!(wait("Copy table"));
+        });
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(1280.0, 800.0));
+        let measure = |app: &mut Application| {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, bounds, Instant::now())
+                .unwrap()
+                .unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let semantics = runtime.tree().semantics();
+                let mut ids = semantics.roots().to_vec();
+                let mut found = None;
+                while let Some(id) = ids.pop() {
+                    let Some(node) = semantics.node(id) else {
+                        continue;
+                    };
+                    if node.role == SemanticRole::ColumnHeader
+                        && node.label.as_deref() == Some("First header")
+                    {
+                        found = Some(node.bounds);
+                        break;
+                    }
+                    ids.extend(node.children.iter().copied());
+                }
+                send.send(found).unwrap();
+            });
+            app.process_runtime_work();
+            receive
+                .try_recv()
+                .unwrap()
+                .expect("first column remains in frame")
+        };
+        let before = measure(&mut app);
+        let point = Offset::new(840.0, before.origin.y + 22.0);
+        let mut after = before;
+        for dx in [-150.0, 150.0] {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                incular::platform::PlatformEvent::Input(InputEvent::ScrollAt {
+                    position: point,
+                    delta: Offset::new(dx, 0.0),
+                }),
+            ));
+            after = measure(&mut app);
+            if (after.origin.x - before.origin.x).abs() > 20.0
+                || (after.size.width - before.size.width).abs() > 20.0
+            {
+                break;
+            }
+        }
+        assert!(
+            after.origin.x < before.origin.x - 20.0 || after.size.width < before.size.width - 20.0,
+            "horizontal position did not move: {before:?} -> {after:?}"
+        );
+        assert!((after.origin.y - before.origin.y).abs() < 0.5);
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
+    }
+
     #[test]
     fn nested_file_markdown_shows_reference_marker_families_and_copies_the_tree() {
         use std::{thread, time::Duration};
@@ -6206,7 +6469,7 @@ mod ui_tests {
                     continue;
                 };
                 if let Some(label) = &node.label {
-                    labels.insert(label.clone(), node.bounds.origin.x);
+                    labels.insert(label.clone(), node.bounds.origin);
                 }
                 ids.extend(node.children.iter().copied());
             }
@@ -6225,8 +6488,22 @@ mod ui_tests {
             "{labels:?}"
         );
         assert!(!labels.contains_key("b."));
-        assert!((labels["Child item"] - labels["Parent item"] - 20.0).abs() < 0.5);
-        assert!((labels["Leaf item"] - labels["Child item"] - 20.0).abs() < 0.5);
+        assert!((labels["Child item"].x - labels["Parent item"].x - 20.0).abs() < 0.5);
+        assert!((labels["Leaf item"].x - labels["Child item"].x - 20.0).abs() < 0.5);
+        for [first, second] in [
+            ("Parent item", "Child item"),
+            ("Child item", "Leaf item"),
+            ("Leaf item", "Next task"),
+            ("Next task", "Peer item"),
+        ]
+        .map(|(a, b)| [a, b])
+        {
+            let difference = labels[second].y - labels[first].y;
+            assert!(
+                (32.0..=35.0).contains(&difference),
+                "{first} -> {second}: {difference}"
+            );
+        }
         assert_eq!(clipboard.as_ref(), source.trim_end_matches('\n'));
         assert_eq!(fs::read_to_string(path).unwrap(), source);
     }

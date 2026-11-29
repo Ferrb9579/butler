@@ -1,7 +1,8 @@
 //! Clipboard projection for the supported portion of T3's rendered Markdown.
 //! Visible positions are UTF-16 document offsets, not source byte indices.
 use crate::file_markdown_source::{
-    ColumnAlign, InlineFormat, InlineRun, NestedList, PreviewBlock, PreviewListItem, PreviewTable,
+    ColumnAlign, FILE_CHIP_PLACEHOLDER, InlineFormat, InlineRun, NestedList, PreviewBlock,
+    PreviewListItem, PreviewTable,
 };
 use std::{fmt::Write, ops::Range};
 
@@ -178,14 +179,28 @@ fn inline_fragment(runs: &[InlineRun]) -> Fragment {
         for &style in &run.path[shared..] {
             stack.push((style, Fragment::default()));
         }
-        let raw = raw_slice(run, 0..run.text.len());
+        let copied = if let Some(link) = &run.link
+            && run.text.ends_with(FILE_CHIP_PLACEHOLDER)
+        {
+            Fragment {
+                text: link.markdown.clone(),
+                html: format!(
+                    "<a href=\"{}\">{}</a>",
+                    html_text(&link.target.authored_href),
+                    html_text(&link.authored_label)
+                ),
+            }
+        } else {
+            let raw = raw_slice(run, 0..run.text.len());
+            Fragment {
+                text: prose(&raw),
+                html: html_run(run),
+            }
+        };
         stack
             .last_mut()
             .map_or(&mut output, |(_, fragment)| fragment)
-            .push(Fragment {
-                text: prose(&raw),
-                html: html_run(run),
-            });
+            .push(copied);
     }
     while !stack.is_empty() {
         finish_top(&mut stack, &mut output);
@@ -212,6 +227,77 @@ pub fn visible_utf16(blocks: &[PreviewBlock]) -> usize {
             }
         })
         .sum()
+}
+
+/// Logical positions of inline widget chips in the retained selection. Incular's
+/// selectable-member traversal splits text around a WidgetSpan and counts
+/// only the child members; our actual chip deliberately excludes text selection.
+#[derive(Clone, Debug)]
+pub struct SelectionProjection {
+    pub text_units: usize,
+    chip_positions: Vec<usize>,
+}
+
+impl SelectionProjection {
+    pub fn from_blocks(blocks: &[PreviewBlock]) -> Self {
+        let mut result = Self {
+            text_units: 0,
+            chip_positions: Vec::new(),
+        };
+        for block in blocks {
+            match block {
+                PreviewBlock::Paragraph(runs) | PreviewBlock::Heading { runs, .. } => {
+                    result.runs(runs)
+                }
+                PreviewBlock::Quote(phrases) => {
+                    for runs in phrases {
+                        result.runs(runs);
+                    }
+                }
+                PreviewBlock::List { items, .. } => result.list(items),
+                PreviewBlock::Table(table) => {
+                    for cell in table_rows(table).flatten() {
+                        result.runs(cell);
+                    }
+                }
+                PreviewBlock::PlainCode { contents, .. } => {
+                    result.text_units += code_contents(contents).encode_utf16().count();
+                }
+                PreviewBlock::Rule => {}
+            }
+        }
+        result
+    }
+
+    fn runs(&mut self, runs: &[InlineRun]) {
+        for run in runs {
+            let end = run.text.encode_utf16().count();
+            if run.link.is_some() && run.text.ends_with(FILE_CHIP_PLACEHOLDER) {
+                self.text_units += end - 1;
+                self.chip_positions.push(self.text_units);
+            } else {
+                self.text_units += end;
+            }
+        }
+    }
+
+    fn list(&mut self, items: &[PreviewListItem]) {
+        for item in items {
+            self.runs(&item.runs);
+            for nested in &item.nested {
+                self.list(&nested.items);
+            }
+        }
+    }
+
+    pub fn logical_range(&self, range: Range<usize>) -> Option<Range<usize>> {
+        if range.is_empty() || range.end > self.text_units {
+            return None;
+        }
+        let start = range.start + self.chip_positions.partition_point(|&at| at <= range.start);
+        let end = range.end + self.chip_positions.partition_point(|&at| at < range.end);
+        Some(start..end)
+    }
 }
 
 fn item_units(item: &PreviewListItem) -> usize {
@@ -797,6 +883,25 @@ mod tests {
         assert_eq!(
             full_document(&hard).unwrap().html,
             "<meta charset=\"utf-8\"><p>Hard<br>Break</p>"
+        );
+    }
+
+    #[test]
+    fn a_selected_file_chip_uses_its_authored_markdown_without_copying_the_placeholder() {
+        let blocks = preview_blocks("Use [notes.md](./notes.md#L4) today.").unwrap();
+        let payload = full_document(&blocks).unwrap();
+        assert_eq!(payload.text, "Use [notes.md](./notes.md#L4) today.");
+        assert!(
+            payload
+                .html
+                .contains("<a href=\"./notes.md#L4\">notes.md</a>")
+        );
+        let selection = SelectionProjection::from_blocks(&blocks);
+        assert_eq!(selection.text_units + 1, visible_utf16(&blocks));
+        assert_eq!(selection.logical_range(0..10).unwrap(), 0..11);
+        assert_eq!(
+            range_selection(&blocks, 4..5).unwrap().text,
+            "[notes.md](./notes.md#L4)"
         );
     }
 

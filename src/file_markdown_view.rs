@@ -4,8 +4,10 @@ use crate::{
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
+use butler::file_markdown_links::LocalTarget;
 use butler::file_markdown_source::{
-    ColumnAlign, InlineRun, PreviewBlock, PreviewListItem, PreviewTable, TaskMarker,
+    ColumnAlign, FILE_CHIP_PLACEHOLDER, InlineFileLink, InlineRun, PreviewBlock, PreviewListItem,
+    PreviewTable, TaskMarker,
 };
 use incular::{
     prelude::*,
@@ -28,6 +30,12 @@ pub fn supported_extension(path: &std::path::Path) -> bool {
 }
 
 pub type TaskToggle = Rc<dyn Fn(TaskMarker)>;
+
+#[derive(Clone)]
+pub struct LinkContext {
+    pub markdown_file: std::path::PathBuf,
+    pub open: Rc<dyn Fn(LocalTarget)>,
+}
 
 #[derive(Clone, Default)]
 pub struct Selection {
@@ -67,6 +75,7 @@ pub fn view(
     toggle_task: Option<TaskToggle>,
     selection: Selection,
     clipboard: ClipboardWriter,
+    links: LinkContext,
 ) -> Widget {
     selection
         .lists
@@ -149,7 +158,7 @@ pub fn view(
                 previous = 10.4;
                 return Container::new()
                     .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
-                    .child(quote(paragraphs))
+                    .child(quote(paragraphs, &links))
                     .into();
             }
             if let PreviewBlock::List { start, items } = block {
@@ -170,6 +179,7 @@ pub fn view(
                             toggle_task.clone(),
                             &selection.task_focus,
                             (0, 0),
+                            &links,
                         ),
                         list_selection,
                         if items.iter().any(|item| item.loose) {
@@ -216,7 +226,7 @@ pub fn view(
                 }
             };
             let style = css_text(size, line).font_weight(weight).color(color);
-            let text = inline_text(runs, style);
+            let text = inline_text(runs, style, &links);
             let text = if heading {
                 text.semantics(incular::widgets::internal::ExplicitSemantics::new(
                     SemanticRole::Heading,
@@ -257,7 +267,7 @@ pub fn view(
     .controller(selection.area);
     let target = Listener::new(region).on_pointer_down(move |_| pointer_root.set(false));
     let projection = blocks;
-    let length = butler::file_markdown_clipboard::visible_utf16(&projection);
+    let offsets = butler::file_markdown_clipboard::SelectionProjection::from_blocks(&projection);
     Focus::new(target)
         .can_request_focus(false)
         .skip_traversal(true)
@@ -284,13 +294,15 @@ pub fn view(
                 };
                 let start = selected.start_offset.min(selected.end_offset);
                 let end = selected.start_offset.max(selected.end_offset);
-                if end > length || start == end {
+                if end > offsets.text_units || start == end {
                     return KeyEventResult::Ignored;
                 }
-                let payload = if root.get() && start == 0 && end == length {
+                let payload = if root.get() && start == 0 && end == offsets.text_units {
                     full_document(&projection)
                 } else {
-                    range_selection(&projection, start..end)
+                    offsets
+                        .logical_range(start..end)
+                        .and_then(|range| range_selection(&projection, range))
                 };
                 if let Some(payload) = payload {
                     clipboard.write_markdown_selection(payload);
@@ -621,7 +633,7 @@ fn css_text(size: f32, line: f32) -> TextStyle {
         .leading_distribution(TextLeadingDistribution::Even)
 }
 
-fn quote(paragraphs: &[Vec<InlineRun>]) -> Widget {
+fn quote(paragraphs: &[Vec<InlineRun>], links: &LinkContext) -> Widget {
     let body = css_text(14.0, 22.75).color(INK);
     let line = Color::rgba(INK.red, INK.green, INK.blue, 89);
     let border = BorderDirectional::only(
@@ -633,7 +645,7 @@ fn quote(paragraphs: &[Vec<InlineRun>]) -> Widget {
     let content: Widget = Column::new(
         paragraphs
             .iter()
-            .map(|runs| inline_text(runs, body.clone()))
+            .map(|runs| inline_text(runs, body.clone(), links))
             .collect::<Vec<_>>(),
     )
     .spacing(10.4)
@@ -763,12 +775,14 @@ fn markdown_list(
     toggle: Option<TaskToggle>,
     focus_states: &RefCell<std::collections::BTreeMap<usize, TaskFocus>>,
     depths: (u8, u8),
+    links: &LinkContext,
 ) -> Widget {
     let body = css_text(14.0, 22.75).color(INK);
     let marker_style = body.clone().font_features("\"tnum\" 1");
     let (zero, sample, space) = list_metrics();
     let gutter = marker_gutter(start, items.len(), zero, sample);
     let loose = items.iter().any(|item| item.loose);
+    let sibling_margin = if loose { 10.4_f32 } else { 4.0_f32 };
     let child_depths = (
         depths.0 + u8::from(start.is_none()),
         depths.1 + u8::from(start.is_some()),
@@ -781,7 +795,9 @@ fn markdown_list(
                 // In the reference, the checkbox replaces the ordinary gutter
                 // marker and is followed by its 0.35em inline margin.
                 Container::new()
-                    .padding(EdgeInsets::only(0.0, 4.875, 4.9, 0.0))
+                    // The GFM input is followed by one ordinary text space
+                    // as well as its CSS 0.35em inline-end margin.
+                    .padding(EdgeInsets::only(0.0, 4.875, 4.9 + space, 0.0))
                     .child(task_checkbox(
                         marker,
                         toggle.clone(),
@@ -808,7 +824,7 @@ fn markdown_list(
                 .label(label)
                 .into()
             };
-            let text = inline_text(&item.runs, body.clone());
+            let text = inline_text(&item.runs, body.clone(), links);
             let row = Widget::from(
                 Row::new([mark, Expanded::new(text).into()])
                     .cross_axis_alignment(CrossAxisAlignment::Start),
@@ -823,6 +839,7 @@ fn markdown_list(
                         toggle.clone(),
                         focus_states,
                         child_depths,
+                        links,
                     )
                 });
                 let content: Widget = Column::new(children.collect::<Vec<_>>())
@@ -830,7 +847,7 @@ fn markdown_list(
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .into();
                 let nested = Builder::new(move |cx| {
-                    let padding = EdgeInsetsDirectional::only(gutter, 10.4, 0.0, 10.4)
+                    let padding = EdgeInsetsDirectional::only(gutter, 10.4, 0.0, 0.0)
                         .resolve(cx.text_direction().unwrap_or(TextDirection::Ltr));
                     Container::new()
                         .padding(padding)
@@ -841,19 +858,28 @@ fn markdown_list(
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .into()
             };
-            item_view.semantics(incular::widgets::internal::ExplicitSemantics::new(
-                SemanticRole::ListItem,
+            let semantic_item = item_view.semantics(
+                incular::widgets::internal::ExplicitSemantics::new(SemanticRole::ListItem),
+            );
+            // A list at the end of the previous item contributes its 0.65rem
+            // block-end margin, collapsed with the following item's margin.
+            // Do not add both, or each completed nested level drifts by 4px.
+            let gap = if index == 0 {
+                0.0
+            } else if items[index - 1].nested.is_empty() {
+                sibling_margin
+            } else {
+                sibling_margin.max(10.4)
+            };
+            Widget::from(Padding::new(
+                EdgeInsets::only(0.0, gap, 0.0, 0.0),
+                semantic_item,
             ))
         })
         .collect::<Vec<_>>();
-    Widget::from(
-        Column::new(rows)
-            .spacing(if loose { 10.4 } else { 4.0 })
-            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+    Widget::from(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch)).semantics(
+        incular::widgets::internal::ExplicitSemantics::new(SemanticRole::List),
     )
-    .semantics(incular::widgets::internal::ExplicitSemantics::new(
-        SemanticRole::List,
-    ))
 }
 
 fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>, focus: TaskFocus) -> Widget {
@@ -932,7 +958,39 @@ fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>, focus: TaskFocu
         .into()
 }
 
-fn inline_text(runs: &[InlineRun], base: TextStyle) -> Widget {
+fn inline_text(runs: &[InlineRun], base: TextStyle, links: &LinkContext) -> Widget {
+    if runs.iter().any(|run| run.link.is_some()) {
+        use incular::text::{InlineSpan, WidgetSpan, WidgetSpanAlignment};
+        let mut spans = Vec::new();
+        let mut children = Vec::new();
+        for (index, run) in runs.iter().enumerate() {
+            if let Some(link) = &run.link {
+                let prefix = run
+                    .text
+                    .strip_suffix(FILE_CHIP_PLACEHOLDER)
+                    .unwrap_or_default();
+                if !prefix.is_empty() {
+                    spans.push(InlineSpan::from(
+                        TextSpan::new(prefix).style(run_style(run)),
+                    ));
+                }
+                let id = index as u64 + 1;
+                spans.push(InlineSpan::from(
+                    WidgetSpan::new(id).alignment(WidgetSpanAlignment::Middle),
+                ));
+                children.push((id, file_link_chip(link, &base, links)));
+            } else {
+                spans.push(InlineSpan::from(
+                    TextSpan::new(&run.text).style(run_style(run)),
+                ));
+            }
+        }
+        let mut text = Text::rich(TextSpan::empty().style(base).children(spans));
+        for (id, child) in children {
+            text = text.inline_child(id, child);
+        }
+        return text.into();
+    }
     if runs.iter().all(|run| run.style == Default::default()) {
         return Text::new(runs.iter().map(|run| run.text.as_str()).collect::<String>())
             .style(base)
@@ -941,20 +999,96 @@ fn inline_text(runs: &[InlineRun], base: TextStyle) -> Widget {
     RichText::new(inline_span(runs, base)).into()
 }
 
-fn inline_span(runs: &[InlineRun], base: TextStyle) -> TextSpan {
-    let spans = runs.iter().map(|run| {
-        let mut style = TextStyle::new();
-        if run.style.strong {
-            style = style.font_weight(FontWeight::W700);
+fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext) -> Widget {
+    let label = link.target.chip_label();
+    let target = link.target.resolve(&context.markdown_file);
+    // The source chip is unfilled, uses a 1em file icon and 0.2em spacing.
+    // Final theme contrast and native glyph placement require paired capture.
+    let ink = Color::rgba(0, 111, 160, 255);
+    let size = base.size;
+    let icon = crate::settings_icons::file_preview_tab_icon(
+        std::path::Path::new(link.target.basename()),
+        size,
+        ink,
+    );
+    let caption = Text::new(&label)
+        .soft_wrap(false)
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis)
+        .style(
+            css_text(size, size * 1.18)
+                .font_weight(FontWeight::W500)
+                .color(ink),
+        );
+    let row = Row::new([
+        icon,
+        SizedBox::new().width(size * 0.2).into(),
+        caption.into(),
+    ])
+    .main_axis_size(MainAxisSize::Min)
+    .cross_axis_alignment(CrossAxisAlignment::Center);
+    let visual = SelectionContainer::disabled(incular::widgets::ExcludeSemantics::new(row));
+    let Some(target) = target else {
+        return incular::widgets::Semantics::new(visual)
+            .container(true)
+            .role(SemanticRole::Link)
+            .label(label)
+            .enabled(false)
+            .into();
+    };
+    let activate: Rc<dyn Fn()> = {
+        let open = context.open.clone();
+        Rc::new(move || open(target.clone()))
+    };
+    let focus = FocusNode::new();
+    let tapped = activate.clone();
+    let keyed = activate.clone();
+    let content = Focus::new(
+        GestureDetector::new(visual)
+            .behavior(incular::widgets::HitTestBehavior::Opaque)
+            .on_tap(move || tapped()),
+    )
+    .node(focus.clone())
+    .include_semantics(false)
+    .on_key_event(move |_, event| {
+        if event.state.is_down()
+            && !event.is_composing
+            && matches!(event.code, Code::Enter | Code::NumpadEnter)
+        {
+            keyed();
+            KeyEventResult::Handled
+        } else {
+            KeyEventResult::Ignored
         }
-        if run.style.emphasis {
-            style = style.font_style(FontStyle::Italic);
-        }
-        if run.style.struck {
-            style = style.decoration(TextDecoration::LINE_THROUGH);
-        }
-        TextSpan::new(&run.text).style(style)
     });
+    incular::widgets::Semantics::new(content)
+        .container(true)
+        .role(SemanticRole::Link)
+        .label(label)
+        .focusable(true)
+        .on_focus(move || focus.request_focus())
+        .on_tap(move || activate())
+        .into()
+}
+
+fn run_style(run: &InlineRun) -> TextStyle {
+    let mut style = TextStyle::new();
+    if run.style.strong {
+        style = style.font_weight(FontWeight::W700);
+    }
+    if run.style.emphasis {
+        style = style.font_style(FontStyle::Italic);
+    }
+    if run.style.struck {
+        style = style.decoration(TextDecoration::LINE_THROUGH);
+    }
+    style
+}
+
+fn inline_span(runs: &[InlineRun], base: TextStyle) -> TextSpan {
+    let spans = runs
+        .iter()
+        .map(|run| TextSpan::new(&run.text).style(run_style(run)));
     TextSpan::empty().style(base).children(spans)
 }
 

@@ -1,6 +1,7 @@
 pub mod clone_runner;
 pub mod clone_stage;
 pub mod file_markdown_clipboard;
+pub mod file_markdown_links;
 pub mod file_markdown_source;
 pub mod landing;
 pub mod large_scroll;

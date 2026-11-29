@@ -1059,11 +1059,21 @@ impl Files {
                         .get(&active.key)
                         .map(|view| view.markdown_selection.clone())
                         .unwrap_or_default();
+                    let opened = self.clone();
+                    let owner = active.key.root.clone();
+                    let thread = active.key.thread;
+                    let links = crate::file_markdown_view::LinkContext {
+                        markdown_file: active.key.path.clone(),
+                        open: Rc::new(move |target| {
+                            opened.open_path(owner.clone(), thread, target.path, target.line)
+                        }),
+                    };
                     crate::file_markdown_view::view(
                         markdown.expect("supported Markdown blocks"),
                         toggle_task,
                         selection,
                         self.clipboard.clone(),
+                        links,
                     )
                 }
                 PaneContent::Text(_) if has_text => {
