@@ -292,7 +292,7 @@ mod local {
     use std::{
         ffi::{OsStr, OsString},
         fs::File,
-        io::Read,
+        io::{Read, Write},
         os::unix::ffi::{OsStrExt, OsStringExt},
         process::{Command, Stdio},
         thread,
@@ -424,6 +424,25 @@ mod local {
         full_oid(&head).then_some(head)
     }
 
+    fn trust_executable_bit(git: &Path, directory: &File) -> Option<bool> {
+        let value = run(
+            git,
+            directory,
+            &[
+                "config",
+                "--type=bool",
+                "--default=true",
+                "--get",
+                "core.filemode",
+            ],
+        )?;
+        match value.as_slice() {
+            b"true\n" => Some(true),
+            b"false\n" => Some(false),
+            _ => None,
+        }
+    }
+
     pub(super) fn review_worktree_changes(
         git: &Path,
         root: &Path,
@@ -433,52 +452,85 @@ mod local {
         use crate::{diff_metadata::ChangeType, review_index::WorktreeSummary};
         let plan = review_worktree_plan(git, root, scope, base)?;
         let directory = worktree(git, root)?;
+        let trust_mode = trust_executable_bit(git, &directory)?;
         let mut files = Vec::new();
         let mut omitted = 0;
         let started = std::time::Instant::now();
         let total = plan.candidates.len();
-        for (i, (path, candidate)) in plan.candidates.into_iter().enumerate() {
-            if i >= 512 || started.elapsed() >= Duration::from_secs(8) {
-                omitted += total - i;
+        let candidates: Vec<_> = plan
+            .candidates
+            .into_iter()
+            .take(512)
+            .filter(|(path, candidate)| {
+                let regular = |mode| matches!(mode, 0o100644 | 0o100755);
+                path.len() <= 4096
+                    && literal_pathspec(path).is_some()
+                    && candidate.conflict_stages == 0
+                    && !candidate.nested_repository
+                    && candidate
+                        .baseline
+                        .as_ref()
+                        .is_none_or(|old| regular(old.mode))
+                    && candidate.indexed_mode.is_none_or(regular)
+            })
+            .collect();
+        omitted += total - candidates.len();
+        'scan: for (batch, chunk) in candidates.chunks(16).enumerate() {
+            if started.elapsed() >= DIFF_TIMEOUT {
+                omitted += candidates.len() - batch * 16;
                 break;
             }
-            let regular = |mode| matches!(mode, 0o100644 | 0o100755);
-            if candidate.conflict_stages != 0
-                || candidate.nested_repository
-                || candidate
-                    .baseline
-                    .as_ref()
-                    .is_some_and(|old| !regular(old.mode))
-                || candidate.indexed_mode.is_some_and(|mode| !regular(mode))
-            {
-                omitted += 1;
-                continue;
+            let paths: Vec<_> = chunk.iter().map(|(path, _)| path.as_slice()).collect();
+            let cached = read_attributes(git, &directory, &paths);
+            let oids: Vec<_> = chunk
+                .iter()
+                .filter_map(|(_, candidate)| {
+                    candidate.baseline.as_ref().map(|entry| entry.oid.as_str())
+                })
+                .collect();
+            let stored = review_blob_batch(git, &directory, &oids);
+            for (i, (path, candidate)) in chunk.iter().enumerate() {
+                if started.elapsed() >= DIFF_TIMEOUT {
+                    omitted += candidates.len() - batch * 16 - i;
+                    break 'scan;
+                }
+                let Some(comparison) = file_from_tree(
+                    git,
+                    &directory,
+                    root,
+                    path,
+                    candidate.baseline.as_ref(),
+                    (!trust_mode).then_some(candidate.indexed_mode == Some(0o100755)),
+                    cached.as_ref().and_then(|cache| cache.get(i)).cloned(),
+                    stored.as_ref(),
+                ) else {
+                    omitted += 1;
+                    continue;
+                };
+                let Ok(summary) = comparison.change_summary() else {
+                    omitted += 1;
+                    continue;
+                };
+                if summary == WorktreeSummary::Unchanged {
+                    continue;
+                }
+                let change = if comparison.committed.is_none() {
+                    ChangeType::New
+                } else if comparison.working.is_none() {
+                    ChangeType::Deleted
+                } else {
+                    ChangeType::Change
+                };
+                files.push(WorkingFileRow {
+                    path: path.clone(),
+                    summary,
+                    change,
+                });
             }
-            let Some(comparison) = review_worktree_file(git, root, &plan.compare_to, &path) else {
-                omitted += 1;
-                continue;
-            };
-            let Ok(summary) = comparison.change_summary() else {
-                omitted += 1;
-                continue;
-            };
-            if summary == WorktreeSummary::Unchanged {
-                continue;
-            }
-            let change = if comparison.committed.is_none() {
-                ChangeType::New
-            } else if comparison.working.is_none() {
-                ChangeType::Deleted
-            } else {
-                ChangeType::Change
-            };
-            files.push(WorkingFileRow {
-                path,
-                summary,
-                change,
-            });
         }
-        if read_head(git, &directory)? != plan.head {
+        if read_head(git, &directory)? != plan.head
+            || trust_executable_bit(git, &directory)? != trust_mode
+        {
             return None;
         }
         Some(WorkingReview {
@@ -514,8 +566,6 @@ mod local {
         base_oid: &str,
         path: &[u8],
     ) -> Option<crate::review_index::FileComparison> {
-        use crate::review_index::{FileComparison, FileVersion, parse_review_attributes};
-        use std::os::unix::fs::PermissionsExt;
         if !full_oid(base_oid)
             || path
                 .split(|b| *b == b'/')
@@ -533,44 +583,76 @@ mod local {
         let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
         args.push(&literal);
         let tree = run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT)?;
-        let committed = if tree.is_empty() {
-            None
-        } else {
-            let record = tree.strip_suffix(b"\0")?;
-            let boundary = record.iter().position(|b| *b == b'\t')?;
-            if &record[boundary + 1..] != path {
+        let records = crate::review_worktree_candidates::parse_tree(&tree)?;
+        let baseline = match records.as_slice() {
+            [] => None,
+            [only] if only.path == path && only.oid.len() == oid.len() => Some(only),
+            _ => return None,
+        };
+        let trust_mode = trust_executable_bit(git, &directory)?;
+        let args = ["ls-files", "-z", "--stage", "--"];
+        let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+        args.push(&literal);
+        let read_index = || run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT);
+        let before = read_index()?;
+        let index = crate::review_index::parse_index(&before)?;
+        let executable = match index.as_slice() {
+            [] => false,
+            [entry] if entry.path == path && entry.stage == 0 && entry.mode == 0o100644 => false,
+            [entry] if entry.path == path && entry.stage == 0 && entry.mode == 0o100755 => true,
+            _ => return None,
+        };
+        let file = file_from_tree(
+            git,
+            &directory,
+            root,
+            path,
+            baseline,
+            (!trust_mode).then_some(executable),
+            None,
+            None,
+        )?;
+        (read_index()? == before && trust_executable_bit(git, &directory)? == trust_mode)
+            .then_some(file)
+    }
+
+    fn file_from_tree(
+        git: &Path,
+        directory: &File,
+        root: &Path,
+        path: &[u8],
+        baseline: Option<&crate::review_worktree_candidates::TreeEntry>,
+        override_executable: Option<bool>,
+        attributes: Option<crate::review_index::ReviewAttributes>,
+        stored: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+    ) -> Option<crate::review_index::FileComparison> {
+        use crate::review_index::{FileComparison, FileVersion};
+        use std::os::unix::fs::PermissionsExt;
+        literal_pathspec(path)?;
+        if path
+            .split(|b| *b == b'/')
+            .any(|part| part.eq_ignore_ascii_case(b".git"))
+        {
+            return None;
+        }
+        let committed = if let Some(base) = baseline {
+            if path != base.path || !matches!(base.mode, 0o100644 | 0o100755) {
                 return None;
             }
-            let mut header = std::str::from_utf8(&record[..boundary]).ok()?.split(' ');
-            let mode = header.next()?;
-            if !matches!(mode, "100644" | "100755") || header.next()? != "blob" {
+            let blob_oid = base.oid.as_str();
+            if !full_oid(blob_oid) {
                 return None;
             }
-            let blob_oid = header.next()?;
-            if header.next().is_some() || !full_oid(blob_oid) || blob_oid.len() != oid.len() {
-                return None;
-            }
-            let resolved = output_line(run(
-                git,
-                &directory,
-                &["rev-parse", "--verify", "--end-of-options", blob_oid],
-            )?)?;
-            if resolved != blob_oid
-                || run(git, &directory, &["cat-file", "-t", blob_oid])? != b"blob\n"
-            {
-                return None;
-            }
-            let bytes = run_with_limit(
-                git,
-                &directory,
-                &["cat-file", "blob", blob_oid],
-                DIFF_FILE_LIMIT,
-                DIFF_TIMEOUT,
-            )?;
+            let bytes = match stored {
+                Some(cache) => cache.get(blob_oid)?.clone(),
+                None => review_blob_batch(git, directory, &[blob_oid])?.remove(blob_oid)?,
+            };
             Some(FileVersion {
-                executable: mode == "100755",
+                executable: base.mode == 0o100755,
                 bytes,
             })
+        } else {
+            None
         };
         let relative = Path::new(OsStr::from_bytes(path));
         let working = match crate::project_file_views::open_regular_file(root, relative) {
@@ -592,14 +674,31 @@ mod local {
                     return None;
                 }
                 Some(FileVersion {
-                    executable: after.permissions().mode() & 0o100 != 0,
+                    executable: override_executable
+                        .unwrap_or_else(|| after.permissions().mode() & 0o100 != 0),
                     bytes,
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return None,
         };
-        let attr = [
+        let attributes = match attributes {
+            Some(value) => value,
+            None => read_attributes(git, directory, &[path])?.pop()?,
+        };
+        Some(FileComparison {
+            committed,
+            working,
+            attributes,
+        })
+    }
+
+    fn read_attributes(
+        git: &Path,
+        directory: &File,
+        paths: &[&[u8]],
+    ) -> Option<Vec<crate::review_index::ReviewAttributes>> {
+        let switches = [
             "check-attr",
             "-z",
             "filter",
@@ -609,15 +708,94 @@ mod local {
             "diff",
             "--",
         ];
-        let mut args: Vec<&OsStr> = attr.into_iter().map(OsStr::new).collect();
-        args.push(OsStr::from_bytes(path));
-        let attr = run_with_limit(git, &directory, &args, MAX_OUTPUT, DIFF_TIMEOUT)?;
-        let attributes = parse_review_attributes(&attr, path)?;
-        Some(FileComparison {
-            committed,
-            working,
-            attributes,
-        })
+        let mut args: Vec<&OsStr> = switches.into_iter().map(OsStr::new).collect();
+        args.extend(paths.iter().map(|path| OsStr::from_bytes(path)));
+        let attr = run_with_limit(git, directory, &args, DIFF_FILE_LIMIT, TIMEOUT)?;
+        crate::review_index::parse_review_attribute_batch(&attr, paths.iter().copied())
+    }
+
+    /// Read only the exact raw, verified objects; never use --filters or
+    /// --textconv. Preflight sizes so one oversized object can't hide the
+    /// ordinary paths that share its batch.
+    fn review_blob_batch(
+        git: &Path,
+        directory: &File,
+        oids: &[&str],
+    ) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        if oids.len() > 16 || !oids.iter().all(|oid| full_oid(oid)) {
+            return None;
+        }
+        let ids: Vec<_> = oids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let request = |items: &[&str]| items.join("\n") + "\n";
+        if ids.is_empty() {
+            return Some(BTreeMap::new());
+        }
+        let raw = run_with_input(
+            git,
+            directory,
+            &["cat-file", "--batch-check"],
+            MAX_OUTPUT,
+            TIMEOUT,
+            Some(request(&ids).as_bytes()),
+        )?;
+        let mut rows = raw.strip_suffix(b"\n")?.split(|byte| *byte == b'\n');
+        let mut accepted = Vec::new();
+        for oid in ids {
+            let row = rows.next()?;
+            let mut fields = row.split(|byte| *byte == b' ');
+            if fields.next()? != oid.as_bytes() {
+                return None;
+            }
+            let kind = fields.next()?;
+            if kind == b"missing" || kind == b"ambiguous" {
+                if fields.next().is_some() {
+                    return None;
+                }
+                continue;
+            }
+            let size = std::str::from_utf8(fields.next()?)
+                .ok()?
+                .parse::<usize>()
+                .ok()?;
+            if fields.next().is_some() {
+                return None;
+            }
+            if kind == b"blob" && size <= DIFF_FILE_LIMIT {
+                accepted.push((oid, size));
+            }
+        }
+        if rows.next().is_some() {
+            return None;
+        }
+        if accepted.is_empty() {
+            return Some(BTreeMap::new());
+        }
+        let sizes: usize = accepted.iter().map(|(_, size)| size + 96).sum();
+        let ids: Vec<_> = accepted.iter().map(|(id, _)| *id).collect();
+        let content = run_with_input(
+            git,
+            directory,
+            &["cat-file", "--batch"],
+            sizes,
+            TIMEOUT,
+            Some(request(&ids).as_bytes()),
+        )?;
+        let mut content = content.as_slice();
+        let mut result = BTreeMap::new();
+        for (oid, size) in accepted {
+            let line = format!("{oid} blob {size}\n");
+            content = content.strip_prefix(line.as_bytes())?;
+            let (bytes, rest) = content.split_at_checked(size)?;
+            result.insert(oid.to_owned(), bytes.to_vec());
+            content = rest.strip_prefix(b"\n")?;
+        }
+        content.is_empty().then_some(result)
     }
 
     fn full_oid(oid: &str) -> bool {
@@ -1088,11 +1266,29 @@ mod local {
         max_output: usize,
         timeout: Duration,
     ) -> Option<Vec<u8>> {
+        run_with_input(git, directory, args, max_output, timeout, None)
+    }
+
+    fn run_with_input<S: AsRef<OsStr>>(
+        git: &Path,
+        directory: &File,
+        args: &[S],
+        max_output: usize,
+        timeout: Duration,
+        input: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         let mut command = command(git);
+        if input.is_some() {
+            command.stdin(Stdio::piped());
+        }
         anchor_process(command.args(args), directory).ok()?;
         let mut child = command.spawn().ok()?;
         let stdout = child.stdout.take().expect("piped Git stdout");
+        let stdin = child.stdin.take();
         thread::scope(|scope| {
+            let writer = stdin
+                .zip(input)
+                .map(|(mut stdin, bytes)| scope.spawn(move || stdin.write_all(bytes)));
             let reader = scope.spawn(|| {
                 let mut result = Vec::new();
                 stdout
@@ -1101,6 +1297,9 @@ mod local {
                 std::io::Result::Ok(result)
             });
             let status = wait_bounded(&mut child, timeout).ok()?;
+            if let Some(writer) = writer {
+                writer.join().ok()?.ok()?;
+            }
             let output = reader.join().ok()?.ok()?;
             (status.success() && output.len() <= max_output).then_some(output)
         })
@@ -1543,6 +1742,136 @@ mod local {
                     removed: 2
                 }
             );
+        }
+
+        #[test]
+        fn worktree_blob_batch_preserves_raw_bytes_and_bounds_paths_independently() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            let binary = b"raw\0body\nnot a Git batch header\xff";
+            fs::write(root.join("regular.bin"), binary).unwrap();
+            fs::write(root.join("empty"), b"").unwrap();
+            fs::write(root.join("huge"), vec![0; DIFF_FILE_LIMIT + 1]).unwrap();
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Batch fixture"]);
+            let directory = worktree(git, root).unwrap();
+            let lookup = |path: &str| {
+                output_line(run(git, &directory, &["rev-parse", path]).unwrap()).unwrap()
+            };
+            let empty = lookup("HEAD:empty");
+            let regular = lookup("HEAD:regular.bin");
+            let huge = lookup("HEAD:huge");
+            let commit = lookup("HEAD");
+            let missing = "0".repeat(commit.len());
+            let blobs = review_blob_batch(
+                git,
+                &directory,
+                &[&commit, &empty, &regular, &huge, &regular, &missing],
+            )
+            .unwrap();
+            assert_eq!(blobs.len(), 2);
+            assert_eq!(blobs[&regular], binary);
+            assert!(blobs[&empty].is_empty());
+            assert!(review_blob_batch(git, &directory, &["--filters"]).is_none());
+        }
+
+        #[test]
+        fn worktree_attribute_batch_is_literal_and_preserves_order() {
+            use crate::review_index::Attribute;
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(
+                root.join(".gitattributes"),
+                b"*.txt text eol=lf\n*.bin -diff\n",
+            )
+            .unwrap();
+            let directory = worktree(git, root).unwrap();
+            let paths: &[&[u8]] = &[b"-one\t.txt", b"two\n\xff.bin"];
+            let attrs = read_attributes(git, &directory, paths).unwrap();
+            assert_eq!(attrs[0].text, Attribute::Set);
+            assert_eq!(attrs[0].eol, Attribute::Named(b"lf".to_vec()));
+            assert_eq!(attrs[1].text, Attribute::Unspecified);
+            assert_eq!(attrs[1].diff, Attribute::Unset);
+        }
+
+        #[test]
+        fn worktree_review_uses_staged_mode_when_checkout_modes_are_untrusted() {
+            use std::os::unix::fs::PermissionsExt;
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join("mode.txt"), b"unchanged\n").unwrap();
+            fs::set_permissions(root.join("mode.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+            fixture_git(root, &["add", "--", "mode.txt"]);
+            fixture_git(root, &["commit", "-m", "Mode fixture"]);
+            let directory = worktree(git, root).unwrap();
+            let head = read_head(git, &directory).unwrap();
+            fixture_git(root, &["config", "core.filemode", "false"]);
+            fs::set_permissions(root.join("mode.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None)
+                    .unwrap()
+                    .files
+                    .is_empty()
+            );
+            assert!(
+                run(
+                    git,
+                    &directory,
+                    &[
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--summary",
+                        "HEAD"
+                    ]
+                )
+                .unwrap()
+                .is_empty()
+            );
+
+            fs::set_permissions(root.join("mode.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+            fixture_git(root, &["update-index", "--chmod=+x", "--", "mode.txt"]);
+            let review =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(review.files.len(), 1);
+            assert_eq!(review.files[0].path, b"mode.txt");
+            fs::write(root.join("untracked"), b"not indexed\n").unwrap();
+            fs::set_permissions(root.join("untracked"), fs::Permissions::from_mode(0o755)).unwrap();
+            let untracked = review_worktree_file(git, root, &head, b"untracked").unwrap();
+            assert!(!untracked.working.unwrap().executable);
+            let patch = working_review_patch(git, root, &head, &head, b"mode.txt").unwrap();
+            let expected = b"old mode 100644\nnew mode 100755\n";
+            assert!(patch.windows(expected.len()).any(|line| line == expected));
+            let porcelain = run(
+                git,
+                &directory,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--summary",
+                    "HEAD",
+                    "--",
+                    "mode.txt",
+                ],
+            )
+            .unwrap();
+            assert_eq!(porcelain, b" mode change 100644 => 100755 mode.txt\n");
         }
 
         #[test]

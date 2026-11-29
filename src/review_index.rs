@@ -99,27 +99,35 @@ pub struct ReviewAttributes {
 
 /// Attributes are declarations only. Their presence never authorizes
 /// invoking Git filters or diff drivers while reading a working file.
-pub fn parse_review_attributes(raw: &[u8], path: &[u8]) -> Option<ReviewAttributes> {
+pub fn parse_review_attribute_batch<'a>(
+    raw: &[u8],
+    paths: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<Vec<ReviewAttributes>> {
     let mut items = raw.strip_suffix(b"\0")?.split(|b| *b == 0);
-    let mut read = |expected: &[u8]| {
-        if items.next()? != path || items.next()? != expected {
-            return None;
-        }
-        Some(match items.next()? {
-            b"unspecified" => Attribute::Unspecified,
-            b"set" => Attribute::Set,
-            b"unset" => Attribute::Unset,
-            value => Attribute::Named(value.to_vec()),
+    let attrs: Option<Vec<_>> = paths
+        .into_iter()
+        .map(|path| {
+            let mut read = |expected: &[u8]| {
+                if items.next()? != path || items.next()? != expected {
+                    return None;
+                }
+                Some(match items.next()? {
+                    b"unspecified" => Attribute::Unspecified,
+                    b"set" => Attribute::Set,
+                    b"unset" => Attribute::Unset,
+                    value => Attribute::Named(value.to_vec()),
+                })
+            };
+            Some(ReviewAttributes {
+                filter: read(b"filter")?,
+                text: read(b"text")?,
+                eol: read(b"eol")?,
+                encoding: read(b"working-tree-encoding")?,
+                diff: read(b"diff")?,
+            })
         })
-    };
-    let attrs = ReviewAttributes {
-        filter: read(b"filter")?,
-        text: read(b"text")?,
-        eol: read(b"eol")?,
-        encoding: read(b"working-tree-encoding")?,
-        diff: read(b"diff")?,
-    };
-    items.next().is_none().then_some(attrs)
+        .collect();
+    if items.next().is_some() { None } else { attrs }
 }
 
 /// Immutable original and descriptor-read working copy. A missing file is
@@ -321,15 +329,22 @@ mod tests {
     }
 
     #[test]
-    fn attribute_records_are_bound_to_one_literal_path() {
+    fn attribute_records_are_bound_to_ordered_literal_paths() {
         let raw = b"one\tfile\0filter\0driver\0one\tfile\0text\0set\0one\tfile\0eol\0lf\0one\tfile\0working-tree-encoding\0unspecified\0one\tfile\0diff\0unset\0";
-        let attrs = parse_review_attributes(raw, b"one\tfile").unwrap();
+        let path = b"one\tfile".as_slice();
+        let other = b"-other\nraw-\xff".as_slice();
+        let second = b"-other\nraw-\xff\0filter\0unspecified\0-other\nraw-\xff\0text\0unset\0-other\nraw-\xff\0eol\0unspecified\0-other\nraw-\xff\0working-tree-encoding\0unspecified\0-other\nraw-\xff\0diff\0set\0";
+        let joined = [raw.as_slice(), second.as_slice()].concat();
+        let batch = parse_review_attribute_batch(&joined, [path, other]).unwrap();
+        let attrs = &batch[0];
         assert_eq!(attrs.filter, Attribute::Named(b"driver".to_vec()));
         assert_eq!(attrs.text, Attribute::Set);
         assert_eq!(attrs.eol, Attribute::Named(b"lf".to_vec()));
         assert_eq!(attrs.diff, Attribute::Unset);
-        assert!(parse_review_attributes(raw, b"another file").is_none());
-        assert!(parse_review_attributes(&raw[..raw.len() - 2], b"one\tfile").is_none());
+        assert_eq!(batch[1].diff, Attribute::Set);
+        assert!(parse_review_attribute_batch(&joined, [path]).is_none());
+        assert!(parse_review_attribute_batch(&joined, [other, path]).is_none());
+        assert!(parse_review_attribute_batch(&joined[..joined.len() - 2], [path, other]).is_none());
     }
 
     #[test]

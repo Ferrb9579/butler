@@ -362,24 +362,25 @@ assert_disabled_cursor() {
 # phrase's Tesseract bounding box back to X11 client coordinates. This avoids
 # hard-coding row/button positions that differ between the two apps.
 settings_ocr() {
-  local file=$1 crop=$2 psm=$3 channel=${4:-gray}
+  local file=$1 crop=$2 psm=$3 channel=${4:-gray} scale=${5:-300%}
   local -a grayscale=(-colorspace gray)
   if [[ "$channel" == red ]]; then grayscale=(-channel R -separate +channel); fi
-  "${transform[@]}" "$file" -crop "$crop" +repage -resize 300% \
+  "${transform[@]}" "$file" -crop "$crop" +repage -resize "$scale" \
     "${grayscale[@]}" -contrast-stretch 1%x1% png:- |
     tesseract stdin stdout --psm "$psm" tsv 2>/dev/null
 }
 
 settings_phrase() {
-  local file=$1 crop=$2 phrase=$3 psm=${4:-11} channel=${5:-gray}
-  local roi_height roi_width x y
+  local file=$1 crop=$2 phrase=$3 psm=${4:-11} channel=${5:-gray} scale=${6:-300%}
+  local roi_height roi_width x y factor
+  case "$scale" in 300%) factor=6 ;; 400%) factor=8 ;; *) return 1 ;; esac
   if [[ ! "$crop" =~ ^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$ ]]; then
     return 1
   fi
   roi_width=${BASH_REMATCH[1]}; roi_height=${BASH_REMATCH[2]}
   x=${BASH_REMATCH[3]}; y=${BASH_REMATCH[4]}
-  settings_ocr "$file" "$crop" "$psm" "$channel" |
-    awk -F '\t' -v phrase="$phrase" -v x="$x" -v y="$y" -v w="$roi_width" -v h="$roi_height" '
+  settings_ocr "$file" "$crop" "$psm" "$channel" "$scale" |
+    awk -F '\t' -v phrase="$phrase" -v x="$x" -v y="$y" -v w="$roi_width" -v h="$roi_height" -v factor="$factor" '
       BEGIN { n = split(tolower(phrase), want, " ") }
       $1 == 5 && $11 >= 20 && $12 != "" {
         key = $2 FS $3 FS $4 FS $5
@@ -393,7 +394,7 @@ settings_phrase() {
         if ($8 < top) top = $8
         if ($8 + $10 > bottom) bottom = $8 + $10
         if (++matched == n) {
-          cx = (left + $7 + $9) / 6; cy = (top + bottom) / 6
+          cx = (left + $7 + $9) / factor; cy = (top + bottom) / factor
           if (!found && cx >= 0 && cx < w && cy >= 0 && cy < h) {
             printf "%d %d\n", x + cx, y + cy
             found = 1
@@ -2106,8 +2107,14 @@ breadcrumb_tooltip_text() {
   local file=$1 expected=$2
   # The current-path bubble sits farther right. Isolate it from the
   # editor row that leaked into this OCR line in the archived Butler frame.
-  if [[ "$expected" == */* ]] &&
-     breadcrumb_tooltip_crop "$file" "$expected" '330x61+950+63'; then return 0; fi
+  if [[ "$expected" == */* ]]; then
+    # The centered-toolbar frame moves the bubble 3px. Both measured
+    # crops keep the same exact text requirement across those positions.
+    local crop
+    for crop in '330x58+952+61' '330x61+950+63'; do
+      if breadcrumb_tooltip_crop "$file" "$expected" "$crop"; then return 0; fi
+    done
+  fi
   breadcrumb_tooltip_crop "$file" "$expected" '520x60+744+65'
 }
 
@@ -3989,6 +3996,23 @@ capture_native_branch_details() {
   return 1
 }
 
+# Read the two exact fixture lines in order, in separate line-height crops.
+# Both archived review panes in run 46232953481 paint them at y112 and
+# y132, but whole-pane OCR loses Butler's text against saturated diff colors.
+committed_review_lines() {
+  local frame=$1 row_y=$2 offset delta y
+  for delta in 0 -2 2 -4 4; do
+    offset=$((row_y + delta))
+    (( offset >= 68 && offset <= 196 )) || continue
+    y=$((offset + 17))
+    if settings_phrase "$frame" "220x19+774+$y" 'Vermilion before review' 7 red 400% >/dev/null &&
+       settings_phrase "$frame" "220x19+774+$((y + 20))" 'Turquoise after review' 7 red 400% >/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # A short, disposable commit is the only data source. A successful native
 # proof requires actual commit content in the expanded diff, not a header.
 capture_native_committed_review() {
@@ -4031,6 +4055,7 @@ capture_native_committed_review() {
     "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
     if settings_phrase "$prefix-expanded.png" "$pane" 'Vermilion before review' 11 >/dev/null &&
        settings_phrase "$prefix-expanded.png" "$pane" 'Turquoise after review' 11 >/dev/null; then break; fi
+    if committed_review_lines "$prefix-expanded.png" "$y"; then break; fi
     sleep 0.30
   done
   (( tick < 14 )) || return 1

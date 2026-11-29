@@ -1,6 +1,6 @@
 //! Source-derived components for the native diff pane. All data passed here
 //! has already been read from the selected immutable Git commit.
-use crate::empty_workspace::{INK, MUTED, WHITE};
+use crate::empty_workspace::{INK, MUTED, PAGE};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::diff_metadata::DiffFileStat;
@@ -71,7 +71,7 @@ pub fn file_header(
     };
     Container::new()
         .height(FILE_HEADER_HEIGHT)
-        .color(WHITE)
+        .color(PAGE)
         .padding(EdgeInsets::only(8.0, 0.0, 12.0, 0.0))
         .child(
             Row::new(vec![
@@ -175,12 +175,49 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
 
 #[derive(Clone, Copy)]
 pub struct DiffPalette {
-    pub surface: Color,
-    pub text: Color,
-    pub gutter_text: Color,
-    pub addition: Color,
-    pub deletion: Color,
+    surface: Color,
+    text: Color,
+    gutter_text: Color,
+    addition: RowTint,
+    deletion: RowTint,
 }
+
+#[derive(Clone, Copy)]
+struct RowTint {
+    number: Color,
+    gutter: Color,
+    line: Color,
+    bar_gap: Color,
+}
+
+impl DiffPalette {
+    // Default light t3-light / Pierre profile. The T3 sRGB overrides in
+    // diffRendering.ts feed a second Lab blend (88% code, 91% gutter) in
+    // Pierre's [data-background] CSS. These are the resolved 8-bit
+    // values in the pinned Linux fixture, not the raw override colors.
+    pub const LIGHT: Self = Self {
+        surface: PAGE,
+        text: rgb(109, 109, 109),
+        gutter_text: MUTED,
+        addition: RowTint {
+            number: rgb(117, 200, 167),
+            gutter: rgb(243, 250, 247),
+            line: rgb(242, 250, 247),
+            bar_gap: rgb(243, 250, 247),
+        },
+        deletion: RowTint {
+            number: rgb(228, 129, 135),
+            gutter: rgb(253, 245, 244),
+            line: rgb(253, 244, 244),
+            bar_gap: rgb(252, 238, 236),
+        },
+    };
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::rgba(r, g, b, 255)
+}
+
 fn code(color: Color) -> TextStyle {
     TextStyle::new()
         .font_family("Liberation Mono")
@@ -249,21 +286,31 @@ fn stacked_line(
     wrap: bool,
     palette: DiffPalette,
 ) -> Widget {
-    let (gutter, background, bar) = match kind {
-        LineKind::Context => (palette.surface, palette.surface, None),
+    let (gutter, background, number_color, leading, bar) = match kind {
+        LineKind::Context => (
+            palette.surface,
+            palette.surface,
+            palette.gutter_text,
+            palette.surface,
+            None,
+        ),
         LineKind::Addition => (
-            mix(palette.surface, 0.35, palette.addition),
-            mix(palette.surface, 0.50, palette.addition),
+            palette.addition.gutter,
+            palette.addition.line,
+            palette.addition.number,
+            palette.addition.bar_gap,
             Some(Bar {
-                fill: palette.addition,
+                fill: palette.addition.number,
                 striped: false,
             }),
         ),
         LineKind::Deletion => (
-            mix(palette.surface, 0.35, palette.deletion),
-            mix(palette.surface, 0.50, palette.deletion),
+            palette.deletion.gutter,
+            palette.deletion.line,
+            palette.deletion.number,
+            palette.deletion.bar_gap,
             Some(Bar {
-                fill: palette.deletion,
+                fill: palette.deletion.number,
                 striped: true,
             }),
         ),
@@ -281,38 +328,42 @@ fn stacked_line(
         ))
         .child(
             Text::new(number.map(|n| n.to_string()).unwrap_or_default())
-                .style(code(palette.gutter_text))
+                .style(code(number_color))
                 .max_lines(Some(1)),
         );
     let cells = Row::new(vec![
         Widget::from(number),
         Expanded::new(
-            Text::new(String::from_utf8_lossy(text).as_ref())
-                .style(code(palette.text))
-                .soft_wrap(wrap)
-                .max_lines(if wrap { None } else { Some(1) }),
+            Container::new()
+                .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
+                .child(
+                    Text::new(String::from_utf8_lossy(text).as_ref())
+                        .style(code(palette.text))
+                        .soft_wrap(wrap)
+                        .max_lines(if wrap { None } else { Some(1) }),
+                ),
         )
         .into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Start);
     let mut layers = Vec::<Widget>::from([
-        Positioned::new(
-            Container::new().color(if bar.is_some_and(|bar| bar.striped) {
-                background
-            } else {
-                gutter
-            }),
-        )
-        .left(0.0)
-        .top(0.0)
-        .bottom(0.0)
-        .width(4.0)
-        .into(),
+        Positioned::new(Container::new().color(leading))
+            .left(0.0)
+            .top(0.0)
+            .bottom(0.0)
+            .width(4.0)
+            .into(),
         Positioned::new(Container::new().color(gutter))
             .left(4.0)
             .top(0.0)
             .bottom(0.0)
-            .width(width - 4.0)
+            .width(width - 6.0)
+            .into(),
+        Positioned::new(Container::new().color(palette.surface))
+            .left(width - 2.0)
+            .top(0.0)
+            .bottom(0.0)
+            .width(2.0)
             .into(),
         cells.into(),
     ]);
@@ -343,18 +394,7 @@ mod tests {
         const PATCH: &[u8] = b"diff --git a/sample b/sample\n@@ -1 +1 @@\n-OLD_SIDE\n+NEW_SIDE\n";
         let mut app = Application::new(|_| {
             let patch = butler::review_patch::parse_file_patch(PATCH).unwrap();
-            let view = split_hunk(
-                &patch.hunks[0],
-                1,
-                true,
-                DiffPalette {
-                    surface: WHITE,
-                    text: INK,
-                    gutter_text: MUTED,
-                    addition: Color::rgba(0, 188, 125, 255),
-                    deletion: Color::rgba(251, 44, 54, 255),
-                },
-            );
+            let view = split_hunk(&patch.hunks[0], 1, true, DiffPalette::LIGHT);
             Directionality::new(TextDirection::Ltr, view).into()
         })
         .unwrap();
@@ -389,7 +429,10 @@ mod tests {
         let [Some(old), Some(new)] = receive.try_recv().unwrap() else {
             panic!("both sides need accessible content in the native layout");
         };
-        assert!(old.x < 260.0 && new.x >= 260.0, "{old:?}, {new:?}");
+        assert!(
+            (old.x - 39.0).abs() <= 2.0 && (new.x - 299.0).abs() <= 2.0,
+            "{old:?}, {new:?}"
+        );
         assert!((old.y - new.y).abs() <= 1.0, "{old:?}, {new:?}");
     }
 }

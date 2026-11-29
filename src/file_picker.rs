@@ -978,13 +978,16 @@ impl Files {
                 .into()
             })
             .collect::<Vec<Widget>>();
-        let tabs = SingleChildScrollView::new(
-            Row::new(tab_buttons)
-                .spacing(4.0)
-                .main_axis_size(MainAxisSize::Min)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
+        let tabs = incular::widgets::ScrollConfiguration::new(
+            SingleChildScrollView::new(
+                Row::new(tab_buttons)
+                    .spacing(4.0)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+            )
+            .scroll_direction(Axis::Horizontal),
         )
-        .scroll_direction(Axis::Horizontal);
+        .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
         let tab = Container::new()
             .height(40.0)
             .color(PAGE)

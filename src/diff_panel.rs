@@ -660,7 +660,7 @@ impl Pane {
         Some(
             Container::new()
                 .width(width)
-                .color(WHITE)
+                .color(PAGE)
                 .child(
                     Column::new(vec![
                         Widget::from(tabs),
@@ -815,13 +815,7 @@ impl Pane {
                             hunk,
                             max_line.max(1).ilog10() + 1,
                             true,
-                            DiffPalette {
-                                surface: WHITE,
-                                text: INK,
-                                gutter_text: MUTED,
-                                addition: Color::rgba(0, 188, 125, 255),
-                                deletion: Color::rgba(251, 44, 54, 255),
-                            },
+                            DiffPalette::LIGHT,
                         ));
                     }
                 }
