@@ -747,37 +747,71 @@ fn application_with_services(
                         .or(file_panel)
                 };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let has_right_surface = file_panel.is_some();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_hidden = right_control
                     .as_ref()
                     .is_some_and(|control| control.hidden());
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                shell_keys.set_right_panel_toggle(
-                    right_control
-                        .clone()
-                        .filter(|_| file_panel.is_some())
-                        .map(|control| {
-                            let project = active_project.clone();
-                            let selected = selected_thread.clone();
-                            let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                                if !project
-                                    .get()
-                                    .is_some_and(|row| row.root == control.scope.root)
-                                    || !selected.get().is_some_and(|turn| {
-                                        turn.id == control.scope.thread
-                                            && turn.workspace
-                                                == Workspace::Local(control.scope.root.clone())
-                                    })
-                                {
-                                    return false;
-                                }
-                                control.toggle_visibility();
-                                true
-                            });
-                            run
-                        }),
-                );
+                shell_keys.set_right_panel_toggle(right_control.clone().map(|control| {
+                    let project = active_project.clone();
+                    let selected = selected_thread.clone();
+                    let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                        if !project
+                            .get()
+                            .is_some_and(|row| row.root == control.scope.root)
+                            || !selected.get().is_some_and(|turn| {
+                                turn.id == control.scope.thread
+                                    && turn.workspace
+                                        == Workspace::Local(control.scope.root.clone())
+                            })
+                        {
+                            return false;
+                        }
+                        control.toggle_for_surfaces(has_right_surface);
+                        true
+                    });
+                    run
+                }));
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let file_panel = file_panel.filter(|_| !right_hidden);
+                let file_panel = file_panel.filter(|_| !right_hidden).or_else(|| {
+                    let control = right_control
+                        .as_ref()
+                        .filter(|control| control.empty_open())?;
+                    let scope = control.scope.clone();
+                    let project = active_project.clone();
+                    let selected = selected_thread.clone();
+                    let intended = scope.clone();
+                    let current = move || {
+                        project.get().is_some_and(|row| row.root == intended.root)
+                            && selected.get().is_some_and(|turn| {
+                                turn.id == intended.thread
+                                    && turn.workspace == Workspace::Local(intended.root.clone())
+                            })
+                    };
+                    let file_check = current.clone();
+                    let file_scope = scope.clone();
+                    let files = files.clone();
+                    let open_files: Rc<dyn Fn()> = Rc::new(move || {
+                        if file_check() {
+                            files.open_path(
+                                file_scope.root.clone(),
+                                Some(file_scope.thread),
+                                Default::default(),
+                                None,
+                            );
+                        }
+                    });
+                    let diff_panel = diff_panel.clone();
+                    let git_available = std::fs::symlink_metadata(scope.root.join(".git"))
+                        .is_ok_and(|entry| entry.is_dir() || entry.is_file());
+                    let open_diff: Rc<dyn Fn()> = Rc::new(move || {
+                        if current() {
+                            diff_panel.open(scope.thread, scope.root.clone());
+                        }
+                    });
+                    Some(control.launcher(540.0, open_files, git_available.then_some(open_diff)))
+                });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = right_control.filter(|_| file_panel.is_some());
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -7562,6 +7596,121 @@ mod ui_tests {
             chord(KeyboardKey::Character("d".into()), Code::KeyD);
             wait_for("Restore panel size");
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn empty_right_panel_launcher_routes_only_available_actions() {
+        for git in [false, true] {
+            let tmp = Fixture::new();
+            let state = tmp.0.join("profile");
+            let root = tmp.0.join("project");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("launcher-control.txt"), "untouched").unwrap();
+            if git {
+                fs::create_dir_all(root.join(".git")).unwrap();
+                fs::write(root.join(".git/HEAD"), b"ref: refs/heads/fixture\n").unwrap();
+            }
+            let project = LocalProjects::new(&state).open(&root).unwrap();
+            Profile::new(&state).complete_onboarding().unwrap();
+            ThreadStore::new(&state)
+                .save(&Conversation {
+                    id: uuid::Uuid::new_v4(),
+                    workspace: Workspace::Local(project.root),
+                    prompt: "Launcher fixture".into(),
+                    reply: "Fresh saved chat.".into(),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+            let mut app = application_with_services(
+                Some(state),
+                Some(tmp.0.clone()),
+                "Fixture".into(),
+                clone_runner::clone_https,
+                branch_lookup::Lookup::with_probe(|_| None),
+                Some(diff_panel::ReviewServices::default()),
+            )
+            .unwrap();
+            interact(&mut app, move |sim| {
+                let primary = if cfg!(target_os = "macos") {
+                    Code::MetaLeft
+                } else {
+                    Code::ControlLeft
+                };
+                let wait_for = |label: &str| {
+                    assert!(
+                        (0..100).any(|_| {
+                            if sim.focus(label).is_ok() {
+                                true
+                            } else {
+                                std::thread::sleep(std::time::Duration::from_millis(8));
+                                false
+                            }
+                        }),
+                        "surface not ready: {label}"
+                    )
+                };
+                let toggle = || {
+                    sim.key_down(primary).unwrap();
+                    sim.key_down(Code::AltLeft).unwrap();
+                    sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                        .unwrap();
+                    sim.key_up(Code::AltLeft).unwrap();
+                    sim.key_up(primary).unwrap();
+                };
+                wait_for("Open thread: Launcher fixture");
+                sim.click("Open thread: Launcher fixture").unwrap();
+                wait_for("Fresh saved chat.");
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character(",".into()), Code::Comma)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+                sim.click("Select Claude").unwrap();
+                sim.click("Sign-in for Claude isn't available in this build.")
+                    .unwrap();
+                sim.click("Enable offline test provider").unwrap();
+                sim.click("Back to workspace").unwrap();
+                wait_for("Fresh saved chat.");
+                assert!(sim.focus("Open a surface").is_err());
+                toggle();
+                wait_for("Open a surface");
+                wait_for("Follow up");
+                sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                    .unwrap();
+                sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                    .unwrap();
+                assert!(sim.focus("Close diff").is_err());
+                assert!(sim.focus("Refresh workspace files").is_err());
+                // The simulator separates logical key input from committed text.
+                sim.type_text("fd").unwrap();
+                sim.click("Send follow-up").unwrap();
+                wait_for("fd");
+                wait_for("Offline follow-up 1 received.");
+                wait_for("Open a surface");
+                toggle();
+                assert!(sim.focus("Open a surface").is_err());
+                toggle();
+                wait_for("Open a surface");
+                if git {
+                    sim.press(Code::ArrowUp).unwrap();
+                    sim.press(Code::Enter).unwrap();
+                    wait_for("Close diff");
+                } else {
+                    sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                        .unwrap();
+                    assert!(sim.focus("Close diff").is_err());
+                    wait_for("Open a surface");
+                    sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                        .unwrap();
+                    wait_for("Refresh workspace files");
+                }
+                assert!(sim.focus("Open a surface").is_err());
+            });
+            assert_eq!(
+                fs::read_to_string(root.join("launcher-control.txt")).unwrap(),
+                "untouched"
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

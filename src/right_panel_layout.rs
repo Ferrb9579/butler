@@ -1,7 +1,7 @@
 //! T3 right panel presentation (per local saved thread).
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use incular::{prelude::*, widgets::RawTooltip};
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, rc::Rc, sync::Arc};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -14,7 +14,10 @@ pub(crate) struct Scope {
 pub(crate) struct Layout {
     maximized: Signal<BTreeSet<Scope>>,
     hidden: Signal<BTreeSet<Scope>>,
+    empty_open: Signal<BTreeSet<Scope>>,
     panel_focus: FocusNode,
+    launcher_focus: FocusNode,
+    launcher_highlight: Signal<Option<(Scope, usize)>>,
 }
 
 impl Default for Layout {
@@ -22,7 +25,10 @@ impl Default for Layout {
         Self {
             maximized: Signal::new(BTreeSet::new()),
             hidden: Signal::new(BTreeSet::new()),
+            empty_open: Signal::new(BTreeSet::new()),
             panel_focus: FocusNode::new(),
+            launcher_focus: FocusNode::new(),
+            launcher_highlight: Signal::new(None),
         }
     }
 }
@@ -36,6 +42,27 @@ impl Layout {
         let mut hidden = self.hidden.get();
         if hidden.remove(scope) {
             self.hidden.set(hidden);
+        }
+        self.set_empty_open(scope, false);
+    }
+
+    fn set_empty_open(&self, scope: &Scope, open: bool) {
+        let mut state = self.empty_open.get();
+        let changed = if open {
+            state.insert(scope.clone())
+        } else {
+            state.remove(scope)
+        };
+        if changed {
+            self.empty_open.set(state);
+            if self
+                .launcher_highlight
+                .get()
+                .as_ref()
+                .is_some_and(|(previous, _)| previous == scope)
+            {
+                self.launcher_highlight.set(None);
+            }
         }
     }
 
@@ -81,6 +108,23 @@ impl Control {
         }
     }
 
+    pub fn empty_open(&self) -> bool {
+        self.layout.empty_open.get().contains(&self.scope)
+    }
+
+    pub fn toggle_for_surfaces(&self, has_surface: bool) {
+        if has_surface {
+            self.toggle_visibility();
+        } else if self.empty_open() {
+            self.layout.set_empty_open(&self.scope, false);
+            self.layout.hide(&self.scope);
+        } else {
+            self.layout.show(&self.scope);
+            self.layout.set_empty_open(&self.scope, true);
+            self.layout.launcher_focus.request_focus();
+        }
+    }
+
     pub fn maximized(&self) -> bool {
         self.layout.maximized.get().contains(&self.scope)
     }
@@ -100,6 +144,160 @@ impl Control {
             state.insert(self.scope.clone());
         }
         self.layout.maximized.set(state);
+    }
+
+    pub fn launcher(
+        &self,
+        normal_width: f32,
+        files: Rc<dyn Fn()>,
+        diff: Option<Rc<dyn Fn()>>,
+    ) -> Widget {
+        let node = self.layout.launcher_focus.clone();
+        let keys = self.clone();
+        let count = if diff.is_some() { 2 } else { 1 };
+        let highlight = self
+            .layout
+            .launcher_highlight
+            .get()
+            .filter(|(scope, _)| scope == &self.scope)
+            .map(|(_, index)| index.min(count - 1));
+        let width = self.width(normal_width);
+        let row_width = (width - 49.0).clamp(1.0, 320.0);
+        let heading = Text::new("Open a surface").style(
+            TextStyle::new()
+                .font_size(14.0)
+                .font_weight(FontWeight::W500)
+                .color(Color::rgba(24, 24, 27, 255)),
+        );
+        let row = |title, key, icon, action: Option<Rc<dyn Fn()>>, index| -> Widget {
+            let enabled = action.is_some();
+            let color = Color::rgba(24, 24, 27, if enabled { 255 } else { 128 });
+            let content = Row::new([
+                crate::settings_icons::icon(icon, 16.0, color),
+                Widget::from(SizedBox::new().width(10.0)),
+                Expanded::new(
+                    Text::new(title).style(TextStyle::new().font_size(14.0).color(color)),
+                )
+                .into(),
+                Text::new(key)
+                    .style(TextStyle::new().font_size(12.0).color(color))
+                    .into(),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Center);
+            Button::with_child(title, content.into())
+                .enabled(enabled)
+                .on_click(move || {
+                    if let Some(run) = &action {
+                        run();
+                    }
+                })
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(row_width, 32.0))
+                        .padding(EdgeInsets::symmetric(10.0, 0.0))
+                        .background(if highlight == Some(index) {
+                            Color::rgba(244, 244, 245, 153)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .into()
+        };
+        let body: Widget = Column::new([
+            heading.into(),
+            SizedBox::new().height(12.0).into(),
+            row("Files", "F", "file", Some(files.clone()), 0),
+            SizedBox::new().height(2.0).into(),
+            row("Diff", "D", "file-diff", diff.clone(), 1),
+        ])
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into();
+        let focus = node.clone();
+        let focused = Focus::new(body)
+            .node(node)
+            .include_semantics(false)
+            .on_key_event(move |_, event| {
+                if !event.state.is_down()
+                    || event.is_composing
+                    || event.modifiers.ctrl()
+                    || event.modifiers.meta()
+                    || event.modifiers.alt()
+                {
+                    return KeyEventResult::Ignored;
+                }
+                let current = keys
+                    .layout
+                    .launcher_highlight
+                    .get()
+                    .filter(|(scope, _)| scope == &keys.scope)
+                    .map(|(_, index)| index.min(count - 1));
+                let action = match &event.key {
+                    KeyboardKey::Character(key) if key.eq_ignore_ascii_case("f") => Some(&files),
+                    KeyboardKey::Character(key) if key.eq_ignore_ascii_case("d") => diff.as_ref(),
+                    KeyboardKey::Named(NamedKey::Enter) if focus.has_primary_focus() => {
+                        match current {
+                            Some(0) => Some(&files),
+                            Some(_) => diff.as_ref(),
+                            None => None,
+                        }
+                    }
+                    KeyboardKey::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+                        keys.layout.launcher_highlight.set(Some((
+                            keys.scope.clone(),
+                            current.map_or(0, |i| (i + 1) % count),
+                        )));
+                        return KeyEventResult::Handled;
+                    }
+                    KeyboardKey::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+                        keys.layout.launcher_highlight.set(Some((
+                            keys.scope.clone(),
+                            current.map_or(count - 1, |i| (i + count - 1) % count),
+                        )));
+                        return KeyEventResult::Handled;
+                    }
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    action();
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            });
+        let semantics = incular::widgets::Semantics::new(focused)
+            .container(true)
+            .explicit_child_nodes(true)
+            .label("Open a surface")
+            .focusable(true);
+        let node = self.layout.launcher_focus.clone();
+        let pane = Row::new([
+            Widget::from(
+                Container::new()
+                    .width(1.0)
+                    .color(Color::rgba(228, 228, 231, 255)),
+            ),
+            Expanded::new(
+                Column::new([
+                    Widget::from(Row::new([
+                        Expanded::new(SizedBox::new()).into(),
+                        self.widget(),
+                    ])),
+                    Expanded::new(
+                        Container::new()
+                            .alignment(Alignment::CENTER)
+                            .padding(EdgeInsets::only(24.0, 0.0, 24.0, 56.0))
+                            .child(semantics.on_focus(move || node.request_focus())),
+                    )
+                    .into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+            .into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+        SizedBox::new().width(width).child(pane).into()
     }
 
     pub fn panel_focus(&self, panel: Widget) -> Widget {
@@ -178,6 +376,46 @@ fn glyph(maximized: bool) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_an_empty_launcher_is_distinct_from_hidden_or_retained_surfaces() {
+        let layout = Layout::default();
+        let a = layout.control(
+            Scope {
+                root: "project".into(),
+                thread: Uuid::new_v4(),
+            },
+            1280.0,
+            true,
+        );
+        let b = layout.control(
+            Scope {
+                root: "project".into(),
+                thread: Uuid::new_v4(),
+            },
+            1280.0,
+            true,
+        );
+        assert!(!a.empty_open());
+        a.toggle_for_surfaces(false);
+        assert!(a.empty_open());
+        assert!(!b.empty_open());
+        a.toggle();
+        a.toggle_for_surfaces(false);
+        assert!(!a.empty_open());
+        assert!(!a.maximized());
+        a.toggle_for_surfaces(false);
+        assert!(a.empty_open());
+        layout.show(&a.scope); // Explicit surface insertion replaces the launcher.
+        assert!(!a.empty_open());
+        assert!(!a.hidden());
+        a.toggle_for_surfaces(true);
+        assert!(a.hidden());
+        assert!(!a.empty_open());
+        a.toggle_for_surfaces(true);
+        assert!(!a.hidden());
+        assert!(!a.empty_open());
+    }
 
     #[test]
     fn visibility_is_scoped_and_hiding_clears_maximize() {
