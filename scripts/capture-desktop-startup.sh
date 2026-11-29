@@ -321,6 +321,9 @@ capture_one() (
     capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF" || return 1
     if ! capture_native_branch_totals "$window" "$thread_app"; then
       echo "$thread_app: optional Details branch line totals did not verify" >&2
+    elif ! capture_native_branch_breakdown "$window" "$thread_app"; then
+      echo "$thread_app: optional Details change breakdown did not verify" >&2
+      xdotool mousemove 1390 890 || true
     fi
     if ! capture_native_commit_preview "$window" "$thread_app"; then
       echo "$thread_app: optional read-only Commit dialog did not verify" >&2
@@ -4101,6 +4104,58 @@ capture_native_branch_totals() {
   return 1
 }
 
+breakdown_counts_in_frame() {
+  local frame=$1 pane=$2 docs total dx dy tx ty x w n digits
+  docs=$(settings_phrase "$frame" "$pane" 'Docs' 11) || return 1
+  total=$(settings_phrase "$frame" "$pane" 'Total' 11) || return 1
+  read -r dx dy <<<"$docs"; read -r tx ty <<<"$total"
+  (( dx >= 1007 && dx <= 1190 && tx >= dx - 7 && tx <= dx + 7 &&
+     ty >= dy + 19 && ty <= dy + 32 )) || return 1
+  for n in "$dy" "$ty"; do
+    x=$((dx + 15)); w=$((1268 - x))
+    (( w <= 88 )) || w=88
+    digits=$("${transform[@]}" "$frame" -crop "${w}x19+${x}+$((n - 9))" +repage \
+      -resize 800% -colorspace gray -contrast-stretch 0.5%x0.5% png:- | \
+      tesseract stdin stdout --psm 7 -c 'tessedit_char_whitelist=+0123456789-' 2>/dev/null | tr -d '[:space:]') || return 1
+    [[ "$digits" == '+3-1' ]] || return 1
+  done
+}
+
+capture_native_branch_breakdown() {
+  local window=$1 app=$2 prefix="$out/$2-branch-breakdown"
+  local marker="$out/$2-branch-breakdown-unverified" origin coords x y pane tick
+  touch "$marker" || return 1
+  origin="$out/$app-branch-totals.png"
+  coords=$(settings_phrase "$origin" '253x260+1001+84' 'Changes' 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 1018 && x <= 1110 && y >= 105 && y <= 342 )) || return 1
+  pane="280x114+987+$((y + 16))"
+  ! settings_phrase "$origin" "$pane" 'Docs' 11 >/dev/null &&
+    ! settings_phrase "$origin" "$pane" 'Total' 11 >/dev/null || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 1238 "$y" || return 1
+  for ((tick=0; tick<11; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
+    if breakdown_counts_in_frame "$prefix-open.png" "$pane" &&
+       ! settings_phrase "$prefix-open.png" "$pane" 'Code' 11 >/dev/null &&
+       ! settings_phrase "$prefix-open.png" "$pane" 'Tests' 11 >/dev/null &&
+       ! settings_phrase "$prefix-open.png" "$pane" 'Mocks' 11 >/dev/null &&
+       ! settings_phrase "$prefix-open.png" "$pane" 'Generated' 11 >/dev/null; then break; fi
+    sleep 0.30
+  done
+  (( tick < 11 )) || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<9; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-closed.png" || return 1
+    if ! settings_phrase "$prefix-closed.png" "$pane" 'Docs' 11 >/dev/null &&
+       ! settings_phrase "$prefix-closed.png" "$pane" 'Total' 11 >/dev/null &&
+       branch_totals_in_frame "$prefix-closed.png"; then break; fi
+    sleep 0.25
+  done
+  (( tick < 9 )) || return 1
+  printf '%s\n' 'Hover exposed only Docs +3/-1 and Total +3/-1, then dismissed while preserving the Details total.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 # Read the two exact fixture lines in order, in separate line-height crops.
 # Both archived review panes in run 46232953481 paint them at y112 and
 # y132, but whole-pane OCR loses Butler's text against saturated diff colors.
@@ -4488,7 +4543,9 @@ verify_native_branch_details() {
     "$out/branch-totals-pair-unverified" "$out/committed-toolbar-pair-unverified" \
     "$out/committed-find-pair-unverified" "$out/t3-committed-find-unverified" \
     "$out/butler-committed-find-unverified" "$out/t3-commit-preview-unverified" \
-    "$out/butler-commit-preview-unverified" "$out/commit-preview-pair-unverified" || return 1
+    "$out/butler-commit-preview-unverified" "$out/commit-preview-pair-unverified" \
+    "$out/t3-branch-breakdown-unverified" "$out/butler-branch-breakdown-unverified" \
+    "$out/branch-breakdown-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
@@ -4571,6 +4628,12 @@ verify_native_branch_details() {
      compare_frames t3-branch-totals butler-branch-totals branch-totals '280x300+990+52'; then
     rm -f -- "$out/branch-totals-pair-unverified" || return 1
     echo 'Branch line totals: both Details panels verified vs main, +3/-1, for the unchanged fixture.' >>"$notes"
+    if [[ ! -e "$out/t3-branch-breakdown-unverified" && ! -e "$out/butler-branch-breakdown-unverified" ]] &&
+       cmp -s -- "$out/t3-branch-breakdown-notes.txt" "$out/butler-branch-breakdown-notes.txt" &&
+       compare_frames t3-branch-breakdown-open butler-branch-breakdown-open branch-breakdown-open '288x338+987+70'; then
+      rm -f -- "$out/branch-breakdown-pair-unverified" || return 1
+      echo 'Details breakdown: only Docs +3/-1 and Total +3/-1 in the hover popup for both apps.' >>"$notes"
+    fi
   fi
   if [[ ! -e "$out/t3-committed-review-unverified" && ! -e "$out/butler-committed-review-unverified" ]] &&
      cmp -s -- "$out/t3-committed-review-notes.txt" "$out/butler-committed-review-notes.txt" &&

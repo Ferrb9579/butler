@@ -210,6 +210,7 @@ enum Section {
     Providers,
     Threads,
     About,
+    Archive,
     Licenses,
 }
 
@@ -219,6 +220,7 @@ impl Section {
             Self::Providers => "Providers",
             Self::Threads => "Threads",
             Self::About => "About",
+            Self::Archive => "Archive",
             Self::Licenses => "Open source licenses",
         }
     }
@@ -245,11 +247,13 @@ pub struct Navigation {
     expanded: Signal<Option<usize>>,
     sidebar_scroll: ScrollController,
     license_search: about_settings::LicenseSearch,
+    archive: crate::archive_settings::Archive,
 }
 
 impl Navigation {
-    pub fn new() -> Self {
+    pub fn new(archive: crate::archive_settings::Archive) -> Self {
         Self {
+            archive,
             section: Signal::new(Section::Providers),
             expanded: Signal::new(None),
             sidebar_scroll: ScrollController::default(),
@@ -274,6 +278,9 @@ impl Navigation {
 
     fn navigate(&self, section: Section) {
         if self.section.get() != section {
+            if section == Section::Archive {
+                self.archive.refresh();
+            }
             self.expanded.set(None);
             self.license_search.reset();
             self.section.set(section);
@@ -288,6 +295,7 @@ pub fn overlay(
     provider_selection: Signal<usize>,
     names: Names,
     project_base: crate::thread_settings::ProjectBase,
+    archive_restored: impl Fn() + Clone + 'static,
     go_back: impl Fn() + Clone + 'static,
     #[cfg(test)] fixture_enabled: Signal<bool>,
 ) -> Widget {
@@ -330,6 +338,7 @@ pub fn overlay(
                 fixture_enabled.clone(),
             ),
             Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
+            Section::Archive => navigation.archive.view(archive_restored.clone()),
             Section::About => {
                 let nav = navigation.clone();
                 about_settings::about(compact, move || nav.navigate(Section::Licenses))
@@ -461,6 +470,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
                 "About" => Some(Section::About),
+                "Archive" => Some(Section::Archive),
                 _ => None,
             };
             let selected = destination.is_some_and(|section| section == active.sidebar());

@@ -7,13 +7,85 @@ use crate::settings_icons::icon;
 use crate::sidebar_search::{self, Search};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::threads::{Conversation, ThreadSummary};
-use incular::prelude::*;
+use incular::{
+    core::SECONDARY_POINTER_BUTTON,
+    prelude::*,
+    widgets::{HitTestBehavior, Listener, MenuController, RawMenuAnchor},
+};
 use std::{cell::RefCell, rc::Rc};
 
 use crate::empty_workspace::{INK, MUTED, PAGE, RULE, WHITE, icon_label, label, sidebar, space};
 
 pub const SIDEBAR_AND_RULE_WIDTH: f32 = 256.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
+
+// Sidebar.tsx opens the thread context menu at the invocation point. This
+// local slice exposes Archive only; unsupported thread actions are not faked.
+fn thread_context_menu(id: uuid::Uuid, row: Widget, archive: impl Fn() + 'static) -> Widget {
+    let menu = MenuController::new();
+    let focus = FocusNode::new();
+    let dismiss = menu.clone();
+    let archive = Rc::new(archive);
+    let popup = RawMenuAnchor::new(menu, move |_, layout| {
+        let width = 168.0;
+        let height = 38.0;
+        let margin = 4.0;
+        let position = layout.position.unwrap_or(Offset::ZERO);
+        let x = (layout.anchor_rect.origin.x + position.x).clamp(
+            margin,
+            (layout.overlay_size.width - width - margin).max(margin),
+        );
+        let y = (layout.anchor_rect.origin.y + position.y).clamp(
+            margin,
+            (layout.overlay_size.height - height - margin).max(margin),
+        );
+        let choose = archive.clone();
+        let close = dismiss.clone();
+        let command = Button::new("Archive")
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(width - 10.0, 28.0))
+                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .border_radius(4.0)
+                    .alignment(Alignment::CENTER_LEFT),
+            )
+            .on_click(move || {
+                close.close();
+                choose();
+            });
+        let panel = Container::new()
+            .width(width)
+            .height(height)
+            .padding(EdgeInsets::all(4.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(WHITE)
+                    .border(Border::new(1.0, RULE))
+                    .border_radius(BorderRadius::circular(8.0)),
+            )
+            .child(command);
+        let click_outside = dismiss.clone();
+        let panel = TapRegion::new(panel)
+            .group_id(layout.tap_region_group_id.clone())
+            .on_tap_outside(move |_| click_outside.close());
+        Stack::new([Positioned::new(panel).left(x).top(y).width(width)]).into()
+    })
+    .child(Focus::new(row).node(focus.clone()))
+    .child_focus_node(focus)
+    .builder(|_, menu, row| {
+        let menu = menu.clone();
+        Listener::new(row.expect("thread row"))
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_down(move |event| {
+                if event.button == Some(SECONDARY_POINTER_BUTTON) {
+                    menu.open(Some(event.local_position));
+                }
+            })
+            .into()
+    });
+    Widget::from(popup).with_key(format!("thread-context-{id}").as_str())
+}
 
 pub fn draft(
     sidebar_open: bool,
@@ -30,6 +102,7 @@ pub fn draft(
     file_panel: Option<Widget>,
     saved_input: Option<crate::composer_drafts::Editor>,
     rename: impl Fn(uuid::Uuid, &str) + 'static,
+    archive_thread: impl Fn(uuid::Uuid) + 'static,
     open_find: impl Fn() + 'static,
     history_error: Option<String>,
     search: Search,
@@ -47,6 +120,7 @@ pub fn draft(
     let start_here = Rc::new(start_here);
     let selected = selected.map(Rc::new);
     let rename = Rc::new(rename);
+    let archive = Rc::new(archive_thread);
     let header_rename = rename.clone();
     let saved_title = selected.as_ref().map(|turn| {
         history
@@ -190,7 +264,12 @@ pub fn draft(
                         .on_enter(move |_| hover.highlight(id))
                         .into()
                 } else {
-                    title_editor.sidebar_action(id, &thread.title, button)
+                    let archive = archive.clone();
+                    thread_context_menu(
+                        id,
+                        title_editor.sidebar_action(id, &thread.title, button),
+                        move || archive(id),
+                    )
                 }
             })
             .collect::<Vec<Widget>>();

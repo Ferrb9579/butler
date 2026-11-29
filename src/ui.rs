@@ -26,6 +26,7 @@ pub enum ButtonVariant {
 pub struct ButtonStyle {
     background: Color,
     foreground: Color,
+    border_color: Option<Color>,
     padding: EdgeInsets,
     height: f32,
     width: Option<f32>,
@@ -40,6 +41,7 @@ impl ButtonStyle {
         Self {
             background: Color::rgba(255, 255, 255, 255),
             foreground: Color::rgba(24, 24, 27, 255),
+            border_color: None,
             padding: EdgeInsets::symmetric(12.0, 0.0),
             height: 32.0,
             width: None,
@@ -77,6 +79,10 @@ impl ButtonStyle {
     }
     pub fn padding(mut self, value: EdgeInsets) -> Self {
         self.padding = value;
+        self
+    }
+    pub fn border_color(mut self, value: Color) -> Self {
+        self.border_color = Some(value);
         self
     }
     pub fn border_radius(mut self, value: f32) -> Self {
@@ -181,7 +187,7 @@ impl From<Button> for Widget {
                     .border(if s.focused && active {
                         Border::new(2.0, PRIMARY)
                     } else {
-                        Border::new(1.0, border)
+                        Border::new(1.0, style.border_color.unwrap_or(border))
                     })
                     .border_radius(BorderRadius::all(Radius::circular(style.radius)));
                 let label = child.clone().unwrap_or_else(|| {

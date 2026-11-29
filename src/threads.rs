@@ -6,7 +6,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -37,6 +37,10 @@ struct StoredConversation {
     conversation: Conversation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_at_millis: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived_at_millis: Option<u64>,
 }
 
 impl StoredConversation {
@@ -80,6 +84,15 @@ pub struct RecentThread {
     pub workspace: Workspace,
 }
 
+/// Archive metadata and its binding, available without opening a project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchivedThread {
+    pub thread: RecentThread,
+    pub archived_at_millis: u64,
+    /// Older record versions did not capture an original creation time.
+    pub created_at_millis: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ThreadStore {
     state: PathBuf,
@@ -119,6 +132,8 @@ impl ThreadStore {
         self.write(&StoredConversation {
             conversation: turn.clone(),
             title: None,
+            created_at_millis: Some(epoch_millis(SystemTime::now())?),
+            archived_at_millis: None,
         })
     }
 
@@ -149,6 +164,69 @@ impl ThreadStore {
         }
         stored.title = Some(title.to_owned());
         self.write(&stored)
+    }
+
+    /// Move one thread between active history and the archive. Workspace
+    /// identity is required even if the project folder has since disappeared.
+    /// An identical retry neither changes the archive timestamp nor bumps
+    /// recent activity in the restored workspace.
+    pub fn set_archived(&self, id: Uuid, workspace: &Workspace, archived: bool) -> io::Result<()> {
+        let _lock = self.lock(id)?;
+        let mut stored = self
+            .load_record(id)?
+            .filter(|record| &record.conversation.workspace == workspace)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Thread not found in this workspace.",
+                )
+            })?;
+        if stored.archived_at_millis.is_some() == archived {
+            return Ok(());
+        }
+        let modified = fs::metadata(self.record(id))?.modified()?;
+        stored.archived_at_millis = if archived {
+            Some(epoch_millis(SystemTime::now())?)
+        } else {
+            None
+        };
+        self.write_preserving_modified(&stored, Some(modified))
+    }
+
+    /// Return exact workspace-scoped archived threads, newest archived first
+    /// with the same stable descending ID tie break as the reference.
+    pub fn archived(&self, workspaces: &[Workspace]) -> io::Result<Vec<ArchivedThread>> {
+        if workspaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut result = Vec::new();
+        for (_, id) in self.listed_records()? {
+            match self.load_record(id) {
+                Ok(Some(stored)) if workspaces.contains(&stored.conversation.workspace) => {
+                    if let Some(archived_at_millis) = stored.archived_at_millis {
+                        let summary = ThreadSummary {
+                            id,
+                            title: stored.display_title(),
+                        };
+                        result.push(ArchivedThread {
+                            thread: RecentThread {
+                                summary,
+                                workspace: stored.conversation.workspace,
+                            },
+                            archived_at_millis,
+                            created_at_millis: stored.created_at_millis,
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+                Err(error) => return Err(error),
+            }
+        }
+        result.sort_unstable_by_key(|item| {
+            std::cmp::Reverse((item.archived_at_millis, item.thread.summary.id))
+        });
+        Ok(result)
     }
 
     /// Append against the transcript the caller saw. Identical retries do not duplicate replies.
@@ -193,6 +271,14 @@ impl ThreadStore {
     }
 
     fn write(&self, stored: &StoredConversation) -> io::Result<()> {
+        self.write_preserving_modified(stored, None)
+    }
+
+    fn write_preserving_modified(
+        &self,
+        stored: &StoredConversation,
+        modified: Option<SystemTime>,
+    ) -> io::Result<()> {
         let data = serde_json::to_vec(&(2_u8, stored)).map_err(io::Error::other)?;
         if data.len() as u64 > RECORD_LIMIT {
             return Err(io::Error::new(
@@ -206,6 +292,9 @@ impl ThreadStore {
         let outcome = (|| {
             let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             file.write_all(&data)?;
+            if let Some(modified) = modified {
+                file.set_modified(modified)?;
+            }
             file.sync_all()?;
             drop(file);
             fs::rename(&tmp, target)?;
@@ -222,6 +311,14 @@ impl ThreadStore {
     pub fn load(&self, id: Uuid) -> io::Result<Option<Conversation>> {
         self.load_record(id)
             .map(|record| record.map(|stored| stored.conversation))
+    }
+
+    pub fn load_active(&self, id: Uuid) -> io::Result<Option<Conversation>> {
+        self.load_record(id).map(|record| {
+            record
+                .filter(|stored| stored.archived_at_millis.is_none())
+                .map(|stored| stored.conversation)
+        })
     }
 
     fn load_record(&self, id: Uuid) -> io::Result<Option<StoredConversation>> {
@@ -282,7 +379,10 @@ impl ThreadStore {
         let mut list = Vec::new();
         for (_, id) in files {
             match self.load_record(id) {
-                Ok(Some(stored)) if &stored.conversation.workspace == workspace => {
+                Ok(Some(stored))
+                    if stored.archived_at_millis.is_none()
+                        && &stored.conversation.workspace == workspace =>
+                {
                     list.push(ThreadSummary {
                         id,
                         title: stored.display_title(),
@@ -340,7 +440,10 @@ impl ThreadStore {
         let mut list = Vec::new();
         for (_, id) in files {
             match self.load_record(id) {
-                Ok(Some(stored)) if workspaces.contains(&stored.conversation.workspace) => {
+                Ok(Some(stored))
+                    if stored.archived_at_millis.is_none()
+                        && workspaces.contains(&stored.conversation.workspace) =>
+                {
                     let summary = ThreadSummary {
                         id,
                         title: stored.display_title(),
@@ -393,6 +496,14 @@ impl ThreadStore {
     }
 }
 
+fn epoch_millis(time: SystemTime) -> io::Result<u64> {
+    let milliseconds = time
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis();
+    u64::try_from(milliseconds).map_err(io::Error::other)
+}
+
 // ECMAScript trim(), including BOM and excluding NEXT LINE, which Rust's
 // Unicode whitespace otherwise treats differently.
 fn trim_title(title: &str) -> &str {
@@ -433,6 +544,107 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn archive_is_scoped_reversible_and_does_not_touch_activity_or_transcript() {
+        use std::time::Duration;
+        let tmp = Temp::new();
+        let folder = tmp.0.join("checkout");
+        fs::create_dir(&folder).unwrap();
+        let state = tmp.0.join("profile");
+        let store = ThreadStore::new(&state);
+        let thread = Conversation {
+            id: Uuid::new_v4(),
+            workspace: Workspace::Local(folder.clone()),
+            prompt: "Archived fixture".into(),
+            reply: "Keep this reply verbatim.".into(),
+            follow_ups: vec![],
+        };
+        store.save(&thread).unwrap();
+        store
+            .rename(thread.id, &thread.workspace, "A saved name")
+            .unwrap();
+        let path = store.record(thread.id);
+        let activity = UNIX_EPOCH + Duration::from_secs(10_000);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(activity)
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            store
+                .set_archived(thread.id, &Workspace::Scratch, true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        store
+            .set_archived(thread.id, &thread.workspace, true)
+            .unwrap();
+        let archived = fs::read(&path).unwrap();
+        store
+            .set_archived(thread.id, &thread.workspace, true)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), archived);
+        let reopened = ThreadStore::new(&state);
+        assert_eq!(reopened.load(thread.id).unwrap(), Some(thread.clone()));
+        assert!(reopened.history(&thread.workspace).unwrap().is_empty());
+        let only = std::slice::from_ref(&thread.workspace);
+        assert!(reopened.recent(only, None, 5).unwrap().is_empty());
+        assert!(reopened.archived(&[Workspace::Scratch]).unwrap().is_empty());
+        let rows = reopened.archived(only).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].thread.summary.title, "A saved name");
+        assert_eq!(rows[0].thread.workspace, thread.workspace);
+        assert!(rows[0].created_at_millis.unwrap() <= rows[0].archived_at_millis);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), activity);
+        // Archive lists are profile data. Restoring does not touch the project
+        // or refuse to reveal the record merely because the checkout was moved.
+        fs::remove_dir(&folder).unwrap();
+        reopened
+            .set_archived(thread.id, &thread.workspace, false)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), activity);
+        assert!(reopened.archived(only).unwrap().is_empty());
+        assert_eq!(
+            reopened.history(&thread.workspace).unwrap()[0].id,
+            thread.id
+        );
+    }
+
+    #[test]
+    fn older_json_records_archive_without_inventing_creation_time() {
+        let tmp = Temp::new();
+        let store = ThreadStore::new(tmp.0.join("legacy-profile"));
+        fs::create_dir_all(store.folder()).unwrap();
+        let records = [Uuid::from_u128(8), Uuid::from_u128(7), Uuid::from_u128(9)];
+        for (id, ts) in records.into_iter().zip([1_u64, 2, 2]) {
+            let record = serde_json::json!([1, {
+                "id": id,
+                "workspace": "Scratch",
+                "prompt": "Old session",
+                "reply": "Old reply",
+            }]);
+            fs::write(store.record(id), serde_json::to_vec(&record).unwrap()).unwrap();
+            let mut loaded = store.load_record(id).unwrap().unwrap();
+            assert_eq!(loaded.created_at_millis, None);
+            loaded.archived_at_millis = Some(ts);
+            store.write(&loaded).unwrap();
+        }
+        let archive = store.archived(&[Workspace::Scratch]).unwrap();
+        assert_eq!(
+            archive
+                .iter()
+                .map(|row| row.thread.summary.id)
+                .collect::<Vec<_>>(),
+            [records[2], records[1], records[0]],
+        );
+        assert!(archive.iter().all(|row| row.created_at_millis.is_none()));
     }
 
     #[test]

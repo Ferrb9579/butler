@@ -10,8 +10,8 @@ use incular::{
     prelude::*,
     widgets::{
         BackdropFilter, HitTestBehavior, Listener, MenuController, RawMenuAnchor,
-        RawMenuAnchorGroup, RawTooltip, RawTooltipTriggerMode, TapRegionGroupId,
-        TransientDismissPolicy, internal::ExplicitSemantics,
+        RawMenuAnchorGroup, RawTooltip, RawTooltipController, RawTooltipTriggerMode,
+        TapRegionGroupId, TransientDismissPolicy, internal::ExplicitSemantics,
     },
 };
 use std::{
@@ -192,6 +192,7 @@ pub struct Visibility {
     path_menu_focus: FocusNode,
     branch_menu_focus: FocusNode,
     commit_menu: MenuController,
+    breakdown_tooltip: RawTooltipController,
 }
 
 impl Default for Visibility {
@@ -220,6 +221,7 @@ impl Visibility {
             path_menu_focus,
             branch_menu_focus,
             commit_menu: MenuController::new(),
+            breakdown_tooltip: RawTooltipController::new(),
         }
     }
 
@@ -890,11 +892,37 @@ impl LocalDetails {
             .on_click(move || open());
             let button = Widget::from(button);
             let button = if let Some(total) = &self.changes {
-                button.semantics(
-                    ExplicitSemantics::new(SemanticRole::Button)
-                        .label("Changes")
-                        .value(total.accessibility_summary()),
-                )
+                let mut semantics = ExplicitSemantics::new(SemanticRole::Button)
+                    .label("Changes")
+                    .value(total.accessibility_summary());
+                let categories = total
+                    .breakdown
+                    .rows()
+                    .map(|(kind, counts)| {
+                        format!(
+                            "{}: {} added, {} removed",
+                            kind.label(),
+                            counts.additions,
+                            counts.deletions
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !categories.is_empty() {
+                    semantics = semantics.description(categories.join("; "));
+                }
+                let described = button.semantics(semantics);
+                if total.additions != 0 || total.deletions != 0 {
+                    let snapshot = total.clone();
+                    RawTooltip::with_builder(described, move || change_breakdown(&snapshot))
+                        .controller(self.visibility.breakdown_tooltip.clone())
+                        .trigger_mode(RawTooltipTriggerMode::Manual)
+                        .prefer_below(true)
+                        .vertical_offset(4.0)
+                        .enable_tap_to_dismiss(false)
+                        .into()
+                } else {
+                    described
+                }
             } else {
                 button
             };
@@ -949,6 +977,122 @@ impl LocalDetails {
         )
         .semantics(ExplicitSemantics::new(SemanticRole::Text).label(format!("Branch: {branch}")))
     }
+}
+
+fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
+    use butler::{changed_file_kind::Totals, git_action_state::format_count};
+    let mut data: Vec<_> = total
+        .breakdown
+        .rows()
+        .map(|(kind, counts)| (kind.label(), counts))
+        .collect();
+    data.push((
+        "Total",
+        Totals {
+            additions: total.additions,
+            deletions: total.deletions,
+        },
+    ));
+    let label = typography::interface()
+        .font_size(12.0)
+        .line_height_absolute(16.0)
+        .color(Color::rgba(24, 24, 27, 255));
+    let numbers = TextStyle::new()
+        .font_family("Liberation Mono")
+        .fallback_family(FontFamily::Monospace)
+        .font_size(12.0)
+        .line_height_absolute(16.0)
+        .font_features(r#""tnum" 1"#);
+    let raw = |value, sign| format!("{sign}{}", format_count(value));
+    let width = |val: &str, style: &TextStyle| {
+        incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new(val).style(style.clone()),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or_default()
+        .ceil()
+    };
+    let columns = data.iter().fold([0.0_f32; 3], |old, (name, line)| {
+        [
+            old[0].max(width(name, &label)),
+            old[1].max(width(&raw(line.additions, '+'), &numbers)),
+            old[2].max(width(&raw(line.deletions, '-'), &numbers)),
+        ]
+    });
+    let row = |name: &str, line: Totals| -> Widget {
+        let cell = |value: String, paint: TextStyle, dim: f32, align| {
+            SizedBox::new().width(dim).child(
+                Text::new(value)
+                    .style(paint)
+                    .align(align)
+                    .soft_wrap(false)
+                    .max_lines(Some(1)),
+            )
+        };
+        let visual = Row::new([
+            Widget::from(cell(
+                name.into(),
+                label.clone(),
+                columns[0],
+                TextAlign::Start,
+            )),
+            cell(
+                raw(line.additions, '+'),
+                numbers.clone().color(Color::rgba(4, 120, 87, 255)),
+                columns[1],
+                TextAlign::Right,
+            )
+            .into(),
+            cell(
+                raw(line.deletions, '-'),
+                numbers.clone().color(Color::rgba(251, 44, 54, 255)),
+                columns[2],
+                TextAlign::Right,
+            )
+            .into(),
+        ])
+        .spacing(16.0)
+        .main_axis_size(MainAxisSize::Min);
+        Widget::from(visual).with_key(format!("details-breakdown-{name}").as_str())
+    };
+    let mut rendered = Vec::new();
+    for (i, (name, line)) in data.iter().enumerate() {
+        if i + 1 == data.len() {
+            rendered.push(
+                Container::new()
+                    .width(columns.iter().sum::<f32>() + 32.0)
+                    .height(1.0)
+                    .color(BORDER)
+                    .into(),
+            );
+        }
+        rendered.push(row(name, *line));
+    }
+    let grid_width = columns.iter().sum::<f32>() + 32.0;
+    let grid_height = data.len() as f32 * 20.0 + 1.0;
+    Container::new()
+        .width(grid_width + 18.0)
+        .height(grid_height + 14.0)
+        .padding(EdgeInsets::symmetric(8.0, 6.0))
+        .decoration(
+            BoxDecoration::new()
+                .color(Color::WHITE)
+                .border(Border::new(1.0, BORDER))
+                .border_radius(BorderRadius::circular(8.0))
+                .box_shadow([
+                    BoxShadow::new(Color::rgba(0, 0, 0, 13), Offset::new(0.0, 4.0), 6.0, -1.0),
+                    BoxShadow::new(Color::rgba(0, 0, 0, 13), Offset::new(0.0, 2.0), 4.0, -2.0),
+                ]),
+        )
+        .child(
+            Column::new(rendered)
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Start),
+        )
+        .into()
 }
 
 fn changes_count(sign: char, value: u64) -> Widget {

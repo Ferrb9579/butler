@@ -26,7 +26,7 @@ SEND_PATH = "M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
 
 # Name is the library slug, not the text or tooltip of a particular screen.
 NAMES = set("""
-archive archive-restore arrow-down arrow-left arrow-right arrow-up bot calendar-clock
+archive archive-restore archive-x arrow-down arrow-left arrow-right arrow-up bot calendar-clock
 chart-no-axes-column check chevron-down chevron-right chevron-up chevrons-down-up chevrons-up-down circle-alert
 circle-dot cloud cloud-download cloud-upload code-xml columns-2 copy corner-left-up external-link eye eye-off file file-diff file-search flask-conical flask-conical-off folder
 folder-git-2 folder-plus folder-tree git-branch git-branch-plus git-commit-horizontal git-pull-request-arrow globe

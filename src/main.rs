@@ -1,4 +1,5 @@
 mod about_settings;
+mod archive_settings;
 mod assistant_markdown;
 mod branch_lookup;
 mod composer_drafts;
@@ -144,7 +145,6 @@ fn application_with_services(
 ) -> Result<Application, Box<dyn std::error::Error>> {
     typography::register();
     let settings_open = Signal::new(false);
-    let settings_navigation = provider_settings::Navigation::new();
     let settings_provider = Signal::new(2_usize);
     #[cfg(test)]
     let fixture_enabled = Signal::new(false);
@@ -165,6 +165,10 @@ fn application_with_services(
     let clipboard_for_rows = details_clipboard.clone();
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
     let projects = state.map(LocalProjects::new);
+    let settings_navigation = provider_settings::Navigation::new(archive_settings::Archive::new(
+        history_store.clone(),
+        projects.clone(),
+    ));
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
         saved_project
@@ -650,6 +654,47 @@ fn application_with_services(
                         )
                         .or(file_panel)
                 };
+                let archive_workspace = target.clone();
+                let archive_store = history_store.clone();
+                let archive_project = active_project.clone();
+                let archive_scratch = scratch_open.clone();
+                let archive_history = thread_history.clone();
+                let archive_error = history_error.clone();
+                let archive_revision = message_history_revision.clone();
+                let archive_current = selected_thread.clone();
+                let archive_jump = message_jump.clone();
+                let archive_title = thread_title_editor.clone();
+                let archive_thread = move |id| {
+                    let actual = archive_project
+                        .get()
+                        .map(|project| Workspace::Local(project.root))
+                        .or_else(|| archive_scratch.get().then_some(Workspace::Scratch));
+                    if actual.as_ref() != Some(&archive_workspace) {
+                        return;
+                    }
+                    let result = archive_store
+                        .as_ref()
+                        .ok_or_else(|| std::io::Error::other("No local profile."))
+                        .and_then(|store| store.set_archived(id, &archive_workspace, true));
+                    if let Err(error) = result {
+                        archive_error.set(Some(format!("Failed to archive thread: {error}")));
+                        return;
+                    }
+                    if archive_current.get().is_some_and(|thread| thread.id == id) {
+                        archive_title.clear();
+                        archive_jump.set(None);
+                        archive_current.set(None);
+                    }
+                    archive_history.set(
+                        archive_history
+                            .get()
+                            .into_iter()
+                            .filter(|entry| entry.id != id)
+                            .collect(),
+                    );
+                    archive_revision.set(archive_revision.get().wrapping_add(1));
+                    archive_error.set(None);
+                };
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -689,6 +734,7 @@ fn application_with_services(
                             }
                         }
                     },
+                    archive_thread,
                     move || menu_find(),
                     history_error.get(),
                     sidebar_search.clone(),
@@ -699,7 +745,7 @@ fn application_with_services(
                                 .as_ref()
                                 .ok_or_else(|| std::io::Error::other("No local profile."))?;
                             let turn = store
-                                .load(id)?
+                                .load_active(id)?
                                 .filter(|turn| turn.workspace == target)
                                 .ok_or_else(|| {
                                     std::io::Error::other("Thread is no longer available.")
@@ -941,6 +987,31 @@ fn application_with_services(
                     }
                 }
             }));
+            let archive_active = active_project.clone();
+            let archive_scratch = scratch_open.clone();
+            let archive_history = thread_history.clone();
+            let archive_error = history_error.clone();
+            let archive_store = history_store.clone();
+            let archive_revision = message_history_revision.clone();
+            let refresh_archived_history = move || {
+                let scope = archive_active
+                    .get()
+                    .map(|project| Workspace::Local(project.root))
+                    .or_else(|| archive_scratch.get().then_some(Workspace::Scratch));
+                let Some((store, scope)) = archive_store.as_ref().zip(scope.as_ref()) else {
+                    return;
+                };
+                match store.history(scope) {
+                    Ok(rows) => {
+                        archive_error.set(None);
+                        archive_history.set(rows);
+                        archive_revision.set(archive_revision.get().wrapping_add(1));
+                    }
+                    Err(error) => {
+                        archive_error.set(Some(format!("Could not read threads: {error}")));
+                    }
+                }
+            };
             let active_project = active_project.clone();
             let menu_active_project = active_project.clone();
             let menu_selection = selected_thread.clone();
@@ -1286,11 +1357,12 @@ fn application_with_services(
                                         let (workspace, turn) = match action {
                                             root_palette::Action::OpenRecent(id)
                                             | root_palette::Action::OpenMessage(id) => {
-                                                let thread = store.load(id)?.ok_or_else(|| {
-                                                    std::io::Error::other(
-                                                        "Thread is no longer available.",
-                                                    )
-                                                })?;
+                                                let thread =
+                                                    store.load_active(id)?.ok_or_else(|| {
+                                                        std::io::Error::other(
+                                                            "Thread is no longer available.",
+                                                        )
+                                                    })?;
                                                 (thread.workspace.clone(), Some(thread))
                                             }
                                             root_palette::Action::OpenProject(index) => {
@@ -1305,7 +1377,7 @@ fn application_with_services(
                                                     .first()
                                                 {
                                                     Some(row) => {
-                                                        store.load(row.summary.id)?.filter(
+                                                        store.load_active(row.summary.id)?.filter(
                                                             |thread| thread.workspace == workspace,
                                                         )
                                                     }
@@ -1548,6 +1620,7 @@ fn application_with_services(
                     settings_provider.clone(),
                     provider_names.clone(),
                     project_base.clone(),
+                    refresh_archived_history,
                     move || {
                         settings_open.set(false);
                     },
@@ -3573,6 +3646,140 @@ mod ui_tests {
     }
 
     #[test]
+    fn archive_context_hides_the_active_thread_and_settings_can_restore_it_after_relaunch() {
+        use incular::{
+            core::{
+                InputEvent, PointerDeviceKind, PointerPhase, PointerSampleMetadata,
+                SECONDARY_POINTER_BUTTON,
+            },
+            platform::PlatformEvent,
+        };
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let folder = tmp.0.join("Archive fixture project");
+        fs::create_dir(&folder).unwrap();
+        let project = LocalProjects::new(&state).open(&folder).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        let store = ThreadStore::new(&state);
+        let first = Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(project.root),
+            prompt: "An archive candidate".into(),
+            reply: "This transcript stays intact.".into(),
+            follow_ups: vec![],
+        };
+        let other = Conversation {
+            id: uuid::Uuid::new_v4(),
+            prompt: "The other thread".into(),
+            ..first.clone()
+        };
+        store.save(&first).unwrap();
+        store.save(&other).unwrap();
+        let mut app =
+            application(Some(state.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Open thread: An archive candidate").unwrap();
+            sim.focus("Thread actions for An archive candidate")
+                .unwrap();
+        });
+        let window = app.primary_window();
+        let frames = |app: &mut Application| {
+            for _ in 0..3 {
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(Size::new(1280.0, 800.0)),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            }
+        };
+        frames(&mut app);
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            while let Some(id) = ids.pop() {
+                if let Some(node) = tree.node(id) {
+                    if node.label.as_deref() == Some("Open thread: An archive candidate") {
+                        let rect = node.bounds;
+                        send.send(Offset::new(
+                            rect.origin.x + 65.0,
+                            rect.origin.y + rect.size.height / 2.0,
+                        ))
+                        .unwrap();
+                        break;
+                    }
+                    ids.extend(node.children.iter().copied());
+                }
+            }
+        });
+        app.process_runtime_work();
+        let position = receive.try_recv().unwrap();
+        let right_click = |app: &mut Application| {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                app.handle_window_event(WindowEvent::platform(
+                    window,
+                    PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                        pointer: 0,
+                        device: 1,
+                        kind: PointerDeviceKind::Mouse,
+                        buttons: if phase == PointerPhase::Down {
+                            SECONDARY_POINTER_BUTTON
+                        } else {
+                            0
+                        },
+                        button: Some(SECONDARY_POINTER_BUTTON),
+                        sample: PointerSampleMetadata::default(),
+                        phase,
+                        position,
+                    }),
+                ));
+            }
+            frames(app);
+        };
+        right_click(&mut app);
+        interact(&mut app, |sim| {
+            sim.focus("Archive").unwrap();
+            sim.press(Code::Escape).unwrap();
+        });
+        assert_eq!(store.load_active(first.id).unwrap(), Some(first.clone()));
+        right_click(&mut app);
+        interact(&mut app, |sim| {
+            sim.click("Archive").unwrap();
+            assert!(sim.focus("Open thread: An archive candidate").is_err());
+            sim.focus("Open thread: The other thread").unwrap();
+            assert!(
+                sim.focus("Thread actions for An archive candidate")
+                    .is_err()
+            );
+        });
+        assert_eq!(store.load_active(first.id).unwrap(), None);
+        assert_eq!(store.load(first.id).unwrap(), Some(first.clone()));
+        drop(app);
+
+        let mut reopened = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut reopened, |sim| {
+            assert!(sim.focus("Open thread: An archive candidate").is_err());
+            sim.click("Open provider settings").unwrap();
+            sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
+            sim.scroll(Offset::new(0.0, 320.0)).unwrap();
+            sim.focus("Archive").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.click("Unarchive An archive candidate").unwrap();
+            assert!(sim.focus("Unarchive An archive candidate").is_err());
+            sim.click("Back to workspace").unwrap();
+            sim.click("Open thread: An archive candidate").unwrap();
+            sim.focus("Thread actions for An archive candidate")
+                .unwrap();
+        });
+        assert_eq!(store.load_active(first.id).unwrap(), Some(first.clone()));
+        assert_eq!(store.load_active(other.id).unwrap(), Some(other));
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    }
+
+    #[test]
     fn saved_local_context_menu_only_copies_on_explicit_action() {
         use incular::{
             core::{
@@ -4359,7 +4566,7 @@ mod ui_tests {
                     }
                     send.send(hits).unwrap();
                 });
-                receive.recv_timeout(Duration::from_millis(200)).unwrap()
+                receive.recv_timeout(Duration::from_millis(800)).unwrap()
             };
             assert!(
                 (0..90).any(|_| {
@@ -4370,6 +4577,81 @@ mod ui_tests {
                     counts
                 }),
                 "Details must show the exact independent working-tree totals before opening review"
+            );
+            let (bounds, take_bounds) = std::sync::mpsc::channel();
+            dispatcher.dispatch(move |runtime| {
+                let tree = runtime.tree().semantics();
+                let mut pending = tree.roots().to_vec();
+                let mut result = None;
+                while let Some(id) = pending.pop() {
+                    if let Some(node) = tree.node(id) {
+                        if node.label.as_deref() == Some("Changes")
+                            && node.value.as_deref()
+                                == Some("Uncommitted, 6 lines added, 1 line removed")
+                            && node.description.as_deref()
+                                == Some("Mocks: 1 added, 0 removed; Docs: 5 added, 1 removed")
+                        {
+                            result = Some(Offset::new(
+                                node.bounds.origin.x + node.bounds.size.width - 24.0,
+                                node.bounds.origin.y + node.bounds.size.height / 2.0,
+                            ));
+                        }
+                        pending.extend(node.children.iter().copied());
+                    }
+                }
+                bounds.send(result).unwrap();
+            });
+            let p = take_bounds
+                .recv_timeout(Duration::from_millis(500))
+                .unwrap()
+                .unwrap();
+            let breakdown_rows = || {
+                let (send, receive) = std::sync::mpsc::channel();
+                dispatcher.dispatch(move |runtime| {
+                    let tree = runtime.tree();
+                    let rows =
+                        ["Mocks", "Docs", "Total", "Code", "Generated", "Tests"].map(|group| {
+                            let key = format!("details-breakdown-{group}");
+                            tree.element_with_key(&key.as_str().into())
+                                .and_then(|element| tree.element_bounds(element))
+                                .filter(|bounds| {
+                                    bounds.size.width > 0.0 && bounds.size.height > 0.0
+                                })
+                        });
+                    send.send(rows).unwrap();
+                });
+                receive.recv_timeout(Duration::from_millis(800)).unwrap()
+            };
+            assert_eq!(breakdown_rows(), [None; 6]);
+            sim.move_mouse_to(p).unwrap();
+            assert!(
+                (0..180).any(|_| {
+                    let shown = match breakdown_rows() {
+                        [Some(mocks), Some(docs), Some(total), None, None, None] => {
+                            mocks.origin.x == docs.origin.x
+                                && docs.origin.x == total.origin.x
+                                && (docs.origin.y - mocks.origin.y - 20.0).abs() < 0.5
+                                && (total.origin.y - docs.origin.y - 25.0).abs() < 0.5
+                        }
+                        _ => false,
+                    };
+                    if !shown {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    shown
+                }),
+                "the hovered breakdown must lay out exactly the nonempty categories and Total at {p:?}"
+            );
+            sim.move_mouse_to(Offset::new(780.0, 460.0)).unwrap();
+            assert!(
+                (0..100).any(|_| {
+                    let gone = breakdown_rows() == [None; 6];
+                    if !gone {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    gone
+                }),
+                "the breakdown must disappear when leaving Details"
             );
             wait_for("Git action options");
             sim.click("Git action options").unwrap();
