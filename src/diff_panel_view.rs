@@ -3,7 +3,7 @@ use crate::empty_workspace::{INK, MUTED, PAGE};
 use crate::settings_icons::{diff_file_icon, icon};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::diff_metadata::{ChangeType, DiffFileStat};
-use butler::review_patch::{Hunk, Line, LineKind};
+use butler::review_patch::{DiffLayout, Hunk, Line, LineKind};
 use incular::prelude::*;
 use incular::widgets::internal::{
     ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface, ExplicitSemantics,
@@ -371,6 +371,230 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
 }
 
 #[derive(Clone, Copy)]
+struct UnwrappedLine<'a> {
+    number: Option<u64>,
+    text: &'a [u8],
+    kind: LineKind,
+}
+
+/// Horizontal scrolling leaves the number column anchored. The split view
+/// gives each code column its own viewport, so either side can be read
+/// without horizontally moving the other lane or its gutter.
+pub fn unwrapped_patch(
+    hunks: &[Hunk<'_>],
+    layout: DiffLayout,
+    digits: u32,
+    palette: DiffPalette,
+) -> Widget {
+    let mut old = Vec::new();
+    let mut current = Vec::new();
+    fn line<'a>(value: &Line<'a>, number: Option<u64>) -> UnwrappedLine<'a> {
+        UnwrappedLine {
+            number,
+            text: value.text,
+            kind: value.kind,
+        }
+    }
+    fn eof<'a>(value: &Line<'a>) -> UnwrappedLine<'a> {
+        UnwrappedLine {
+            number: None,
+            text: b"No newline at end of file",
+            kind: value.kind,
+        }
+    }
+    for hunk in hunks {
+        match layout {
+            DiffLayout::Stacked => {
+                for value in &hunk.lines {
+                    current.push(Some(line(value, value.new.or(value.old))));
+                    if value.no_newline_at_end {
+                        current.push(Some(eof(value)));
+                    }
+                }
+            }
+            DiffLayout::Split => {
+                for row in hunk.split_rows() {
+                    old.push(row.old.map(|value| line(value, value.old)));
+                    current.push(row.new.map(|value| line(value, value.new)));
+                    let left = row.old.filter(|value| value.no_newline_at_end).map(eof);
+                    let right = row.new.filter(|value| value.no_newline_at_end).map(eof);
+                    if left.is_some() || right.is_some() {
+                        old.push(left);
+                        current.push(right);
+                    }
+                }
+            }
+        }
+    }
+    match layout {
+        DiffLayout::Stacked => unwrapped_lane(&current, digits, palette),
+        DiffLayout::Split => Row::new([
+            Widget::from(Expanded::new(unwrapped_lane(&old, digits, palette))),
+            Container::new()
+                .width(1.0)
+                .height(old.len() as f32 * LINE_HEIGHT)
+                .color(palette.surface)
+                .into(),
+            Expanded::new(unwrapped_lane(&current, digits, palette)).into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .into(),
+    }
+}
+
+fn unwrapped_lane(
+    lines: &[Option<UnwrappedLine<'_>>],
+    digits: u32,
+    palette: DiffPalette,
+) -> Widget {
+    let gutter_width = (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH;
+    let height = lines.len() as f32 * LINE_HEIGHT;
+    let empty_bg = mix(palette.surface, 0.9, palette.text);
+    let mut gutter = Vec::with_capacity(lines.len());
+    let mut code_rows = Vec::with_capacity(lines.len());
+    let mut min_body_width = 0.0_f32;
+    for line in lines {
+        let Some(line) = line else {
+            gutter.push(Widget::from(
+                Container::new()
+                    .width(gutter_width)
+                    .height(LINE_HEIGHT)
+                    .color(empty_bg),
+            ));
+            code_rows.push(Widget::from(
+                Container::new().height(LINE_HEIGHT).color(empty_bg),
+            ));
+            continue;
+        };
+        let tint = match line.kind {
+            LineKind::Context => RowTint {
+                number: palette.gutter_text,
+                gutter: palette.surface,
+                line: palette.surface,
+                bar_gap: palette.surface,
+            },
+            LineKind::Addition => palette.addition,
+            LineKind::Deletion => palette.deletion,
+        };
+        let mark: Widget = match line.kind {
+            LineKind::Context => SizedBox::shrink().into(),
+            _ => incular::widgets::CustomPaint::from_painter(
+                Size::new(4.0, LINE_HEIGHT),
+                Bar {
+                    fill: tint.number,
+                    striped: line.kind == LineKind::Deletion,
+                },
+            )
+            .into(),
+        };
+        gutter.push(
+            Container::new()
+                .width(gutter_width)
+                .height(LINE_HEIGHT)
+                .color(tint.gutter)
+                .child(Stack::new([
+                    Widget::from(
+                        Positioned::new(Container::new().color(tint.bar_gap).child(mark))
+                            .top(0.0)
+                            .left(0.0)
+                            .width(4.0)
+                            .height(LINE_HEIGHT),
+                    ),
+                    Positioned::new(Container::new().color(palette.surface))
+                        .top(0.0)
+                        .right(0.0)
+                        .width(2.0)
+                        .height(LINE_HEIGHT)
+                        .into(),
+                    Container::new()
+                        .padding(EdgeInsets::only(0.0, 0.0, MONO_CELL_WIDTH, 0.0))
+                        .alignment(Alignment::CENTER_RIGHT)
+                        .child(
+                            Text::new(
+                                line.number
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_default(),
+                            )
+                            .max_lines(Some(1))
+                            .style(code(tint.number)),
+                        )
+                        .into(),
+                ]))
+                .into(),
+        );
+        let raw = String::from_utf8_lossy(line.text);
+        let text = expand_code_tabs(&raw);
+        let style = code(palette.text);
+        let width = incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new(&text).style(style.clone()),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or(0.0);
+        min_body_width = min_body_width.max(width.ceil() + MONO_CELL_WIDTH * 2.0);
+        code_rows.push(
+            Container::new()
+                .height(LINE_HEIGHT)
+                .color(tint.line)
+                .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
+                .alignment(Alignment::CENTER_LEFT)
+                .child(
+                    Text::new(text)
+                        .style(style)
+                        .soft_wrap(false)
+                        .max_lines(Some(1)),
+                )
+                .into(),
+        );
+    }
+    let gutter = Container::new()
+        .width(gutter_width)
+        .height(height)
+        .child(Column::new(gutter).cross_axis_alignment(CrossAxisAlignment::Stretch));
+    let body: Widget = Column::new(code_rows)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into();
+    let body = LayoutBuilder::new(move |_, constraints| {
+        let viewport = if constraints.max_width().is_finite() {
+            constraints.max_width()
+        } else {
+            0.0
+        };
+        SingleChildScrollView::new(
+            Container::new()
+                .width(min_body_width.max(viewport))
+                .height(height)
+                .child(body.clone()),
+        )
+        .scroll_direction(Axis::Horizontal)
+        .into()
+    });
+    Row::new([Widget::from(gutter), Expanded::new(body).into()])
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .into()
+}
+
+fn expand_code_tabs(text: &str) -> String {
+    if !text.contains('\t') {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut column = 0;
+    for character in text.chars() {
+        if character == '\t' {
+            let advance = 2 - column % 2;
+            output.extend(std::iter::repeat_n(' ', advance));
+            column += advance;
+        } else {
+            output.push(character);
+            column += 1;
+        }
+    }
+    output
+}
+
+#[derive(Clone, Copy)]
 pub struct DiffPalette {
     surface: Color,
     text: Color,
@@ -584,6 +808,13 @@ fn stacked_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwrapped_code_tabs_advance_to_two_column_stops() {
+        assert_eq!(expand_code_tabs("\tfirst"), "  first");
+        assert_eq!(expand_code_tabs("x\tfoo\tbar"), "x foo bar");
+        assert_eq!(expand_code_tabs("xy\t\tz"), "xy    z");
+    }
 
     #[test]
     fn split_preview_places_deleted_and_added_text_in_opposite_lanes() {

@@ -371,6 +371,7 @@ pub struct Pane {
     owner: Signal<Option<Owner>>,
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
+    wrap: Signal<bool>,
     select_commit: Signal<bool>,
     expanded: Signal<BTreeSet<Vec<u8>>>,
     request: Signal<u64>,
@@ -401,6 +402,7 @@ impl Pane {
             profile,
             selection: Signal::new(selection),
             layout: Signal::new(layout),
+            wrap: Signal::new(true),
             owner: Signal::new(None),
             select_commit: Signal::new(false),
             expanded: Signal::new(BTreeSet::new()),
@@ -1036,6 +1038,38 @@ impl Pane {
             );
         }
         controls.push(self.layout_controls());
+        let wrapped = self.wrap.get();
+        let wrap = self.wrap.clone();
+        let wrap_label = if wrapped {
+            "Disable diff line wrapping"
+        } else {
+            "Enable diff line wrapping"
+        };
+        let wrap_control = Button::with_child(wrap_label, icon("text-wrap", 14.0, MUTED))
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO)
+                    .background(if wrapped {
+                        Color::rgba(244, 244, 245, 255)
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .on_click(move || {
+                wrap.set(!wrap.get());
+            });
+        controls.push(
+            Widget::from(wrap_control).semantics(
+                ExplicitSemantics::new(SemanticRole::Button)
+                    .label(wrap_label)
+                    .state(SemanticState {
+                        toggled: Some(wrapped),
+                        ..SemanticState::default()
+                    }),
+            ),
+        );
         let header = Container::new()
             .height(28.0)
             .color(PAGE)
@@ -1097,6 +1131,7 @@ impl Pane {
             ));
         }
         let layout = self.layout.get();
+        let wrap = self.wrap.get();
         let mut budget = OPEN_DIFF_ROW_BUDGET;
         let mut rows = Vec::new();
         for file in files {
@@ -1119,7 +1154,13 @@ impl Pane {
                 Some(&self.copies),
             ));
             if is_expanded {
-                Self::render_patch_status(patches.get(file.path), layout, &mut budget, &mut rows);
+                Self::render_patch_status(
+                    patches.get(file.path),
+                    layout,
+                    wrap,
+                    &mut budget,
+                    &mut rows,
+                );
             }
         }
         Column::new(rows)
@@ -1145,6 +1186,7 @@ impl Pane {
             return message("No net changes in this selection.");
         }
         let layout = self.layout.get();
+        let wrap = self.wrap.get();
         let mut budget = OPEN_DIFF_ROW_BUDGET;
         for row in &review.files {
             let path = row.path.clone();
@@ -1178,7 +1220,13 @@ impl Pane {
                 Some(&self.copies),
             ));
             if is_open {
-                Self::render_patch_status(patches.get(file.path), layout, &mut budget, &mut rows);
+                Self::render_patch_status(
+                    patches.get(file.path),
+                    layout,
+                    wrap,
+                    &mut budget,
+                    &mut rows,
+                );
             }
         }
         Column::new(rows)
@@ -1189,13 +1237,18 @@ impl Pane {
     fn render_patch_status(
         status: Option<&PatchStatus>,
         layout: DiffLayout,
+        wrap: bool,
         budget: &mut usize,
         rows: &mut Vec<Widget>,
     ) {
         match status {
-            Some(PatchStatus::Ready(patch)) => {
-                Self::render_patch(patch.as_deref().map(Vec::as_slice), layout, budget, rows)
-            }
+            Some(PatchStatus::Ready(patch)) => Self::render_patch(
+                patch.as_deref().map(Vec::as_slice),
+                layout,
+                wrap,
+                budget,
+                rows,
+            ),
             Some(PatchStatus::CacheLimit(_)) => {
                 rows.push(message("This patch exceeds the open-diff memory limit."))
             }
@@ -1206,6 +1259,7 @@ impl Pane {
     fn render_patch(
         patch: Option<&[u8]>,
         layout: DiffLayout,
+        wrap: bool,
         budget: &mut usize,
         rows: &mut Vec<Widget>,
     ) {
@@ -1250,6 +1304,15 @@ impl Pane {
                         })
                         .max()
                         .unwrap_or(1);
+                    if !wrap && !patch.hunks.is_empty() {
+                        rows.push(diff_panel_view::unwrapped_patch(
+                            &patch.hunks,
+                            layout,
+                            max_line.max(1).ilog10() + 1,
+                            DiffPalette::LIGHT,
+                        ));
+                        return;
+                    }
                     for hunk in &patch.hunks {
                         let draw = match layout {
                             DiffLayout::Stacked => diff_panel_view::stacked_hunk,

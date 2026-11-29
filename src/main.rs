@@ -3529,6 +3529,90 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn unwrapped_split_review_scrolls_each_code_lane_without_moving_either_gutter() {
+        let old = format!("LEFT_MARKER {}", "a".repeat(140));
+        let new = format!("RIGHT_MARKER {}", "b".repeat(140));
+        let diff = format!(
+            "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-{old}\n+{new}\n"
+        );
+        let mut app = Application::new(move |_| {
+            let patch = butler::review_patch::parse_file_patch(diff.as_bytes()).unwrap();
+            Directionality::new(
+                TextDirection::Ltr,
+                Align::new(
+                    Alignment::TOP_LEFT,
+                    SizedBox::new().width(520.0).height(60.0).child(
+                        diff_panel_view::unwrapped_patch(
+                            &patch.hunks,
+                            butler::review_patch::DiffLayout::Split,
+                            1,
+                            diff_panel_view::DiffPalette::LIGHT,
+                        ),
+                    ),
+                ),
+            )
+            .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let measure = |app: &mut Application| {
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(520.0, 180.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let tree = runtime.tree().semantics();
+                let mut ids = tree.roots().to_vec();
+                let mut parts = [None, None];
+                let mut gutters = Vec::new();
+                while let Some(id) = ids.pop() {
+                    if let Some(node) = tree.node(id) {
+                        let label = node
+                            .label
+                            .as_deref()
+                            .or(node.value.as_deref())
+                            .unwrap_or_default();
+                        if label.starts_with("LEFT_MARKER") {
+                            parts[0] = Some(node.bounds.origin.x);
+                        } else if label.starts_with("RIGHT_MARKER") {
+                            parts[1] = Some(node.bounds.origin.x);
+                        } else if label == "1" {
+                            gutters.push(node.bounds.origin.x);
+                        }
+                        ids.extend(node.children.iter().copied());
+                    }
+                }
+                gutters.sort_by(f32::total_cmp);
+                send.send((parts, gutters)).unwrap();
+            });
+            app.process_runtime_work();
+            receive.try_recv().unwrap()
+        };
+        let (before, gutters) = measure(&mut app);
+        assert_eq!(gutters.len(), 2);
+        let [Some(old_start), Some(new_start)] = before else {
+            panic!("no exact split lines: {before:?}")
+        };
+        assert!(old_start < 100.0 && new_start > 260.0);
+        interact(&mut app, |sim| {
+            sim.move_mouse_to(Offset::new(125.0, 10.0)).unwrap();
+            sim.scroll(Offset::new(120.0, 0.0)).unwrap();
+        });
+        let (after, same_gutters) = measure(&mut app);
+        let [Some(old_after), Some(new_after)] = after else {
+            panic!("code lanes missing after scroll: {after:?}")
+        };
+        assert!(old_after + 50.0 < old_start, "{before:?} -> {after:?}");
+        assert!((new_after - new_start).abs() <= 1.0);
+        assert_eq!(same_gutters, gutters);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn diff_rename_header_keeps_both_labels_and_copies_only_the_new_relative_path() {
         use butler::diff_metadata::{ChangeType, DiffFileStat};
         use incular::platform::{TransferFormat, TransferReadRequest};
@@ -3913,6 +3997,12 @@ mod ui_tests {
                 }),
                 "the bulk toggle must schedule and render both patches"
             );
+            sim.click("Disable diff line wrapping").unwrap();
+            wait_for("Enable diff line wrapping");
+            assert_eq!(present(exact), [true, true]);
+            sim.click("Enable diff line wrapping").unwrap();
+            wait_for("Disable diff line wrapping");
+            assert_eq!(present(exact), [true, true]);
         });
         assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
         assert_eq!(
