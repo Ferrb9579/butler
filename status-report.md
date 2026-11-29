@@ -663,3 +663,5 @@
 - Added separate pinned-T3 and native Butler saved-file toggle probes. Each records visible, hidden and reopened frames, verifies the read-only fixture stayed identical and leaves an unverified marker if a gate fails. The OCR and capture logic passed positive and stuck-visible negative replays using genuine earlier 1280×800 frames. The new live capture has not run yet; no visual parity is claimed.
 
 - Updated the exact Incular Git pin to `516fa0f7ff7f1170d505ebddefaa89bade4e4078`. The locked Linux build, formatting check and 466 default tests passed, including the mounted File/Diff visibility cases. Five opt-in diagnostics and live paired rendering on this pin remain separate.
+
+- The paired native File panel capture on GitHub Actions run 46310089916 confirmed T3 hid the panel and restored the same file. Butler stopped before launch because the disposable fixture path was excluded by its seed guard. The guard now accepts that one additional path. A shell harness verified its exact manifest matches the T3 capture, rejects unrelated paths, and retains the unverified marker on fixture mutation. A paired native run with this fix is still required.

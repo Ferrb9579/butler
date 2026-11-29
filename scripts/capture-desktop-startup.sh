@@ -2898,7 +2898,8 @@ capture_native_breadcrumb_tooltips() {
 seed_preview_workspace() {
   local root=$1 i
   # Both callers own a disposable root created by this capture runtime.
-  [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == "$tmp/butler-file-panel-toggle/project" ||
+     "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   [[ ! -e "$root/src" && ! -L "$root/src" ]] || return 1
   mkdir -p -m 700 "$root/src/examples" || return 1
   local tooltip_folder="$root/Wide ancestor breadcrumb path with distinct folder suffix"
