@@ -487,22 +487,13 @@ impl Editor {
                         let highlighted = key.command_highlight.get();
                         let last = command_options().len() - 1;
                         let next = match event.code {
-                            Code::ArrowUp => {
-                                if highlighted {
-                                    index.checked_sub(1).unwrap_or(last)
-                                } else {
-                                    last
-                                }
-                            }
-                            Code::ArrowDown => {
-                                if !highlighted {
-                                    0
-                                } else if index < last {
-                                    index + 1
-                                } else {
-                                    0
-                                }
-                            }
+                            // Base UI Select's useListNavigation defaults
+                            // to no looping; an unfocused list starts at
+                            // the end toward which the key is navigating.
+                            Code::ArrowUp if !highlighted => last,
+                            Code::ArrowDown if !highlighted => 0,
+                            Code::ArrowUp => index.saturating_sub(1),
+                            Code::ArrowDown => (index + 1).min(last),
                             Code::Home => 0,
                             Code::End => last,
                             Code::Escape | Code::Tab => {
@@ -562,10 +553,23 @@ impl Editor {
                         };
                         key.command_index.set(next);
                         key.command_highlight.set(true);
-                        let offset = key.command_scroll.offset();
-                        let target = next as f32 * item_height;
-                        if target < offset || target > offset + 288.0 - item_height - 16.0 {
-                            key.command_scroll.jump_to(target);
+                        let scroll = &key.command_scroll;
+                        let offset = scroll.offset();
+                        let top = LIST_PADDING + next as f32 * item_height;
+                        let bottom = top + item_height;
+                        let viewport = scroll.viewport_extent();
+                        // Match scrollIntoView({block: "nearest"}), using
+                        // the real compact/clamped native list geometry.
+                        let target = if top < offset {
+                            top
+                        } else if bottom > offset + viewport {
+                            bottom - viewport
+                        } else {
+                            offset
+                        }
+                        .clamp(scroll.min_offset(), scroll.max_offset());
+                        if target != offset {
+                            scroll.jump_to(target);
                         }
                         KeyEventResult::Handled
                     }),
@@ -852,6 +856,85 @@ mod appearance_tests {
             None,
             "touch-open hides hover affordances"
         );
+    }
+
+    #[test]
+    fn mounted_command_keyboard_navigation_keeps_boundaries_and_uses_the_real_viewport() {
+        use incular::{
+            core::{InputEvent, KeyboardEvent, NamedKey, PointerPhase},
+            platform::{PlatformEvent, WindowEvent},
+            runtime::Application,
+        };
+        crate::typography::register();
+        let editor = Editor::new();
+        let control = editor.clone();
+        let mut app = Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                Stack::new([Positioned::new(control.command_choice(false))
+                    .left(48.0)
+                    .top(32.0)]),
+            )
+            .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(570.0, 230.0));
+        let input = |app: &mut Application, event| {
+            app.handle_window_event(WindowEvent::platform(window, PlatformEvent::Input(event)))
+        };
+        let render = |app: &mut Application| {
+            for _ in 0..4 {
+                app.run_window_frame_at(window, bounds, Instant::now())
+                    .unwrap();
+            }
+        };
+        render(&mut app);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            input(
+                &mut app,
+                InputEvent::Pointer {
+                    phase,
+                    position: Offset::new(155.0, 44.0),
+                },
+            );
+        }
+        render(&mut app);
+        assert!(editor.commands.is_open());
+        assert_eq!(editor.command_scroll.viewport_extent(), 212.0);
+        let key = |app: &mut Application, named, code| {
+            input(
+                app,
+                InputEvent::Key(KeyboardEvent::key_down(KeyboardKey::Named(named), code)),
+            );
+            input(
+                app,
+                InputEvent::Key(KeyboardEvent::key_up(KeyboardKey::Named(named), code)),
+            );
+            render(app);
+        };
+        key(&mut app, NamedKey::ArrowDown, Code::ArrowDown);
+        assert!(editor.command_highlight.get());
+        assert_eq!(editor.command_index.get(), 0);
+        key(&mut app, NamedKey::ArrowUp, Code::ArrowUp);
+        assert_eq!(editor.command_index.get(), 0);
+        key(&mut app, NamedKey::End, Code::End);
+        let last = command_options().len() - 1;
+        let bottom = editor.command_scroll.max_offset() - LIST_PADDING;
+        assert_eq!(editor.command_index.get(), last);
+        assert_eq!(editor.command_scroll.offset(), bottom);
+        key(&mut app, NamedKey::ArrowDown, Code::ArrowDown);
+        assert_eq!(editor.command_index.get(), last);
+        assert_eq!(editor.command_scroll.offset(), bottom);
+        key(&mut app, NamedKey::ArrowUp, Code::ArrowUp);
+        assert_eq!(editor.command_index.get(), last - 1);
+        assert_eq!(editor.command_scroll.offset(), bottom);
+        key(&mut app, NamedKey::Home, Code::Home);
+        assert_eq!(editor.command_index.get(), 0);
+        assert_eq!(editor.command_scroll.offset(), LIST_PADDING);
+        key(&mut app, NamedKey::Escape, Code::Escape);
+        assert!(!editor.commands.is_open());
+        assert!(editor.draft.get().command().is_none());
     }
 
     #[test]
