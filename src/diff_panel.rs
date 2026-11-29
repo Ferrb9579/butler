@@ -12,12 +12,14 @@ use butler::{
     diff_metadata::DiffFileStat,
     diff_selection::{DiffSelection, DiffSelections},
     profile::Profile,
+    review_context::{Reveal, RevealDirection, expanded_gaps},
     review_index::WorktreeSummary,
     review_patch::{DiffLayout, parse_file_patch},
     threads::{Conversation, Workspace},
     workspace_branch::{
         CommitDiff, ReviewCommitList, WorkingReview, WorkingScope, commit_file_patch,
-        review_commits, review_range, review_worktree_changes_with_whitespace,
+        commit_file_patch_with_context, review_commits, review_range,
+        review_worktree_changes_with_whitespace, working_review_patch_with_context,
         working_review_patch_with_whitespace,
     },
 };
@@ -108,6 +110,37 @@ impl PatchSource {
             ),
         }
     }
+
+    fn read_context(&self, file: &PatchFile, services: &ReviewServices) -> Option<Vec<u8>> {
+        match self {
+            Self::Commit {
+                owner,
+                diff,
+                ignore_whitespace,
+                ..
+            } => commit_file_patch_with_context(
+                &owner.root,
+                diff,
+                &file.path,
+                *ignore_whitespace,
+                true,
+            ),
+            Self::Working {
+                owner,
+                head,
+                baseline,
+                ignore_whitespace,
+                ..
+            } => (services.working_context)(
+                &owner.root,
+                head,
+                baseline,
+                &file.path,
+                file.previous.as_deref(),
+                *ignore_whitespace,
+            ),
+        }
+    }
 }
 
 type ReadWorktree =
@@ -120,6 +153,7 @@ type ReadHistory = dyn Fn(&Path, Option<&str>) -> Option<ReviewCommitList> + Sen
 pub struct ReviewServices {
     pub worktree: Arc<ReadWorktree>,
     pub working_patch: Arc<ReadWorkingPatch>,
+    pub working_context: Arc<ReadWorkingPatch>,
     pub history: Arc<ReadHistory>,
 }
 impl Default for ReviewServices {
@@ -127,6 +161,11 @@ impl Default for ReviewServices {
         Self {
             worktree: Arc::new(review_worktree_changes_with_whitespace),
             working_patch: Arc::new(working_review_patch_with_whitespace),
+            working_context: Arc::new(|root, head, baseline, path, previous, whitespace| {
+                working_review_patch_with_context(
+                    root, head, baseline, path, previous, whitespace, true,
+                )
+            }),
             history: Arc::new(|root, base| {
                 let range = review_range(root, base)?;
                 review_commits(root, &range.merge_base, &range.head)
@@ -222,6 +261,7 @@ impl<Key: Clone + Eq + 'static, Value: Send + 'static> Lookup<Key, Value> {
 
 const PATCH_PARALLELISM: usize = 3;
 const PATCH_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const PATCH_CONTEXT_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const OPEN_DIFF_ROW_BUDGET: usize = 6_000;
 
 #[derive(Clone)]
@@ -240,7 +280,43 @@ struct PatchSlot {
     file: PatchFile,
     ticket: u64,
     status: PatchStatus,
+    context: ContextStatus,
+    pending_context: Option<(usize, ContextIntent)>,
+    revealed_context: BTreeMap<usize, Reveal>,
 }
+
+#[derive(Clone, Copy)]
+enum ContextIntent {
+    FromStart,
+    FromEnd,
+    All,
+}
+
+fn reveal_context(
+    reveals: &mut BTreeMap<usize, Reveal>,
+    region: usize,
+    length: usize,
+    intent: ContextIntent,
+) {
+    let region = reveals.entry(region).or_default();
+    match intent {
+        ContextIntent::FromStart => region.reveal(length, RevealDirection::FromStart),
+        ContextIntent::FromEnd => region.reveal(length, RevealDirection::FromEnd),
+        ContextIntent::All => region.from_start = length,
+    }
+}
+
+#[derive(Clone, Default)]
+enum ContextStatus {
+    #[default]
+    Idle,
+    Waiting,
+    Reading,
+    Ready(Rc<Vec<u8>>),
+    Unavailable,
+    CacheLimit,
+}
+
 #[derive(Clone)]
 enum PatchStatus {
     Waiting,
@@ -257,6 +333,53 @@ impl PatchQueueState {
                 _ => None,
             })
             .sum()
+    }
+
+    fn finish_context(&mut self, path: &[u8], ticket: u64, bytes: Option<Vec<u8>>) {
+        self.reading = self.reading.saturating_sub(1);
+        let used: usize = self
+            .slots
+            .values()
+            .filter_map(|slot| match &slot.context {
+                ContextStatus::Ready(bytes) => Some(bytes.len()),
+                _ => None,
+            })
+            .sum();
+        let Some(slot) = self
+            .slots
+            .get_mut(path)
+            .filter(|slot| slot.ticket == ticket)
+        else {
+            return;
+        };
+        let PatchStatus::Ready(Some(partial)) = &slot.status else {
+            return;
+        };
+        let Some(bytes) = bytes else {
+            slot.context = ContextStatus::Unavailable;
+            return;
+        };
+        if used.saturating_add(bytes.len()) > PATCH_CONTEXT_CACHE_BYTES {
+            slot.context = ContextStatus::CacheLimit;
+            return;
+        }
+        let verified = parse_file_patch(partial)
+            .ok()
+            .zip(parse_file_patch(&bytes).ok())
+            .and_then(|(partial, complete)| {
+                let gaps = expanded_gaps(&partial, &complete)?;
+                if let Some((region, intent)) = slot.pending_context.take()
+                    && let Some(gap) = gaps.iter().find(|gap| gap.before_hunk == region)
+                {
+                    reveal_context(&mut slot.revealed_context, region, gap.lines.len(), intent);
+                }
+                Some(())
+            });
+        slot.context = if verified.is_some() {
+            ContextStatus::Ready(Rc::new(bytes))
+        } else {
+            ContextStatus::Unavailable
+        };
     }
 
     fn finish(&mut self, path: &[u8], ticket: u64, bytes: Option<Vec<u8>>) {
@@ -286,6 +409,55 @@ impl Default for PatchQueue {
     }
 }
 impl PatchQueue {
+    fn context(&self, path: &[u8]) -> Option<(u64, ContextStatus, BTreeMap<usize, Reveal>)> {
+        let state = self.state.borrow();
+        state.slots.get(path).map(|slot| {
+            (
+                slot.ticket,
+                slot.context.clone(),
+                slot.revealed_context.clone(),
+            )
+        })
+    }
+
+    fn request_context(&self, path: &[u8], ticket: u64, region: usize, intent: ContextIntent) {
+        let mut state = self.state.borrow_mut();
+        let Some(slot) = state
+            .slots
+            .get_mut(path)
+            .filter(|slot| slot.ticket == ticket)
+        else {
+            return;
+        };
+        let PatchStatus::Ready(Some(partial)) = &slot.status else {
+            return;
+        };
+        match &slot.context {
+            ContextStatus::Idle | ContextStatus::Unavailable | ContextStatus::CacheLimit => {
+                slot.context = ContextStatus::Waiting;
+                slot.pending_context = Some((region, intent));
+            }
+            ContextStatus::Ready(full) => {
+                let Ok(partial) = parse_file_patch(partial) else {
+                    return;
+                };
+                let Ok(complete) = parse_file_patch(full) else {
+                    return;
+                };
+                let Some(gaps) = expanded_gaps(&partial, &complete) else {
+                    return;
+                };
+                let Some(gap) = gaps.iter().find(|gap| gap.before_hunk == region) else {
+                    return;
+                };
+                reveal_context(&mut slot.revealed_context, region, gap.lines.len(), intent);
+            }
+            ContextStatus::Waiting | ContextStatus::Reading => return,
+        }
+        self.revision
+            .update(|revision| *revision = revision.wrapping_add(1));
+    }
+
     fn poll(
         &self,
         cx: &BuildContext,
@@ -326,6 +498,9 @@ impl PatchQueue {
                         file: file.clone(),
                         ticket,
                         status: PatchStatus::Waiting,
+                        context: ContextStatus::Idle,
+                        pending_context: None,
+                        revealed_context: BTreeMap::new(),
                     },
                 );
             }
@@ -348,7 +523,19 @@ impl PatchQueue {
                 && matches!(slot.status, PatchStatus::Waiting)
             {
                 slot.status = PatchStatus::Reading;
-                jobs.push((slot.ticket, file.clone()));
+                jobs.push((slot.ticket, file.clone(), false));
+            }
+        }
+        for file in files {
+            if jobs.len() == room {
+                break;
+            }
+            if let Some(slot) = state.slots.get_mut(&file.path)
+                && matches!(slot.context, ContextStatus::Waiting)
+                && matches!(slot.status, PatchStatus::Ready(Some(_)))
+            {
+                slot.context = ContextStatus::Reading;
+                jobs.push((slot.ticket, file.clone(), true));
             }
         }
         state.reading += jobs.len();
@@ -358,18 +545,29 @@ impl PatchQueue {
             .map(|(path, slot)| (path.clone(), slot.status.clone()))
             .collect();
         drop(state);
-        for (ticket, file) in jobs {
+        for (ticket, file, context) in jobs {
             let path = file.path.clone();
             let input = source.clone();
             let queue = self.clone();
             let services = services.clone();
             let _ = cx.spawn_blocking(
-                move || input.read(&file, &services),
+                move || {
+                    if context {
+                        input.read_context(&file, &services)
+                    } else {
+                        input.read(&file, &services)
+                    }
+                },
                 move |result, _| {
-                    queue
-                        .state
-                        .borrow_mut()
-                        .finish(&path, ticket, result.ok().flatten());
+                    let bytes = result.ok().flatten();
+                    if context {
+                        queue
+                            .state
+                            .borrow_mut()
+                            .finish_context(&path, ticket, bytes);
+                    } else {
+                        queue.state.borrow_mut().finish(&path, ticket, bytes);
+                    }
                     queue
                         .revision
                         .update(|revision| *revision = revision.wrapping_add(1));
@@ -1424,7 +1622,9 @@ impl Pane {
                 .with_key(self.file_tree.key_for(file.path)),
             );
             if is_expanded {
-                Self::render_patch_status(
+                self.render_patch_status(
+                    file.path,
+                    file.change,
                     patches.get(file.path),
                     layout,
                     wrap,
@@ -1494,7 +1694,9 @@ impl Pane {
                 .with_key(self.file_tree.key_for(file.path)),
             );
             if is_open {
-                Self::render_patch_status(
+                self.render_patch_status(
+                    file.path,
+                    file.change,
                     patches.get(file.path),
                     layout,
                     wrap,
@@ -1509,6 +1711,9 @@ impl Pane {
     }
 
     fn render_patch_status(
+        &self,
+        path: &[u8],
+        change: Option<butler::diff_metadata::ChangeType>,
         status: Option<&PatchStatus>,
         layout: DiffLayout,
         wrap: bool,
@@ -1516,7 +1721,9 @@ impl Pane {
         rows: &mut Vec<Widget>,
     ) {
         match status {
-            Some(PatchStatus::Ready(patch)) => Self::render_patch(
+            Some(PatchStatus::Ready(patch)) => self.render_patch(
+                path,
+                change,
                 patch.as_deref().map(Vec::as_slice),
                 layout,
                 wrap,
@@ -1531,6 +1738,9 @@ impl Pane {
     }
 
     fn render_patch(
+        &self,
+        path: &[u8],
+        change: Option<butler::diff_metadata::ChangeType>,
         patch: Option<&[u8]>,
         layout: DiffLayout,
         wrap: bool,
@@ -1568,43 +1778,251 @@ impl Pane {
                     if let Some(mode) = patch.mode_change {
                         rows.push(message(&format!("{:06o} → {:06o}", mode.old, mode.new)));
                     }
+                    if patch.hunks.is_empty() {
+                        return;
+                    }
+                    let can_reveal = matches!(
+                        change,
+                        Some(
+                            butler::diff_metadata::ChangeType::Change
+                                | butler::diff_metadata::ChangeType::RenameChanged
+                        )
+                    );
+                    let slot = can_reveal.then(|| self.patches.context(path)).flatten();
+                    let complete = slot.as_ref().and_then(|(_, status, _)| match status {
+                        ContextStatus::Ready(bytes) => parse_file_patch(bytes).ok(),
+                        _ => None,
+                    });
+                    let raw_gaps = complete
+                        .as_ref()
+                        .and_then(|expanded| expanded_gaps(&patch, expanded));
+                    let chunk_count = patch.hunks.len();
+                    let mut bands: Vec<_> = (0..=chunk_count)
+                        .map(|_| diff_panel_view::ContextBand::default())
+                        .collect();
+                    if let Some((ticket, status, reveals)) = &slot {
+                        let prefix = |start: u64, count: u64| {
+                            if count == 0 {
+                                start
+                            } else {
+                                start.saturating_sub(1)
+                            }
+                        };
+                        let mut prior = (0, 0);
+                        for (index, band) in bands.iter_mut().enumerate() {
+                            let first = index == 0;
+                            let last = index == chunk_count;
+                            let expected = patch.hunks.get(index).and_then(|hunk| {
+                                let old = prefix(hunk.old_start, hunk.old_count);
+                                let new = prefix(hunk.new_start, hunk.new_count);
+                                let difference =
+                                    old.checked_sub(prior.0).zip(new.checked_sub(prior.1));
+                                prior = (
+                                    old.saturating_add(hunk.old_count),
+                                    new.saturating_add(hunk.new_count),
+                                );
+                                let (a, b) = difference?;
+                                (a == b && a > 0).then_some(a)
+                            });
+                            let count = if let Some(gaps) = &raw_gaps {
+                                let Some(gap) = gaps.iter().find(|gap| gap.before_hunk == index)
+                                else {
+                                    continue;
+                                };
+                                let mut reveal = reveals.get(&index).copied().unwrap_or_default();
+                                if gap.lines.len() == 1 {
+                                    reveal.from_start = 1;
+                                }
+                                let (leading, hidden, trailing) = reveal.split(gap.lines);
+                                let visible = leading.len() + trailing.len();
+                                if visible <= *budget {
+                                    *budget -= visible;
+                                    band.before = leading;
+                                    band.after = trailing;
+                                    if hidden == 0 {
+                                        continue;
+                                    }
+                                    Some(hidden as u64)
+                                } else {
+                                    band.separator = Some(message(
+                                        "Collapse another file to reveal this much context.",
+                                    ));
+                                    continue;
+                                }
+                            } else if expected.is_some() || last {
+                                expected
+                            } else {
+                                continue;
+                            };
+                            let queue = self.patches.clone();
+                            let path = path.to_vec();
+                            let ticket = *ticket;
+                            band.separator = Some(context_separator(
+                                first,
+                                last,
+                                count,
+                                status,
+                                move |intent| {
+                                    queue.request_context(&path, ticket, index, intent);
+                                },
+                            ));
+                        }
+                    }
                     let max_line = patch
                         .hunks
                         .iter()
-                        .map(|h| {
-                            h.old_start
-                                .saturating_add(h.old_count.saturating_sub(1))
-                                .max(h.new_start.saturating_add(h.new_count.saturating_sub(1)))
-                        })
+                        .flat_map(|hunk| hunk.lines.iter())
+                        .chain(
+                            bands
+                                .iter()
+                                .flat_map(|band| band.before.iter().chain(band.after.iter())),
+                        )
+                        .flat_map(|line| line.old.into_iter().chain(line.new))
                         .max()
                         .unwrap_or(1);
-                    if !wrap && !patch.hunks.is_empty() {
-                        rows.push(diff_panel_view::unwrapped_patch(
-                            &patch.hunks,
-                            layout,
-                            max_line.max(1).ilog10() + 1,
-                            DiffPalette::LIGHT,
-                        ));
-                        return;
-                    }
-                    for hunk in &patch.hunks {
-                        let draw = match layout {
-                            DiffLayout::Stacked => diff_panel_view::stacked_hunk,
-                            DiffLayout::Split => diff_panel_view::split_hunk,
-                        };
-                        rows.push(draw(
-                            hunk,
-                            max_line.max(1).ilog10() + 1,
-                            true,
-                            DiffPalette::LIGHT,
-                        ));
-                    }
+                    rows.push(diff_panel_view::patch_with_context(
+                        &patch.hunks,
+                        &bands,
+                        layout,
+                        max_line.max(1).ilog10() + 1,
+                        wrap,
+                        DiffPalette::LIGHT,
+                    ));
                 }
                 Err(_) => rows.push(message("Could not read this patch.")),
             },
             None => rows.push(message("Could not read this patch.")),
         }
     }
+}
+
+fn context_separator(
+    first: bool,
+    last: bool,
+    count: Option<u64>,
+    state: &ContextStatus,
+    request: impl Fn(ContextIntent) + 'static,
+) -> Widget {
+    use crate::settings_icons::diff_file_icon;
+    let ink = Color::rgba(138, 138, 140, 255);
+    let caption = match state {
+        ContextStatus::Waiting | ContextStatus::Reading => "Loading unchanged lines…".into(),
+        ContextStatus::Unavailable => "Could not load unchanged context".into(),
+        ContextStatus::CacheLimit => "Context exceeds the open-diff memory limit".into(),
+        _ => match count {
+            Some(1) => "1 unmodified line".into(),
+            Some(n) => format!("{n} unmodified lines"),
+            None => "More unchanged context may be available".into(),
+        },
+    };
+    let active = !matches!(state, ContextStatus::Waiting | ContextStatus::Reading);
+    let large = count.is_some_and(|n| n > 100);
+    let request = Rc::new(request);
+    let icon_btn = |intent, title, both, rotate| {
+        let art = diff_file_icon(
+            if both {
+                "review-expand-all"
+            } else {
+                "review-expand"
+            },
+            16.0,
+            ink,
+        );
+        let art = if rotate {
+            Transform::rotation(std::f32::consts::PI, art).into()
+        } else {
+            art
+        };
+        let click = request.clone();
+        Widget::from(
+            Button::with_child(title, art)
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(32.0, 24.0))
+                        .padding(EdgeInsets::ZERO)
+                        .background(Color::TRANSPARENT)
+                        .border_radius(4.0),
+                )
+                .enabled(active)
+                .on_click(move || click(intent)),
+        )
+    };
+    let mut children = Vec::new();
+    if !large {
+        children.push(if first {
+            icon_btn(
+                ContextIntent::FromEnd,
+                "Expand earlier context",
+                false,
+                true,
+            )
+        } else if last {
+            icon_btn(
+                ContextIntent::FromStart,
+                "Expand later context",
+                false,
+                false,
+            )
+        } else {
+            icon_btn(ContextIntent::All, "Expand unchanged context", true, false)
+        });
+    } else {
+        if !first {
+            children.push(icon_btn(
+                ContextIntent::FromStart,
+                "Expand next 100 unchanged lines",
+                false,
+                false,
+            ));
+        }
+        if !last {
+            children.push(icon_btn(
+                ContextIntent::FromEnd,
+                "Expand previous 100 unchanged lines",
+                false,
+                true,
+            ));
+        }
+    }
+    let text = Text::new(caption)
+        .style(crate::typography::interface().font_size(11.0).color(ink))
+        .soft_wrap(false)
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis);
+    children.push(Expanded::new(text).into());
+    if large {
+        children.push(
+            Button::new("Expand all")
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(24.0)
+                        .background(Color::TRANSPARENT)
+                        .padding(EdgeInsets::symmetric(6.0, 0.0)),
+                )
+                .enabled(active)
+                .on_click(move || request(ContextIntent::All))
+                .into(),
+        );
+    }
+    Container::new()
+        .height(24.0)
+        .padding(EdgeInsets::symmetric(8.0, 0.0))
+        .child(
+            Container::new()
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::rgba(245, 245, 246, 255))
+                        .border_radius(BorderRadius::circular(5.0)),
+                )
+                .child(
+                    Row::new(children)
+                        .spacing(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                ),
+        )
+        .into()
 }
 
 fn relative_commit_label(committed: i64, now: i64) -> String {
@@ -1728,6 +2146,49 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_context_ticket_cannot_reveal_a_newer_patch_for_the_same_path() {
+        let partial = b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
+        let full = b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n after\n";
+        let path = b"x".to_vec();
+        let mut state = PatchQueueState {
+            reading: 2,
+            ..Default::default()
+        };
+        state.slots.insert(
+            path.clone(),
+            PatchSlot {
+                file: PatchFile {
+                    path: path.clone(),
+                    previous: None,
+                    change: Some(butler::diff_metadata::ChangeType::Change),
+                },
+                ticket: 9,
+                status: PatchStatus::Ready(Some(Rc::new(partial.to_vec()))),
+                context: ContextStatus::Reading,
+                pending_context: Some((1, ContextIntent::FromStart)),
+                revealed_context: BTreeMap::new(),
+            },
+        );
+        state.finish_context(&path, 8, Some(full.to_vec()));
+        assert_eq!(state.reading, 1);
+        assert!(matches!(state.slots[&path].context, ContextStatus::Reading));
+        assert!(state.slots[&path].revealed_context.is_empty());
+        state.finish_context(&path, 9, Some(full.to_vec()));
+        assert_eq!(state.reading, 0);
+        assert!(matches!(
+            state.slots[&path].context,
+            ContextStatus::Ready(_)
+        ));
+        assert_eq!(
+            state.slots[&path]
+                .revealed_context
+                .get(&1)
+                .map(|r| r.from_start),
+            Some(1)
+        );
+    }
+
+    #[test]
     fn old_completion_cannot_replace_a_reopened_file_or_exceed_the_cache() {
         let path = b"same path".to_vec();
         let mut state = PatchQueueState {
@@ -1744,6 +2205,9 @@ mod tests {
                 },
                 ticket: 2,
                 status: PatchStatus::Reading,
+                context: ContextStatus::Idle,
+                pending_context: None,
+                revealed_context: BTreeMap::new(),
             },
         );
         state.finish(&path, 1, Some(b"stale bytes".to_vec()));

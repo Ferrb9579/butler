@@ -479,6 +479,69 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
         .into()
 }
 
+#[derive(Default)]
+pub struct ContextBand<'view, 'text> {
+    pub before: &'view [Line<'text>],
+    pub separator: Option<Widget>,
+    pub after: &'view [Line<'text>],
+}
+
+pub fn patch_with_context(
+    hunks: &[Hunk<'_>],
+    bands: &[ContextBand<'_, '_>],
+    layout: DiffLayout,
+    digits: u32,
+    wrap: bool,
+    palette: DiffPalette,
+) -> Widget {
+    if !wrap {
+        return unwrapped_with_context(hunks, bands, layout, digits, palette);
+    }
+    let mut widgets = Vec::new();
+    let draw = match layout {
+        DiffLayout::Stacked => stacked_hunk,
+        DiffLayout::Split => split_hunk,
+    };
+    let mut append = |band: Option<&ContextBand<'_, '_>>, hunk: Option<&Hunk<'_>>| {
+        if let Some(band) = band {
+            let draw_slice = |lines: &[Line<'_>]| {
+                draw(
+                    &Hunk {
+                        old_start: 0,
+                        old_count: 0,
+                        new_start: 0,
+                        new_count: 0,
+                        heading: b"",
+                        lines: lines.to_vec(),
+                    },
+                    digits,
+                    true,
+                    palette,
+                )
+            };
+            if !band.before.is_empty() {
+                widgets.push(draw_slice(band.before));
+            }
+            if let Some(separator) = &band.separator {
+                widgets.push(separator.clone());
+            }
+            if !band.after.is_empty() {
+                widgets.push(draw_slice(band.after));
+            }
+        }
+        if let Some(hunk) = hunk {
+            widgets.push(draw(hunk, digits, true, palette));
+        }
+    };
+    for (index, hunk) in hunks.iter().enumerate() {
+        append(bands.get(index), Some(hunk));
+    }
+    append(bands.get(hunks.len()), None);
+    Column::new(widgets)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
 struct UnwrappedLine<'a> {
     number: Option<u64>,
     text: &'a [u8],
@@ -489,14 +552,26 @@ struct UnwrappedLine<'a> {
 /// Horizontal scrolling leaves the number column anchored. The split view
 /// gives each code column its own viewport, so either side can be read
 /// without horizontally moving the other lane or its gutter.
+#[cfg(test)]
 pub fn unwrapped_patch(
     hunks: &[Hunk<'_>],
     layout: DiffLayout,
     digits: u32,
     palette: DiffPalette,
 ) -> Widget {
+    unwrapped_with_context(hunks, &[], layout, digits, palette)
+}
+
+fn unwrapped_with_context<'text>(
+    hunks: &[Hunk<'text>],
+    bands: &[ContextBand<'_, 'text>],
+    layout: DiffLayout,
+    digits: u32,
+    palette: DiffPalette,
+) -> Widget {
     let mut old = Vec::new();
     let mut current = Vec::new();
+    let mut separators = BTreeMap::new();
     fn line<'a>(value: &Line<'a>, number: Option<u64>, marks: &HunkMarks) -> UnwrappedLine<'a> {
         UnwrappedLine {
             number,
@@ -513,7 +588,52 @@ pub fn unwrapped_patch(
             marks: Vec::new(),
         }
     }
-    for hunk in hunks {
+    fn context<'text>(
+        band: Option<&ContextBand<'_, 'text>>,
+        layout: DiffLayout,
+        old: &mut Vec<Option<UnwrappedLine<'text>>>,
+        current: &mut Vec<Option<UnwrappedLine<'text>>>,
+        separators: &mut BTreeMap<usize, Widget>,
+    ) {
+        let Some(band) = band else {
+            return;
+        };
+        for (index, group) in [band.before, band.after].into_iter().enumerate() {
+            if index != 0
+                && let Some(widget) = &band.separator
+            {
+                separators.insert(current.len(), widget.clone());
+                if layout == DiffLayout::Split {
+                    old.push(None);
+                }
+                current.push(None);
+            }
+            for value in group {
+                if layout == DiffLayout::Split {
+                    old.push(Some(UnwrappedLine {
+                        number: value.old,
+                        text: value.text,
+                        kind: value.kind,
+                        marks: Vec::new(),
+                    }));
+                }
+                current.push(Some(UnwrappedLine {
+                    number: value.new.or(value.old),
+                    text: value.text,
+                    kind: value.kind,
+                    marks: Vec::new(),
+                }));
+            }
+        }
+    }
+    for (index, hunk) in hunks.iter().enumerate() {
+        context(
+            bands.get(index),
+            layout,
+            &mut old,
+            &mut current,
+            &mut separators,
+        );
         let marks = HunkMarks::new(hunk);
         match layout {
             DiffLayout::Stacked => {
@@ -538,43 +658,81 @@ pub fn unwrapped_patch(
             }
         }
     }
-    match layout {
-        DiffLayout::Stacked => unwrapped_lane(&current, digits, palette),
+    context(
+        bands.get(hunks.len()),
+        layout,
+        &mut old,
+        &mut current,
+        &mut separators,
+    );
+    let heights: Vec<_> = (0..current.len())
+        .map(|index| {
+            if separators.contains_key(&index) {
+                24.0
+            } else {
+                LINE_HEIGHT
+            }
+        })
+        .collect();
+    let body: Widget = match layout {
+        DiffLayout::Stacked => unwrapped_lane(&current, &heights, digits, palette),
         DiffLayout::Split => Row::new([
-            Widget::from(Expanded::new(unwrapped_lane(&old, digits, palette))),
+            Widget::from(Expanded::new(unwrapped_lane(
+                &old, &heights, digits, palette,
+            ))),
             Container::new()
                 .width(1.0)
-                .height(old.len() as f32 * LINE_HEIGHT)
+                .height(heights.iter().sum())
                 .color(palette.surface)
                 .into(),
-            Expanded::new(unwrapped_lane(&current, digits, palette)).into(),
+            Expanded::new(unwrapped_lane(&current, &heights, digits, palette)).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .into(),
+    };
+    if separators.is_empty() {
+        return body;
     }
+    let mut layers = vec![body];
+    let mut y = 0.0;
+    for (index, height) in heights.into_iter().enumerate() {
+        if let Some(separator) = separators.remove(&index) {
+            layers.push(
+                Positioned::new(separator)
+                    .left(0.0)
+                    .right(0.0)
+                    .top(y)
+                    .height(height)
+                    .into(),
+            );
+        }
+        y += height;
+    }
+    Stack::new(layers).into()
 }
 
 fn unwrapped_lane(
     lines: &[Option<UnwrappedLine<'_>>],
+    heights: &[f32],
     digits: u32,
     palette: DiffPalette,
 ) -> Widget {
     let gutter_width = number_gutter_width(digits);
-    let height = lines.len() as f32 * LINE_HEIGHT;
+    let height = heights.iter().sum();
     let empty_bg = mix(palette.surface, 0.9, palette.text);
     let mut gutter = Vec::with_capacity(lines.len());
     let mut code_rows = Vec::with_capacity(lines.len());
     let mut min_body_width = 0.0_f32;
-    for line in lines {
+    for (line, row_height) in lines.iter().zip(heights.iter().copied()) {
         let Some(line) = line else {
             gutter.push(Widget::from(
                 Container::new()
                     .width(gutter_width)
-                    .height(LINE_HEIGHT)
+                    .height(row_height)
                     .color(empty_bg),
             ));
             code_rows.push(Widget::from(
-                Container::new().height(LINE_HEIGHT).color(empty_bg),
+                Container::new().height(row_height).color(empty_bg),
             ));
             continue;
         };

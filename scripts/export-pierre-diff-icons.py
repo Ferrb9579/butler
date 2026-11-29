@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 INTEGRITY = "QtsUN1eO1hfAie0SUBRZ8xfjzybetaOzq3xFPw7UYl/XLkx9KxQ1uRDXHat4B44S2SW8HBt63yWKCSzQ6OQmEQ=="
 NAMES = {
     "rename-arrow": "arrow-right-short",
+    "review-expand": "expand",
+    "review-expand-all": "expand-all",
     "review-added": "symbol-added",
     "review-modified": "symbol-modified",
     "review-deleted": "symbol-deleted",

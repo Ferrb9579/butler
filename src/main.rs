@@ -3988,6 +3988,11 @@ mod ui_tests {
                     };
                     Some(format!("diff --git a/working-file b/working-file\nnew file mode 100644\n--- /dev/null\n+++ b/working-file\n@@ -0,0 +1,1 @@\n+{text}\n").into_bytes())
                 }),
+                working_context: std::sync::Arc::new(|_, head, base, path, previous, hide_whitespace| {
+                    assert_eq!((head, base, previous, hide_whitespace), ("fixture-head", "fixture-base", None, false));
+                    assert_eq!(path, b"spaced.txt");
+                    Some(b"diff --git a/working-file b/working-file\n--- a/working-file\n+++ b/working-file\n@@ -1,3 +1,3 @@\n-left  right\n+left right\n First stable context line\n Second stable context line\n".to_vec())
+                }),
                 ..Default::default()
             }),
         )
@@ -4088,6 +4093,35 @@ mod ui_tests {
             assert!(sim.focus("Open spaced.txt").is_err());
             sim.click("Show whitespace changes").unwrap();
             wait_for("Open spaced.txt");
+            if sim.focus("Collapse spaced.txt").is_err() {
+                wait_for("Expand spaced.txt");
+                sim.click("Expand spaced.txt").unwrap();
+            }
+            wait_for("Expand later context");
+            let context = &["First stable context line", "Second stable context line"];
+            assert_eq!(present(context), [false, false]);
+            sim.click("Expand later context").unwrap();
+            assert!(
+                (0..100).any(|_| {
+                    let _ = sim.focus("Collapse spaced.txt");
+                    if present(context) == [true, true] {
+                        true
+                    } else {
+                        thread::sleep(Duration::from_millis(5));
+                        false
+                    }
+                }),
+                "the scope-safe loader must reveal both exact unchanged lines"
+            );
+            assert!(sim.focus("Expand later context").is_err());
+            sim.click("Disable diff line wrapping").unwrap();
+            wait_for("Enable diff line wrapping");
+            assert_eq!(present(context), [true, true]);
+            sim.click("Split diff view").unwrap();
+            assert_eq!(present(context), [true, true]);
+            sim.click("Stacked diff view").unwrap();
+            sim.click("Enable diff line wrapping").unwrap();
+            wait_for("Disable diff line wrapping");
             sim.click("Collapse all files").unwrap();
             wait_for("Expand all files");
             sim.click("Show file tree").unwrap();
