@@ -550,6 +550,44 @@ archive_scope_header_in_frame() {
       settings_phrase "$screenshot" '137x30+663+114' 'All environments' 7 gray 400% >/dev/null; }
 }
 
+# Open the exact project scope chip using the verified header in the same
+# window. The popup crop excludes both the chip and the underlying group
+# heading; neither can accidentally satisfy the two menu-label checks.
+capture_archive_project_menu() {
+  local window=$1 app=$2 start=$3 tick point x y opened=0
+  local popup='305x100+494+141'
+  local stem="$out/$2-archive-project-menu"
+  local marker="$stem-unverified"
+  touch "$marker" || return 1
+  point=$(settings_phrase "$start" '151x34+507+109' 'All projects' 11 gray 400%) || return 1
+  read -r x y <<<"$point"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  for ((tick=0; tick<9; tick++)); do
+    "${capture[@]}" -window "$window" "$stem.png" || return 1
+    if settings_phrase "$stem.png" "$popup" 'All projects' 11 >/dev/null &&
+       settings_phrase "$stem.png" "$popup" 'Launch Check' 11 >/dev/null; then
+      opened=1
+      break
+    fi
+    sleep 0.22
+  done
+  # Dismiss without picking a scope or activating an archive action.
+  xdotool key --window "$window" Escape || return 1
+  (( opened )) || return 1
+  for ((tick=0; tick<9; tick++)); do
+    "${capture[@]}" -window "$window" "$stem-closed.png" || return 1
+    if archive_scope_header_in_frame "$stem-closed.png" &&
+       ! settings_phrase "$stem-closed.png" "$popup" 'All projects' 11 >/dev/null &&
+       settings_phrase "$stem-closed.png" '920x400+300+102' 'Release launch check' 11 >/dev/null; then
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.22
+  done
+  return 1
+}
+
 capture_native_populated_archive() {
   local window=$1 app=$2 prefix="$out/$2-archive-panel"
   local marker="$prefix-unverified" content='920x400+300+102'
@@ -562,6 +600,8 @@ capture_native_populated_archive() {
   ! settings_phrase "$prefix-open.png" "$content" 'No archived threads' 11 >/dev/null || return 1
   if archive_scope_header_in_frame "$prefix-open.png"; then
     cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
+    capture_archive_project_menu "$window" "$app" "$prefix-open.png" ||
+      printf '%s: optional Archive project menu did not verify\n' "$app" >&2
   fi
   printf '%s
 ' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No action was executed.' >"$prefix-notes.txt" || return 1
@@ -593,6 +633,12 @@ verify_native_archive_panels() {
     compare_frames t3-archive-scope-default butler-archive-scope-default archive-scope '790x66+292+99' || return 1
   else
     touch "$out/archive-scope-pair-unverified" || return 1
+  fi
+  if [[ -f "$out/t3-archive-project-menu.png" && -f "$out/butler-archive-project-menu.png" &&
+        ! -e "$out/t3-archive-project-menu-unverified" && ! -e "$out/butler-archive-project-menu-unverified" ]]; then
+    compare_frames t3-archive-project-menu butler-archive-project-menu archive-project-menu '310x106+493+140' || return 1
+  else
+    touch "$out/archive-project-menu-pair-unverified" || return 1
   fi
 }
 
