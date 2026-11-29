@@ -583,6 +583,25 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
     assert!(!has_menu_button(&runtime));
     press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
     assert!(has_menu_button(&runtime));
+    let tab = KeyboardKey::Named(NamedKey::Tab);
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_down(tab.clone(), Code::Tab));
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(tab, Code::Tab));
+    for _ in 0..3 {
+        runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    }
+    assert!(!has_menu_button(&runtime));
+    press(&mut runtime, NamedKey::ArrowDown, Code::ArrowDown);
+    let tree = runtime.tree().semantics();
+    let mut todo = tree.roots().to_vec();
+    let mut environment_menu = false;
+    while let Some(id) = todo.pop() {
+        let Some(node) = tree.node(id) else { continue };
+        if node.role == incular::prelude::SemanticRole::Menu {
+            environment_menu |= node.label.as_deref() == Some("Environment scope");
+        }
+        todo.extend(node.children.iter().copied());
+    }
+    assert!(environment_menu, "ordinary Tab should leave the Project menu on the next trigger");
 }
 
 #[cfg(target_os = "linux")]

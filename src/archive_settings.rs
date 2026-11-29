@@ -1088,6 +1088,7 @@ fn scope_header(
         projects_menu,
         selected,
         compact,
+        Some(archive.environment_menu.trigger_focus.clone()),
         move |index| {
             if let Some(path) = project_paths.get(index) {
                 project_signal.set(path.clone());
@@ -1116,6 +1117,7 @@ fn scope_header(
         ],
         Some(usize::from(local_only)),
         compact,
+        None,
         move |index| {
             env_signal.set(index == 1);
         },
@@ -1305,6 +1307,7 @@ fn scope_menu(
     options: Vec<ScopeOption>,
     selected: Option<usize>,
     compact: bool,
+    next_trigger: Option<FocusNode>,
     on_select: impl Fn(usize) + 'static,
 ) -> Widget {
     let current = selected.and_then(|index| options.get(index));
@@ -1757,6 +1760,7 @@ fn scope_menu(
         let plate: Widget = if let Some(short) = short.as_ref() {
             let navigation = short.clone();
             let dismiss_with_tab = close.clone();
+            let next_trigger = next_trigger.clone();
             let popup = Focus::new(plate)
                 .node(short.popup.clone())
                 .skip_traversal(true)
@@ -1772,11 +1776,16 @@ fn scope_menu(
                         && !event.modifiers.meta()
                     {
                         dismiss_with_tab.close();
-                        return if event.modifiers.shift() {
-                            KeyEventResult::Handled
-                        } else {
-                            KeyEventResult::Ignored
-                        };
+                        // Like the reference's portal focus guards, forward
+                        // Tab leaves the Project popup at the next scope trigger.
+                        if event.modifiers.shift() {
+                            return KeyEventResult::Handled;
+                        }
+                        if let Some(next) = next_trigger.as_ref() {
+                            next.request_focus();
+                            return KeyEventResult::Handled;
+                        }
+                        return KeyEventResult::Ignored;
                     }
                     if event.modifiers.ctrl() || event.modifiers.alt() || event.modifiers.meta() {
                         return KeyEventResult::Ignored;
