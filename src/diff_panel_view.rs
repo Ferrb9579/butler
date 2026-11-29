@@ -335,6 +335,44 @@ impl HunkMarks {
     }
 }
 
+#[derive(Default)]
+pub struct PreparedMarks(Vec<HunkMarks>);
+
+impl PreparedMarks {
+    pub fn from_patch(bytes: &[u8]) -> Self {
+        let Ok(patch) = butler::review_patch::parse_file_patch(bytes) else {
+            return Self::default();
+        };
+        if patch
+            .hunks
+            .iter()
+            .map(|hunk| hunk.lines.len())
+            .sum::<usize>()
+            > 2_500
+        {
+            return Self::default();
+        }
+        Self(patch.hunks.iter().map(HunkMarks::new).collect())
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        let maps = self
+            .0
+            .iter()
+            .flat_map(|hunk| [&hunk.addition, &hunk.deletion]);
+        maps.flat_map(|map| map.values())
+            .map(|ranges| {
+                128usize.saturating_add(
+                    ranges
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<Range<usize>>()),
+                )
+            })
+            .sum::<usize>()
+            .saturating_add(self.0.capacity() * std::mem::size_of::<HunkMarks>())
+    }
+}
+
 fn paint_code(
     raw: &str,
     marks: &[Range<usize>],
@@ -390,8 +428,18 @@ fn paint_code(
 /// The reference's unified layout paints only one line number: the old
 /// number for a deletion, otherwise the new number. The alternate number
 /// remains route data, not a second visible gutter.
-pub fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
-    let marks = HunkMarks::new(hunk);
+#[cfg(test)]
+fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
+    stacked_prepared(hunk, line_digits, wrap, palette, &HunkMarks::new(hunk))
+}
+
+fn stacked_prepared(
+    hunk: &Hunk<'_>,
+    line_digits: u32,
+    wrap: bool,
+    palette: DiffPalette,
+    marks: &HunkMarks,
+) -> Widget {
     let mut rows = Vec::with_capacity(hunk.lines.len());
     for line in &hunk.lines {
         rows.push(stacked_line(
@@ -420,7 +468,18 @@ pub fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: Diff
         .into()
 }
 
-pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
+#[cfg(test)]
+fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
+    split_prepared(hunk, digits, wrap, palette, &HunkMarks::new(hunk))
+}
+
+fn split_prepared(
+    hunk: &Hunk<'_>,
+    digits: u32,
+    wrap: bool,
+    palette: DiffPalette,
+    marks: &HunkMarks,
+) -> Widget {
     let pair = |old: Widget, new: Widget| -> Widget {
         incular::widgets::IntrinsicHeight::new(
             Row::new([Widget::from(Expanded::new(old)), Expanded::new(new).into()])
@@ -428,7 +487,6 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
         )
         .into()
     };
-    let marks = HunkMarks::new(hunk);
     let side = |line: Option<&Line<'_>>, old: bool| -> Widget {
         match line {
             Some(line) => stacked_line(
@@ -489,54 +547,62 @@ pub struct ContextBand<'view, 'text> {
 pub fn patch_with_context(
     hunks: &[Hunk<'_>],
     bands: &[ContextBand<'_, '_>],
+    marks: &PreparedMarks,
     layout: DiffLayout,
     digits: u32,
     wrap: bool,
     palette: DiffPalette,
 ) -> Widget {
     if !wrap {
-        return unwrapped_with_context(hunks, bands, layout, digits, palette);
+        return unwrapped_with_context(hunks, bands, marks, layout, digits, palette);
     }
     let mut widgets = Vec::new();
     let draw = match layout {
-        DiffLayout::Stacked => stacked_hunk,
-        DiffLayout::Split => split_hunk,
+        DiffLayout::Stacked => stacked_prepared,
+        DiffLayout::Split => split_prepared,
     };
-    let mut append = |band: Option<&ContextBand<'_, '_>>, hunk: Option<&Hunk<'_>>| {
-        if let Some(band) = band {
-            let draw_slice = |lines: &[Line<'_>]| {
-                draw(
-                    &Hunk {
-                        old_start: 0,
-                        old_count: 0,
-                        new_start: 0,
-                        new_count: 0,
-                        heading: b"",
-                        lines: lines.to_vec(),
-                    },
-                    digits,
-                    true,
-                    palette,
-                )
-            };
-            if !band.before.is_empty() {
-                widgets.push(draw_slice(band.before));
+    let neutral = HunkMarks::default();
+    let mut append =
+        |band: Option<&ContextBand<'_, '_>>, hunk: Option<&Hunk<'_>>, mark: &HunkMarks| {
+            if let Some(band) = band {
+                let draw_slice = |lines: &[Line<'_>]| {
+                    draw(
+                        &Hunk {
+                            old_start: 0,
+                            old_count: 0,
+                            new_start: 0,
+                            new_count: 0,
+                            heading: b"",
+                            lines: lines.to_vec(),
+                        },
+                        digits,
+                        true,
+                        palette,
+                        &neutral,
+                    )
+                };
+                if !band.before.is_empty() {
+                    widgets.push(draw_slice(band.before));
+                }
+                if let Some(separator) = &band.separator {
+                    widgets.push(separator.clone());
+                }
+                if !band.after.is_empty() {
+                    widgets.push(draw_slice(band.after));
+                }
             }
-            if let Some(separator) = &band.separator {
-                widgets.push(separator.clone());
+            if let Some(hunk) = hunk {
+                widgets.push(draw(hunk, digits, true, palette, mark));
             }
-            if !band.after.is_empty() {
-                widgets.push(draw_slice(band.after));
-            }
-        }
-        if let Some(hunk) = hunk {
-            widgets.push(draw(hunk, digits, true, palette));
-        }
-    };
+        };
     for (index, hunk) in hunks.iter().enumerate() {
-        append(bands.get(index), Some(hunk));
+        append(
+            bands.get(index),
+            Some(hunk),
+            marks.0.get(index).unwrap_or(&neutral),
+        );
     }
-    append(bands.get(hunks.len()), None);
+    append(bands.get(hunks.len()), None, &neutral);
     Column::new(widgets)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
@@ -559,12 +625,14 @@ pub fn unwrapped_patch(
     digits: u32,
     palette: DiffPalette,
 ) -> Widget {
-    unwrapped_with_context(hunks, &[], layout, digits, palette)
+    let marks = PreparedMarks(hunks.iter().map(HunkMarks::new).collect());
+    unwrapped_with_context(hunks, &[], &marks, layout, digits, palette)
 }
 
 fn unwrapped_with_context<'text>(
     hunks: &[Hunk<'text>],
     bands: &[ContextBand<'_, 'text>],
+    prepared: &PreparedMarks,
     layout: DiffLayout,
     digits: u32,
     palette: DiffPalette,
@@ -626,6 +694,7 @@ fn unwrapped_with_context<'text>(
             }
         }
     }
+    let neutral = HunkMarks::default();
     for (index, hunk) in hunks.iter().enumerate() {
         context(
             bands.get(index),
@@ -634,11 +703,11 @@ fn unwrapped_with_context<'text>(
             &mut current,
             &mut separators,
         );
-        let marks = HunkMarks::new(hunk);
+        let marks = prepared.0.get(index).unwrap_or(&neutral);
         match layout {
             DiffLayout::Stacked => {
                 for value in &hunk.lines {
-                    current.push(Some(line(value, value.new.or(value.old), &marks)));
+                    current.push(Some(line(value, value.new.or(value.old), marks)));
                     if value.no_newline_at_end {
                         current.push(Some(eof(value)));
                     }
@@ -646,8 +715,8 @@ fn unwrapped_with_context<'text>(
             }
             DiffLayout::Split => {
                 for row in hunk.split_rows() {
-                    old.push(row.old.map(|value| line(value, value.old, &marks)));
-                    current.push(row.new.map(|value| line(value, value.new, &marks)));
+                    old.push(row.old.map(|value| line(value, value.old, marks)));
+                    current.push(row.new.map(|value| line(value, value.new, marks)));
                     let left = row.old.filter(|value| value.no_newline_at_end).map(eof);
                     let right = row.new.filter(|value| value.no_newline_at_end).map(eof);
                     if left.is_some() || right.is_some() {
@@ -1095,6 +1164,22 @@ mod tests {
         assert_eq!(expand_code_tabs("\tfirst"), "  first");
         assert_eq!(expand_code_tabs("x\tfoo\tbar"), "x foo bar");
         assert_eq!(expand_code_tabs("xy\t\tz"), "xy    z");
+    }
+
+    #[test]
+    fn workers_prepare_marks_only_for_the_retained_patch_budget() {
+        let patch = b"diff --git a/x b/x\n@@ -1 +1 @@\n-old word\n+new word\n";
+        let prepared = PreparedMarks::from_patch(patch);
+        assert_eq!(prepared.0[0].deletion[&1], [0..3]);
+        assert_eq!(prepared.0[0].addition[&1], [0..3]);
+        assert!(prepared.retained_bytes() >= 2 * std::mem::size_of::<Range<usize>>());
+        let large = format!(
+            "diff --git a/x b/x\n@@ -1,2501 +1,2501 @@\n{}",
+            " old line\n".repeat(2501)
+        );
+        let limit = PreparedMarks::from_patch(large.as_bytes());
+        assert!(limit.0.is_empty());
+        assert_eq!(limit.retained_bytes(), 0);
     }
 
     #[test]

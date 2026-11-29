@@ -3,7 +3,7 @@
 use crate::diff_base_refs::BaseMenu;
 use crate::diff_file_tree::{Entry as FileTreeEntry, RevealBridge, TreePanel};
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
-use crate::diff_panel_view::{self, DiffPalette};
+use crate::diff_panel_view::{self, DiffPalette, PreparedMarks};
 use crate::diff_test_paths::is_test_or_mock;
 use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
 use crate::file_resize::{Bounds, Separator};
@@ -321,11 +321,34 @@ enum ContextStatus {
     CacheLimit,
 }
 
+struct PreparedPatch {
+    bytes: Vec<u8>,
+    marks: PreparedMarks,
+}
+
+impl PreparedPatch {
+    fn new(bytes: Vec<u8>) -> Self {
+        let marks = PreparedMarks::from_patch(&bytes);
+        Self { bytes, marks }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.bytes
+            .capacity()
+            .saturating_add(self.marks.retained_bytes())
+    }
+}
+
+enum PatchRead {
+    Standard(Option<PreparedPatch>),
+    Context(Option<Vec<u8>>),
+}
+
 #[derive(Clone)]
 enum PatchStatus {
     Waiting,
     Reading,
-    Ready(Option<Rc<Vec<u8>>>),
+    Ready(Option<Rc<PreparedPatch>>),
     CacheLimit(usize),
 }
 impl PatchQueueState {
@@ -333,7 +356,7 @@ impl PatchQueueState {
         self.slots
             .values()
             .filter_map(|slot| match &slot.status {
-                PatchStatus::Ready(Some(bytes)) => Some(bytes.len()),
+                PatchStatus::Ready(Some(patch)) => Some(patch.retained_bytes()),
                 _ => None,
             })
             .sum()
@@ -367,7 +390,7 @@ impl PatchQueueState {
             slot.context = ContextStatus::CacheLimit;
             return;
         }
-        let verified = parse_file_patch(partial)
+        let verified = parse_file_patch(&partial.bytes)
             .ok()
             .zip(parse_file_patch(&bytes).ok())
             .and_then(|(partial, complete)| {
@@ -386,17 +409,16 @@ impl PatchQueueState {
         };
     }
 
-    fn finish(&mut self, path: &[u8], ticket: u64, bytes: Option<Vec<u8>>) {
+    fn finish(&mut self, path: &[u8], ticket: u64, bytes: Option<PreparedPatch>) {
         self.reading = self.reading.saturating_sub(1);
         let occupied = self.retained_bytes();
         if let Some(slot) = self.slots.get_mut(path)
             && slot.ticket == ticket
         {
-            slot.status = if bytes
-                .as_ref()
-                .is_some_and(|value| occupied.saturating_add(value.len()) > PATCH_CACHE_BYTES)
-            {
-                PatchStatus::CacheLimit(bytes.as_ref().map_or(0, Vec::len))
+            slot.status = if bytes.as_ref().is_some_and(|value| {
+                occupied.saturating_add(value.retained_bytes()) > PATCH_CACHE_BYTES
+            }) {
+                PatchStatus::CacheLimit(bytes.as_ref().map_or(0, PreparedPatch::retained_bytes))
             } else {
                 PatchStatus::Ready(bytes.map(Rc::new))
             };
@@ -442,7 +464,7 @@ impl PatchQueue {
                 slot.pending_context = Some((region, intent));
             }
             ContextStatus::Ready(full) => {
-                let Ok(partial) = parse_file_patch(partial) else {
+                let Ok(partial) = parse_file_patch(&partial.bytes) else {
                     return;
                 };
                 let Ok(complete) = parse_file_patch(full) else {
@@ -557,20 +579,25 @@ impl PatchQueue {
             let _ = cx.spawn_blocking(
                 move || {
                     if context {
-                        input.read_context(&file, &services)
+                        PatchRead::Context(input.read_context(&file, &services))
                     } else {
-                        input.read(&file, &services)
+                        PatchRead::Standard(input.read(&file, &services).map(PreparedPatch::new))
                     }
                 },
                 move |result, _| {
-                    let bytes = result.ok().flatten();
-                    if context {
-                        queue
+                    let result = result.unwrap_or(if context {
+                        PatchRead::Context(None)
+                    } else {
+                        PatchRead::Standard(None)
+                    });
+                    match result {
+                        PatchRead::Context(bytes) => queue
                             .state
                             .borrow_mut()
-                            .finish_context(&path, ticket, bytes);
-                    } else {
-                        queue.state.borrow_mut().finish(&path, ticket, bytes);
+                            .finish_context(&path, ticket, bytes),
+                        PatchRead::Standard(patch) => {
+                            queue.state.borrow_mut().finish(&path, ticket, patch)
+                        }
                     }
                     queue
                         .revision
@@ -1792,15 +1819,9 @@ impl Pane {
         rows: &mut Vec<Widget>,
     ) {
         match status {
-            Some(PatchStatus::Ready(patch)) => self.render_patch(
-                path,
-                change,
-                patch.as_deref().map(Vec::as_slice),
-                layout,
-                wrap,
-                budget,
-                rows,
-            ),
+            Some(PatchStatus::Ready(patch)) => {
+                self.render_patch(path, change, patch.as_deref(), layout, wrap, budget, rows)
+            }
             Some(PatchStatus::CacheLimit(_)) => {
                 rows.push(message("This patch exceeds the open-diff memory limit."))
             }
@@ -1812,15 +1833,17 @@ impl Pane {
         &self,
         path: &[u8],
         change: Option<butler::diff_metadata::ChangeType>,
-        patch: Option<&[u8]>,
+        patch: Option<&PreparedPatch>,
         layout: DiffLayout,
         wrap: bool,
         budget: &mut usize,
         rows: &mut Vec<Widget>,
     ) {
         match patch {
-            Some([]) => rows.push(message("No patch available for this selection.")),
-            Some(bytes) => match parse_file_patch(bytes) {
+            Some(prepared) if prepared.bytes.is_empty() => {
+                rows.push(message("No patch available for this selection."))
+            }
+            Some(prepared) => match parse_file_patch(&prepared.bytes) {
                 Ok(patch) if patch.binary => rows.push(message("Binary file changed.")),
                 Ok(patch)
                     if patch
@@ -1954,6 +1977,7 @@ impl Pane {
                     rows.push(diff_panel_view::patch_with_context(
                         &patch.hunks,
                         &bands,
+                        &prepared.marks,
                         layout,
                         max_line.max(1).ilog10() + 1,
                         wrap,
@@ -2234,7 +2258,7 @@ mod tests {
                     change: Some(butler::diff_metadata::ChangeType::Change),
                 },
                 ticket: 9,
-                status: PatchStatus::Ready(Some(Rc::new(partial.to_vec()))),
+                status: PatchStatus::Ready(Some(Rc::new(PreparedPatch::new(partial.to_vec())))),
                 context: ContextStatus::Reading,
                 pending_context: Some((1, ContextIntent::FromStart)),
                 revealed_context: BTreeMap::new(),
@@ -2281,10 +2305,14 @@ mod tests {
                 revealed_context: BTreeMap::new(),
             },
         );
-        state.finish(&path, 1, Some(b"stale bytes".to_vec()));
+        state.finish(&path, 1, Some(PreparedPatch::new(b"stale bytes".to_vec())));
         assert_eq!(state.reading, 1);
         assert!(matches!(state.slots[&path].status, PatchStatus::Reading));
-        state.finish(&path, 2, Some(vec![0; PATCH_CACHE_BYTES + 1]));
+        state.finish(
+            &path,
+            2,
+            Some(PreparedPatch::new(vec![0; PATCH_CACHE_BYTES + 1])),
+        );
         assert_eq!(state.reading, 0);
         assert_eq!(state.retained_bytes(), 0);
         assert!(matches!(
