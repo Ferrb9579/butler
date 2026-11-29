@@ -226,6 +226,7 @@ pub fn review_worktree_plan(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkingFileRow {
     pub path: Vec<u8>,
+    pub previous_path: Option<Vec<u8>>,
     pub summary: crate::review_index::WorktreeSummary,
     pub change: crate::diff_metadata::ChangeType,
 }
@@ -266,6 +267,7 @@ pub fn working_review_patch(
     head: &str,
     baseline: &str,
     path: &[u8],
+    previous: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -275,11 +277,12 @@ pub fn working_review_patch(
             head,
             baseline,
             path,
+            previous,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (root, head, baseline, path);
+        let _ = (root, head, baseline, path, previous);
         None
     }
 }
@@ -493,6 +496,7 @@ mod local {
         let trust_mode = trust_executable_bit(git, &directory)?;
         let removed_from_index = staged_deletions(git, &directory, &plan.head, &[])?;
         let mut files = Vec::new();
+        let mut renames = crate::review_worktree_renames::ExactRenames::default();
         let mut omitted = 0;
         let started = std::time::Instant::now();
         let total = plan.candidates.len();
@@ -561,8 +565,34 @@ mod local {
                 } else {
                     ChangeType::Change
                 };
+                match change {
+                    ChangeType::New => {
+                        if let (Some(current), Ok(Some(normalized))) =
+                            (&comparison.working, comparison.normalized_working())
+                        {
+                            renames.record(
+                                files.len(),
+                                normalized.as_ref(),
+                                current.executable,
+                                true,
+                            );
+                        }
+                    }
+                    ChangeType::Deleted => {
+                        if let Some(original) = &comparison.committed {
+                            renames.record(
+                                files.len(),
+                                &original.bytes,
+                                original.executable,
+                                false,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
                 files.push(WorkingFileRow {
                     path: path.clone(),
+                    previous_path: None,
                     summary,
                     change,
                 });
@@ -573,6 +603,24 @@ mod local {
             || staged_deletions(git, &directory, &plan.head, &[])? != removed_from_index
         {
             return None;
+        }
+        if omitted == 0 {
+            let pairs = renames.matches();
+            if !pairs.is_empty() {
+                let mut available: Vec<_> = files.into_iter().map(Some).collect();
+                for pair in pairs {
+                    let old = available[pair.deleted].take()?;
+                    let new = available[pair.added].as_mut()?;
+                    new.previous_path = Some(old.path);
+                    new.change = ChangeType::RenamePure;
+                    new.summary = if pair.mode_changed {
+                        WorktreeSummary::ModeOnly
+                    } else {
+                        WorktreeSummary::Unchanged
+                    };
+                }
+                files = available.into_iter().flatten().collect();
+            }
         }
         Some(WorkingReview {
             head: plan.head,
@@ -588,13 +636,32 @@ mod local {
         head: &str,
         baseline: &str,
         path: &[u8],
+        previous: Option<&[u8]>,
     ) -> Option<Vec<u8>> {
         let directory = worktree(git, root)?;
         if read_head(git, &directory)? != head {
             return None;
         }
-        let value = review_worktree_file_at_head(git, root, baseline, head, path)?;
-        let patch = crate::review_worktree_patch::working_patch(&value).ok()?;
+        let mut value = review_worktree_file_at_head(git, root, baseline, head, path)?;
+        if let Some(previous) = previous {
+            if previous == path || value.committed.is_some() {
+                return None;
+            }
+            let old = review_worktree_file_at_head(git, root, baseline, head, previous)?;
+            let original = old.committed?;
+            if old.working.is_some()
+                || value.normalized_working().ok()?.as_deref() != Some(original.bytes.as_slice())
+            {
+                return None;
+            }
+            value.committed = Some(original);
+        }
+        let mut patch = crate::review_worktree_patch::working_patch(&value).ok()?;
+        if previous.is_some() && patch.is_empty() {
+            patch.extend_from_slice(
+                b"diff --git a/working-file b/working-file\nsimilarity index 100%\n",
+            );
+        }
         if read_head(git, &directory)? != head {
             return None;
         }
@@ -1578,14 +1645,21 @@ mod local {
                     .iter()
                     .any(|row| row.path == b"untracked" && row.change == ChangeType::New)
             );
-            let patch =
-                working_review_patch(git, root, &changes.head, &changes.baseline, b"renamed")
-                    .unwrap();
+            let patch = working_review_patch(
+                git,
+                root,
+                &changes.head,
+                &changes.baseline,
+                b"renamed",
+                None,
+            )
+            .unwrap();
             let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
             assert_eq!(parsed.hunks[0].lines[0].text, b"base");
             assert_eq!(parsed.hunks[0].lines[1].text, b"dirty worktree");
             assert!(
-                working_review_patch(git, root, &first, &changes.baseline, b"renamed").is_none()
+                working_review_patch(git, root, &first, &changes.baseline, b"renamed", None)
+                    .is_none()
             );
             let versions = review_worktree_file(git, root, &merged, b"renamed").unwrap();
             assert_eq!(versions.committed.unwrap().bytes, b"base\n");
@@ -1820,6 +1894,80 @@ mod local {
         }
 
         #[test]
+        fn worktree_review_matches_unambiguous_moves_and_rechecks_the_lazy_patch() {
+            use crate::diff_metadata::ChangeType;
+            use crate::review_index::WorktreeSummary;
+            use std::os::unix::fs::PermissionsExt;
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join("before"), b"exact move bytes\n").unwrap();
+            fs::set_permissions(root.join("before"), fs::Permissions::from_mode(0o644)).unwrap();
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Before"]);
+            let directory = worktree(git, root).unwrap();
+            let head = read_head(git, &directory).unwrap();
+            let index = fs::read(root.join(".git/index")).unwrap();
+            fs::rename(root.join("before"), root.join("after name")).unwrap();
+            fs::set_permissions(root.join("after name"), fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let review =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(review.omitted, 0);
+            assert_eq!(
+                review.files,
+                [WorkingFileRow {
+                    path: b"after name".to_vec(),
+                    previous_path: Some(b"before".to_vec()),
+                    summary: WorktreeSummary::ModeOnly,
+                    change: ChangeType::RenamePure,
+                }]
+            );
+            let patch =
+                working_review_patch(git, root, &head, &head, b"after name", Some(b"before"))
+                    .unwrap();
+            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
+            assert_eq!(parsed.mode_change.unwrap().new, 0o100755);
+            assert!(parsed.hunks.is_empty());
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+
+            fixture_git(root, &["add", "--all"]);
+            let porcelain = run(
+                git,
+                &directory,
+                &[
+                    "diff",
+                    "--cached",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--find-renames",
+                    "--name-status",
+                    "-z",
+                    "HEAD",
+                ],
+            )
+            .unwrap();
+            assert_eq!(porcelain, b"R100\0before\0after name\0");
+            assert_eq!(
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap(),
+                review
+            );
+            fs::write(
+                root.join("after name"),
+                b"changed after the list was rendered\n",
+            )
+            .unwrap();
+            assert!(
+                working_review_patch(git, root, &head, &head, b"after name", Some(b"before"))
+                    .is_none()
+            );
+        }
+
+        #[test]
         fn cached_deletion_does_not_readd_the_existing_working_file() {
             let git = Path::new(GIT);
             if !git.is_file() {
@@ -1864,7 +2012,7 @@ mod local {
                 review_worktree_changes(git, root, WorkingScope::Changes, Some(&base)).unwrap();
             assert_eq!(changes.files.len(), 1);
             assert_eq!(changes.files[0].path, b"untracked.txt");
-            let patch = working_review_patch(git, root, &head, &head, b"remove.txt").unwrap();
+            let patch = working_review_patch(git, root, &head, &head, b"remove.txt", None).unwrap();
             let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
             assert_eq!(parsed.hunks[0].lines[0].text, b"old recorded line");
             assert_eq!(
@@ -1987,7 +2135,7 @@ mod local {
             fs::set_permissions(root.join("untracked"), fs::Permissions::from_mode(0o755)).unwrap();
             let untracked = review_worktree_file(git, root, &head, b"untracked").unwrap();
             assert!(!untracked.working.unwrap().executable);
-            let patch = working_review_patch(git, root, &head, &head, b"mode.txt").unwrap();
+            let patch = working_review_patch(git, root, &head, &head, b"mode.txt", None).unwrap();
             let expected = b"old mode 100644\nnew mode 100755\n";
             assert!(patch.windows(expected.len()).any(|line| line == expected));
             let porcelain = run(

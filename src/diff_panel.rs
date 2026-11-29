@@ -64,6 +64,7 @@ struct WorkingPatchKey {
     head: String,
     baseline: String,
     path: Vec<u8>,
+    previous: Option<Vec<u8>>,
     request: u64,
 }
 
@@ -252,6 +253,7 @@ impl Pane {
     }
 
     fn select_working_scope(&self, thread: Uuid, scope: WorkingScope) {
+        self.copies.reset();
         let mut selection = self.selection.get();
         match scope {
             WorkingScope::Changes => selection.select_changes(thread),
@@ -446,20 +448,31 @@ impl Pane {
             (Some(owner), Query::Done(Some(review)), Some((baseline, path)))
                 if *baseline == review.baseline =>
             {
-                Some(WorkingPatchKey {
-                    owner: owner.clone(),
-                    head: review.head.clone(),
-                    baseline: baseline.clone(),
-                    path: path.clone(),
-                    request,
-                })
+                review
+                    .files
+                    .iter()
+                    .find(|row| row.path == *path)
+                    .map(|row| WorkingPatchKey {
+                        owner: owner.clone(),
+                        head: review.head.clone(),
+                        baseline: baseline.clone(),
+                        path: path.clone(),
+                        previous: row.previous_path.clone(),
+                        request,
+                    })
             }
             _ => None,
         };
         let input = working_patch_key.clone();
         let working_patch = self.working_patch.poll(cx, working_patch_key, move || {
             let key = input?;
-            working_review_patch(&key.owner.root, &key.head, &key.baseline, &key.path)
+            working_review_patch(
+                &key.owner.root,
+                &key.head,
+                &key.baseline,
+                &key.path,
+                key.previous.as_deref(),
+            )
         });
         let owner = owner?;
         self.copies.observe(cx);
@@ -635,6 +648,7 @@ impl Pane {
                                     {
                                         eprintln!("Could not save diff selection: {error}");
                                     }
+                                    pane.copies.reset();
                                     pane.selection.set(selection);
                                     pane.expanded.set(None);
                                     pane.select_commit.set(false);
@@ -756,7 +770,7 @@ impl Pane {
             };
             let file = DiffFileStat {
                 path: &row.path,
-                previous_path: None,
+                previous_path: row.previous_path.as_deref(),
                 change: Some(row.change),
                 additions,
                 deletions,

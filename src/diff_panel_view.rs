@@ -1,5 +1,4 @@
-//! Source-derived components for the native diff pane. All data passed here
-//! has already been read from the selected immutable Git commit.
+//! Source-derived components for committed and working-tree diff rows.
 use crate::empty_workspace::{INK, MUTED, PAGE};
 use crate::settings_icons::{diff_file_icon, icon};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
@@ -151,7 +150,11 @@ fn path_for_tip(action: Widget, copied: Signal<Option<String>>, path: &str) -> W
         } else {
             "Copy path"
         };
-        incular::widgets::RawTooltip::new(text, action.clone()).into()
+        incular::widgets::RawTooltip::new(text, action.clone())
+            .prefer_below(false)
+            .vertical_offset(4.0)
+            .enable_tap_to_dismiss(false)
+            .into()
     })
     .into()
 }

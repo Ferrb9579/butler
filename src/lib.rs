@@ -22,6 +22,7 @@ pub mod review_index;
 pub mod review_patch;
 pub mod review_worktree_candidates;
 pub mod review_worktree_patch;
+mod review_worktree_renames;
 pub mod scratch;
 pub mod threads;
 pub mod workspace_branch;
