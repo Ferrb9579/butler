@@ -549,3 +549,8 @@
 
 - [Native run 46275791587](https://github.com/Ferrb9579/butler/actions/runs/46275791587) confirms the new scope shadow paints. In the fixed exterior strip, the median luminance drops 44 in Butler versus 39 in T3 Code (the earlier Butler build dropped 0). The largest residual is in the longer dark tail, not a missing shadow.
 - The popup's 40px and confirmation's 64px CSS blur are now translated to Gaussian sigma 20 and 32 respectively, following the [CSS blur rule](https://www.w3.org/TR/2024/CRD-css-backgrounds-3-20240311/#shadow-blur) and the pinned Incular/Flutter BoxShadow conversion. Colors, offsets and spread are unchanged. Mounted tests assert the emitted blur along both axes; a fresh native screenshot is still required.
+
+### 2026-11-29: Disconnected Keybindings catalog
+
+- Made the Keybindings settings route reachable and ported the disconnected, read-only reference state: searchable grouped defaults, condition text, shortcut chips, and disabled Add/Open controls. The catalog is regenerated as data from 88 pinned T3 rules, including the two nine-entry jump families; it is not an assertion that all listed reference shortcuts already dispatch in Butler. The File JSON icon is the locked Lucide alias of File Braces.
+- Mounted workspace test verifies the real route, case-insensitive search and no-results state, Escape clearing the search, re-entry resetting it, and that disconnected Add/Open cannot activate. Added optional Butler-only Linux capture for the catalog/filter/reset. Paired native evidence, editable bindings, conflict warnings, connected environment permissions, projects' custom commands, and full dispatch parity remain open.

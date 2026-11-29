@@ -355,7 +355,11 @@ capture_one() (
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == *-archive-panel ]]; then
-    capture_native_populated_archive "$window" "${name%%-*}" "$ready"
+    capture_native_populated_archive "$window" "${name%%-*}" "$ready" || exit 1
+    if [[ "$name" == butler-archive-panel ]]; then
+      capture_native_keybindings_catalog "$window" ||
+        printf '%s\n' 'Butler: optional disconnected Keybindings catalog did not verify' >&2
+    fi
   fi
 )
 
@@ -929,6 +933,40 @@ capture_native_populated_archive() {
   printf '%s
 ' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No archive mutation was executed.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
+}
+
+# Butler-only smoke capture. T3's packaged local backend can grant write
+# access; its connected route is not a visual comparison for this state.
+capture_native_keybindings_catalog() {
+  local window=$1 prefix="$out/butler-keybindings-disconnected" tick
+  local body='920x470+300+95' input='580x46+304+132'
+  touch "$prefix-unverified" || return 1
+  click_settings_phrase "$window" "$prefix-target.png" '218x350+52+48' 'Keybindings' 180 161 || return 1
+  wait_for_settings_view "$window" "$prefix-open.png" 'Keybindings' 'Navigation' || return 1
+  settings_phrase "$prefix-open.png" "$body" 'Connect an environment to change keybindings' 11 >/dev/null || return 1
+  settings_phrase "$prefix-open.png" "$body" 'Command Palette Toggle' 11 >/dev/null || return 1
+  click_settings_phrase "$window" "$prefix-search.png" "$input" 'Search keybindings' 540 151 || return 1
+  xdotool type --clearmodifiers "file picker" || return 1
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-filtered.png" || return 1
+    if settings_phrase "$prefix-filtered.png" "$body" 'File Picker Toggle' 11 >/dev/null &&
+       ! settings_phrase "$prefix-filtered.png" "$body" 'Command Palette Toggle' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.22
+  done
+  (( tick < 8 )) || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-cleared.png" || return 1
+    if settings_phrase "$prefix-cleared.png" "$body" 'Command Palette Toggle' 11 >/dev/null &&
+       settings_phrase "$prefix-cleared.png" "$input" 'Search keybindings' 11 >/dev/null; then
+      rm -f -- "$prefix-unverified"
+      return 0
+    fi
+    sleep 0.22
+  done
+  return 1
 }
 
 verify_native_archive_panels() {

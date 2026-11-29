@@ -17,6 +17,9 @@ use incular::{
 use std::{cell::RefCell, rc::Rc};
 
 // 8-bit sRGB conversions of the light OKLCH tokens in the pinned release CSS.
+#[path = "keybinding_settings.rs"]
+mod keybinding_settings;
+
 const PAGE: Color = Color::rgba(252, 252, 252, 255); // zinc-25
 const SIDEBAR: Color = Color::rgba(250, 250, 250, 255); // zinc-50
 const RULE: Color = Color::rgba(228, 228, 231, 255); // zinc-200
@@ -211,6 +214,7 @@ enum Section {
     Threads,
     About,
     Archive,
+    Keybindings,
     Licenses,
 }
 
@@ -221,6 +225,7 @@ impl Section {
             Self::Threads => "Threads",
             Self::About => "About",
             Self::Archive => "Archive",
+            Self::Keybindings => "Keybindings",
             Self::Licenses => "Open source licenses",
         }
     }
@@ -247,6 +252,7 @@ pub struct Navigation {
     expanded: Signal<Option<usize>>,
     sidebar_scroll: ScrollController,
     license_search: about_settings::LicenseSearch,
+    keybindings: keybinding_settings::Keybindings,
     archive: crate::archive_settings::Archive,
 }
 
@@ -258,6 +264,7 @@ impl Navigation {
             expanded: Signal::new(None),
             sidebar_scroll: ScrollController::default(),
             license_search: about_settings::LicenseSearch::new(),
+            keybindings: keybinding_settings::Keybindings::new(),
         }
     }
 
@@ -299,6 +306,7 @@ impl Navigation {
             }
             self.expanded.set(None);
             self.license_search.reset();
+            self.keybindings.reset();
             self.section.set(section);
         }
     }
@@ -355,6 +363,7 @@ pub fn overlay(
             ),
             Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
             Section::Archive => navigation.archive.view(device.clone(), compact),
+            Section::Keybindings => navigation.keybindings.view(compact),
             Section::About => {
                 let nav = navigation.clone();
                 about_settings::about(compact, move || nav.navigate(Section::Licenses))
@@ -487,6 +496,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Threads" => Some(Section::Threads),
                 "About" => Some(Section::About),
                 "Archive" => Some(Section::Archive),
+                "Keybindings" => Some(Section::Keybindings),
                 _ => None,
             };
             let selected = destination.is_some_and(|section| section == active.sidebar());
