@@ -661,3 +661,5 @@
 - Updated the exact Incular Git pin to `96c11ae3dcf39507db77b2e3f6c0a04166f34777`. Locked Linux build, formatting, and all 466 default tests passed, including the mounted File and Diff hide/reopen cases. Five opt-in probes were not run; paired native right-panel visuals remain pending.
 
 - Added separate pinned-T3 and native Butler saved-file toggle probes. Each records visible, hidden and reopened frames, verifies the read-only fixture stayed identical and leaves an unverified marker if a gate fails. The OCR and capture logic passed positive and stuck-visible negative replays using genuine earlier 1280×800 frames. The new live capture has not run yet; no visual parity is claimed.
+
+- Updated the exact Incular Git pin to `516fa0f7ff7f1170d505ebddefaa89bade4e4078`. The locked Linux build, formatting check and 466 default tests passed, including the mounted File/Diff visibility cases. Five opt-in diagnostics and live paired rendering on this pin remain separate.
