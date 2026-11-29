@@ -3631,7 +3631,20 @@ mod ui_tests {
             branch_lookup::Lookup::with_probe(|root| {
                 root.ends_with("Review Fixture").then(|| "review".into())
             }),
-            None,
+            Some(diff_panel::ReviewServices {
+                history: std::sync::Arc::new(|_, _| {
+                    Some(butler::workspace_branch::ReviewCommitList {
+                        commits: vec![butler::workspace_branch::ReviewCommit {
+                            sha: "1".repeat(40),
+                            subject: "Amber scope fixture".into(),
+                            committed_at: "2026-11-29T06:06:00+00:00".into(),
+                            committed_unix_seconds: 1795932360,
+                        }],
+                        truncated: false,
+                    })
+                }),
+                ..Default::default()
+            }),
         )
         .unwrap();
         interact(&mut app, |sim| {
@@ -3665,7 +3678,7 @@ mod ui_tests {
                 if let Some(node) = tree.node(id) {
                     let slot = match node.label.as_deref() {
                         Some("Close diff") => Some(0),
-                        Some("Commits") => Some(1),
+                        Some("Diff scope: Changes") => Some(1),
                         _ => None,
                     };
                     if let Some(slot) = slot {
@@ -3685,11 +3698,31 @@ mod ui_tests {
             "{tab}, {actions}"
         );
         interact(&mut app, |sim| {
-            sim.click("Diff scope").unwrap();
+            assert!(sim.focus("Commits").is_err());
+            sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();
             sim.focus("Refresh diff").unwrap();
             sim.click("Split diff view").unwrap();
-            sim.click("Commits").unwrap();
+            sim.click("Diff scope: Uncommitted").unwrap();
+            sim.focus("Commits").unwrap();
+            sim.press(Code::ArrowRight).unwrap();
+            let exact_commit = "Amber scope fixture 1111111";
+            assert!(
+                (0..100).any(|_| {
+                    if sim.focus(exact_commit).is_ok() {
+                        true
+                    } else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        false
+                    }
+                }),
+                "exact verified-subject row never reached the commit submenu"
+            );
+            sim.click(exact_commit).unwrap();
+            sim.focus("Diff scope: Commit").unwrap();
+            assert!(sim.focus(exact_commit).is_err());
+            sim.click("Diff scope: Commit").unwrap();
+            sim.click("Uncommitted").unwrap();
             sim.click("Close diff").unwrap();
             assert!(sim.focus("Commits").is_err());
         });
@@ -3799,6 +3832,7 @@ mod ui_tests {
                     };
                     Some(format!("diff --git a/working-file b/working-file\nnew file mode 100644\n--- /dev/null\n+++ b/working-file\n@@ -0,0 +1,1 @@\n+{text}\n").into_bytes())
                 }),
+                ..Default::default()
             }),
         )
         .unwrap();
@@ -3842,7 +3876,7 @@ mod ui_tests {
             };
             wait_for("Changes");
             sim.click("Changes").unwrap();
-            sim.click("Diff scope").unwrap();
+            sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();
             wait_for("Expand alpha.txt");
             sim.click("Expand alpha.txt").unwrap();

@@ -20,7 +20,7 @@ use butler::{
 use incular::{
     prelude::*,
     runtime::BuildContext,
-    widgets::{MenuController, RawMenuAnchor, internal::ExplicitSemantics},
+    widgets::{MenuController, RawMenuAnchor, RawMenuOverlayInfo, internal::ExplicitSemantics},
 };
 use std::{
     cell::RefCell,
@@ -99,17 +99,23 @@ type ReadWorktree =
     dyn Fn(&Path, WorkingScope, Option<&str>) -> Option<WorkingReview> + Send + Sync;
 type ReadWorkingPatch =
     dyn Fn(&Path, &str, &str, &[u8], Option<&[u8]>) -> Option<Vec<u8>> + Send + Sync;
+type ReadHistory = dyn Fn(&Path, Option<&str>) -> Option<ReviewCommitList> + Send + Sync;
 
 #[derive(Clone)]
 pub struct ReviewServices {
     pub worktree: Arc<ReadWorktree>,
     pub working_patch: Arc<ReadWorkingPatch>,
+    pub history: Arc<ReadHistory>,
 }
 impl Default for ReviewServices {
     fn default() -> Self {
         Self {
             worktree: Arc::new(review_worktree_changes),
             working_patch: Arc::new(working_review_patch),
+            history: Arc::new(|root, base| {
+                let range = review_range(root, base)?;
+                review_commits(root, &range.merge_base, &range.head)
+            }),
         }
     }
 }
@@ -373,6 +379,7 @@ pub struct Pane {
     patches: PatchQueue,
     worktree: Lookup<WorktreeKey, WorkingReview>,
     scopes: MenuController,
+    commit_scopes: MenuController,
     copies: diff_panel_view::PathCopy,
     services: ReviewServices,
 }
@@ -403,6 +410,7 @@ impl Pane {
             patches: PatchQueue::default(),
             worktree: Lookup::default(),
             scopes: MenuController::new(),
+            commit_scopes: MenuController::new(),
             copies: diff_panel_view::PathCopy::new(clipboard),
             services: ReviewServices::default(),
         }
@@ -482,13 +490,45 @@ impl Pane {
         self.request.set(self.request.get().wrapping_add(1));
     }
 
-    fn scope_switcher(&self, thread: Uuid, title: Widget) -> Widget {
+    fn scope_switcher(
+        &self,
+        thread: Uuid,
+        title: &str,
+        selected: &DiffSelection,
+        history: Query<ReviewCommitList>,
+        pane_width: f32,
+    ) -> Widget {
         let menu = self.scopes.clone();
+        let label = format!("Diff scope: {title}");
+        let text_style = crate::typography::interface()
+            .font_size(12.0)
+            .font_weight(FontWeight::W500)
+            .color(INK);
+        let text_width = incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new(title).style(text_style.clone()),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or_default()
+        .ceil();
+        let width = (text_width + 34.0).clamp(52.0, (pane_width - 265.0).clamp(72.0, 238.0));
         let control = Button::with_child(
-            "Diff scope",
+            label,
             Row::new([
-                Widget::from(Expanded::new(title)),
-                icon("chevron-down", 14.0, MUTED),
+                Expanded::new(
+                    Text::new(title)
+                        .style(text_style)
+                        .soft_wrap(false)
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Ellipsis),
+                )
+                .into(),
+                icon(
+                    "chevron-down",
+                    14.0,
+                    Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 179),
+                ),
             ])
             .spacing(4.0)
             .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -497,8 +537,10 @@ impl Pane {
         .style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
-                .height(24.0)
-                .padding(EdgeInsets::symmetric(6.0, 0.0))
+                .fixed_size(Size::new(width, 24.0))
+                .background(Color::rgba(244, 244, 245, 255))
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .border_radius(6.0)
                 .alignment(Alignment::CENTER_LEFT),
         )
         .on_click(move || {
@@ -509,56 +551,230 @@ impl Pane {
             }
         });
         let pane = self.clone();
-        let close = self.scopes.clone();
+        let scope = selected.clone();
+        let closed = self.clone();
         RawMenuAnchor::new(self.scopes.clone(), move |_, bounds| {
-            let rows = [
-                (WorkingScope::Changes, "Changes"),
-                (WorkingScope::Uncommitted, "Uncommitted"),
-            ]
-            .into_iter()
-            .map(|(scope, title)| {
-                let close = close.clone();
+            let mut rows = Vec::new();
+            for (choice, title, selected) in [
+                (
+                    WorkingScope::Changes,
+                    "Changes",
+                    matches!(scope, DiffSelection::Changes { .. }),
+                ),
+                (
+                    WorkingScope::Uncommitted,
+                    "Uncommitted",
+                    matches!(scope, DiffSelection::Uncommitted),
+                ),
+            ] {
                 let panel = pane.clone();
-                Button::new(title)
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .height(28.0)
-                            .alignment(Alignment::CENTER_LEFT),
-                    )
-                    .on_click(move || {
-                        close.close();
-                        panel.select_working_scope(thread, scope);
-                    })
-                    .into()
-            })
-            .collect::<Vec<Widget>>();
-            let popup = Container::new()
-                .width(160.0)
-                .padding(EdgeInsets::all(4.0))
-                .decoration(
-                    BoxDecoration::new()
-                        .color(WHITE)
-                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
-                        .border_radius(BorderRadius::circular(8.0)),
-                )
-                .child(
-                    Column::new(rows)
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                let hover = pane.commit_scopes.clone();
+                let item = scope_menu_choice(title, selected, move || {
+                    panel.scopes.close();
+                    panel.select_working_scope(thread, choice);
+                });
+                rows.push(
+                    MouseRegion::new(item)
+                        .opaque(false)
+                        .on_enter(move |_| hover.close())
+                        .into(),
                 );
-            let dismissed = close.clone();
-            let popup = TapRegion::new(popup)
-                .group_id(bounds.tap_region_group_id.clone())
-                .on_tap_outside(move |_| dismissed.close());
-            Stack::new([Positioned::new(popup)
-                .left(bounds.anchor_rect.origin.x)
-                .top(bounds.anchor_rect.origin.y + bounds.anchor_rect.size.height + 4.0)
-                .width(160.0)])
-            .into()
+            }
+            for (text, has_arrow) in [("Latest turn", false), ("Turn", true)] {
+                let hover = pane.commit_scopes.clone();
+                rows.push(
+                    MouseRegion::new(scope_menu_unavailable(text, has_arrow))
+                        .opaque(false)
+                        .on_enter(move |_| hover.close())
+                        .into(),
+                );
+            }
+            rows.push(pane.commits_submenu(thread, &scope, history.clone()));
+            let popup_width = 160.0_f32.min((bounds.overlay_size.width - 16.0).max(0.0));
+            let x = bounds.anchor_rect.origin.x.clamp(
+                8.0,
+                (bounds.overlay_size.width - popup_width - 8.0).max(8.0),
+            );
+            let y = (bounds.anchor_rect.origin.y + bounds.anchor_rect.size.height + 4.0)
+                .clamp(8.0, (bounds.overlay_size.height - 148.0 - 8.0).max(8.0));
+            menu_overlay(scope_menu_popup(rows, None), bounds, x, y, popup_width)
+        })
+        .on_close(move || {
+            closed.select_commit.set(false);
         })
         .child(control)
         .into()
+    }
+
+    fn commits_submenu(
+        &self,
+        thread: Uuid,
+        scope: &DiffSelection,
+        history: Query<ReviewCommitList>,
+    ) -> Widget {
+        let open = self.commit_scopes.clone();
+        let pointer = open.clone();
+        let keyboard = open.clone();
+        let trigger_fill = if self.select_commit.get() {
+            Color::rgba(244, 244, 245, 255)
+        } else {
+            Color::TRANSPARENT
+        };
+        let child = Button::with_child(
+            "Commits",
+            Row::new([
+                Expanded::new(scope_menu_text("Commits")).into(),
+                icon("chevron-right", 16.0, MUTED),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(scope_menu_style(false).background(trigger_fill))
+        .on_click(move || {
+            if !open.is_open() {
+                open.open(None);
+            }
+        });
+        let child = Focus::new(child)
+            .include_semantics(false)
+            .can_request_focus(false)
+            .on_key_event(move |_, event| {
+                if event.state.is_down() && event.code == Code::ArrowRight {
+                    if !keyboard.is_open() {
+                        keyboard.open(None);
+                    }
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            });
+        let child = MouseRegion::new(child).opaque(false).on_enter(move |_| {
+            if !pointer.is_open() {
+                pointer.open(None);
+            }
+        });
+        let pane = self.clone();
+        let opened = self.select_commit.clone();
+        let closed = self.select_commit.clone();
+        let selected = match scope {
+            DiffSelection::Commit { sha, .. } => Some(sha.clone()),
+            _ => None,
+        };
+        RawMenuAnchor::new(self.commit_scopes.clone(), move |_, bounds| {
+            let mut items = Vec::new();
+            match &history {
+                Query::Done(Some(list)) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|value| i64::try_from(value.as_secs()).ok())
+                        .unwrap_or_default();
+                    for commit in &list.commits {
+                        let sha = commit.sha.clone();
+                        let target = pane.clone();
+                        let label = format!("{} {}", commit.subject, &sha[..7]);
+                        let choice = Button::with_child(
+                            label.clone(),
+                            Row::new([
+                                Widget::from(Expanded::new(scope_menu_text(&commit.subject))),
+                                Text::new(relative_commit_label(
+                                    commit.committed_unix_seconds,
+                                    now,
+                                ))
+                                .style(crate::typography::interface().font_size(12.0).color(MUTED))
+                                .into(),
+                                Text::new(&sha[..7])
+                                    .style(
+                                        TextStyle::new()
+                                            .font_family("Liberation Mono")
+                                            .fallback_family(FontFamily::Monospace)
+                                            .font_size(12.0)
+                                            .color(MUTED),
+                                    )
+                                    .into(),
+                            ])
+                            .spacing(12.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .into(),
+                        )
+                        .style(scope_menu_style(selected.as_deref() == Some(sha.as_str())))
+                        .on_click(move || target.select_commit_scope(thread, &sha));
+                        items.push(
+                            Widget::from(choice).semantics(
+                                ExplicitSemantics::new(SemanticRole::MenuItemRadio)
+                                    .label(label)
+                                    .state(SemanticState {
+                                        selected: selected.as_deref() == Some(commit.sha.as_str()),
+                                        has_selected_state: true,
+                                        checked: Some(
+                                            (selected.as_deref() == Some(commit.sha.as_str()))
+                                                .into(),
+                                        ),
+                                        ..SemanticState::default()
+                                    }),
+                            ),
+                        );
+                    }
+                    if items.is_empty() {
+                        items.push(scope_menu_unavailable("No commits on this branch.", false));
+                    } else if list.truncated {
+                        items.push(scope_menu_unavailable(
+                            &format!("Showing latest {} commits", list.commits.len()),
+                            false,
+                        ));
+                    }
+                }
+                Query::Done(None) => items.push(scope_menu_unavailable(
+                    "Could not read branch commits.",
+                    false,
+                )),
+                _ => items.push(scope_menu_unavailable("Loading commits...", false)),
+            }
+            let width = 350.0_f32.min((bounds.overlay_size.width - 16.0).max(0.0));
+            let anchor = bounds.anchor_rect;
+            let right = anchor.origin.x + anchor.size.width;
+            let x = if right + width <= bounds.overlay_size.width - 8.0 {
+                right
+            } else {
+                (anchor.origin.x - width).max(8.0)
+            };
+            let visible_height = (items.len() as f32 * 28.0 + 8.0)
+                .min(320.0)
+                .min((bounds.overlay_size.height - 16.0).max(0.0));
+            let y = (anchor.origin.y - 5.0).clamp(
+                8.0,
+                (bounds.overlay_size.height - visible_height - 8.0).max(8.0),
+            );
+            menu_overlay(
+                scope_menu_popup(items, Some(visible_height)),
+                bounds,
+                x,
+                y,
+                width,
+            )
+        })
+        .on_open(move || {
+            opened.set(true);
+        })
+        .on_close(move || {
+            closed.set(false);
+        })
+        .child(child)
+        .into()
+    }
+
+    fn select_commit_scope(&self, thread: Uuid, sha: &str) {
+        self.scopes.close();
+        let mut scope = self.selection.get();
+        scope.select_commit(thread, sha.to_owned());
+        if let Some(profile) = &self.profile
+            && let Err(error) = profile.save_diff_selections(&scope)
+        {
+            eprintln!("Could not save diff selection: {error}");
+        }
+        self.copies.reset();
+        self.selection.set(scope);
+        self.expanded.set(BTreeSet::new());
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
@@ -605,10 +821,10 @@ impl Pane {
             request,
         });
         let history_input = history_key.clone();
+        let services = self.services.clone();
         let history = self.history.poll(cx, history_key, move || {
             let key = history_input?;
-            let range = review_range(&key.owner.root, key.base.as_deref())?;
-            review_commits(&key.owner.root, &range.merge_base, &range.head)
+            (services.history)(&key.owner.root, key.base.as_deref())
         });
         let meta = self.metadata.poll(
             cx,
@@ -616,9 +832,6 @@ impl Pane {
         );
         let expanded = self.expanded.get();
         let worktree_key = owner.as_ref().and_then(|owner| {
-            if picking {
-                return None;
-            }
             let kind = match scope {
                 DiffSelection::Changes { .. } => WorkingScope::Changes,
                 DiffSelection::Uncommitted => WorkingScope::Uncommitted,
@@ -637,46 +850,42 @@ impl Pane {
             let key = input?;
             (services.worktree)(&key.owner.root, key.scope, key.base.as_deref())
         });
-        let (source, patch_files) = if picking {
-            (None, Vec::new())
-        } else {
-            match (&owner, &meta, &worktree) {
-                (Some(owner), Load::Ready(commit), _) => (
-                    Some(PatchSource::Commit {
-                        owner: owner.clone(),
-                        request,
-                        diff: (**commit).clone(),
-                    }),
-                    commit
-                        .files()
-                        .ok()
-                        .filter(|items| items.len() <= 2_500)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|file| PatchFile {
-                            path: file.path.to_vec(),
-                            previous: None,
-                        })
-                        .collect(),
-                ),
-                (Some(owner), _, Query::Done(Some(review))) => (
-                    Some(PatchSource::Working {
-                        owner: owner.clone(),
-                        request,
-                        head: review.head.clone(),
-                        baseline: review.baseline.clone(),
-                    }),
-                    review
-                        .files
-                        .iter()
-                        .map(|file| PatchFile {
-                            path: file.path.clone(),
-                            previous: file.previous_path.clone(),
-                        })
-                        .collect(),
-                ),
-                _ => (None, Vec::new()),
-            }
+        let (source, patch_files) = match (&owner, &meta, &worktree) {
+            (Some(owner), Load::Ready(commit), _) => (
+                Some(PatchSource::Commit {
+                    owner: owner.clone(),
+                    request,
+                    diff: (**commit).clone(),
+                }),
+                commit
+                    .files()
+                    .ok()
+                    .filter(|items| items.len() <= 2_500)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|file| PatchFile {
+                        path: file.path.to_vec(),
+                        previous: None,
+                    })
+                    .collect(),
+            ),
+            (Some(owner), _, Query::Done(Some(review))) => (
+                Some(PatchSource::Working {
+                    owner: owner.clone(),
+                    request,
+                    head: review.head.clone(),
+                    baseline: review.baseline.clone(),
+                }),
+                review
+                    .files
+                    .iter()
+                    .map(|file| PatchFile {
+                        path: file.path.clone(),
+                        previous: file.previous_path.clone(),
+                    })
+                    .collect(),
+            ),
+            _ => (None, Vec::new()),
         };
         let patches = self
             .patches
@@ -684,7 +893,6 @@ impl Pane {
         let owner = owner?;
         self.copies.observe(cx);
         let close = self.clone();
-        let picker = self.clone();
         let close_button = Button::with_child("Close diff", icon("x", 14.0, MUTED))
             .style(
                 ButtonStyle::new()
@@ -734,15 +942,6 @@ impl Pane {
             Load::Ready(diff) => diff.head().get(..7),
             _ => None,
         };
-        let title = Text::new(title)
-            .max_lines(Some(1))
-            .overflow(TextOverflow::Ellipsis)
-            .style(
-                crate::typography::interface()
-                    .font_size(12.0)
-                    .font_weight(FontWeight::W500)
-                    .color(INK),
-            );
         let mono = |value: &str, color| {
             Widget::from(
                 Text::new(value).max_lines(Some(1)).style(
@@ -754,7 +953,7 @@ impl Pane {
                 ),
             )
         };
-        let scope_title = self.scope_switcher(owner.thread, title.into());
+        let scope_title = self.scope_switcher(owner.thread, title, &scope, history, width);
         let totals = match &meta {
             Load::Ready(diff) => diff.files().ok().map(|files| {
                 files.iter().fold((0u64, 0u64), |(a, d), file| {
@@ -781,26 +980,15 @@ impl Pane {
                 _ => None,
             },
         };
-        let mut controls = Vec::<Widget>::from([Expanded::new(scope_title).into()]);
+        let mut controls = vec![scope_title];
         if let Some(sha) = short_sha {
             controls.push(mono(sha, MUTED));
         }
+        controls.push(Expanded::new(SizedBox::shrink()).into());
         if let Some((added, removed)) = totals {
             controls.push(mono(&format!("+{added}"), Color::rgba(4, 120, 87, 255)));
             controls.push(mono(&format!("-{removed}"), Color::rgba(185, 28, 28, 255)));
         }
-        controls.push(
-            Button::new("Commits")
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .height(28.0),
-                )
-                .on_click(move || {
-                    picker.select_commit.set(!picker.select_commit.get());
-                })
-                .into(),
-        );
         let refresh = self.clone();
         controls.push(
             Button::with_child("Refresh diff", icon("refresh-cw", 14.0, MUTED))
@@ -857,64 +1045,18 @@ impl Pane {
                     .spacing(8.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let content = if picking {
-            match history {
-                Query::Loading => message("Loading commits…"),
-                Query::Done(Some(list)) if list.commits.is_empty() => {
-                    message("No commits on this branch.")
+        let content = match meta {
+            Load::Hidden => match worktree {
+                Query::Loading => message("Loading changes…"),
+                Query::Done(Some(review)) => {
+                    self.working_files(&review, &expanded, &patches, open_path)
                 }
-                Query::Done(Some(list)) => {
-                    let rows = list
-                        .commits
-                        .iter()
-                        .map(|commit| {
-                            let sha = commit.sha.clone();
-                            let pane = self.clone();
-                            let thread = owner.thread;
-                            let label = format!("{}  {}", commit.subject, &commit.sha[..7]);
-                            Button::new(label)
-                                .style(
-                                    ButtonStyle::new()
-                                        .variant(ButtonVariant::Ghost)
-                                        .height(28.0)
-                                        .alignment(Alignment::CENTER_LEFT),
-                                )
-                                .on_click(move || {
-                                    let mut selection = pane.selection.get();
-                                    selection.select_commit(thread, sha.clone());
-                                    if let Some(profile) = &pane.profile
-                                        && let Err(error) = profile.save_diff_selections(&selection)
-                                    {
-                                        eprintln!("Could not save diff selection: {error}");
-                                    }
-                                    pane.copies.reset();
-                                    pane.selection.set(selection);
-                                    pane.expanded.set(BTreeSet::new());
-                                    pane.select_commit.set(false);
-                                })
-                                .into()
-                        })
-                        .collect::<Vec<Widget>>();
-                    Column::new(rows)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .into()
-                }
-                _ => message("Could not read branch commit metadata."),
-            }
-        } else {
-            match meta {
-                Load::Hidden => match worktree {
-                    Query::Loading => message("Loading changes…"),
-                    Query::Done(Some(review)) => {
-                        self.working_files(&review, &expanded, &patches, open_path)
-                    }
-                    Query::Done(None) => message("Could not read this working tree."),
-                    Query::Hidden => message("This diff scope is not available yet."),
-                },
-                Load::Waiting => message("Loading commit…"),
-                Load::Unavailable => message("Could not read this commit."),
-                Load::Ready(diff) => self.committed_files(&diff, &expanded, &patches, open_path),
-            }
+                Query::Done(None) => message("Could not read this working tree."),
+                Query::Hidden => message("This diff scope is not available yet."),
+            },
+            Load::Waiting => message("Loading commit…"),
+            Load::Unavailable => message("Could not read this commit."),
+            Load::Ready(diff) => self.committed_files(&diff, &expanded, &patches, open_path),
         };
         Some(
             Container::new()
@@ -1128,6 +1270,99 @@ impl Pane {
     }
 }
 
+fn relative_commit_label(committed: i64, now: i64) -> String {
+    let elapsed = now.saturating_sub(committed).max(0);
+    match elapsed {
+        ..60 => "just now".into(),
+        60..3600 => format!("{}m ago", elapsed / 60),
+        3600..86400 => format!("{}h ago", elapsed / 3600),
+        _ => format!("{}d ago", elapsed / 86_400),
+    }
+}
+
+fn scope_menu_text(text: &str) -> Widget {
+    Text::new(text)
+        .style(crate::typography::interface().font_size(14.0).color(INK))
+        .soft_wrap(false)
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis)
+        .into()
+}
+
+fn scope_menu_style(selected: bool) -> ButtonStyle {
+    ButtonStyle::new()
+        .variant(ButtonVariant::Ghost)
+        .height(28.0)
+        .alignment(Alignment::CENTER_LEFT)
+        .padding(EdgeInsets::symmetric(8.0, 0.0))
+        .border_radius(4.0)
+        .background(if selected {
+            Color::rgba(24, 24, 27, 20)
+        } else {
+            Color::TRANSPARENT
+        })
+}
+
+fn scope_menu_choice(text: &str, selected: bool, choose: impl Fn() + 'static) -> Widget {
+    Widget::from(
+        Button::with_child(text, scope_menu_text(text))
+            .style(scope_menu_style(selected))
+            .on_click(choose),
+    )
+    .semantics(
+        ExplicitSemantics::new(SemanticRole::MenuItemRadio)
+            .label(text)
+            .state(SemanticState {
+                selected,
+                has_selected_state: true,
+                checked: Some(selected.into()),
+                ..SemanticState::default()
+            }),
+    )
+}
+
+fn scope_menu_unavailable(text: &str, show_arrow: bool) -> Widget {
+    let item = if show_arrow {
+        Row::new([
+            Expanded::new(scope_menu_text(text)).into(),
+            icon("chevron-right", 16.0, MUTED),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into()
+    } else {
+        scope_menu_text(text)
+    };
+    Button::with_child(text, item)
+        .style(scope_menu_style(false))
+        .enabled(false)
+        .into()
+}
+
+fn scope_menu_popup(rows: Vec<Widget>, visible_height: Option<f32>) -> Widget {
+    let column = Column::new(rows)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+    let mut popup = Container::new().padding(EdgeInsets::all(4.0)).decoration(
+        BoxDecoration::new()
+            .color(WHITE)
+            .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+            .border_radius(BorderRadius::circular(8.0)),
+    );
+    if let Some(height) = visible_height {
+        popup = popup
+            .height(height)
+            .child(SingleChildScrollView::new(column));
+    } else {
+        popup = popup.child(column);
+    }
+    popup.into()
+}
+
+fn menu_overlay(child: Widget, bounds: &RawMenuOverlayInfo, x: f32, y: f32, width: f32) -> Widget {
+    let popup = TapRegion::new(child).group_id(bounds.tap_region_group_id.clone());
+    Stack::new([Positioned::new(popup).left(x).top(y).width(width)]).into()
+}
+
 fn message(text: &str) -> Widget {
     Container::new()
         .padding(EdgeInsets::symmetric(12.0, 8.0))
@@ -1138,6 +1373,22 @@ fn message(text: &str) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_time_labels_floor_at_the_reference_boundaries() {
+        let now = 90_000;
+        for (elapsed, label) in [
+            (-30, "just now"),
+            (59, "just now"),
+            (60, "1m ago"),
+            (3599, "59m ago"),
+            (3600, "1h ago"),
+            (86399, "23h ago"),
+            (86400, "1d ago"),
+        ] {
+            assert_eq!(relative_commit_label(now - elapsed, now), label);
+        }
+    }
 
     #[test]
     fn old_completion_cannot_replace_a_reopened_file_or_exceed_the_cache() {

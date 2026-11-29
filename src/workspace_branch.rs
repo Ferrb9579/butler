@@ -93,6 +93,7 @@ pub struct ReviewCommit {
     pub sha: String,
     pub subject: String,
     pub committed_at: String,
+    pub committed_unix_seconds: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1001,7 +1002,7 @@ mod local {
                 "-z",
                 "--no-notes",
                 "--no-show-signature",
-                "--format=%H%x00%s%x00%cI",
+                "--format=%H%x00%s%x00%cI%x00%ct",
                 &limit,
                 &range,
                 "--",
@@ -1033,10 +1034,13 @@ mod local {
                 {
                     return None;
                 }
+                let committed_unix_seconds =
+                    std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
                 commits.push(ReviewCommit {
                     sha: sha.to_owned(),
                     subject,
                     committed_at: date.to_owned(),
+                    committed_unix_seconds,
                 });
             }
         }

@@ -4046,14 +4046,10 @@ capture_native_committed_review() {
   local coords x y tick
   touch "$marker" || return 1
   click_project_control "$window" "$prefix-details.png" '265x290+994+54' 'Changes' 11 || return 1
-  if [[ "$app" == t3 ]]; then
-    click_project_control "$window" "$prefix-scope.png" "$header" 'Changes' 11 || return 1
-    coords=$(await_project_phrase "$window" "$prefix-commits.png" "$pane" 'Commits' 11) || return 1
-    read -r x y <<<"$coords"
-    xdotool mousemove --window "$window" "$x" "$y" || return 1
-  else
-    click_project_control "$window" "$prefix-commits.png" "$header" 'Commits' 11 || return 1
-  fi
+  click_project_control "$window" "$prefix-scope.png" '290x30+742+40' 'Changes' 11 || return 1
+  coords=$(await_project_phrase "$window" "$prefix-commits.png" "$pane" 'Commits' 11) || return 1
+  read -r x y <<<"$coords"
+  xdotool mousemove --window "$window" "$x" "$y" || return 1
   click_project_control "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-commit.png" || return 1
