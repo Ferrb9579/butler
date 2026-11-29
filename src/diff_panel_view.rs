@@ -4,7 +4,7 @@ use crate::empty_workspace::{INK, MUTED, WHITE};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::diff_metadata::DiffFileStat;
-use butler::review_patch::{Hunk, LineKind};
+use butler::review_patch::{Hunk, Line, LineKind};
 use incular::prelude::*;
 
 const FILE_HEADER_HEIGHT: f32 = 32.0;
@@ -113,6 +113,62 @@ pub fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: Diff
         }
     }
     Column::new(rows)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
+    let pair = |old: Widget, new: Widget| -> Widget {
+        incular::widgets::IntrinsicHeight::new(
+            Row::new([Widget::from(Expanded::new(old)), Expanded::new(new).into()])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+        .into()
+    };
+    let side = |line: Option<&Line<'_>>, old: bool| -> Widget {
+        match line {
+            Some(line) => stacked_line(
+                if old { line.old } else { line.new },
+                line.text,
+                line.kind,
+                digits,
+                wrap,
+                palette,
+            ),
+            None => Container::new()
+                .constraints(Constraints::new(
+                    0.0,
+                    f32::INFINITY,
+                    LINE_HEIGHT,
+                    f32::INFINITY,
+                ))
+                .color(mix(palette.surface, 0.90, palette.text))
+                .into(),
+        }
+    };
+    let marker = |line: Option<&Line<'_>>| -> Widget {
+        match line.filter(|line| line.no_newline_at_end) {
+            Some(line) => stacked_line(
+                None,
+                b"No newline at end of file",
+                line.kind,
+                digits,
+                false,
+                palette,
+            ),
+            None => side(None, false),
+        }
+    };
+    let mut widgets = Vec::new();
+    for row in hunk.split_rows() {
+        widgets.push(pair(side(row.old, true), side(row.new, false)));
+        if row.old.is_some_and(|line| line.no_newline_at_end)
+            || row.new.is_some_and(|line| line.no_newline_at_end)
+        {
+            widgets.push(pair(marker(row.old), marker(row.new)));
+        }
+    }
+    Column::new(widgets)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
 }
@@ -275,4 +331,65 @@ fn stacked_line(
         Container::new().color(background).child(Stack::new(layers)),
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_preview_places_deleted_and_added_text_in_opposite_lanes() {
+        use incular::runtime::Application;
+        const PATCH: &[u8] = b"diff --git a/sample b/sample\n@@ -1 +1 @@\n-OLD_SIDE\n+NEW_SIDE\n";
+        let mut app = Application::new(|_| {
+            let patch = butler::review_patch::parse_file_patch(PATCH).unwrap();
+            let view = split_hunk(
+                &patch.hunks[0],
+                1,
+                true,
+                DiffPalette {
+                    surface: WHITE,
+                    text: INK,
+                    gutter_text: MUTED,
+                    addition: Color::rgba(0, 188, 125, 255),
+                    deletion: Color::rgba(251, 44, 54, 255),
+                },
+            );
+            Directionality::new(TextDirection::Ltr, view).into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        app.run_window_frame_at(
+            window,
+            Constraints::tight(Size::new(520.0, 160.0)),
+            std::time::Instant::now(),
+        )
+        .unwrap()
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            let mut positioned = [None, None];
+            while let Some(id) = ids.pop() {
+                if let Some(node) = tree.node(id) {
+                    for (index, text) in ["OLD_SIDE", "NEW_SIDE"].into_iter().enumerate() {
+                        if node.label.as_deref() == Some(text)
+                            || node.value.as_deref() == Some(text)
+                        {
+                            positioned[index] = Some(node.bounds.origin);
+                        }
+                    }
+                    ids.extend(node.children.iter().copied());
+                }
+            }
+            send.send(positioned).unwrap();
+        });
+        app.process_runtime_work();
+        let [Some(old), Some(new)] = receive.try_recv().unwrap() else {
+            panic!("both sides need accessible content in the native layout");
+        };
+        assert!(old.x < 260.0 && new.x >= 260.0, "{old:?}, {new:?}");
+        assert!((old.y - new.y).abs() <= 1.0, "{old:?}, {new:?}");
+    }
 }

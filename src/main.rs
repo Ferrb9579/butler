@@ -3536,7 +3536,7 @@ mod ui_tests {
             })
             .unwrap();
         let mut app = application_with_services(
-            Some(state),
+            Some(state.clone()),
             Some(tmp.0.clone()),
             "Offline fixture".into(),
             clone_runner::clone_https,
@@ -3558,6 +3558,7 @@ mod ui_tests {
             assert!(ready);
             sim.click("Changes").unwrap();
             sim.focus("Close diff").unwrap();
+            sim.click("Split diff view").unwrap();
             sim.click("Commits").unwrap();
             sim.click("Close diff").unwrap();
             assert!(sim.focus("Commits").is_err());
@@ -3567,6 +3568,10 @@ mod ui_tests {
             b"ref: refs/heads/review\n"
         );
         assert!(!folder.join(".git/index").exists());
+        assert_eq!(
+            Profile::new(&state).diff_layout().unwrap(),
+            butler::review_patch::DiffLayout::Split
+        );
     }
 
     #[test]

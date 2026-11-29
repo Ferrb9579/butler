@@ -287,6 +287,38 @@ impl Profile {
         self.write_setting("rendered-file-markdown", if rendered { b"1" } else { b"0" })
     }
 
+    pub fn diff_layout(&self) -> io::Result<crate::review_patch::DiffLayout> {
+        use crate::review_patch::DiffLayout;
+        let file = match File::open(self.directory.join("diff-layout")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(DiffLayout::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(8).read_to_end(&mut data)?;
+        match data.as_slice() {
+            b"stacked" => Ok(DiffLayout::Stacked),
+            b"split" => Ok(DiffLayout::Split),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid saved diff layout.",
+            )),
+        }
+    }
+
+    pub fn save_diff_layout(&self, layout: crate::review_patch::DiffLayout) -> io::Result<()> {
+        use crate::review_patch::DiffLayout;
+        self.write_setting(
+            "diff-layout",
+            match layout {
+                DiffLayout::Stacked => b"stacked",
+                DiffLayout::Split => b"split",
+            },
+        )
+    }
+
     pub fn diff_selections(&self) -> io::Result<crate::diff_selection::DiffSelections> {
         let file = match File::open(self.directory.join(DIFF_SELECTIONS_FILE)) {
             Ok(file) => file,

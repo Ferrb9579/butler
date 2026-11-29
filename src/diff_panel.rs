@@ -8,13 +8,13 @@ use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
     diff_selection::{DiffSelection, DiffSelections},
     profile::Profile,
-    review_patch::parse_file_patch,
+    review_patch::{DiffLayout, parse_file_patch},
     threads::{Conversation, Workspace},
     workspace_branch::{
         CommitDiff, ReviewCommitList, commit_file_patch, review_commits, review_range,
     },
 };
-use incular::{prelude::*, runtime::BuildContext};
+use incular::{prelude::*, runtime::BuildContext, widgets::internal::ExplicitSemantics};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -133,6 +133,7 @@ pub struct Pane {
     profile: Option<Profile>,
     owner: Signal<Option<Owner>>,
     selection: Signal<DiffSelections>,
+    layout: Signal<DiffLayout>,
     select_commit: Signal<bool>,
     expanded: Signal<Option<(String, Vec<u8>)>>,
     request: Signal<u64>,
@@ -147,9 +148,14 @@ impl Pane {
             .as_ref()
             .and_then(|p| p.diff_selections().ok())
             .unwrap_or_default();
+        let layout = profile
+            .as_ref()
+            .and_then(|p| p.diff_layout().ok())
+            .unwrap_or_default();
         Self {
             profile,
             selection: Signal::new(selection),
+            layout: Signal::new(layout),
             owner: Signal::new(None),
             select_commit: Signal::new(false),
             expanded: Signal::new(None),
@@ -158,6 +164,56 @@ impl Pane {
             metadata: CommitLookup::default(),
             patch: Lookup::default(),
         }
+    }
+
+    fn layout_controls(&self) -> Widget {
+        let selected = self.layout.get();
+        let choice = |next, name, glyph| {
+            let pane = self.clone();
+            let active = selected == next;
+            Widget::from(
+                Button::with_child(name, icon(glyph, 14.0, if active { INK } else { MUTED }))
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(36.0, 24.0))
+                            .padding(EdgeInsets::ZERO)
+                            .border_radius(6.0)
+                            .background(if active { WHITE } else { Color::TRANSPARENT }),
+                    )
+                    .on_click(move || {
+                        if let Some(profile) = &pane.profile
+                            && let Err(error) = profile.save_diff_layout(next)
+                        {
+                            eprintln!("Could not save diff layout: {error}");
+                        }
+                        pane.layout.set(next);
+                    }),
+            )
+            .semantics(
+                ExplicitSemantics::new(SemanticRole::Button)
+                    .label(name)
+                    .state(SemanticState {
+                        toggled: Some(active),
+                        ..SemanticState::default()
+                    }),
+            )
+        };
+        Container::new()
+            .padding(EdgeInsets::all(2.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::rgba(212, 212, 216, 102))
+                    .border_radius(BorderRadius::circular(8.0)),
+            )
+            .child(
+                Row::new([
+                    choice(DiffLayout::Stacked, "Stacked diff view", "rows-3"),
+                    choice(DiffLayout::Split, "Split diff view", "columns-2"),
+                ])
+                .spacing(2.0),
+            )
+            .into()
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
@@ -270,6 +326,7 @@ impl Pane {
                             picker.select_commit.set(!picker.select_commit.get());
                         })
                         .into(),
+                    self.layout_controls(),
                     close_button.into(),
                 ])
                 .spacing(8.0)
@@ -367,6 +424,7 @@ impl Pane {
                 files.len()
             ));
         }
+        let layout = self.layout.get();
         let mut rows = Vec::new();
         for file in files {
             let is_expanded =
@@ -415,7 +473,11 @@ impl Pane {
                                 .max()
                                 .unwrap_or(1);
                             for hunk in &patch.hunks {
-                                rows.push(diff_panel_view::stacked_hunk(
+                                let draw = match layout {
+                                    DiffLayout::Stacked => diff_panel_view::stacked_hunk,
+                                    DiffLayout::Split => diff_panel_view::split_hunk,
+                                };
+                                rows.push(draw(
                                     hunk,
                                     max_line.max(1).ilog10() + 1,
                                     true,

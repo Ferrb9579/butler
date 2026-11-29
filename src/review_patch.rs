@@ -1,5 +1,12 @@
 //! Read the counted hunks of one committed patch for the stacked and split
 //! viewers. The patch header is not used to decide which file may be opened.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DiffLayout {
+    #[default]
+    Stacked,
+    Split,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LineKind {
     Context,
@@ -24,6 +31,120 @@ pub struct Hunk<'a> {
     pub new_count: u64,
     pub heading: &'a [u8],
     pub lines: Vec<Line<'a>>,
+}
+
+/// Two physical lanes for the split renderer. Context appears in both;
+/// insertions and removals keep their own line number and EOF marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SplitRow<'h, 'a> {
+    pub old: Option<&'h Line<'a>>,
+    pub new: Option<&'h Line<'a>>,
+}
+
+impl<'a> Hunk<'a> {
+    pub fn split_rows(&self) -> Vec<SplitRow<'_, 'a>> {
+        let mut rows = Vec::with_capacity(self.lines.len());
+        let mut cursor = 0;
+        while cursor < self.lines.len() {
+            let line = &self.lines[cursor];
+            if line.kind == LineKind::Context {
+                rows.push(SplitRow {
+                    old: Some(line),
+                    new: Some(line),
+                });
+                cursor += 1;
+                continue;
+            }
+            let start = cursor;
+            while cursor < self.lines.len() && self.lines[cursor].kind != LineKind::Context {
+                cursor += 1;
+            }
+            let block = &self.lines[start..cursor];
+            let old = block
+                .iter()
+                .filter(|line| line.kind == LineKind::Deletion)
+                .collect::<Vec<_>>();
+            let new = block
+                .iter()
+                .filter(|line| line.kind == LineKind::Addition)
+                .collect::<Vec<_>>();
+            let offset = split_alignment_offset(&old, &new);
+            let (old_at, new_at) = if old.len() > new.len() {
+                (0, offset)
+            } else {
+                (offset, 0)
+            };
+            for row in 0..old.len().max(new.len()) {
+                rows.push(SplitRow {
+                    old: row
+                        .checked_sub(old_at)
+                        .and_then(|index| old.get(index))
+                        .copied(),
+                    new: row
+                        .checked_sub(new_at)
+                        .and_then(|index| new.get(index))
+                        .copied(),
+                });
+            }
+        }
+        rows
+    }
+}
+
+fn split_alignment_offset(old: &[&Line<'_>], new: &[&Line<'_>]) -> usize {
+    let pairs = old.len().min(new.len());
+    let surplus = old.len().abs_diff(new.len());
+    // Pierre bounds comparison work and only moves an unmatched prefix when
+    // the improvement exceeds half a unit per paired line.
+    if pairs == 0 || surplus == 0 || pairs.saturating_mul(surplus + 1) > 4096 {
+        return 0;
+    }
+    let compact = |source: &[&Line<'_>]| {
+        source
+            .iter()
+            .map(|line| {
+                // The reference is a JavaScript string, so similarities count UTF-16
+                // code units. Keep original bytes on the actual displayed row.
+                String::from_utf8_lossy(line.text)
+                    .chars()
+                    .filter(|c| matches!(c, '\u{0085}') || !c.is_whitespace() && *c != '\u{feff}')
+                    .collect::<String>()
+                    .encode_utf16()
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let stripped_old = compact(old);
+    let stripped_new = compact(new);
+    let new_longer = new.len() > old.len();
+    let mut best = 0;
+    let mut best_score = -1.0;
+    for offset in 0..=surplus {
+        let score = (0..pairs)
+            .map(|pair| {
+                let a = &stripped_old[pair + if new_longer { 0 } else { offset }];
+                let b = &stripped_new[pair + if new_longer { offset } else { 0 }];
+                if a == b {
+                    return 1.0;
+                }
+                let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                let suffix = a[prefix..]
+                    .iter()
+                    .rev()
+                    .zip(b[prefix..].iter().rev())
+                    .take_while(|(x, y)| x == y)
+                    .count();
+                (prefix + suffix) as f64 / a.len().max(b.len()) as f64
+            })
+            .sum::<f64>();
+        if offset == 0 {
+            best_score = score + pairs as f64 * 0.5;
+        } else if score > best_score {
+            best_score = score;
+            best = offset;
+        }
+    }
+    best
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -278,6 +399,28 @@ mod tests {
             parse_file_patch(b"diff --git a/file b/other\nrename from file\nrename to other\n")
                 .unwrap();
         assert!(rename.hunks.is_empty() && !rename.binary);
+    }
+
+    #[test]
+    fn split_blocks_move_a_surplus_prefix_without_moving_context_or_losing_rows() {
+        let input = b"diff --git a/n b/n\n@@ -3,2 +7,3 @@\n-const name = alpha;\n+ZZZZZZZZZZZZZZZZZZZ\n+const name = alphas;\n retained\n";
+        let patch = parse_file_patch(input).unwrap();
+        let rows = patch.hunks[0].split_rows();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].old.map(|line| line.old), None);
+        assert_eq!(rows[0].new.unwrap().new, Some(7));
+        assert_eq!(rows[1].old.unwrap().old, Some(3));
+        assert_eq!(rows[1].new.unwrap().new, Some(8));
+        assert_eq!(rows[2].old.unwrap().old, Some(4));
+        assert_eq!(rows[2].new.unwrap().new, Some(9));
+        let inverse =
+            b"diff --git a/n b/n\n@@ -8,2 +3 @@\n-XXXXX\n-call(zebra);\n+call( zebras );\n";
+        let patch = parse_file_patch(inverse).unwrap();
+        let rows = patch.hunks[0].split_rows();
+        assert_eq!(rows[0].old.unwrap().old, Some(8));
+        assert!(rows[0].new.is_none());
+        assert_eq!(rows[1].old.unwrap().old, Some(9));
+        assert_eq!(rows[1].new.unwrap().new, Some(3));
     }
 
     #[test]
