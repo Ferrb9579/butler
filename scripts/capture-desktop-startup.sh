@@ -4126,6 +4126,18 @@ commit_preview_rows_in_frame() {
   done
 }
 
+commit_preview_fields_in_frame() {
+  local frame=$1 app=$2 heading x y
+  heading=$(settings_phrase "$frame" '250x260+391+22' 'Commit changes' 11) || return 1
+  read -r x y <<<"$heading"
+  # Both genuine captures show the label and Butler's safety notice. A
+  # whole-modal sparse pass missed the two short lines against the glass.
+  settings_phrase "$frame" "325x45+399+$((y + 369))" 'Commit message optional' 7 >/dev/null || return 1
+  if [[ "$app" == butler ]]; then
+    settings_phrase "$frame" "465x36+398+$((y + 516))" 'Preview only no Git changes will be made' 7 >/dev/null || return 1
+  fi
+}
+
 capture_native_commit_preview() {
   local window=$1 app=$2 prefix="$out/$2-commit-preview"
   local marker="$out/$2-commit-preview-unverified" details='253x250+1000+85'
@@ -4146,13 +4158,10 @@ capture_native_commit_preview() {
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-open.png" || return 1
     if commit_preview_rows_in_frame "$prefix-open.png" &&
-       settings_phrase "$prefix-open.png" "$modal" 'Commit message optional' 11 >/dev/null; then break; fi
+       commit_preview_fields_in_frame "$prefix-open.png" "$app"; then break; fi
     sleep 0.25
   done
   (( tick < 10 )) || return 1
-  if [[ "$app" == butler ]]; then
-    settings_phrase "$prefix-open.png" "$modal" 'Preview only no Git changes will be made' 11 >/dev/null || return 1
-  fi
   xdotool key --clearmodifiers Escape || return 1
   for ((tick=0; tick<9; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-closed.png" || return 1

@@ -9,6 +9,7 @@ use std::{
 const COMPLETED_V1: &[u8] = b"butler-onboarding-complete-v1\n";
 const ADD_PROJECT_BASE_FILE: &str = "add-project-base-directory";
 const CLONE_HOST_LAYOUT_FILE: &str = "clone-into-host-folders";
+const PREFERRED_EDITOR_FILE: &str = "preferred-editor-v1";
 const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
 const DIFF_SELECTIONS_FILE: &str = "diff-selections-v1.json";
 const DIFF_SELECTIONS_LIMIT: u64 = 1024 * 1024;
@@ -167,6 +168,41 @@ impl Profile {
             provider.enabled_filename(),
             if enabled { b"1" } else { b"0" },
         )
+    }
+
+    /// T3 remembers only the editor identifier, not an executable or path.
+    /// Whether the preferred editor is still installed is decided by the
+    /// separate local host inventory.
+    pub fn preferred_editor(&self) -> io::Result<Option<crate::editor_launch::Editor>> {
+        use crate::editor_launch::EDITORS;
+        let path = self.directory.join(PREFERRED_EDITOR_FILE);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_file() || metadata.len() > 64 {
+            return Ok(None);
+        }
+        let mut raw = Vec::new();
+        File::open(path)?.take(65).read_to_end(&mut raw)?;
+        Ok(EDITORS
+            .iter()
+            .copied()
+            .find(|editor| editor.id.as_bytes() == raw))
+    }
+
+    pub fn set_preferred_editor(&self, id: &str) -> io::Result<()> {
+        if !crate::editor_launch::EDITORS
+            .iter()
+            .any(|editor| editor.id == id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unknown editor.",
+            ));
+        }
+        self.write_setting(PREFERRED_EDITOR_FILE, id.as_bytes())
     }
 
     pub fn add_project_base_directory(&self) -> io::Result<String> {
@@ -671,6 +707,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn preferred_editor_stores_only_an_exact_id_in_its_own_profile() {
+        let root = TestRoot::create();
+        let first = Profile::new(root.0.join("one"));
+        let second = Profile::new(root.0.join("two"));
+        assert_eq!(first.preferred_editor().unwrap(), None);
+        first.set_preferred_editor("vscode-insiders").unwrap();
+        assert!(
+            first
+                .set_preferred_editor("/usr/bin/something-else")
+                .is_err()
+        );
+        let reopened = Profile::new(root.0.join("one"));
+        assert_eq!(
+            reopened.preferred_editor().unwrap().unwrap().id,
+            "vscode-insiders"
+        );
+        assert_eq!(second.preferred_editor().unwrap(), None);
+        fs::write(
+            root.0.join("one").join(PREFERRED_EDITOR_FILE),
+            b"cursor\ncode",
+        )
+        .unwrap();
+        assert_eq!(reopened.preferred_editor().unwrap(), None);
     }
 
     #[test]

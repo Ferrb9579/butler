@@ -1,6 +1,6 @@
 # Incular gaps found in Butler
 
-Butler uses [Incular `5c479b8`](https://github.com/FabortLabs/incular/tree/5c479b82893db8263c6fc4fff4d1a8df6dc4f494). This is the app-side log of differences from Flutter, not a list of things Butler still needs to copy from T3 Code. Entries below cite the revision where the evidence was collected. They have not all been retested against the new pin; recheck a gap before relying on it as current.
+Butler uses [Incular `60c90ba`](https://github.com/FabortLabs/incular/tree/60c90ba18139ee8b4f599e015a0b45bfad6e10fc). This is the app-side log of differences from Flutter, not a list of things Butler still needs to copy from T3 Code. Entries below cite the revision where the evidence was collected. They have not all been retested against the new pin; recheck a gap before relying on it as current.
 
 When a gap affects Butler, record the Incular revision, platform or renderer if relevant, minimal reproduction, Flutter behavior, Incular behavior, and the proposed upstream fix. If it needs an Incular fix, log it here rather than adding a workaround to Butler. Continue independent Butler work and verify the framework fix before removing the entry from the open list. This includes behavior, functionality, accessibility, layout, typography, and colors. Mark a difference as source-verified, runtime-verified, or still under investigation. Recheck open entries when updating the Incular pin.
 

@@ -4,6 +4,11 @@ pub mod clone_runner;
 pub mod clone_stage;
 pub mod diff_metadata;
 pub mod diff_selection;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod editor_host;
+pub mod editor_launch;
+#[cfg(unix)]
+pub mod editor_probe;
 pub mod file_markdown_clipboard;
 pub mod file_markdown_links;
 pub mod file_markdown_source;
