@@ -2199,6 +2199,19 @@ fn file_breadcrumbs(
             } else {
                 MUTED
             });
+        // CSS sizes each crumb to its label plus 2px on either side,
+        // clamped at 160px. A centered button otherwise fills the loose
+        // maximum constraint and makes every ancestor 160px wide.
+        let width = (incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new(*name).style(style.clone()),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or_default()
+        .ceil()
+            + 4.0)
+            .min(160.0);
         let text = Text::new(*name)
             .soft_wrap(false)
             .max_lines(Some(1))
@@ -2212,20 +2225,23 @@ fn file_breadcrumbs(
         } else {
             let path = folder.clone();
             let navigate = navigate.clone();
-            Button::with_child(format!("Navigate to {name}"), text.into())
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .background(Color::TRANSPARENT)
-                        .height(16.0)
-                        .border_radius(4.0)
-                        .padding(EdgeInsets::symmetric(2.0, 0.0)),
-                )
-                .on_click(move || navigate(path.clone()))
+            let inner = Container::new()
+                .padding(EdgeInsets::symmetric(2.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT)
+                .child(text);
+            ActionSurface::with_child(inner)
+                .label(format!("Navigate to {name}"))
+                .mouse_cursor(MouseCursor::Click)
+                .hover_color(Color::rgba(244, 244, 245, 255))
+                .on_press(move || navigate(path.clone()))
                 .into()
         };
         labels.push(
-            ConstrainedBox::new(Constraints::new(0.0, 160.0, 0.0, f32::INFINITY), label).into(),
+            SizedBox::new()
+                .width(width)
+                .height(16.0)
+                .child(label)
+                .into(),
         );
     }
     let contents = Widget::from(

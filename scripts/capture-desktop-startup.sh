@@ -2054,7 +2054,7 @@ capture_native_file_breadcrumb_label() {
     "${capture[@]}" -window "$window" "$prefix-folder.png" || return 1
     # The full-width explorer puts its filter at the left of the pane,
     # and the original file remains in the separate tabs row above.
-    if settings_phrase "$prefix-folder.png" '270x42+746+72' 'Search files' 11 >/dev/null &&
+    if settings_phrase "$prefix-folder.png" '158x25+782+87' 'Search files' 7 >/dev/null &&
        settings_phrase "$prefix-folder.png" '286x35+745+0' deep-token.txt 11 >/dev/null &&
        coords=$(settings_phrase "$prefix-folder.png" "$crumbs" deep-token.txt 11); then break; fi
     sleep 0.30

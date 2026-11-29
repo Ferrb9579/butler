@@ -5947,6 +5947,53 @@ mod ui_tests {
             assert!(has("Open file: src/sub/folder-trail-source.txt"));
             sim.press(Code::Enter).unwrap();
             assert!(has("Edit file: src/sub/folder-trail-source.txt"));
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            let mut ancestor_bounds = std::collections::BTreeMap::new();
+            while let Some(id) = ids.pop() {
+                if let Some(node) = tree.node(id) {
+                    if matches!(
+                        node.label.as_deref(),
+                        Some("Navigate to Trail fixture" | "Navigate to src")
+                    ) {
+                        ancestor_bounds
+                            .insert(node.label.as_ref().unwrap().to_string(), node.bounds);
+                    }
+                    ids.extend(node.children.iter().copied());
+                }
+            }
+            send.send(ancestor_bounds).unwrap();
+        });
+        app.process_runtime_work();
+        let ancestor_bounds = receive.try_recv().unwrap();
+        let project_crumb = ancestor_bounds["Navigate to Trail fixture"];
+        let src_crumb = ancestor_bounds["Navigate to src"];
+        assert!(
+            (40.0..90.0).contains(&project_crumb.size.width),
+            "project takes its label width, not 160px"
+        );
+        assert!(
+            (15.0..32.0).contains(&src_crumb.size.width),
+            "short ancestor takes its label width, not 160px"
+        );
+        let chevron_lane = src_crumb.origin.x - project_crumb.origin.x - project_crumb.size.width;
+        assert!(
+            (19.5..20.5).contains(&chevron_lane),
+            "16px button and 2px margins on each side"
+        );
+        interact(&mut app, |sim| {
+            let has = |label: &str| {
+                (0..95).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
             sim.click("Navigate to src").unwrap();
             assert!(has("Show folder: src"));
             assert!(has("Collapse folder: src"));
