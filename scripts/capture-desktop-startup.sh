@@ -2104,7 +2104,16 @@ capture_native_file_breadcrumb_label() {
 # on the adjacent line, but only at the same left edge and line spacing.
 breadcrumb_tooltip_text() {
   local file=$1 expected=$2
-  settings_ocr "$file" '520x60+744+65' 6 |
+  # The current-path bubble sits farther right. Isolate it from the
+  # editor row that leaked into this OCR line in the archived Butler frame.
+  if [[ "$expected" == */* ]] &&
+     breadcrumb_tooltip_crop "$file" "$expected" '330x61+950+63'; then return 0; fi
+  breadcrumb_tooltip_crop "$file" "$expected" '520x60+744+65'
+}
+
+breadcrumb_tooltip_crop() {
+  local file=$1 expected=$2 crop=$3
+  settings_ocr "$file" "$crop" 6 |
     awk -F '\t' -v phrase="$expected" '
       BEGIN { n = split(tolower(phrase), want, " ") }
       $1 == 5 && $11 >= 20 && $12 != "" {

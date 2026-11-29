@@ -2263,14 +2263,19 @@ fn file_breadcrumbs(
         };
         // w-max min-w-full: short paths stay leading-aligned, and long
         // paths start scrolled to the current file rather than hiding it.
+        // T3's measured scroll viewport is 27px high, with its 20px
+        // breadcrumb triggers vertically centered. Its scrollbars are hidden.
         let scene = ConstrainedBox::new(
-            Constraints::new(width, f32::INFINITY, 0.0, f32::INFINITY),
+            Constraints::new(width, f32::INFINITY, 27.0, 27.0),
             contents.clone(),
         );
-        SingleChildScrollView::new(scene)
-            .scroll_direction(Axis::Horizontal)
-            .reverse(true)
-            .into()
+        incular::widgets::ScrollConfiguration::new(
+            SingleChildScrollView::new(scene)
+                .scroll_direction(Axis::Horizontal)
+                .reverse(true),
+        )
+        .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false))
+        .into()
     });
     incular::widgets::Semantics::new(view)
         .container(true)

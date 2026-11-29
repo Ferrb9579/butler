@@ -6227,6 +6227,11 @@ mod ui_tests {
                 (minimum..160.5).contains(&target.size.width),
                 "long label is clipped at 160px: {target:?}"
             );
+            let row_center = target.origin.y + target.size.height * 0.5;
+            assert!(
+                (row_center - 53.5).abs() <= 1.0,
+                "breadcrumb toolbar centers its labels at the reference height: {target:?}"
+            );
             let point = target.origin + Offset::new(70.0, target.size.height * 0.5);
             interact(&mut app, move |sim| sim.move_mouse_to(point).unwrap());
             thread::sleep(Duration::from_millis(680));

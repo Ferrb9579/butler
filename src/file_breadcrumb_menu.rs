@@ -458,7 +458,7 @@ impl MenuRow {
         .ceil();
         let graphic_lanes = match icon {
             MenuIcon::None => 0.0,
-            MenuIcon::Folder(_) => 40.0,
+            MenuIcon::Folder(_) => 38.0,
             _ => 20.0,
         };
         width + graphic_lanes + 16.0 + PADDING_AND_BORDER
@@ -490,7 +490,11 @@ impl MenuRow {
             MenuIcon::None => {}
             MenuIcon::Back => row.push(icon("arrow-left", 16.0, MUTED)),
             MenuIcon::Retry => row.push(icon("refresh-cw", 16.0, MUTED)),
-            MenuIcon::Folder(_) => row.push(icon("folder", 16.0, MUTED)),
+            MenuIcon::Folder(_) => row.push(icon(
+                "folder",
+                16.0,
+                Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 204),
+            )),
             MenuIcon::File(path) => row.push(file_tree_file(path, 16.0, MUTED)),
         }
         let label: Widget = Text::new(name.clone())
@@ -508,10 +512,19 @@ impl MenuRow {
         if matches!(graphic, MenuIcon::Folder(_)) {
             row.push(chevron());
         }
+        // T3 applies a negative 2px horizontal margin to glyphs; the
+        // measured first icon starts 6px inside an 8px padded item.
+        let has_icon = !matches!(graphic, MenuIcon::None);
+        let leading = if has_icon { 6.0 } else { 8.0 };
+        let trailing = if matches!(graphic, MenuIcon::Folder(_)) {
+            6.0
+        } else {
+            8.0
+        };
         let button = Button::with_child(
             name,
             Row::new(row)
-                .spacing(8.0)
+                .spacing(if has_icon { 6.0 } else { 8.0 })
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .into(),
         )
@@ -526,7 +539,7 @@ impl MenuRow {
                     Color::TRANSPARENT
                 })
                 .height(ROW_HEIGHT)
-                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .padding(EdgeInsets::only(leading, 0.0, trailing, 0.0))
                 .border_radius(4.0)
                 .alignment(Alignment::CENTER_LEFT),
         );
