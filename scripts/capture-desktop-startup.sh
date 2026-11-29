@@ -243,6 +243,9 @@ capture_one() (
     capture_native_root_depth "$window"
   elif [[ "$name" == t3-file-preview ]]; then
     capture_reference_file_preview "$window" || return 1
+    if ! capture_native_file_breadcrumb "$window" t3 /tmp/t3-launch-check-workspace; then
+      echo 'Optional native T3 breadcrumb menu did not verify' >&2
+    fi
     if ! capture_large_file_search "$window" t3; then
       echo 'Optional reference large-file search did not verify its control' >&2
     fi
@@ -253,6 +256,9 @@ capture_one() (
     local preview_done=1
     if capture_native_file_preview "$window"; then
       preview_done=0
+      if ! capture_native_file_breadcrumb "$window" butler "$runtime/project"; then
+        echo 'Optional native Butler breadcrumb menu did not verify' >&2
+      fi
       if capture_native_content_search "$window"; then
         if ! capture_native_file_tabs "$window"; then
           echo 'Optional native file tab switch did not verify' >&2
@@ -1973,6 +1979,49 @@ capture_reference_file_preview() {
   return 1
 }
 
+capture_native_file_breadcrumb() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-breadcrumb" coords x y tick
+  local source="$root/src/examples/deep-token.txt" menu_x menu_y menu_crop before
+  [[ "$app" == t3 && "$root" == /tmp/t3-launch-check-workspace ||
+      "$app" == butler && "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  touch "$prefix-unverified" || return 1
+  before=$(sha256sum "$source") || return 1
+  coords=$(settings_phrase "$out/$app-file-preview-opened.png" '260x29+750+39' src 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 788 && x <= 975 && y >= 44 && y <= 71 )) || return 1
+  # The reference's 16px arrow sits immediately after the 12px "src" label.
+  menu_x=$((x + 20))
+  menu_y=$((y + 11))
+  menu_crop="136x125+$((menu_x + 5))+$menu_y"
+  xdotool mousemove --window "$window" "$menu_x" "$y" click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-folder.png" || return 1
+    if coords=$(settings_phrase "$prefix-folder.png" "$menu_crop" examples 11); then break; fi
+    sleep 0.25
+  done
+  (( tick < 10 )) || { xdotool key Escape; return 1; }
+  read -r x y <<<"$coords"
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-nested.png" || return 1
+    if settings_phrase "$prefix-nested.png" "$menu_crop" 'Back to src' 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-nested.png" "$menu_crop" deep-token.txt 11); then break; fi
+    sleep 0.25
+  done
+  (( tick < 10 )) || { xdotool key Escape; return 1; }
+  read -r x y <<<"$coords"
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-file.png" || return 1
+    if settings_phrase "$prefix-file.png" '275x130+747+76' 'Unchanged nested tree' 11 >/dev/null; then break; fi
+    sleep 0.25
+  done
+  (( tick < 10 )) && [[ "$(sha256sum "$source")" == "$before" ]] || return 1
+  printf '%s
+' 'Breadcrumb arrow opened src; examples navigated within the menu and opened the exact nested fixture read-only.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$prefix-unverified"
+}
+
 seed_preview_workspace() {
   local root=$1 i
   # Both callers own a disposable root created by this capture runtime.
@@ -2872,6 +2921,9 @@ capture_native_file_markdown_table_keyboard() {
     sleep 0.22
   done
   (( tick < 14 )) || return 1
+  # Start the hover from outside the trigger. A keyboard selection may
+  # replace the icon while the pointer is over it, which is not a new enter.
+  xdotool mousemove 1390 890 || return 1
   xdotool key --clearmodifiers End Home Return || return 1
   for ((tick=0; tick<12; tick++)); do
     if timeout 3s xclip -selection clipboard -out >"$copy" 2>/dev/null && cmp -s -- "$target" "$copy"; then break; fi

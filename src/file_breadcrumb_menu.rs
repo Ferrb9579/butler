@@ -1,0 +1,527 @@
+//! Scoped FileBreadcrumbs folder contents menu for the pinned desktop UI.
+use crate::{
+    empty_workspace::{MUTED, RULE},
+    file_explorer::{Explorer, Listing},
+    settings_icons::{file_tree_file, icon},
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
+use incular::{
+    prelude::*,
+    widgets::{
+        BackdropFilter, ExcludeSemantics, MenuController, RawMenuAnchor, SelectionContainer,
+        Semantics,
+    },
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+#[derive(Clone, Default)]
+pub struct TrailMenus {
+    menus: Rc<RefCell<BTreeMap<PathBuf, FolderMenu>>>,
+}
+
+#[derive(Clone)]
+struct FolderMenu {
+    anchor: MenuController,
+    directory: Signal<PathBuf>,
+    active_row: Signal<Option<usize>>,
+    entry_direction: Signal<Option<bool>>,
+    viewport: ScrollController,
+    trigger: FocusNode,
+    keyboard: FocusNode,
+}
+
+impl FolderMenu {
+    fn new(directory: PathBuf) -> Self {
+        Self {
+            anchor: MenuController::new(),
+            directory: Signal::new(directory),
+            active_row: Signal::new(None),
+            entry_direction: Signal::new(None),
+            viewport: ScrollController::new(),
+            trigger: FocusNode::new(),
+            keyboard: FocusNode::new(),
+        }
+    }
+
+    fn choose_directory(&self, explorer: &Explorer, path: PathBuf) {
+        explorer.request_breadcrumb_listing(&path, false);
+        self.active_row.set(None);
+        self.viewport.jump_to(0.0);
+        self.directory.set(path);
+    }
+}
+
+const MIN_WIDTH: f32 = 160.0;
+const PADDING_AND_BORDER: f32 = 10.0;
+const SEPARATOR_HEIGHT: f32 = 9.0;
+const ROW_HEIGHT: f32 = 28.0;
+
+pub fn chevron() -> Widget {
+    icon("chevron-right", 14.0, Color::rgba(113, 113, 122, 153))
+}
+
+pub fn passive_arrow() -> Widget {
+    Container::new()
+        .width(16.0)
+        .height(20.0)
+        .margin(EdgeInsets::symmetric(2.0, 0.0))
+        .alignment(Alignment::CENTER)
+        .child(chevron())
+        .into()
+}
+
+impl TrailMenus {
+    pub fn arrow(
+        &self,
+        explorer: Explorer,
+        project: &str,
+        label: &str,
+        folder: PathBuf,
+        current: PathBuf,
+        open: Rc<dyn Fn(PathBuf)>,
+    ) -> Widget {
+        let state = self
+            .menus
+            .borrow_mut()
+            .entry(folder.clone())
+            .or_insert_with(|| FolderMenu::new(folder.clone()))
+            .clone();
+        let click = state.clone();
+        let click_explorer = explorer.clone();
+        let root = folder.clone();
+        let keyboard_trigger = state.clone();
+        let keyboard_explorer = explorer.clone();
+        let keyboard_folder = folder.clone();
+        let focus_on_open = state.keyboard.clone();
+        let project = project.to_owned();
+        let trigger = Button::with_child(format!("Browse {label}"), chevron())
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .background(Color::TRANSPARENT)
+                    .fixed_size(Size::new(16.0, 20.0))
+                    .border_radius(4.0)
+                    .padding(EdgeInsets::ZERO),
+            )
+            .on_click(move || {
+                if click.anchor.is_open() {
+                    click.anchor.close();
+                } else {
+                    click.entry_direction.set(None);
+                    click.choose_directory(&click_explorer, folder.clone());
+                    click.anchor.open(None);
+                }
+            });
+        let trigger = Focus::new(trigger)
+            .node(state.trigger.clone())
+            .include_semantics(false)
+            .skip_traversal(true)
+            .on_key_event(move |_, event| {
+                if !event.state.is_down() || event.is_composing {
+                    return KeyEventResult::Ignored;
+                }
+                let descending = match event.code {
+                    Code::ArrowUp => false,
+                    Code::ArrowDown => true,
+                    _ => return KeyEventResult::Ignored,
+                };
+                if !keyboard_trigger.anchor.is_open() {
+                    keyboard_trigger.choose_directory(&keyboard_explorer, keyboard_folder.clone());
+                    keyboard_trigger.entry_direction.set(Some(descending));
+                    keyboard_trigger.anchor.open(None);
+                }
+                KeyEventResult::Handled
+            });
+        let close = state.anchor.clone();
+        let panel = RawMenuAnchor::new(close.clone(), move |_, bounds| {
+            let folder = state.directory.get();
+            let mut rows = Vec::new();
+            let go_back = folder.parent()
+                .filter(|path| folder != root && path.starts_with(&root))
+                .map(|parent| {
+                    let back = parent.to_owned();
+                    let display = name_or_project(&back, &project);
+                    let menu = state.clone();
+                    let browser = explorer.clone();
+                    let action: Rc<dyn Fn()> = Rc::new(move || menu.choose_directory(&browser, back.clone()));
+                    rows.push(MenuRow::item(format!("Back to {display}"), MenuIcon::Back, action.clone()));
+                    rows.push(MenuRow::Separator);
+                    action
+                });
+            match explorer.breadcrumb_listing(&folder) {
+                Listing::Pending => rows.push(MenuRow::notice("Loading folder…")),
+                Listing::Failed(_) => {
+                    let browser = explorer.clone();
+                    rows.push(MenuRow::item("Retry loading folder", MenuIcon::Retry,
+                        Rc::new(move || browser.request_breadcrumb_listing(&folder, true))));
+                }
+                Listing::Ready(children) => {
+                    if children.entries.is_empty() {
+                        rows.push(MenuRow::notice(if children.truncated {
+                            "No entries from this folder are available in the partial workspace index."
+                        } else {
+                            "This folder is empty."
+                        }));
+                    }
+                    // The descriptor-based enumeration excludes symlinks. Build
+                    // the visible widgets lazily without imposing a second cap.
+                    for entry in &children.entries {
+                        let path = entry.path.clone();
+                        let label = name_or_project(&path, &project);
+                        if entry.directory {
+                            let menu = state.clone();
+                            let browser = explorer.clone();
+                            rows.push(MenuRow::item(label, MenuIcon::Folder,
+                                Rc::new(move || menu.choose_directory(&browser, path.clone()))));
+                        } else {
+                            let invoke = open.clone();
+                            let dismiss = close.clone();
+                            rows.push(MenuRow::file(label, path.clone(), path == current,
+                                Rc::new(move || { dismiss.close(); invoke(path.clone()); })));
+                        }
+                    }
+                    if children.truncated {
+                        rows.push(MenuRow::Separator);
+                        rows.push(MenuRow::notice("Some workspace entries are not shown."));
+                    }
+                }
+            }
+            let max_width = (bounds.overlay_size.width - 32.0).max(1.0);
+            let mut panel_width = MIN_WIDTH.min(max_width);
+            if panel_width < max_width {
+                for row in &rows {
+                    panel_width = panel_width.max(row.intrinsic_width().min(max_width));
+                    if panel_width >= max_width {
+                        break;
+                    }
+                }
+            }
+            let below = bounds.anchor_rect.origin.y + bounds.anchor_rect.size.height + 4.0;
+            let above = bounds.anchor_rect.origin.y - 4.0;
+            let below_space = (bounds.overlay_size.height - below - 5.0).max(0.0);
+            let above_space = (above - 5.0).max(0.0);
+            let desired_height = rows.iter().map(MenuRow::extent).sum::<f32>() + PADDING_AND_BORDER;
+            let place_below = desired_height <= below_space || below_space >= above_space;
+            let height = desired_height.min(if place_below { below_space } else { above_space }).max(1.0);
+            let top = if place_below { below } else { above - height }.max(5.0);
+            let rows: Rc<[MenuRow]> = rows.into();
+            let extents = rows.clone();
+            let visible = rows.clone();
+            let display = state.clone();
+            let keys = state.clone();
+            let list = ListView::builder(rows.len(), move |index| -> Widget {
+                let visible = visible.clone();
+                let display = display.clone();
+                Builder::new(move |_| {
+                    let active = display.active_row.get().or_else(|| {
+                        display.entry_direction.get().and_then(|down| edge(&visible, down))
+                    }) == Some(index);
+                    visible[index].widget(active)
+                }).into()
+            }).item_extent_builder(move |index| extents[index].extent()).controller(state.viewport.clone());
+            let content = Focus::new(list).node(state.keyboard.clone())
+                .include_semantics(false).skip_traversal(true)
+                .on_key_event(move |_, event| {
+                    if !event.state.is_down() || event.is_composing {
+                        return KeyEventResult::Ignored;
+                    }
+                    let active = keys.active_row.get().or_else(|| {
+                        keys.entry_direction.get().and_then(|down| edge(&rows, down))
+                    });
+                    let index = match event.code {
+                        Code::ArrowLeft if go_back.is_some() => {
+                            if let Some(back) = &go_back { back(); }
+                            keys.keyboard.request_focus();
+                            return KeyEventResult::Handled;
+                        }
+                        Code::Escape => {
+                            keys.anchor.close();
+                            keys.trigger.request_focus();
+                            return KeyEventResult::Handled;
+                        }
+                        Code::Home => edge(&rows, true),
+                        Code::End => edge(&rows, false),
+                        Code::ArrowDown => next(&rows, active, true),
+                        Code::ArrowUp => next(&rows, active, false),
+                        Code::Enter | Code::NumpadEnter | Code::Space => {
+                            if let Some(action) = active.and_then(|i| rows.get(i)).and_then(MenuRow::action) {
+                                action();
+                            }
+                            return KeyEventResult::Handled;
+                        }
+                        _ => return KeyEventResult::Ignored,
+                    };
+                    if let Some(index) = index {
+                        keys.active_row.set(Some(index));
+                        keys.keyboard.request_focus();
+                        let top = rows.iter().take(index).map(MenuRow::extent).sum::<f32>();
+                        let bottom = top + rows[index].extent();
+                        let offset = keys.viewport.offset();
+                        let extent = keys.viewport.viewport_extent();
+                        if top < offset {
+                            keys.viewport.jump_to(top);
+                        } else if bottom > offset + extent {
+                            keys.viewport.jump_to(bottom - extent);
+                        }
+                    }
+                    KeyEventResult::Handled
+                });
+            let panel = Container::new().width(panel_width).height(height)
+                .padding(EdgeInsets::all(4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::rgba(255, 255, 255, 213))
+                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                        .border_radius(BorderRadius::circular(8.0)),
+                )
+                .child(content);
+            use incular::rendering::{ColorFilter, ImageFilter};
+            let glass = BackdropFilter::image_filter(ImageFilter::compose(
+                ImageFilter::color(ColorFilter::saturation(1.14)), ImageFilter::blur(12.0, 12.0),
+            ), panel).expect("supported reference popup effects");
+            let panel = Container::new().width(panel_width).height(height)
+                .decoration(BoxDecoration::new().border_radius(BorderRadius::circular(8.0))
+                    .box_shadow([BoxShadow::new(Color::rgba(0,0,0,140),Offset::new(0.0,16.0),40.0,-18.0)]))
+                .child(ClipRRect::new(8.0, glass));
+            let x = bounds.anchor_rect.origin.x.clamp(5.0, (bounds.overlay_size.width-panel_width-5.0).max(5.0));
+            let dismiss = close.clone();
+            let panel = TapRegion::new(Semantics::new(SelectionContainer::disabled(panel))
+                .container(true).role(SemanticRole::Menu))
+                .group_id(bounds.tap_region_group_id.clone())
+                .on_tap_outside(move |_| dismiss.close());
+            Stack::new([Positioned::new(panel).left(x).top(top).width(panel_width)]).into()
+        }).on_open(move || focus_on_open.request_focus()).child(trigger);
+        Container::new()
+            .margin(EdgeInsets::symmetric(2.0, 0.0))
+            .child(panel)
+            .into()
+    }
+}
+
+fn name_or_project(path: &Path, project: &str) -> String {
+    path.file_name()
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_else(|| project.to_owned())
+}
+
+#[derive(Clone)]
+enum MenuIcon {
+    None,
+    Back,
+    Retry,
+    Folder,
+    File(PathBuf),
+}
+
+#[derive(Clone)]
+enum MenuRow {
+    Separator,
+    Item {
+        name: String,
+        icon: MenuIcon,
+        checked: Option<bool>,
+        action: Option<Rc<dyn Fn()>>,
+    },
+}
+
+impl MenuRow {
+    fn item(name: impl Into<String>, icon: MenuIcon, action: Rc<dyn Fn()>) -> Self {
+        Self::Item {
+            name: name.into(),
+            icon,
+            checked: None,
+            action: Some(action),
+        }
+    }
+
+    fn file(name: String, path: PathBuf, selected: bool, action: Rc<dyn Fn()>) -> Self {
+        Self::Item {
+            name,
+            icon: MenuIcon::File(path),
+            checked: Some(selected),
+            action: Some(action),
+        }
+    }
+
+    fn notice(name: &str) -> Self {
+        Self::Item {
+            name: name.into(),
+            icon: MenuIcon::None,
+            checked: None,
+            action: None,
+        }
+    }
+
+    fn extent(&self) -> f32 {
+        if matches!(self, Self::Separator) {
+            SEPARATOR_HEIGHT
+        } else {
+            ROW_HEIGHT
+        }
+    }
+
+    fn intrinsic_width(&self) -> f32 {
+        let Self::Item { name, icon, .. } = self else {
+            return 0.0;
+        };
+        let width = incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new(name).style(menu_text()),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or_default()
+        .ceil();
+        let graphic_lanes = match icon {
+            MenuIcon::None => 0.0,
+            MenuIcon::Folder => 40.0,
+            _ => 20.0,
+        };
+        width + graphic_lanes + 16.0 + PADDING_AND_BORDER
+    }
+
+    fn action(&self) -> Option<&Rc<dyn Fn()>> {
+        match self {
+            Self::Item { action, .. } => action.as_ref(),
+            Self::Separator => None,
+        }
+    }
+
+    fn widget(&self, active: bool) -> Widget {
+        let Self::Item {
+            name,
+            icon: graphic,
+            checked,
+            action,
+        } = self
+        else {
+            return Container::new()
+                .height(1.0)
+                .margin(EdgeInsets::symmetric(0.0, 4.0))
+                .color(RULE)
+                .into();
+        };
+        let mut row = Vec::new();
+        match graphic {
+            MenuIcon::None => {}
+            MenuIcon::Back => row.push(icon("arrow-left", 16.0, MUTED)),
+            MenuIcon::Retry => row.push(icon("refresh-cw", 16.0, MUTED)),
+            MenuIcon::Folder => row.push(icon("folder", 16.0, MUTED)),
+            MenuIcon::File(path) => row.push(file_tree_file(path, 16.0, MUTED)),
+        }
+        row.push(
+            Expanded::new(
+                Text::new(name.clone())
+                    .max_lines(Some(1))
+                    .overflow(TextOverflow::Ellipsis)
+                    .style(menu_text()),
+            )
+            .into(),
+        );
+        if matches!(graphic, MenuIcon::Folder) {
+            row.push(chevron());
+        }
+        let button = Button::with_child(
+            name,
+            Row::new(row)
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(if active {
+                    Color::rgba(244, 244, 245, 255)
+                } else if *checked == Some(true) {
+                    Color::rgba(24, 24, 27, 20)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .height(ROW_HEIGHT)
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .border_radius(4.0)
+                .alignment(Alignment::CENTER_LEFT),
+        );
+        let enabled = action.is_some();
+        let row = if let Some(invoke) = action.clone() {
+            button.on_click(move || invoke())
+        } else {
+            button.enabled(false)
+        };
+        let focus = FocusNode::new();
+        let semantic_focus = focus.clone();
+        let mut semantics = Semantics::new(ExcludeSemantics::new(row))
+            .container(true)
+            .label(name)
+            .role(if checked.is_some() {
+                SemanticRole::MenuItemRadio
+            } else {
+                SemanticRole::MenuItem
+            })
+            .enabled(enabled)
+            .focusable(enabled);
+        if let Some(checked) = *checked {
+            semantics = semantics.checked(checked).selected(checked);
+        }
+        if let Some(invoke) = action.clone() {
+            let tap = invoke.clone();
+            semantics = semantics
+                .on_focus(move || semantic_focus.request_focus())
+                .on_tap(move || tap());
+            return Focus::new(semantics)
+                .node(focus)
+                .include_semantics(false)
+                .on_key_event(move |_, event| {
+                    if event.state.is_down()
+                        && !event.is_composing
+                        && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                    {
+                        invoke();
+                        return KeyEventResult::Handled;
+                    }
+                    KeyEventResult::Ignored
+                })
+                .into();
+        }
+        semantics.into()
+    }
+}
+
+fn menu_text() -> TextStyle {
+    crate::typography::interface()
+        .font_size(14.0)
+        .line_height_absolute(20.0)
+        .color(Color::rgba(24, 24, 27, 255))
+}
+
+fn edge(rows: &[MenuRow], forward: bool) -> Option<usize> {
+    if forward {
+        rows.iter().position(|row| row.action().is_some())
+    } else {
+        rows.iter().rposition(|row| row.action().is_some())
+    }
+}
+
+fn next(rows: &[MenuRow], active: Option<usize>, forward: bool) -> Option<usize> {
+    active
+        .and_then(|index| {
+            if forward {
+                rows.iter()
+                    .enumerate()
+                    .skip(index + 1)
+                    .find(|(_, row)| row.action().is_some())
+                    .map(|(i, _)| i)
+            } else {
+                rows.get(..index)?
+                    .iter()
+                    .rposition(|row| row.action().is_some())
+            }
+        })
+        .or_else(|| edge(rows, forward))
+}

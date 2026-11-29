@@ -18,7 +18,7 @@ use std::{
 };
 
 #[derive(Clone)]
-enum Listing {
+pub(crate) enum Listing {
     Pending,
     Ready(Rc<ExplorerChildren>),
     Failed(String),
@@ -108,6 +108,23 @@ impl Explorer {
 
     fn bump(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
+    }
+
+    pub(crate) fn request_breadcrumb_listing(&self, folder: &Path, refresh: bool) {
+        let key = (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf());
+        if refresh || !self.listings.borrow().contains_key(&key) {
+            self.load(key);
+        }
+    }
+
+    pub(crate) fn breadcrumb_listing(&self, folder: &Path) -> Listing {
+        self.revision.get();
+        let key = (!folder.as_os_str().is_empty()).then(|| folder.to_path_buf());
+        self.listings
+            .borrow()
+            .get(&key)
+            .map(|(_, status)| status.clone())
+            .unwrap_or(Listing::Pending)
     }
 
     pub fn poll(&self, cx: &incular::runtime::BuildContext) {

@@ -104,6 +104,7 @@ struct FileViewport {
     scroll: ScrollController,
     content_focus: FocusNode,
     markdown_selection: crate::file_markdown_view::Selection,
+    breadcrumb_menus: crate::file_breadcrumb_menu::TrailMenus,
     reveal_positioned: Rc<Cell<bool>>,
 }
 
@@ -614,6 +615,7 @@ impl Files {
                 scroll: ScrollController::new().with_initial_scroll_offset(offset),
                 content_focus,
                 markdown_selection: Default::default(),
+                breadcrumb_menus: Default::default(),
                 reveal_positioned: Default::default(),
             },
         );
@@ -875,7 +877,22 @@ impl Files {
         let toggle_explorer = self.show_explorer.clone();
         let explorer_profile = self.explorer_profile.clone();
         let explorer_resize = self.explorer_resize.clone();
-        let breadcrumb_path = file_breadcrumbs(project, &location);
+        let trail_menus = self
+            .preview_scrolls
+            .borrow()
+            .get(&active.key)
+            .map(|view| view.breadcrumb_menus.clone())
+            .unwrap_or_default();
+        let trail_explorer = self.explorers.borrow().get(root).cloned();
+        let trail_files = self.clone();
+        let trail_root = root.to_path_buf();
+        let breadcrumb_path = file_breadcrumbs(
+            project,
+            &location,
+            trail_menus,
+            trail_explorer,
+            Rc::new(move |path| trail_files.open_path(trail_root.clone(), thread, path, None)),
+        );
         let wrap = self
             .wrap_overrides
             .get()
@@ -1982,7 +1999,13 @@ impl Files {
     }
 }
 
-fn file_breadcrumbs(project: &str, location: &str) -> Widget {
+fn file_breadcrumbs(
+    project: &str,
+    location: &str,
+    menus: crate::file_breadcrumb_menu::TrailMenus,
+    explorer: Option<crate::file_explorer::Explorer>,
+    open: Rc<dyn Fn(PathBuf)>,
+) -> Widget {
     let paths = std::iter::once(project)
         .chain(
             location
@@ -1991,20 +2014,24 @@ fn file_breadcrumbs(project: &str, location: &str) -> Widget {
         )
         .collect::<Vec<_>>();
     let mut labels: Vec<Widget> = Vec::with_capacity(paths.len() * 2);
+    let current = PathBuf::from(location);
+    let mut folder = PathBuf::new();
     for (index, name) in paths.iter().enumerate() {
         let active = index + 1 == paths.len();
         if index != 0 {
-            // Shipped FolderContentsMenu trigger: mx-0.5, 16×20 box,
-            // with the same original 14px chevron within it.
-            labels.push(
-                Container::new()
-                    .width(16.0)
-                    .height(20.0)
-                    .margin(EdgeInsets::symmetric(2.0, 0.0))
-                    .alignment(Alignment::CENTER)
-                    .child(icon("chevron-right", 14.0, Color::rgba(113, 113, 122, 153)))
-                    .into(),
-            );
+            labels.push(if let Some(explorer) = &explorer {
+                menus.arrow(
+                    explorer.clone(),
+                    project,
+                    paths[index - 1],
+                    folder.clone(),
+                    current.clone(),
+                    open.clone(),
+                )
+            } else {
+                crate::file_breadcrumb_menu::passive_arrow()
+            });
+            folder.push(name);
         }
         let style = crate::typography::interface()
             .font_size(12.0)

@@ -1,7 +1,7 @@
 //! Byte-accurate file Markdown source utilities for the pinned T3 preview.
 //! Rendering and saving are separate so source offsets cannot be guessed
 //! from already-rendered text or changed by normalization.
-use crate::file_markdown_links::FileReference;
+use crate::file_markdown_links::{FileReference, inline_code_candidate};
 pub use pulldown_cmark::BlockQuoteKind as AlertKind;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
@@ -545,27 +545,11 @@ fn inline_event(block: &mut BlockBuilder, event: Event<'_>, raw: &str) -> Option
             block.push_text(&text);
         }
         Event::Code(code) => {
-            let token = code.trim();
-            // Leave possible implicit file chips on the source route. T3
-            // only treats a no-position token as a path when it has a
-            // separator; ordinary dotted identifiers stay monospace.
-            let position = token.rsplit_once(':').is_some_and(|(prefix, tail)| {
-                !prefix.is_empty() && !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit())
-            });
-            let possible_chip = !token.contains('`')
-                && (!token.chars().any(char::is_whitespace)
-                    || token.starts_with('/')
-                    || token.as_bytes().get(1) == Some(&b':'))
-                && (token.contains(['/', '\\']) || position);
-            if possible_chip {
-                // The narrow, workspace-relative subset of T3's inline code
-                // links shares the same bounded path parser as explicit links.
-                // Bare subpaths name workspace files; ./ and ../ stay
-                // relative to the current Markdown document.
+            if let Some(normalized) = inline_code_candidate(&code) {
+                let token = code.trim();
                 if token.contains(['#', '?']) {
                     return None;
                 }
-                let normalized = token.replace('\\', "/");
                 let target = FileReference::parse(&normalized)?;
                 let from_workspace_root = normalized.contains('/')
                     && !normalized.starts_with("./")
@@ -984,6 +968,29 @@ mod tests {
         }
         assert!(preview_blocks("Try `/host/notes.md` before continuing.").is_none());
         assert!(preview_blocks("Try `object.property` before continuing.").is_some());
+    }
+
+    #[test]
+    fn inline_code_classification_does_not_turn_slash_expressions_into_file_chips() {
+        let blocks =
+            preview_blocks("Keep `CI/CD`, open `src/main.rs:64` and `build/Makefile`.").unwrap();
+        let [PreviewBlock::Paragraph(runs)] = blocks.as_slice() else {
+            panic!()
+        };
+        let plain = runs.iter().find(|run| run.text == "CI/CD").unwrap();
+        assert!(plain.style.code && plain.link.is_none());
+        let files = runs
+            .iter()
+            .filter_map(|run| run.link.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].target.line, Some(64));
+        assert_eq!(files[1].target.basename(), "Makefile");
+        assert!(files.iter().all(|link| link.from_workspace_root));
+        assert!(
+            preview_blocks("See [label](CI/CD).").is_some(),
+            "explicit destinations remain independent"
+        );
     }
 
     #[test]

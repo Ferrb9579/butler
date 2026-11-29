@@ -78,45 +78,37 @@ fn unescape_path(raw: &str) -> Option<String> {
     .then_some(path)
 }
 
-fn looks_local(raw: &str) -> bool {
-    if raw.starts_with("./") || raw.starts_with("../") || raw.contains('/') {
-        return true;
-    }
-    // A bare domain is not an implicitly relative file. An explicit
-    // `./` or parent directory still names a local file of that suffix.
-    if !raw.contains(char::is_whitespace)
-        && let Some((_, tld)) = raw.rsplit_once('.')
-        && matches!(
-            tld.to_ascii_lowercase().as_str(),
-            "com"
-                | "net"
-                | "org"
-                | "io"
-                | "dev"
-                | "app"
-                | "ai"
-                | "co"
-                | "edu"
-                | "gov"
-                | "mil"
-                | "info"
-                | "biz"
-                | "xyz"
-                | "me"
-                | "tv"
-                | "gg"
-                | "chat"
-                | "cloud"
-                | "site"
-                | "online"
-                | "tech"
-                | "store"
-                | "link"
-        )
-    {
-        return false;
-    }
+fn is_generic_tld(value: &str) -> bool {
+    matches!(
+        value,
+        "com"
+            | "net"
+            | "org"
+            | "io"
+            | "dev"
+            | "app"
+            | "ai"
+            | "co"
+            | "edu"
+            | "gov"
+            | "mil"
+            | "info"
+            | "biz"
+            | "xyz"
+            | "me"
+            | "tv"
+            | "gg"
+            | "chat"
+            | "cloud"
+            | "site"
+            | "online"
+            | "tech"
+            | "store"
+            | "link"
+    )
+}
 
+fn is_named_file(raw: &str) -> bool {
     matches!(
         raw,
         "Makefile"
@@ -146,13 +138,203 @@ fn looks_local(raw: &str) -> bool {
             | "CHANGELOG"
             | "README"
             | "CODEOWNERS"
-    ) || raw.rsplit_once('.').is_some_and(|(stem, suffix)| {
-        !stem.is_empty()
-            && !suffix.is_empty()
+    )
+}
+
+fn looks_local(raw: &str) -> bool {
+    if raw.starts_with("./") || raw.starts_with("../") || raw.contains('/') {
+        return true;
+    }
+    // A bare domain is not an implicitly relative file. An explicit
+    // `./` or parent directory still names a local file of that suffix.
+    if !raw.contains(char::is_whitespace)
+        && let Some((_, tld)) = raw.rsplit_once('.')
+        && is_generic_tld(&tld.to_ascii_lowercase())
+    {
+        return false;
+    }
+    is_named_file(raw)
+        || raw.rsplit_once('.').is_some_and(|(stem, suffix)| {
+            !stem.is_empty()
+                && !suffix.is_empty()
+                && suffix
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+        })
+}
+
+fn inline_hostname(segment: &str, has_position: bool) -> bool {
+    if segment.starts_with('.') {
+        return false;
+    }
+    let lower = segment.to_ascii_lowercase();
+    if lower == "localhost" {
+        return true;
+    }
+    let Some((_, tld)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    if lower
+        .split('.')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    is_generic_tld(tld)
+        || (!has_position
+            && matches!(
+                tld,
+                "uk" | "de"
+                    | "fr"
+                    | "nl"
+                    | "se"
+                    | "no"
+                    | "fi"
+                    | "dk"
+                    | "pl"
+                    | "ch"
+                    | "at"
+                    | "be"
+                    | "es"
+                    | "it"
+                    | "pt"
+                    | "eu"
+                    | "us"
+                    | "ca"
+                    | "au"
+                    | "nz"
+                    | "jp"
+                    | "kr"
+                    | "cn"
+                    | "br"
+                    | "ru"
+                    | "mx"
+                    | "ie"
+                    | "cz"
+                    | "tr"
+                    | "sg"
+                    | "hk"
+                    | "cc"
+            ))
+}
+
+fn ascii_file_extension(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, suffix)| {
+        !suffix.is_empty()
             && suffix
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     })
+}
+
+fn spaced_absolute_file_path(path: &str, root: &str) -> bool {
+    use std::sync::LazyLock;
+    static WORD: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{M}\p{N}._$+@()\[\]-]+$").unwrap());
+    let body = &path[root.len()..];
+    let Some(first_space) = body.find(' ') else {
+        return false;
+    };
+    if body.ends_with("//") {
+        return false;
+    }
+    let body_without_trailing_slash = body.strip_suffix('/').unwrap_or(body);
+    if !body_without_trailing_slash.split('/').all(|segment| {
+        segment.split(' ').enumerate().all(|(index, word)| {
+            WORD.is_match(word)
+                && !(index > 0
+                    && word.starts_with('-')
+                    && word
+                        .trim_start_matches('-')
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphabetic))
+        })
+    }) {
+        return false;
+    }
+    if body[..first_space]
+        .rsplit_once('/')
+        .is_some_and(|(dirs, _)| dirs.split('/').any(|part| matches!(part, "bin" | "sbin")))
+    {
+        return false;
+    }
+    if root == "/"
+        && !body[first_space..].contains('/')
+        && !body.starts_with("Users/")
+        && !body.starts_with("home/")
+    {
+        return false;
+    }
+    let name = body.rsplit('/').next().unwrap_or("");
+    body.ends_with('/') || ascii_file_extension(name) || is_named_file(name)
+}
+
+/// Advisory classification from the pinned T3 inline-code path heuristic.
+/// This does not authorize a path or change explicit Markdown destinations.
+/// The eventual open still runs the independent workspace-only path parser.
+pub(crate) fn inline_code_candidate(raw: &str) -> Option<String> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static POSITION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r":[0-9]+(?::[0-9]+|-[0-9]+)?$").unwrap());
+    static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]\.[0-9][^.]*$").unwrap());
+    let token = raw.trim();
+    if token.is_empty() || token.contains('`') {
+        return None;
+    }
+    let normalized = token.replace('\\', "/");
+    let pos = POSITION.find(&normalized);
+    let path = pos.map_or(normalized.as_str(), |m| &normalized[..m.start()]);
+    let separator = path.contains('/');
+    if !separator && pos.is_none() {
+        return None;
+    }
+    if path
+        .split('/')
+        .any(|part| part == "…" || (part.len() >= 3 && part.bytes().all(|b| b == b'.')))
+    {
+        return None;
+    }
+    let windows_drive = path.as_bytes().get(0..3).is_some_and(|bytes| {
+        bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
+    });
+    let root = if windows_drive {
+        Some(&path[..3])
+    } else if path.starts_with("~/") {
+        Some("~/")
+    } else if path.starts_with('/') {
+        Some("/")
+    } else {
+        None
+    };
+    if token.chars().any(char::is_whitespace)
+        && !root.is_some_and(|prefix| spaced_absolute_file_path(path, prefix))
+    {
+        return None;
+    }
+    if root.is_some() || path.starts_with("./") || path.starts_with("../") {
+        return Some(normalized);
+    }
+    if path.ends_with('/') || inline_hostname(path.split('/').next()?, pos.is_some()) {
+        return None;
+    }
+    let name = path.rsplit('/').next()?;
+    if VERSION.is_match(name) {
+        return None;
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, suffix)| suffix)
+        .filter(|suffix| !suffix.is_empty());
+    let ascii_extension = ascii_file_extension(name);
+    if !ascii_extension
+        && !is_named_file(name)
+        && (pos.is_none() || (separator && extension.is_none()))
+    {
+        return None;
+    }
+    Some(normalized)
 }
 
 impl FileReference {
@@ -265,6 +447,14 @@ impl FileReference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaced_absolute_code_patterns_exclude_commands_and_preserve_path_classification() {
+        assert!(inline_code_candidate("/usr/bin/python3 -m venv .venv").is_none());
+        assert!(inline_code_candidate("/usr/local/bin/node server.js").is_none());
+        assert!(inline_code_candidate("/Users/me/Mobile Documents/a - b.md").is_some());
+        assert!(inline_code_candidate("C:\\Users\\Me\\My Documents\\file.txt:14").is_some());
+    }
 
     #[test]
     fn accepts_markdown_relative_links_with_percent_encoded_utf8_and_exact_line_metadata() {

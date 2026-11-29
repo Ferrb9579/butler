@@ -4,6 +4,8 @@ mod branch_lookup;
 mod composer_drafts;
 mod empty_workspace;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod file_breadcrumb_menu;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_editor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_explorer;
@@ -5813,6 +5815,94 @@ mod ui_tests {
                 fs::read(&target).unwrap() == b"Typed after explicit reload"
             }));
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn file_breadcrumb_dropdown_reads_only_the_selected_folder_and_opens_a_sibling() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::write(
+            root.join("src/original-source.txt"),
+            "Original workspace fixture.",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/neighbor-source.txt"),
+            "Neighbor workspace fixture.",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/nested/child-source.txt"),
+            "Nested workspace fixture.",
+        )
+        .unwrap();
+        fs::write(root.join("outside-folder.txt"), "Outside the menu folder.").unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Breadcrumb fixture")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, move |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let has = |label: &str| {
+                (0..95).any(|_| {
+                    if sim.focus(label).is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    false
+                })
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("original-source").unwrap();
+            assert!(has("Open file: src/original-source.txt"));
+            sim.press(Code::Enter).unwrap();
+            assert!(has("Edit file: src/original-source.txt"));
+            sim.click("Browse src").unwrap();
+            assert!(has("neighbor-source.txt"));
+            assert!(sim.focus("outside-folder.txt").is_err());
+            assert!(has("nested"));
+            sim.press(Code::Enter).unwrap();
+            assert!(has("child-source.txt"));
+            assert!(sim.focus("neighbor-source.txt").is_err());
+            sim.press(Code::ArrowLeft).unwrap();
+            assert!(has("neighbor-source.txt"));
+            sim.press(Code::End).unwrap();
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("neighbor-source.txt").is_err());
+            sim.click("Browse src").unwrap();
+            assert!(has("neighbor-source.txt"));
+            sim.click("neighbor-source.txt").unwrap();
+            assert!(has("Edit file: src/neighbor-source.txt"));
+        });
+        let window = app.primary_window();
+        app.run_window_frame_at(
+            window,
+            Constraints::tight(Size::new(1280.0, 800.0)),
+            std::time::Instant::now(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            !app.transient_surfaces(window)
+                .iter()
+                .any(|surface| surface.role == TransientRole::Menu)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/neighbor-source.txt")).unwrap(),
+            "Neighbor workspace fixture."
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
