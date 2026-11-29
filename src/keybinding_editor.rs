@@ -19,7 +19,7 @@ use incular::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[path = "keybinding_inline_editor.rs"]
@@ -33,6 +33,9 @@ use condition_editor::ConditionEditor;
 #[path = "keybinding_scroll_arrows.rs"]
 mod scroll_arrows;
 use scroll_arrows::{Direction, LIST_PADDING, ScrollArrows};
+#[path = "keybinding_typeahead.rs"]
+mod typeahead;
+use typeahead::Typeahead;
 
 const SAVE_FILL: Color = Color::rgba(27, 78, 216, 255);
 
@@ -173,7 +176,7 @@ pub(super) struct Editor {
     command_touch_open: Signal<bool>,
     command_touch_candidate: Rc<Cell<bool>>,
     command_initial_reveal: Rc<Cell<Option<usize>>>,
-    command_prefix: Rc<RefCell<Option<(Instant, String)>>>,
+    command_prefix: Rc<RefCell<Typeahead>>,
     condition: ConditionEditor,
 }
 
@@ -306,13 +309,16 @@ impl Editor {
         }
     }
 
-    fn open_command_menu(&self, from_touch: bool, from_arrow: Option<Code>) {
-        let selected = self.draft.get().command().and_then(|id| {
+    fn draft_command_index(&self) -> Option<usize> {
+        self.draft.get().command().and_then(|id| {
             command_options()
                 .iter()
                 .position(|(candidate, _)| *candidate == id)
-        });
-        let initial = selected.unwrap_or_else(|| {
+        })
+    }
+
+    fn open_command_menu(&self, from_touch: bool, from_arrow: Option<Code>) {
+        let initial = self.draft_command_index().unwrap_or_else(|| {
             if from_arrow == Some(Code::ArrowUp) {
                 command_options().len() - 1
             } else {
@@ -326,7 +332,7 @@ impl Editor {
             .set(keyboard_open.then_some(initial));
         self.command_index.set(initial);
         self.command_highlight.set(keyboard_open);
-        self.command_prefix.borrow_mut().take();
+        self.command_prefix.borrow_mut().reset();
         self.command_focus.request_focus();
         self.commands.open(None);
     }
@@ -501,16 +507,45 @@ impl Editor {
                             return KeyEventResult::Ignored;
                         }
                         key.command_touch_candidate.set(false);
+                        let now = Instant::now();
+                        let unmodified = !event.modifiers.ctrl()
+                            && !event.modifiers.meta()
+                            && !event.modifiers.alt();
+                        let character = match &event.key {
+                            KeyboardKey::Character(text)
+                                if unmodified && text.encode_utf16().count() == 1 =>
+                            {
+                                Some(text.as_str())
+                            }
+                            _ => None,
+                        };
                         if !key.commands.is_open() {
                             if matches!(event.code, Code::ArrowUp | Code::ArrowDown) {
                                 key.open_command_menu(false, Some(event.code));
                                 return KeyEventResult::Handled;
+                            }
+                            // Closed Select typeahead commits a draft value.
+                            // Open Select typeahead below only moves the highlight.
+                            if let Some(character) = character.filter(|value| *value != " ") {
+                                let selected = key.draft_command_index();
+                                let found = key.command_prefix.borrow_mut().find(
+                                    character,
+                                    command_options(),
+                                    selected,
+                                    None,
+                                    now,
+                                );
+                                if let Some(found) = found {
+                                    key.choose(found);
+                                    return KeyEventResult::Handled;
+                                }
                             }
                             return KeyEventResult::Ignored;
                         }
                         key.command_scroll_arrows.stop();
                         let index = key.command_index.get();
                         let highlighted = key.command_highlight.get();
+                        let typing = key.command_prefix.borrow_mut().is_typing(now);
                         let last = command_options().len() - 1;
                         let next = match event.code {
                             // Base UI Select's useListNavigation defaults
@@ -530,51 +565,29 @@ impl Editor {
                                     KeyEventResult::Handled
                                 };
                             }
-                            Code::Enter | Code::Space => {
+                            Code::Enter => {
+                                key.choose(index);
+                                return KeyEventResult::Handled;
+                            }
+                            Code::Space if !typing => {
                                 key.choose(index);
                                 return KeyEventResult::Handled;
                             }
                             _ => {
-                                let KeyboardKey::Character(character) = &event.key else {
+                                let Some(character) = character else {
                                     return KeyEventResult::Ignored;
                                 };
-                                if event.modifiers.ctrl()
-                                    || event.modifiers.meta()
-                                    || event.modifiers.alt()
-                                    || character.is_empty()
-                                {
-                                    return KeyEventResult::Ignored;
-                                }
-                                let mut prefix = key.command_prefix.borrow_mut();
-                                let now = Instant::now();
-                                let letter = character.to_lowercase();
-                                prefix.get_or_insert_with(|| (now, String::new()));
-                                if prefix.as_ref().is_some_and(|(previous, _)| {
-                                    now.duration_since(*previous) > Duration::from_millis(700)
-                                }) {
-                                    *prefix = Some((now, String::new()));
-                                }
-                                let (previous, text) = prefix.as_mut().expect("prefix initialized");
-                                let same_repeat = !text.is_empty()
-                                    && text
-                                        .chars()
-                                        .all(|character| letter == character.to_string());
-                                text.push_str(&letter);
-                                *previous = now;
-                                let needle = if same_repeat {
-                                    letter.as_str()
-                                } else {
-                                    text.as_str()
+                                let selected = key.draft_command_index();
+                                let Some(found) = key.command_prefix.borrow_mut().find(
+                                    character,
+                                    command_options(),
+                                    selected,
+                                    highlighted.then_some(index),
+                                    now,
+                                ) else {
+                                    return KeyEventResult::Handled;
                                 };
-                                (1..=last + 1)
-                                    .map(|step| (index + step) % (last + 1))
-                                    .find(|candidate| {
-                                        command_options()[*candidate]
-                                            .1
-                                            .to_lowercase()
-                                            .starts_with(needle)
-                                    })
-                                    .unwrap_or(index)
+                                found
                             }
                         };
                         key.command_index.set(next);
@@ -732,6 +745,7 @@ mod appearance_tests {
         rendering::{Brush, PaintCommand},
         runtime::Runtime,
     };
+    use std::time::Duration;
 
     #[test]
     fn mounted_command_scroll_arrows_wait_for_mouse_motion_and_cancel_on_exit_or_close() {
@@ -1048,6 +1062,85 @@ mod appearance_tests {
             editor.draft.get().command(),
             Some(command_options()[last].0)
         );
+    }
+
+    #[test]
+    fn mounted_command_typeahead_only_commits_when_closed_or_enter_is_pressed() {
+        use incular::{
+            core::{InputEvent, KeyboardEvent, NamedKey},
+            platform::{PlatformEvent, WindowEvent},
+            runtime::Application,
+        };
+        crate::typography::register();
+        let editor = Editor::new();
+        let control = editor.clone();
+        let mut app = Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                Stack::new([Positioned::new(control.command_choice(false))
+                    .left(48.0)
+                    .top(32.0)]),
+            )
+            .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let bounds = Constraints::tight(Size::new(570.0, 420.0));
+        let render = |app: &mut Application| {
+            for _ in 0..4 {
+                app.run_window_frame_at(window, bounds, Instant::now())
+                    .unwrap();
+            }
+        };
+        let key = |app: &mut Application, logical: KeyboardKey, code| {
+            for packet in [
+                KeyboardEvent::key_down(logical.clone(), code),
+                KeyboardEvent::key_up(logical, code),
+            ] {
+                app.handle_window_event(WindowEvent::platform(
+                    window,
+                    PlatformEvent::Input(InputEvent::Key(packet)),
+                ));
+            }
+        };
+        render(&mut app);
+        key(&mut app, KeyboardKey::Named(NamedKey::Tab), Code::Tab);
+        render(&mut app);
+        key(&mut app, KeyboardKey::Character("a".into()), Code::KeyA);
+        assert!(!editor.commands.is_open());
+        assert_eq!(editor.draft.get().command(), Some("appearance.cycle"));
+        key(
+            &mut app,
+            KeyboardKey::Named(NamedKey::ArrowDown),
+            Code::ArrowDown,
+        );
+        render(&mut app);
+        assert!(editor.commands.is_open());
+        for (text, code) in [
+            ("c", Code::KeyC),
+            ("o", Code::KeyO),
+            ("m", Code::KeyM),
+            ("m", Code::KeyM),
+            ("a", Code::KeyA),
+            ("n", Code::KeyN),
+            ("d", Code::KeyD),
+            (" ", Code::Space),
+            ("p", Code::KeyP),
+        ] {
+            key(&mut app, KeyboardKey::Character(text.into()), code);
+        }
+        assert!(
+            editor.commands.is_open(),
+            "space in a phrase does not choose the row"
+        );
+        assert_eq!(editor.draft.get().command(), Some("appearance.cycle"));
+        assert_eq!(
+            command_options()[editor.command_index.get()].0,
+            "commandPalette.toggle"
+        );
+        key(&mut app, KeyboardKey::Named(NamedKey::Enter), Code::Enter);
+        assert!(!editor.commands.is_open());
+        assert_eq!(editor.draft.get().command(), Some("commandPalette.toggle"));
     }
 
     #[test]
