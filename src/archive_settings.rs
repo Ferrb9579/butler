@@ -48,6 +48,15 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn remove_exact_row(&mut self, completed: &ArchivedThread) {
+        for group in &mut self.groups {
+            if group.workspace == completed.thread.workspace {
+                group.rows.retain(|row| row != completed);
+            }
+        }
+        self.groups.retain(|group| !group.rows.is_empty());
+    }
+
     fn scoped_groups(&self, project: Option<&std::path::Path>) -> Vec<Group> {
         self.groups
             .iter()
@@ -307,6 +316,7 @@ impl Archive {
             let archive = self.clone();
             let refresh_history = refresh_active_history.clone();
             let workspace = mutation.row.thread.workspace.clone();
+            let completed = mutation.row.clone();
             let _ = cx.spawn_blocking(
                 move || {
                     let store = store.ok_or_else(|| io::Error::other("No local profile."))?;
@@ -317,18 +327,25 @@ impl Archive {
                 },
                 move |reply, _| {
                     archive.workers.borrow_mut().remove(&id);
-                    let mut pending = archive.mutations.get();
-                    pending.remove(&id);
-                    archive.mutations.set(pending);
-                    archive.refresh();
                     let verb = match mutation.disposition {
                         Disposition::Unarchive => "unarchive",
                         Disposition::Delete => "delete",
                     };
-                    match reply
+                    let result = reply
                         .map_err(|_| format!("Could not {verb} the archived thread."))
-                        .and_then(|result| result.map_err(|error| error.to_string()))
-                    {
+                        .and_then(|result| result.map_err(|error| error.to_string()));
+                    if result.is_ok() {
+                        archive
+                            .state
+                            .borrow_mut()
+                            .snapshot
+                            .remove_exact_row(&completed);
+                    }
+                    let mut pending = archive.mutations.get();
+                    pending.remove(&id);
+                    archive.mutations.set(pending);
+                    archive.refresh();
+                    match result {
                         Ok(()) if mutation.disposition == Disposition::Unarchive => {
                             refresh_history(id, &workspace)
                         }
@@ -360,6 +377,14 @@ impl Archive {
                 (viewport.max_width() - 32.0).clamp(0.0, 512.0)
             };
             let radius = if narrow { 0.0 } else { 16.0 };
+            let button_size = if narrow { 16.0 } else { 14.0 };
+            let button_line = if narrow { 24.0 } else { 20.0 };
+            let button_height = if narrow { 36.0 } else { 32.0 };
+            let heading_alignment = if narrow {
+                TextAlign::Center
+            } else {
+                TextAlign::Start
+            };
             let copy = format!("Delete thread \"{}\"?", row.thread.summary.title);
             let description = "This permanently clears conversation history for this thread.";
             let cancel_action = source.clone();
@@ -368,14 +393,16 @@ impl Archive {
             let confirm_by_key = source.clone();
             let confirmed = row.clone();
             let confirmed_by_key = row.clone();
-            let cancel =
-                Button::with_child("Cancel", text("Cancel", 14.0, 20.0, FontWeight::W500, INK))
-                    .style(
-                        ButtonStyle::new()
-                            .height(32.0)
-                            .padding(EdgeInsets::symmetric(11.0, 0.0)),
-                    )
-                    .on_click(move || cancel_action.cancel_delete());
+            let cancel = Button::with_child(
+                "Cancel",
+                text("Cancel", button_size, button_line, FontWeight::W500, INK),
+            )
+            .style(
+                ButtonStyle::new()
+                    .height(button_height)
+                    .padding(EdgeInsets::symmetric(11.0, 0.0)),
+            )
+            .on_click(move || cancel_action.cancel_delete());
             // The reference gives initial focus to Cancel.
             let cancel = Focus::new(cancel)
                 .node(cancel_focus.clone())
@@ -399,14 +426,20 @@ impl Archive {
                 });
             let confirm = Button::with_child(
                 "Confirm",
-                text("Confirm", 14.0, 20.0, FontWeight::W500, Color::WHITE),
+                text(
+                    "Confirm",
+                    button_size,
+                    button_line,
+                    FontWeight::W500,
+                    Color::WHITE,
+                ),
             )
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Destructive)
                     // Light mode --destructive maps to Tailwind red-500.
                     .background(Color::rgba(251, 44, 54, 255))
-                    .height(32.0)
+                    .height(button_height)
                     .padding(EdgeInsets::symmetric(11.0, 0.0)),
             )
             .on_click(move || confirm_action.confirm_delete(&confirmed));
@@ -435,12 +468,12 @@ impl Archive {
                         .left(0.0)
                         .right(0.0)
                         .bottom(0.0)
-                        .height(36.0),
+                        .height(button_height),
                     Positioned::new(confirm)
                         .left(0.0)
                         .right(0.0)
                         .top(0.0)
-                        .height(36.0),
+                        .height(button_height),
                 ])
                 .into()
             } else {
@@ -476,8 +509,10 @@ impl Archive {
                 ))
                 .child(
                     Column::new([
-                        text(&copy, 20.0, 27.5, FontWeight::W600, INK),
-                        text(description, 14.0, 20.0, FontWeight::W400, MUTED),
+                        styled_text(&copy, 20.0, 27.5, FontWeight::W600, INK)
+                            .align(heading_alignment),
+                        styled_text(description, 14.0, 20.0, FontWeight::W400, MUTED)
+                            .align(heading_alignment),
                     ])
                     .spacing(8.0)
                     .main_axis_size(MainAxisSize::Min)
@@ -497,12 +532,19 @@ impl Archive {
                     ),
             )
             .expect("supported reference dialog effects");
+            let edge = BorderSide::solid(Color::rgba(24, 24, 27, 26), 1.0);
+            let border = if narrow {
+                // DIALOG_MOBILE_SHEET_CLASS drops the lateral and bottom borders.
+                Border::only(edge, BorderSide::NONE, BorderSide::NONE, BorderSide::NONE)
+            } else {
+                Border::all(edge)
+            };
             let content = Container::new()
                 .width(width)
                 .decoration(
                     BoxDecoration::new()
                         .border_radius(BorderRadius::circular(radius))
-                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26))),
+                        .border(border),
                 )
                 .child(ClipRRect::new(radius, glass));
             let surface: Widget = if narrow {
@@ -677,11 +719,10 @@ impl Archive {
         if let Some(row) = self.pending_delete.get() {
             pending.insert(row.thread.summary.id);
         }
-        let groups = if loading {
-            Vec::new()
-        } else {
-            snapshot.scoped_groups(project.as_deref())
-        };
+        // The reference keeps snapshots it already has while an updated
+        // result is waiting. Local successful writes remove only that version
+        // before the follow-up read, not every visible row.
+        let groups = snapshot.scoped_groups(project.as_deref());
         let ids = snapshot
             .groups
             .iter()
@@ -1382,15 +1423,17 @@ fn row(title: Widget, description: &str, controls: Option<Widget>, width: f32, p
 }
 
 fn text(value: &str, size: f32, line: f32, weight: FontWeight, paint: Color) -> Widget {
-    Text::new(value)
-        .style(
-            typography::interface()
-                .font_size(size)
-                .line_height_absolute(line)
-                .font_weight(weight)
-                .color(paint),
-        )
-        .into()
+    styled_text(value, size, line, weight, paint).into()
+}
+
+fn styled_text(value: &str, size: f32, line: f32, weight: FontWeight, paint: Color) -> Text {
+    Text::new(value).style(
+        typography::interface()
+            .font_size(size)
+            .line_height_absolute(line)
+            .font_weight(weight)
+            .color(paint),
+    )
 }
 
 fn elapsed(now: u64, date: u64) -> String {
@@ -1409,6 +1452,209 @@ mod tests {
     use butler::threads::Conversation;
     use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn in_flight_archive_refresh_preserves_other_rows_and_newer_receipts() {
+        let path =
+            std::env::temp_dir().join(format!("butler-archive-retention-{}", Uuid::new_v4()));
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(path);
+        let project_path = temp.0.join("Local project");
+        fs::create_dir_all(&project_path).unwrap();
+        let profile = temp.0.join("profile");
+        let projects = LocalProjects::new(&profile);
+        let project = projects.open(&project_path).unwrap();
+        let store = ThreadStore::new(&profile);
+        let first = Conversation {
+            id: Uuid::new_v4(),
+            workspace: Workspace::Local(project.root),
+            prompt: "First archived".into(),
+            reply: "Original transcript".into(),
+            follow_ups: vec![],
+        };
+        let other = Conversation {
+            id: Uuid::new_v4(),
+            prompt: "Other archived".into(),
+            ..first.clone()
+        };
+        for row in [&first, &other] {
+            store.save(row).unwrap();
+            store
+                .archive_with_undo(row.id, &row.workspace)
+                .unwrap()
+                .unwrap();
+        }
+        let archive = Archive::new(Some(store.clone()), Some(projects.clone()));
+        let previous =
+            Archive::snapshot_with_marks(Some(store.clone()), Some(projects.clone())).unwrap();
+        let archived_first = previous.groups[0]
+            .rows
+            .iter()
+            .find(|row| row.thread.summary.id == first.id)
+            .unwrap()
+            .clone();
+        archive.state.borrow_mut().snapshot = previous;
+        archive.refresh();
+        let (waiting, _, in_flight) = archive.loaded();
+        assert!(in_flight);
+        assert_eq!(waiting.scoped_groups(None)[0].rows.len(), 2);
+        let mounted_rows = |source: Archive| {
+            // Keep the snapshot fetch pending deliberately. This tests the
+            // actual waiting view independently of filesystem timing.
+            let mut app = incular::runtime::Application::new(move |_| {
+                Directionality::new(
+                    TextDirection::Ltr,
+                    source.view("Archive fixture device".into(), false),
+                )
+                .into()
+            })
+            .unwrap();
+            app.run_window_frame_at(
+                app.primary_window(),
+                Constraints::tight(Size::new(910.0, 650.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let runtime = app.into_runtime();
+            let tree = runtime.tree().semantics();
+            let mut nodes = tree.roots().to_vec();
+            let mut labels = BTreeSet::new();
+            while let Some(id) = nodes.pop() {
+                if let Some(item) = tree.node(id) {
+                    if item.role == SemanticRole::Button
+                        && let Some(label) = item.label.as_deref()
+                        && label.starts_with("Unarchive ")
+                    {
+                        labels.insert(label.to_owned());
+                    }
+                    nodes.extend(item.children.iter().copied());
+                }
+            }
+            labels
+        };
+        assert_eq!(
+            mounted_rows(archive.clone()),
+            BTreeSet::from([
+                "Unarchive First archived".to_owned(),
+                "Unarchive Other archived".to_owned(),
+            ])
+        );
+        archive
+            .state
+            .borrow_mut()
+            .snapshot
+            .remove_exact_row(&archived_first);
+        let (waiting, _, _) = archive.loaded();
+        let untouched = &waiting.scoped_groups(None)[0].rows;
+        assert_eq!(untouched.len(), 1);
+        assert_eq!(untouched[0].thread.summary.id, other.id);
+        assert_eq!(
+            mounted_rows(archive),
+            BTreeSet::from(["Unarchive Other archived".to_owned()])
+        );
+
+        store.restore_archived_snapshot(&archived_first).unwrap();
+        store
+            .archive_with_undo(first.id, &first.workspace)
+            .unwrap()
+            .unwrap();
+        let mut replacement = Archive::snapshot_with_marks(Some(store), Some(projects)).unwrap();
+        replacement.remove_exact_row(&archived_first);
+        assert_eq!(replacement.scoped_groups(None)[0].rows.len(), 2);
+    }
+
+    #[test]
+    fn compact_archive_confirmation_is_a_full_width_sheet_with_reverse_visual_buttons() {
+        let path = std::env::temp_dir().join(format!("butler-archive-sheet-{}", Uuid::new_v4()));
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(path);
+        let project = temp.0.join("Project");
+        fs::create_dir_all(&project).unwrap();
+        let store = ThreadStore::new(temp.0.join("Profile"));
+        let record = Conversation {
+            id: Uuid::new_v4(),
+            workspace: Workspace::Local(project),
+            prompt: "Compact archive fixture".into(),
+            reply: "Keep this conversation".into(),
+            follow_ups: vec![],
+        };
+        store.save(&record).unwrap();
+        store
+            .archive_with_undo(record.id, &record.workspace)
+            .unwrap()
+            .unwrap();
+        let row = store
+            .archived(std::slice::from_ref(&record.workspace))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let archive = Archive::new(Some(store.clone()), None);
+        archive.ask_delete(row);
+        let viewport = Size::new(560.0, 720.0);
+        let mut app = incular::runtime::Application::new(move |_| {
+            Directionality::new(
+                TextDirection::Ltr,
+                archive.confirmation_overlay(Container::new().color(Color::WHITE).into()),
+            )
+            .into()
+        })
+        .unwrap();
+        app.run_window_frame_at(
+            app.primary_window(),
+            Constraints::tight(viewport),
+            std::time::Instant::now(),
+        )
+        .unwrap();
+        let runtime = app.into_runtime();
+        let tree = runtime.tree().semantics();
+        let mut pending = tree.roots().to_vec();
+        let (mut sheet, mut confirm, mut cancel) = (None, None, None);
+        while let Some(id) = pending.pop() {
+            let Some(node) = tree.node(id) else {
+                continue;
+            };
+            match (node.role, node.label.as_deref()) {
+                (SemanticRole::AlertDialog, _) => sheet = Some(node.bounds),
+                (SemanticRole::Button, Some("Confirm")) => confirm = Some(node.bounds),
+                (SemanticRole::Button, Some("Cancel")) => cancel = Some(node.bounds),
+                _ => {}
+            }
+            pending.extend(node.children.iter().copied());
+        }
+        let (Some(sheet), Some(confirm), Some(cancel)) = (sheet, confirm, cancel) else {
+            panic!("The alert dialog and both actions must stay accessible");
+        };
+        let near = |actual: f32, expected: f32| {
+            assert!(
+                (actual - expected).abs() < 0.5,
+                "{actual} != {expected}; {sheet:?}; {confirm:?}; {cancel:?}"
+            )
+        };
+        near(sheet.origin.x, 0.0);
+        near(sheet.size.width, viewport.width);
+        near(sheet.origin.y + sheet.size.height, viewport.height);
+        for button in [confirm, cancel] {
+            near(button.origin.x, 24.0);
+            near(button.size.width, viewport.width - 48.0);
+            near(button.size.height, 36.0);
+        }
+        near(
+            cancel.origin.y - (confirm.origin.y + confirm.size.height),
+            8.0,
+        );
+        near(cancel.origin.y + cancel.size.height, viewport.height - 16.0);
+        assert_eq!(store.load(record.id).unwrap(), Some(record));
+    }
 
     #[test]
     fn snapshot_decodes_only_the_registered_archived_group_favicon() {

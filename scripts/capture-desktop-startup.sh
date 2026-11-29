@@ -663,6 +663,51 @@ capture_archive_delete_confirm_cancel() {
   return 1
 }
 
+# Inspect the Electron OS menu on an isolated X11 desktop. Capturing the
+# application client would miss a separately managed toolkit popup window.
+capture_reference_archive_row_context() {
+  local window=$1 start=$2 point x y location screen_x screen_y crop tick
+  local stem="$out/t3-archive-row-context"
+  touch "$stem-unverified" || return 1
+  point=$(settings_phrase "$start" '500x32+327+217' 'Release launch check' 7 gray 400%) || return 1
+  read -r x y <<<"$point"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" || return 1
+  location=$(xdotool getmouselocation --shell) || return 1
+  screen_x=$(awk -F= '$1=="X" {print $2}' <<<"$location")
+  screen_y=$(awk -F= '$1=="Y" {print $2}' <<<"$location")
+  [[ "$screen_x" =~ ^[0-9]+$ && "$screen_y" =~ ^[0-9]+$ ]] || return 1
+  (( screen_x >= 20 && screen_y >= 20 )) || return 1
+  crop="230x130+$((screen_x - 12))+$((screen_y - 8))"
+  "${capture[@]}" -window root "$stem-before.png" || return 1
+  ! settings_phrase "$stem-before.png" "$crop" 'Unarchive' 11 >/dev/null || return 1
+  xdotool click 3 || return 1
+  local opened=0
+  for ((tick=0; tick<8; tick++)); do
+    if "${capture[@]}" -window root "$stem.png" &&
+       settings_phrase "$stem.png" "$crop" 'Unarchive' 11 >/dev/null &&
+       settings_phrase "$stem.png" "$crop" 'Delete' 11 >/dev/null; then
+      opened=1
+      break
+    fi
+    sleep 0.23
+  done
+  # Never select either native menu command, even on failure.
+  xdotool key --clearmodifiers Escape || return 1
+  (( opened )) || return 1
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window root "$stem-closed.png" || return 1
+    if ! settings_phrase "$stem-closed.png" "$crop" 'Unarchive' 11 >/dev/null &&
+       ! settings_phrase "$stem-closed.png" "$crop" 'Delete' 11 >/dev/null; then
+      "${capture[@]}" -window "$window" "$stem-archive-after.png" || return 1
+      settings_phrase "$stem-archive-after.png" '500x32+327+217' 'Release launch check' 7 gray 400% >/dev/null || return 1
+      rm -f -- "$stem-unverified"
+      return 0
+    fi
+    sleep 0.23
+  done
+  return 1
+}
+
 capture_reference_archive_focus() {
   local ready=$1 tick
   local target="$out/t3-archive-panel-confirmation-focus.json"
@@ -710,6 +755,11 @@ capture_native_populated_archive() {
     cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
     capture_archive_project_menu "$window" "$app" "$prefix-open.png" ||
       printf '%s: optional Archive project menu did not verify\n' "$app" >&2
+  fi
+  if [[ "$app" == t3 && -f "$out/t3-archive-project-menu-closed.png" &&
+        ! -e "$out/t3-archive-project-menu-unverified" ]]; then
+    capture_reference_archive_row_context "$window" "$out/t3-archive-project-menu-closed.png" ||
+      printf '%s: optional Archive row context menu did not verify\n' "$app" >&2
   fi
   printf '%s
 ' 'Opened Archive settings and verified the exact synthetic project, archived thread and date labels. No archive mutation was executed.' >"$prefix-notes.txt" || return 1
