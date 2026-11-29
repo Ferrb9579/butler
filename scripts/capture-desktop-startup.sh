@@ -1045,15 +1045,49 @@ capture_native_keybindings_hover_end() {
   return 1
 }
 
+keybindings_editor_phrase() {
+  local file=$1 stage=$2
+  case "$stage" in
+    route) settings_phrase "$file" '410x45+288+42' 'Settings Keybindings' 7 ;;
+    add) settings_phrase "$file" '165x32+968+225' 'Add keybinding' 7 ;;
+    draft) settings_phrase "$file" '215x39+342+308' 'New keybinding' 7 ;;
+    key) settings_phrase "$file" '163x37+897+320' 'Unassigned' 7 ;;
+    command) settings_phrase "$file" '149x36+664+321' 'Command' 7 ;;
+    *) return 1 ;;
+  esac
+}
+
 capture_native_keybindings_editor() {
-  local window=$1 prefix="$out/butler-keybindings-editor" tick point x y
+  local window=$1 prefix="$out/butler-keybindings-editor" tick point= x y
   touch "$prefix-unverified" || return 1
-  click_settings_phrase "$window" "$prefix-target.png" '500x205+740+104' 'Add keybinding' 1030 147 || return 1
-  wait_for_settings_view "$window" "$prefix-draft.png" 'Keybindings' 'New keybinding' || return 1
-  settings_phrase "$prefix-draft.png" '920x220+302+165' 'Unassigned' 11 >/dev/null || return 1
-  if ! point=$(settings_phrase "$prefix-draft.png" '680x127+553+258' 'Command' 11); then
-    return 1
-  fi
+  # The scoped route puts Add near y242. In run 46293078652 the old
+  # multiregion crop missed its visible label and the generic helper
+  # scrolled away from the Add control on retry. Do not change route
+  # position merely because OCR has not recognized the still.
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-target.png" || return 1
+    if keybindings_editor_phrase "$prefix-target.png" route >/dev/null &&
+       point=$(keybindings_editor_phrase "$prefix-target.png" add); then
+      break
+    fi
+    sleep 0.25
+  done
+  [[ -n "$point" ]] || return 1
+  read -r x y <<<"$point"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  xdotool mousemove 1390 890 || return 1
+  point=
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-draft.png" || return 1
+    if keybindings_editor_phrase "$prefix-draft.png" route >/dev/null &&
+       keybindings_editor_phrase "$prefix-draft.png" draft >/dev/null &&
+       keybindings_editor_phrase "$prefix-draft.png" key >/dev/null &&
+       point=$(keybindings_editor_phrase "$prefix-draft.png" command); then
+      break
+    fi
+    sleep 0.25
+  done
+  [[ -n "$point" ]] || return 1
   read -r x y <<<"$point"
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
   xdotool mousemove 1390 890 || return 1
