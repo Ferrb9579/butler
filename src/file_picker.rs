@@ -234,6 +234,9 @@ impl Files {
     }
 
     pub fn poll(&self, cx: &incular::runtime::BuildContext, open: bool) {
+        for view in self.preview_scrolls.borrow().values() {
+            view.markdown_selection.poll_table_copy(cx);
+        }
         self.poll_content(cx, open);
         self.poll_large_indexes(cx);
         let tabs = self.opened.get();

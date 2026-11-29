@@ -30,10 +30,10 @@ archive archive-restore arrow-down arrow-left arrow-right arrow-up bot calendar-
 chart-no-axes-column check chevron-down chevron-right chevron-up chevrons-down-up chevrons-up-down circle-alert
 circle-dot cloud code-xml copy corner-left-up external-link eye eye-off file file-diff file-search flask-conical folder
 folder-git-2 folder-plus folder-tree git-branch git-pull-request-arrow globe
-info key-round keyboard link maximize minus list-filter lock lock-open log-in message-square message-square-dashed
-message-square-text messages-square mic monitor palette panel-left panel-left-close panels-top-left paperclip pencil plus
+info key-round keyboard lightbulb link maximize minus list-filter lock lock-open log-in message-square message-square-dashed message-square-warning
+message-square-text messages-square mic monitor octagon-alert palette panel-left panel-left-close panels-top-left paperclip pencil plus
 refresh-cw scan search server settings settings-2 shield-check shield-off
-smartphone snap-shot square-menu square-pen terminal text-search trash-2 undo-2 text-wrap wrench x
+smartphone snap-shot square-menu square-pen terminal text-search trash-2 triangle-alert undo-2 text-wrap wrench x
 """.split())
 ICONS = re.compile(r'\(`([a-z0-9][a-z0-9-]*)`,(\[\[`[a-z]+`,\{[^]]+\}\](?:,\[`[a-z]+`,\{[^]]+\}\])*)\]\)')
 NODE = re.compile(r'\[`([a-z]+)`,\{([^}]+)\}\]')

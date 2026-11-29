@@ -2,6 +2,7 @@
 //! Rendering and saving are separate so source offsets cannot be guessed
 //! from already-rendered text or changed by normalization.
 use crate::file_markdown_links::FileReference;
+pub use pulldown_cmark::BlockQuoteKind as AlertKind;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 
@@ -158,6 +159,16 @@ struct LinkBuilder {
     source: String,
 }
 
+pub fn alert_label(kind: AlertKind) -> &'static str {
+    match kind {
+        AlertKind::Note => "Note",
+        AlertKind::Tip => "Tip",
+        AlertKind::Important => "Important",
+        AlertKind::Warning => "Warning",
+        AlertKind::Caution => "Caution",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewBlock {
     Paragraph(Vec<InlineRun>),
@@ -169,7 +180,10 @@ pub enum PreviewBlock {
         start: Option<u64>,
         items: Vec<PreviewListItem>,
     },
-    Quote(Vec<Vec<InlineRun>>),
+    Quote {
+        alert: Option<AlertKind>,
+        paragraphs: Vec<Vec<InlineRun>>,
+    },
     Rule,
     PlainCode {
         language: String,
@@ -595,7 +609,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
     let mut blocks = vec![];
     let mut pending = None::<BlockBuilder>;
     let mut lists: Vec<ListFrame> = Vec::new();
-    let mut quote = None::<Vec<Vec<InlineRun>>>;
+    let mut quote = None::<(Option<AlertKind>, Vec<Vec<InlineRun>>)>;
     let mut code = None::<(String, String)>;
     let mut table = None::<TableBuilder>;
     for (index, (event, range)) in Parser::new_ext(&masked, options)
@@ -670,7 +684,7 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                     }
                 }
             }
-        } else if let Some(paragraphs) = quote.as_mut() {
+        } else if let Some((kind, paragraphs)) = quote.as_mut() {
             match event {
                 Event::Start(Tag::Paragraph) if pending.is_none() => {
                     pending = Some(BlockBuilder::default());
@@ -681,12 +695,12 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                     };
                     paragraphs.push(runs);
                 }
-                Event::End(TagEnd::BlockQuote(None)) if pending.is_none() => {
-                    let finished = quote.take()?;
-                    if finished.is_empty() {
+                Event::End(TagEnd::BlockQuote(closed)) if pending.is_none() && closed == *kind => {
+                    let (alert, paragraphs) = quote.take()?;
+                    if alert.is_none() && paragraphs.is_empty() {
                         return None;
                     }
-                    blocks.push(PreviewBlock::Quote(finished));
+                    blocks.push(PreviewBlock::Quote { alert, paragraphs });
                 }
                 event => inline_event(pending.as_mut()?, event, raw)?,
             }
@@ -712,8 +726,8 @@ pub fn preview_blocks(text: &str) -> Option<Vec<PreviewBlock>> {
                     code = Some((language, String::new()));
                 }
                 Event::Rule if pending.is_none() => blocks.push(PreviewBlock::Rule),
-                Event::Start(Tag::BlockQuote(None)) if pending.is_none() => {
-                    quote = Some(Vec::new())
+                Event::Start(Tag::BlockQuote(alert)) if pending.is_none() => {
+                    quote = Some((alert, Vec::new()))
                 }
                 Event::Start(Tag::List(start)) if pending.is_none() => {
                     lists.push(ListFrame::new(start))
@@ -847,18 +861,28 @@ mod tests {
         assert_eq!(
             doc,
             [
-                PreviewBlock::Quote(vec![
-                    vec![InlineRun {
-                        soft_breaks: vec![(14, "\n")],
-                        ..plain("Words continue on the next line.")
-                    }],
-                    vec![plain("A second paragraph.")]
-                ]),
+                PreviewBlock::Quote {
+                    alert: None,
+                    paragraphs: vec![
+                        vec![InlineRun {
+                            soft_breaks: vec![(14, "\n")],
+                            ..plain("Words continue on the next line.")
+                        }],
+                        vec![plain("A second paragraph.")]
+                    ]
+                },
                 PreviewBlock::Rule,
                 PreviewBlock::Paragraph(vec![plain("After the rule.")]),
             ]
         );
-        assert!(preview_blocks("> [!NOTE]\n> GitHub alert").is_none());
+        let alert = preview_blocks("> [!NOTE]\n> GitHub alert").unwrap();
+        assert_eq!(
+            alert,
+            [PreviewBlock::Quote {
+                alert: Some(AlertKind::Note),
+                paragraphs: vec![vec![plain("GitHub alert")]]
+            }]
+        );
         assert!(preview_blocks("> Nested\n> > quote").is_none());
     }
 

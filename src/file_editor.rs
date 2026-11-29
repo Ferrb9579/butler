@@ -250,7 +250,7 @@ impl Editor {
         viewport: Size,
     ) -> Widget {
         let text_width = viewport.width;
-        use crate::empty_workspace::{INK, MUTED, label};
+        use crate::empty_workspace::{MUTED, label};
         self.revision.get();
         let (geometry, flat_width) = {
             let session = self.queue.borrow();
@@ -330,7 +330,7 @@ impl Editor {
                 .cursor_width(CARET_WIDTH)
                 .autocorrect(false)
                 .enable_suggestions(false)
-                .style(monospace(13.0).color(INK)),
+                .style(monospace(13.0).color(Color::rgba(10, 10, 10, 255))),
         )
         .accessibility_label(format!("Edit file: {relative}"));
         // The active-line tint belongs to the editor focus, not to an open
@@ -407,7 +407,11 @@ impl Editor {
         } else {
             contents.into()
         };
-        let view = SingleChildScrollView::new(content).controller(scroll);
+        // The T3 editable code surface is white, independent of the
+        // #fcfcfc rendered Markdown/background alongside it.
+        let view = Container::new()
+            .color(Color::WHITE)
+            .child(SingleChildScrollView::new(content).controller(scroll));
         if let SavePhase::Failed {
             message,
             needs_reload,

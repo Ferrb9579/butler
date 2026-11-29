@@ -5824,7 +5824,7 @@ mod ui_tests {
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
         let sample = root.join("sample.md");
-        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\n> Quoted preview.\r\n\r\n***\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n\r\nRun `cargo test` with ``a`b``.\r\n";
+        let source = "---\r\nprivate-label: /manual/start/\r\n---\r\n## Rendered heading\r\n\r\nFolded\r\nparagraph text.\r\n\r\n> Quoted preview.\r\n\r\n***\r\n\r\nStyled **bold** and _italic_ beside ~~strike~~.\r\n\r\nRun `cargo test` with ``a`b``.\r\n\r\n> [!NOTE]\r\n> A colored callout.\r\n";
         fs::write(&sample, source).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Markdown fixture")
@@ -5865,6 +5865,8 @@ mod ui_tests {
                 assert!(wait_for("Quoted preview."));
                 assert!(wait_for("Styled bold and italic beside strike."));
                 assert!(wait_for("Run cargo test with a`b."));
+                assert!(wait_for("Note"));
+                assert!(wait_for("A colored callout."));
                 assert!(sim.focus("Edit file: sample.md").is_err());
                 if !reopen {
                     sim.click("Folded paragraph text.").unwrap();
@@ -5940,12 +5942,13 @@ mod ui_tests {
                 assert!(html.contains("<blockquote><p>Quoted preview.</p></blockquote><hr>"));
                 assert!(html.contains("<strong>bold</strong> and <em>italic</em>"));
                 assert!(html.contains("<p>Run <code>cargo test</code> with <code>a`b</code>.</p>"));
+                assert!(html.contains(r#"<div role="note" data-markdown-alert="note">"#));
                 assert!(!html.contains("/manual/start/"));
                 let inset = quoted.unwrap() - ordinary.unwrap();
                 assert!((inset - 14.8).abs() < 0.25, "quote inset: {inset}");
                 assert_eq!(
                     copied.as_ref(),
-                    "## Rendered heading\n\nFolded\r\nparagraph text.\n\n> Quoted preview.\n\n---\n\nStyled **bold** and *italic* beside ~~strike~~.\n\nRun `cargo test` with ``a`b``.",
+                    "## Rendered heading\n\nFolded\r\nparagraph text.\n\n> Quoted preview.\n\n---\n\nStyled **bold** and *italic* beside ~~strike~~.\n\nRun `cargo test` with ``a`b``.\n\n> [!NOTE]\n> A colored callout.",
                 );
             }
             assert_eq!(fs::read_to_string(&sample).unwrap(), source);
@@ -6108,11 +6111,15 @@ mod ui_tests {
             ),
         ] {
             interact(&mut app, move |sim| {
-                sim.click("Copy table").unwrap();
                 if keyboard {
-                    sim.focus(action).unwrap();
+                    sim.focus("Copied")
+                        .or_else(|_| sim.focus("Copy table"))
+                        .unwrap();
+                    sim.press(Code::ArrowDown).unwrap();
+                    sim.press(Code::ArrowDown).unwrap();
                     sim.press(Code::Enter).unwrap();
                 } else {
+                    sim.click("Copy table").unwrap();
                     sim.click(action).unwrap();
                 }
             });
@@ -6142,6 +6149,53 @@ mod ui_tests {
                     .any(|surface| surface.role == TransientRole::Menu)
             );
         }
+        interact(&mut app, |sim| {
+            sim.focus("Copied")
+                .or_else(|_| sim.focus("Copy table"))
+                .unwrap();
+            sim.press(Code::ArrowUp).unwrap();
+            sim.press(Code::Escape).unwrap();
+            // After dismissal, the trigger regains focus without a synthetic
+            // semantic focus request or another pointer click.
+            sim.press(Code::ArrowDown).unwrap();
+            sim.press(Code::Home).unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let copied = runtime
+                .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                .unwrap()
+                .plain_text_value()
+                .unwrap()
+                .unwrap();
+            send.send(copied).unwrap();
+        });
+        app.process_runtime_work();
+        assert_eq!(
+            receive.try_recv().unwrap().as_ref(),
+            "| Name | Count |\n| --- | ---: |\n| **a,b** | 12 |\n| \"Q\" |  |",
+        );
+        interact(&mut app, |sim| {
+            assert!(
+                (0..30).any(|_| {
+                    if sim.focus("Copied").is_ok() {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                    false
+                }),
+                "successful clipboard write should display Copied"
+            );
+        });
+        thread::sleep(Duration::from_millis(1250));
+        interact(&mut app, |sim| {
+            assert!(
+                sim.focus("Copy table").is_ok(),
+                "Copied should reset to Copy table"
+            );
+            assert!(sim.focus("Copied").is_err());
+        });
         assert_eq!(fs::read_to_string(path).unwrap(), source);
     }
 

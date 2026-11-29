@@ -6,8 +6,8 @@ use crate::{
 };
 use butler::file_markdown_links::LocalTarget;
 use butler::file_markdown_source::{
-    ColumnAlign, FILE_CHIP_PLACEHOLDER, InlineFileLink, InlineRun, PreviewBlock, PreviewListItem,
-    PreviewTable, TaskMarker,
+    AlertKind, ColumnAlign, FILE_CHIP_PLACEHOLDER, InlineFileLink, InlineRun, PreviewBlock,
+    PreviewListItem, PreviewTable, TaskMarker, alert_label,
 };
 use incular::{
     prelude::*,
@@ -51,20 +51,112 @@ pub struct Selection {
     task_focus: Rc<RefCell<std::collections::BTreeMap<usize, TaskFocus>>>,
     selected_root: Rc<Cell<bool>>,
     tables: Rc<RefCell<std::collections::BTreeMap<usize, TableControls>>>,
+    table_copy_wake: TableCopyWake,
+}
+
+impl Selection {
+    pub fn poll_table_copy(&self, cx: &incular::runtime::BuildContext) {
+        self.table_copy_wake.0.get();
+        for controls in self.tables.borrow().values() {
+            controls.feedback.observe(cx);
+        }
+    }
 }
 
 #[derive(Clone)]
 struct TableControls {
     menu: MenuController,
+    keyboard: TableMenuKeyboard,
+    feedback: TableCopyFeedback,
     horizontal: ScrollController,
 }
 
-impl Default for TableControls {
-    fn default() -> Self {
+impl TableControls {
+    fn new(wake: TableCopyWake) -> Self {
         Self {
             menu: MenuController::new(),
+            keyboard: TableMenuKeyboard::default(),
+            feedback: TableCopyFeedback::new(wake),
             horizontal: ScrollController::new(),
         }
+    }
+}
+
+#[derive(Clone, Default)]
+struct TableMenuKeyboard {
+    trigger: FocusNode,
+    items: [FocusNode; 2],
+    first: Rc<Cell<Option<usize>>>,
+}
+
+#[derive(Clone)]
+struct TableCopyWake(Signal<u64>);
+
+impl Default for TableCopyWake {
+    fn default() -> Self {
+        Self(Signal::new(0))
+    }
+}
+
+#[derive(Clone)]
+struct TableCopyFeedback {
+    wake: TableCopyWake,
+    revision: Rc<Cell<u64>>,
+    copied: Signal<bool>,
+    pending: Rc<RefCell<Option<std::sync::mpsc::Receiver<bool>>>>,
+    task: Rc<RefCell<Option<incular::runtime::TaskHandle>>>,
+    deadline: Rc<RefCell<Option<incular::animation::scheduler::FrameDeadlineHandle>>>,
+}
+
+impl TableCopyFeedback {
+    fn new(wake: TableCopyWake) -> Self {
+        Self {
+            wake,
+            revision: Default::default(),
+            copied: Signal::new(false),
+            pending: Default::default(),
+            task: Default::default(),
+            deadline: Default::default(),
+        }
+    }
+
+    fn start(&self, clipboard: &ClipboardWriter, text: String) {
+        self.pending
+            .replace(Some(clipboard.write_with_receipt(text)));
+        self.revision.set(self.revision.get().wrapping_add(1));
+        self.wake.0.update(|value| *value = value.wrapping_add(1));
+    }
+
+    fn observe(&self, cx: &incular::runtime::BuildContext) {
+        use std::time::Duration;
+        let revision = self.revision.get();
+        let Some(receipt) = self.pending.borrow_mut().take() else {
+            return;
+        };
+        let current = self.revision.clone();
+        let copied = self.copied.clone();
+        let deadline = self.deadline.clone();
+        let task = cx.spawn_blocking(
+            move || {
+                receipt
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap_or(false)
+            },
+            move |result, _| {
+                if !matches!(result, Ok(true)) || current.get() != revision {
+                    return;
+                }
+                copied.set(true);
+                let expire = copied.clone();
+                let at = incular::core::time::Instant::now() + Duration::from_millis(1200);
+                let handle =
+                    incular::animation::scheduler::schedule_frame_deadline(at, move |_| {
+                        expire.set(false);
+                    });
+                deadline.replace(Some(handle));
+            },
+        );
+        self.task.replace(Some(task));
     }
 }
 
@@ -130,7 +222,7 @@ pub fn view(
                     .tables
                     .borrow_mut()
                     .entry(index)
-                    .or_default()
+                    .or_insert_with(|| TableControls::new(selection.table_copy_wake.clone()))
                     .clone();
                 return Container::new()
                     .padding(EdgeInsets::only(
@@ -164,12 +256,17 @@ pub fn view(
                     .child(Container::new().height(1.0).color(RULE))
                     .into();
             }
-            if let PreviewBlock::Quote(paragraphs) = block {
-                let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
-                previous = 10.4;
+            if let PreviewBlock::Quote { alert, paragraphs } = block {
+                let margin = if alert.is_some() { 4.0 } else { 10.4 };
+                let gap = if index == 0 {
+                    0.0
+                } else {
+                    previous.max(margin)
+                };
+                previous = margin;
                 return Container::new()
                     .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
-                    .child(quote(paragraphs, &links))
+                    .child(quote(*alert, paragraphs, &links))
                     .into();
             }
             if let PreviewBlock::List { start, items } = block {
@@ -236,7 +333,7 @@ pub fn view(
                     )
                 }
                 PreviewBlock::List { .. }
-                | PreviewBlock::Quote(_)
+                | PreviewBlock::Quote { .. }
                 | PreviewBlock::Rule
                 | PreviewBlock::PlainCode { .. }
                 | PreviewBlock::Table(_) => {
@@ -473,7 +570,13 @@ fn markdown_table(
             view.into()
         }
     });
-    let copy_menu = table_copy_menu(source, controls.menu, clipboard);
+    let copy_menu = table_copy_menu(
+        source,
+        controls.menu,
+        controls.keyboard,
+        controls.feedback,
+        clipboard,
+    );
     Column::new([
         Widget::from(scroll),
         Container::new()
@@ -492,46 +595,169 @@ fn markdown_table(
 fn table_copy_menu(
     source: &PreviewTable,
     menu: MenuController,
+    keyboard: TableMenuKeyboard,
+    feedback: TableCopyFeedback,
     clipboard: ClipboardWriter,
 ) -> Widget {
     let open = menu.clone();
     let close = menu.clone();
+    let initial = keyboard.first.clone();
+    let trigger_keys = keyboard.clone();
+    let open_by_key = menu.clone();
+    let open_focus = keyboard.clone();
     let markdown = butler::file_markdown_clipboard::table_copy_markdown(source);
     let csv = butler::file_markdown_clipboard::table_copy_csv(source);
-    let trigger = Button::with_child(
-        "Copy table",
-        crate::settings_icons::icon("copy", 12.0, MUTED),
-    )
-    .style(
-        ButtonStyle::new()
-            .variant(ButtonVariant::Ghost)
-            .background(Color::TRANSPARENT)
-            .fixed_size(Size::new(24.0, 24.0))
-            .padding(EdgeInsets::ZERO),
-    )
-    .on_click(move || open.open(None));
+    let trigger_status = feedback.clone();
+    let trigger = Builder::new(move |_| {
+        let copied = trigger_status.copied.get();
+        let open = open.clone();
+        let initial = initial.clone();
+        let label = if copied { "Copied" } else { "Copy table" };
+        let button = Button::with_child(
+            label,
+            crate::settings_icons::icon(if copied { "check" } else { "copy" }, 12.0, MUTED),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .fixed_size(Size::new(24.0, 24.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(move || {
+            initial.set(None);
+            open.open(None);
+        });
+        incular::widgets::RawTooltip::with_builder(button, move || {
+            Container::new()
+                .padding(EdgeInsets::symmetric(8.0, 4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::WHITE)
+                        .border(Border::new(1.0, RULE))
+                        .border_radius(BorderRadius::circular(6.0))
+                        .box_shadow([BoxShadow::new(
+                            Color::rgba(0, 0, 0, 13),
+                            Offset::new(0.0, 4.0),
+                            6.0,
+                            -1.0,
+                        )]),
+                )
+                .child(
+                    Text::new(label)
+                        .style(css_text(12.0, 16.5).color(Color::rgba(24, 24, 27, 255))),
+                )
+                .into()
+        })
+        .trigger_mode(incular::widgets::RawTooltipTriggerMode::Manual)
+        .wait_duration(std::time::Duration::from_millis(600))
+        .prefer_below(false)
+        .vertical_offset(16.0)
+        .ignore_pointer(true)
+        .enable_tap_to_dismiss(false)
+        .exclude_from_semantics(true)
+        .into()
+    });
+    let trigger = Focus::new(trigger)
+        .node(keyboard.trigger.clone())
+        .include_semantics(false)
+        .skip_traversal(true)
+        .on_key_event(move |_, event| {
+            if !event.state.is_down() || event.is_composing {
+                return KeyEventResult::Ignored;
+            }
+            let index = match event.code {
+                Code::ArrowDown => 0,
+                Code::ArrowUp => 1,
+                Code::Enter | Code::NumpadEnter | Code::Space
+                    if trigger_keys.trigger.has_primary_focus() =>
+                {
+                    0
+                }
+                _ => return KeyEventResult::Ignored,
+            };
+            if open_by_key.is_open() {
+                trigger_keys.items[index].request_focus();
+            } else {
+                trigger_keys.first.set(Some(index));
+                open_by_key.open(None);
+            }
+            KeyEventResult::Handled
+        });
     RawMenuAnchor::new(menu, move |_, info| {
         // T3 MenuPopup uses a 10rem minimum width, two 28px desktop
         // rows, 4px inset on each edge, and a one-pixel border.
         const HEIGHT: f32 = 66.0;
         let width = (info.overlay_size.width - 32.0).clamp(1.0, 160.0);
-        let option = |name: &'static str, contents: String| {
-            let close = close.clone();
+        let option = |index: usize, name: &'static str, contents: String| {
+            let focused = Signal::new(false);
+            let focus_state = focused.clone();
+            let local_keys = keyboard.clone();
+            let pointer_close = close.clone();
+            let key_close = close.clone();
             let copy = clipboard.clone();
-            Button::new(name)
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .background(Color::TRANSPARENT)
-                        .fixed_size(Size::new((width - 10.0).max(1.0), 28.0))
-                        .padding(EdgeInsets::symmetric(7.0, 0.0))
-                        .alignment(Alignment::CENTER_LEFT)
-                        .border_radius(4.0)
-                        .text_style(css_text(14.0, 20.0)),
-                )
-                .on_click(move || {
-                    copy.write(contents.clone());
-                    close.close();
+            let status = feedback.clone();
+            let restore = keyboard.trigger.clone();
+            let activate = Rc::new(move || {
+                status.start(&copy, contents.clone());
+                pointer_close.close();
+                restore.request_focus();
+            });
+            let pointer = activate.clone();
+            let semantic_activate = activate.clone();
+            let semantic_focus = keyboard.items[index].clone();
+            let row = Builder::new(move |_| {
+                let pointer = pointer.clone();
+                Button::new(name)
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .background(if focused.get() {
+                                Color::rgba(244, 244, 245, 255)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .fixed_size(Size::new((width - 10.0).max(1.0), 28.0))
+                            .padding(EdgeInsets::symmetric(7.0, 0.0))
+                            .alignment(Alignment::CENTER_LEFT)
+                            .border_radius(4.0)
+                            .text_style(css_text(14.0, 20.0)),
+                    )
+                    .on_click(move || pointer())
+                    .into()
+            });
+            let row =
+                incular::widgets::Semantics::new(incular::widgets::ExcludeSemantics::new(row))
+                    .container(true)
+                    .role(SemanticRole::MenuItem)
+                    .label(name)
+                    .focusable(true)
+                    .on_focus(move || semantic_focus.request_focus())
+                    .on_tap(move || semantic_activate());
+            Focus::new(row)
+                .node(keyboard.items[index].clone())
+                .include_semantics(false)
+                .on_focus_change(move |has_focus| {
+                    focus_state.set(has_focus);
+                })
+                .on_key_event(move |_, event| {
+                    if !event.state.is_down() || event.is_composing {
+                        return KeyEventResult::Ignored;
+                    }
+                    match event.code {
+                        Code::ArrowDown | Code::ArrowUp => {
+                            local_keys.items[1 - index].request_focus();
+                        }
+                        Code::Home => local_keys.items[0].request_focus(),
+                        Code::End => local_keys.items[1].request_focus(),
+                        Code::Enter | Code::NumpadEnter | Code::Space => activate(),
+                        Code::Escape => {
+                            key_close.close();
+                            local_keys.trigger.request_focus();
+                        }
+                        _ => return KeyEventResult::Ignored,
+                    }
+                    KeyEventResult::Handled
                 })
         };
         let glass = Container::new()
@@ -545,8 +771,8 @@ fn table_copy_menu(
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(Column::new([
-                Widget::from(option("Copy as Markdown", markdown.clone())),
-                option("Copy as CSV", csv.clone()).into(),
+                Widget::from(option(0, "Copy as Markdown", markdown.clone())),
+                option(1, "Copy as CSV", csv.clone()).into(),
             ]));
         use incular::rendering::{ColorFilter, ImageFilter};
         let filter = ImageFilter::compose(
@@ -582,6 +808,11 @@ fn table_copy_menu(
             (info.anchor_rect.origin.y - HEIGHT - 4.0).max(4.0)
         };
         Stack::new([Positioned::new(panel).left(x).top(y).width(width)]).into()
+    })
+    .on_open(move || {
+        if let Some(index) = open_focus.first.take() {
+            open_focus.items[index].request_focus();
+        }
     })
     .child(trigger)
     .into()
@@ -685,26 +916,51 @@ fn css_text(size: f32, line: f32) -> TextStyle {
         .leading_distribution(TextLeadingDistribution::Even)
 }
 
-fn quote(paragraphs: &[Vec<InlineRun>], links: &LinkContext) -> Widget {
+fn quote(alert: Option<AlertKind>, paragraphs: &[Vec<InlineRun>], links: &LinkContext) -> Widget {
     let body = css_text(14.0, 22.75).color(MARKDOWN_INK);
-    let line = Color::rgba(MARKDOWN_INK.red, MARKDOWN_INK.green, MARKDOWN_INK.blue, 89);
+    let mut paragraphs = paragraphs
+        .iter()
+        .map(|runs| inline_text(runs, body.clone(), links))
+        .collect::<Vec<_>>();
+    let (line, start_padding) = if let Some(kind) = alert {
+        // The exact shipped alert classes use these light Tailwind tokens
+        // from the v0.1.11 CSS bundle (border at 70%, title fully opaque).
+        let (icon, [r, g, b], [tr, tg, tb]) = match kind {
+            AlertKind::Note => ("info", [43, 127, 255], [21, 93, 252]),
+            AlertKind::Tip => ("lightbulb", [0, 188, 125], [0, 153, 102]),
+            AlertKind::Important => ("message-square-warning", [173, 70, 255], [152, 16, 250]),
+            AlertKind::Warning => ("triangle-alert", [254, 154, 0], [225, 113, 0]),
+            AlertKind::Caution => ("octagon-alert", [251, 44, 54], [231, 0, 11]),
+        };
+        let title = Color::rgba(tr, tg, tb, 255);
+        let label = Row::new([
+            crate::settings_icons::icon(icon, 14.0, title),
+            SizedBox::new().width(6.0).into(),
+            Text::new(alert_label(kind))
+                .style(body.clone().font_weight(FontWeight::W500).color(title))
+                .into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Center);
+        paragraphs.insert(0, SelectionContainer::disabled(label).into());
+        (Color::rgba(r, g, b, 179), 12.0)
+    } else {
+        (
+            Color::rgba(MARKDOWN_INK.red, MARKDOWN_INK.green, MARKDOWN_INK.blue, 89),
+            12.8,
+        )
+    };
     let border = BorderDirectional::only(
         BorderSide::NONE,
         BorderSide::solid(line, 2.0),
         BorderSide::NONE,
         BorderSide::NONE,
     );
-    let content: Widget = Column::new(
-        paragraphs
-            .iter()
-            .map(|runs| inline_text(runs, body.clone(), links))
-            .collect::<Vec<_>>(),
-    )
-    .spacing(10.4)
-    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-    .into();
+    let content: Widget = Column::new(paragraphs)
+        .spacing(10.4)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into();
     Builder::new(move |cx| {
-        let padding = EdgeInsetsDirectional::only(12.8, 0.0, 0.0, 0.0)
+        let padding = EdgeInsetsDirectional::only(start_padding, 0.0, 0.0, 0.0)
             .resolve(cx.text_direction().unwrap_or(TextDirection::Ltr));
         Container::new()
             .padding(padding)

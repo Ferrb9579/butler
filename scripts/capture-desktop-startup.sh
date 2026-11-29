@@ -2014,6 +2014,8 @@ PYTHON
     >"$root/src/link-guide.md" || return 1
   printf '%s\n' 'See `src/search-notes.txt:64`.' >"$root/src/token-route.md" || return 1
   printf '%s\n' 'Run `cargo test` with ``a`b``.' >"$root/src/inline-style.md" || return 1
+  printf '%s\n' 'Before the alerts.' '' '> [!NOTE]' '> Quartz envelope.' '' '> [!WARNING]' \
+    '> Amber transit.' >"$root/src/callout-tone.md" || return 1
   local fixtures
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
@@ -2515,9 +2517,10 @@ capture_native_file_markdown() {
   touch "$marker" "$out/$2-file-markdown-clipboard-unverified" \
     "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" \
     "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" \
-    "$out/$2-file-markdown-table-menu-unverified" \
-    "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" \
-    "$out/$2-file-markdown-inline-code-unverified" "$out/$2-file-markdown-code-link-unverified" || return 1
+    "$out/$2-file-markdown-table-menu-unverified" "$out/$2-file-markdown-table-keyboard-unverified" \
+    "$out/$2-file-markdown-table-feedback-unverified" "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" \
+    "$out/$2-file-markdown-inline-code-unverified" "$out/$2-file-markdown-code-link-unverified" \
+    "$out/$2-file-markdown-alert-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-source.png" || return 1
@@ -2550,7 +2553,11 @@ capture_native_file_markdown() {
     echo "Optional $2 nested Markdown pane did not verify its indentation" >&2
   fi
   if capture_native_file_markdown_table "$window" "$2" "$3"; then
-    if ! capture_native_file_markdown_table_menu "$window" "$2" "$3"; then
+    if capture_native_file_markdown_table_menu "$window" "$2" "$3"; then
+      if ! capture_native_file_markdown_table_keyboard "$window" "$2"; then
+        echo "Optional $2 table menu keyboard focus or copy did not verify" >&2
+      fi
+    else
       echo "Optional $2 table menu did not verify both actual clipboard payloads" >&2
     fi
   else
@@ -2561,6 +2568,9 @@ capture_native_file_markdown() {
   fi
   if ! capture_native_markdown_inline_code "$window" "$2" "$3"; then
     echo "Optional $2 plain inline code did not verify both clipboard flavors" >&2
+  fi
+  if ! capture_native_markdown_alert "$window" "$2" "$3"; then
+    echo "Optional $2 Markdown alerts did not verify both rendered labels and original markers" >&2
   fi
   if ! capture_native_markdown_file_link "$window" "$2" "$3"; then
     echo "Optional $2 Markdown file link did not verify its exact line reveal" >&2
@@ -2808,6 +2818,61 @@ capture_native_file_markdown_table_menu() {
   rm -f -- "$marker"
 }
 
+capture_native_file_markdown_table_keyboard() {
+  local window=$1 prefix="$out/$2-file-markdown-table" coords x y tick
+  local marker="$prefix-keyboard-unverified" frame="$prefix-keyboard-open.png"
+  local copy="$prefix-keyboard-clipboard.txt" target="$prefix-menu-markdown.txt"
+  coords=$(settings_phrase "$prefix-open.png" '270x275+746+76' Cedar 11) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 760 && x <= 850 && y >= 130 && y <= 275 )) || return 1
+  [[ -f "$target" ]] || return 1
+  # CSV was just copied by a different route. This keyboard action must
+  # replace it with Markdown rather than observing a stale clipboard value.
+  if timeout 3s xclip -selection clipboard -out 2>/dev/null | cmp -s -- "$target" -; then return 1; fi
+  xdotool windowfocus "$window" mousemove --window "$window" 990 "$((y + 34))" click 1 || return 1
+  sleep 0.35
+  xdotool key --clearmodifiers Escape Down || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if settings_phrase "$frame" '314x164+711+180' 'Copy as Markdown' 11 >/dev/null &&
+       settings_phrase "$frame" '314x164+711+180' 'Copy as CSV' 11 >/dev/null; then break; fi
+    sleep 0.22
+  done
+  (( tick < 14 )) || return 1
+  xdotool key --clearmodifiers End Home Return || return 1
+  for ((tick=0; tick<12; tick++)); do
+    if timeout 3s xclip -selection clipboard -out >"$copy" 2>/dev/null && cmp -s -- "$target" "$copy"; then break; fi
+    sleep 0.2
+  done
+  (( tick < 12 )) || return 1
+  printf '%s\n' 'Escape restored anchor focus; Down reopened the popup and End/Home/Return copied exact Markdown.' >"$prefix-keyboard-notes.txt" || return 1
+  rm -f -- "$marker" || return 1
+  if ! capture_native_file_markdown_table_feedback "$window" "$2" "$((y + 34))"; then
+    echo "Optional $2 table copy hover feedback did not verify" >&2
+  fi
+}
+
+capture_native_file_markdown_table_feedback() {
+  local window=$1 prefix="$out/$2-file-markdown-table" y=$3 tick
+  local marker="$prefix-feedback-unverified" capture_rect='314x156+711+136'
+  xdotool mousemove --window "$window" 990 "$y" || return 1
+  # Tooltip hover delay is 600ms; the successful clipboard state lasts 1200ms.
+  sleep 0.68
+  "${capture[@]}" -window "$window" "$prefix-copied-tooltip.png" || return 1
+  settings_phrase "$prefix-copied-tooltip.png" "$capture_rect" Copied 11 >/dev/null || return 1
+  xdotool mousemove 1390 890 || return 1
+  sleep 0.65
+  xdotool mousemove --window "$window" 990 "$y" || return 1
+  for ((tick=0; tick<8; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-copy-table-tooltip.png" || return 1
+    if settings_phrase "$prefix-copy-table-tooltip.png" "$capture_rect" 'Copy table' 11 >/dev/null; then break; fi
+    sleep 0.16
+  done
+  (( tick < 8 )) || return 1
+  xdotool mousemove 1390 890 || return 1
+  rm -f -- "$marker"
+}
+
 markdown_table_word_bounds() {
   local frame=$1 word=$2
   "${transform[@]}" "$frame" -crop '270x236+746+76' +repage -resize 300% -colorspace gray png:- |
@@ -2924,6 +2989,47 @@ assert parser.values == ["cargo test", "a`b"], parser.values
 PYTHON
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'Copied complete rendered Markdown and two actual HTML code elements; original source unchanged.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_markdown_alert() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-alert"
+  local file="$root/src/callout-tone.md" pane='270x295+746+76' tick coords x y
+  local marker="$prefix-unverified" expected=$'Before the alerts.\n\n> [!NOTE]\n> Quartz envelope.\n\n> [!WARNING]\n> Amber transit.'
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  sha256sum "$file" | cut -d' ' -f1 >"$prefix-source.sha256" || return 1
+  capture_media_file "$window" callout-tone.md callout-tone "$prefix" || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-rendered.png" || return 1
+    if settings_phrase "$prefix-rendered.png" '280x31+743+38' callout-tone.md 11 >/dev/null &&
+       settings_phrase "$prefix-rendered.png" "$pane" Note 11 >/dev/null &&
+       settings_phrase "$prefix-rendered.png" "$pane" Warning 11 >/dev/null &&
+       settings_phrase "$prefix-rendered.png" "$pane" 'Quartz envelope' 11 >/dev/null &&
+       settings_phrase "$prefix-rendered.png" "$pane" 'Amber transit' 11 >/dev/null &&
+       coords=$(settings_phrase "$prefix-rendered.png" "$pane" 'Before the alerts' 11); then break; fi
+    sleep 0.3
+  done
+  (( tick < 16 )) || return 1
+  read -r x y <<<"$coords"
+  (( x >= 746 && x <= 1016 && y >= 76 && y <= 371 )) || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 \
+    key --clearmodifiers ctrl+a ctrl+c || return 1
+  for ((tick=0; tick<10; tick++)); do
+    if timeout 3s xclip -selection clipboard -out >"$prefix-clipboard.txt" 2>/dev/null &&
+       cmp -s -- "$prefix-clipboard.txt" <(printf '%s' "$expected"); then break; fi
+    sleep 0.25
+  done
+  (( tick < 10 )) || return 1
+  timeout 3s xclip -selection clipboard -target text/html -out >"$prefix-clipboard.html" 2>/dev/null || return 1
+  grep -q 'data-markdown-alert="note"' "$prefix-clipboard.html" || return 1
+  grep -q 'data-markdown-alert="warning"' "$prefix-clipboard.html" || return 1
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  printf '%s\n' 'Both callouts render labeled bodies and copy their original Markdown markers and HTML alert structure.' >"$prefix-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -4019,6 +4125,15 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      compare_frames t3-file-markdown-link-chip butler-file-markdown-link-chip file-markdown-link-chip '284x155+740+76' &&
      compare_frames t3-file-markdown-link-revealed butler-file-markdown-link-revealed file-markdown-link-reveal '284x724+740+76'; then
     rm -f -- "$out/file-markdown-link-pair-unverified"
+  fi
+  touch "$out/file-markdown-alert-pair-unverified"
+  if [[ ! -e "$out/t3-file-markdown-alert-unverified" && ! -e "$out/butler-file-markdown-alert-unverified" &&
+        -f "$out/t3-file-markdown-alert-notes.txt" && -f "$out/butler-file-markdown-alert-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-markdown-alert-source.sha256" "$out/butler-file-markdown-alert-source.sha256" &&
+     cmp -s -- "$out/t3-file-markdown-alert-clipboard.txt" "$out/butler-file-markdown-alert-clipboard.txt" &&
+     compare_frames t3-file-markdown-alert-rendered butler-file-markdown-alert-rendered \
+       file-markdown-alert '284x300+740+76'; then
+    rm -f -- "$out/file-markdown-alert-pair-unverified"
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

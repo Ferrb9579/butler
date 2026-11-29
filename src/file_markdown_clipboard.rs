@@ -2,7 +2,7 @@
 //! Visible positions are UTF-16 document offsets, not source byte indices.
 use crate::file_markdown_source::{
     ColumnAlign, FILE_CHIP_PLACEHOLDER, InlineFormat, InlineRun, NestedList, PreviewBlock,
-    PreviewListItem, PreviewTable,
+    PreviewListItem, PreviewTable, alert_label,
 };
 use std::{fmt::Write, ops::Range};
 
@@ -252,7 +252,9 @@ pub fn visible_utf16(blocks: &[PreviewBlock]) -> usize {
         .map(|block| match block {
             PreviewBlock::Paragraph(runs) | PreviewBlock::Heading { runs, .. } => runs_len(runs),
             PreviewBlock::List { items, .. } => list_units(items),
-            PreviewBlock::Quote(paragraphs) => paragraphs.iter().map(|runs| runs_len(runs)).sum(),
+            PreviewBlock::Quote { paragraphs, .. } => {
+                paragraphs.iter().map(|runs| runs_len(runs)).sum()
+            }
             PreviewBlock::Rule => 0,
             PreviewBlock::Table(table) => table_units(table),
             PreviewBlock::PlainCode { contents, .. } => {
@@ -282,7 +284,10 @@ impl SelectionProjection {
                 PreviewBlock::Paragraph(runs) | PreviewBlock::Heading { runs, .. } => {
                     result.runs(runs)
                 }
-                PreviewBlock::Quote(phrases) => {
+                PreviewBlock::Quote {
+                    paragraphs: phrases,
+                    ..
+                } => {
                     for runs in phrases {
                         result.runs(runs);
                     }
@@ -537,17 +542,36 @@ pub fn full_document(blocks: &[PreviewBlock]) -> Option<Payload> {
                 write!(html, "<h{level}>{}</h{level}>", inner.html).ok()?;
                 format!("{} {}", "#".repeat(*level as usize), inner.text.trim())
             }
-            PreviewBlock::Quote(paragraphs) => {
-                html.push_str("<blockquote>");
+            PreviewBlock::Quote { alert, paragraphs } => {
+                if let Some(kind) = alert {
+                    let label = alert_label(*kind);
+                    write!(html, r#"<div role="note" data-markdown-alert="{}"><p data-markdown-alert-label="">{label}</p>"#, label.to_ascii_lowercase()).ok()?;
+                } else {
+                    html.push_str("<blockquote>");
+                }
                 let mut prose = Vec::with_capacity(paragraphs.len());
                 for runs in paragraphs {
                     let inner = inline_fragment(runs);
                     write!(html, "<p>{}</p>", inner.html).ok()?;
                     prose.push(inner.text.trim().to_owned());
                 }
-                html.push_str("</blockquote>");
-                prose
-                    .join("\n\n")
+                html.push_str(if alert.is_some() {
+                    "</div>"
+                } else {
+                    "</blockquote>"
+                });
+                let body = prose.join("\n\n");
+                let marked = if let Some(kind) = alert {
+                    let marker = format!("[!{}]", alert_label(*kind).to_ascii_uppercase());
+                    if body.is_empty() {
+                        marker
+                    } else {
+                        format!("{marker}\n{body}")
+                    }
+                } else {
+                    body
+                };
+                marked
                     .split('\n')
                     .map(|line| {
                         if line.is_empty() {
@@ -659,6 +683,22 @@ fn inline_selection(runs: &[InlineRun], range: &Range<usize>) -> Option<Payload>
             .take_while(|(a, b)| a == b)
             .count()
     });
+    if first.path[..shared]
+        .iter()
+        .any(|(_, style)| *style == InlineFormat::Code)
+    {
+        // T3's selection collector reads Range.toString() directly inside
+        // one code element; a literal backtick is not a Markdown escape.
+        let mut fragment = Fragment::default();
+        for run in &clipped {
+            fragment.text.push_str(&raw_slice(run, 0..run.text.len()));
+            fragment.html.push_str(&html_run(run));
+        }
+        return (!fragment.text.is_empty()).then(|| Payload {
+            text: fragment.text,
+            html: format!("<meta charset=\"utf-8\">{}", fragment.html),
+        });
+    }
     for run in &mut clipped {
         run.path.drain(..shared);
     }
@@ -738,10 +778,11 @@ fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
             level: *level,
             runs: clip_runs(runs, range),
         },
-        PreviewBlock::Quote(paragraphs) => {
+        PreviewBlock::Quote { alert, paragraphs } => {
             let mut offset = 0;
-            PreviewBlock::Quote(
-                paragraphs
+            PreviewBlock::Quote {
+                alert: *alert,
+                paragraphs: paragraphs
                     .iter()
                     .filter_map(|runs| {
                         let length = runs_len(runs);
@@ -750,7 +791,7 @@ fn clip_block(block: &PreviewBlock, range: &Range<usize>) -> PreviewBlock {
                         Some(clip_runs(runs, &selected?))
                     })
                     .collect(),
-            )
+            }
         }
         PreviewBlock::List { start, items } => {
             let list = clip_list(*start, items, range);
@@ -820,7 +861,7 @@ fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
         PreviewBlock::Paragraph(runs) | PreviewBlock::Heading { runs, .. } => {
             inline_selection(runs, range)
         }
-        PreviewBlock::Quote(paragraphs) => {
+        PreviewBlock::Quote { paragraphs, .. } => {
             let mut offset = 0;
             for runs in paragraphs {
                 let length = runs_len(runs);
@@ -833,7 +874,11 @@ fn inside_block(block: &PreviewBlock, range: &Range<usize>) -> Option<Payload> {
             if visible_utf16(std::slice::from_ref(&candidate)) != range.len() {
                 return None;
             }
-            let PreviewBlock::Quote(clipped) = candidate else {
+            let PreviewBlock::Quote {
+                paragraphs: clipped,
+                ..
+            } = candidate
+            else {
                 return None;
             };
             full_document(
@@ -965,6 +1010,26 @@ mod tests {
     }
 
     #[test]
+    fn github_alert_reconstructs_its_marker_but_partial_body_copy_stays_literal() {
+        let source = "> [!WARNING]\r\n> **Keep** the fixture.\r\n>\r\n> Another paragraph.\r\n";
+        let blocks = preview_blocks(source).unwrap();
+        let copied = full_document(&blocks).unwrap();
+        assert_eq!(
+            copied.text,
+            "> [!WARNING]\n> **Keep** the fixture.\n>\n> Another paragraph."
+        );
+        assert!(copied.html.contains(r#"<div role="note" data-markdown-alert="warning"><p data-markdown-alert-label="">Warning</p>"#));
+        assert!(
+            copied
+                .html
+                .contains("<p><strong>Keep</strong> the fixture.</p>")
+        );
+        let selected = range_selection(&blocks, 1..4).unwrap();
+        assert_eq!(selected.text, "eep");
+        assert!(!selected.html.contains("data-markdown-alert"));
+    }
+
+    #[test]
     fn selection_inside_one_body_row_copies_cells_without_inventing_a_table() {
         let blocks =
             preview_blocks("| Name | Value |\n| --- | ---: |\n| Alpha | Beta |\n> irrelevant")
@@ -1007,6 +1072,10 @@ mod tests {
         );
         assert_eq!(wrap_inline_code(" spaced "), "`  spaced  `");
         assert_eq!(wrap_inline_code("`x"), "`` `x ``");
+        let literal = preview_blocks("Text `` a`b `` end").unwrap();
+        let selected = range_selection(&literal, 5..8).unwrap();
+        assert_eq!(selected.text, "a`b");
+        assert_eq!(selected.html, r#"<meta charset="utf-8">a`b"#);
     }
 
     #[test]

@@ -434,3 +434,18 @@ that message. Older records and cross-project indexing are still unported.
   blur, 1.14 saturation and the original drop-shadow geometry. Both
   native menu choices copy the expected bytes. The adjusted popup gets
   its own image comparison, separate from the table grid.
+- `ChatMarkdown.tsx:376–416,1128–1153` and
+  `markdown-clipboard.ts:175–195,296–299`: standard GFM alerts preserve
+  the Note, Tip, Important, Warning and Caution kinds instead of
+  flattening them into quotes. Each uses the 14 px pinned SVG, a 6 px
+  label gap, a directional 2 px accent at 70% and a 12 px content inset.
+  Select All/Copy restores the authored marker instead of the display
+  label. Partial copy inside one body paragraph stays literal. Native
+  Note and Warning captures will compare the exact geometry; custom
+  insights and nested non-paragraph callout blocks are separate routes.
+- `MarkdownTable.tsx:22–32,46–71`, `useCopyToClipboard.ts:228–274`:
+  show Copied and the 12 px check only after clipboard success; reset
+  after 1,200 ms. Retained application tests validate real key navigation
+  and Escape focus restoration, both clipboard formats, and the
+  confirmed-copy state reset. Paired X11 keyboard and hover tests are
+  independent of the already verified native pointer route.
