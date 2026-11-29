@@ -28,7 +28,14 @@ impl Edit<'_> {
 /// Produce a single patch for the existing review renderer. The path is
 /// carried by its owning file row, never interpolated into the patch header.
 pub fn working_patch(comparison: &FileComparison) -> Result<Vec<u8>, WorktreeSummaryUnavailable> {
-    let summary = comparison.change_summary()?;
+    working_patch_with_whitespace(comparison, false)
+}
+
+pub fn working_patch_with_whitespace(
+    comparison: &FileComparison,
+    hide_whitespace: bool,
+) -> Result<Vec<u8>, WorktreeSummaryUnavailable> {
+    let summary = comparison.change_summary_with_whitespace(hide_whitespace)?;
     if summary == WorktreeSummary::Unchanged {
         return Ok(Vec::new());
     }
@@ -86,7 +93,8 @@ pub fn working_patch(comparison: &FileComparison) -> Result<Vec<u8>, WorktreeSum
         .normalized_working()
         .map_err(WorktreeSummaryUnavailable::Normalization)?;
     let new = normalized.as_deref().unwrap_or_default();
-    let edits = compute_edits(old, new).ok_or(WorktreeSummaryUnavailable::LargeText)?;
+    let edits =
+        compute_edits(old, new, hide_whitespace).ok_or(WorktreeSummaryUnavailable::LargeText)?;
     if edits.iter().all(|edit| !edit.changed()) {
         // An empty file can still be added or removed.
         return Ok(out);
@@ -169,20 +177,23 @@ fn count(edits: &[Edit<'_>], start: (usize, usize)) -> (usize, usize) {
     })
 }
 
-fn compute_edits<'a>(old: &'a [u8], new: &'a [u8]) -> Option<Vec<Edit<'a>>> {
+fn compute_edits<'a>(old: &'a [u8], new: &'a [u8], hide_whitespace: bool) -> Option<Vec<Edit<'a>>> {
     let old: Vec<_> = old.split_inclusive(|b| *b == b'\n').collect();
     let new: Vec<_> = new.split_inclusive(|b| *b == b'\n').collect();
-    let leading = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let trailing = old[leading..]
-        .iter()
-        .rev()
-        .zip(new[leading..].iter().rev())
-        .take_while(|(a, b)| a == b)
+    let keys = hide_whitespace.then(|| crate::review_index::whitespace_line_ids(&old, &new));
+    let equal = |i: usize, j: usize| match &keys {
+        Some((old, new)) => old[i] == new[j],
+        None => old[i] == new[j],
+    };
+    let common = old.len().min(new.len());
+    let leading = (0..common).take_while(|&i| equal(i, i)).count();
+    let trailing = (0..common - leading)
+        .take_while(|&i| equal(old.len() - 1 - i, new.len() - 1 - i))
         .count();
     let middle_old = &old[leading..old.len() - trailing];
     let middle_new = &new[leading..new.len() - trailing];
     let mut edits = Vec::new();
-    edits.extend(old[..leading].iter().copied().map(Edit::Context));
+    edits.extend(new[..leading].iter().copied().map(Edit::Context));
     if middle_old.is_empty() {
         edits.extend(middle_new.iter().copied().map(Edit::Add));
     } else if middle_new.is_empty() {
@@ -193,10 +204,10 @@ fn compute_edits<'a>(old: &'a [u8], new: &'a [u8]) -> Option<Vec<Edit<'a>>> {
         }
         let stride = middle_new.len() + 1;
         let mut table = vec![0u32; (middle_old.len() + 1).checked_mul(stride)?];
-        for (i, old_line) in middle_old.iter().enumerate().rev() {
-            for (j, new_line) in middle_new.iter().enumerate().rev() {
+        for i in (0..middle_old.len()).rev() {
+            for j in (0..middle_new.len()).rev() {
                 let at = i * stride + j;
-                table[at] = if old_line == new_line {
+                table[at] = if equal(leading + i, leading + j) {
                     table[at + stride + 1] + 1
                 } else {
                     table[at + stride].max(table[at + 1])
@@ -205,8 +216,8 @@ fn compute_edits<'a>(old: &'a [u8], new: &'a [u8]) -> Option<Vec<Edit<'a>>> {
         }
         let (mut i, mut j) = (0, 0);
         while i < middle_old.len() || j < middle_new.len() {
-            if i < middle_old.len() && j < middle_new.len() && middle_old[i] == middle_new[j] {
-                edits.push(Edit::Context(middle_old[i]));
+            if i < middle_old.len() && j < middle_new.len() && equal(leading + i, leading + j) {
+                edits.push(Edit::Context(middle_new[j]));
                 i += 1;
                 j += 1;
             } else if i < middle_old.len()
@@ -222,7 +233,7 @@ fn compute_edits<'a>(old: &'a [u8], new: &'a [u8]) -> Option<Vec<Edit<'a>>> {
         }
     }
     edits.extend(
-        old[old.len() - trailing..]
+        new[new.len() - trailing..]
             .iter()
             .copied()
             .map(Edit::Context),

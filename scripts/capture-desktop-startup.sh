@@ -319,10 +319,10 @@ capture_one() (
     capture_native_compact_details "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == t3-branch-details || "$name" == butler-branch-details ]]; then
     capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF" || return 1
-    if ! capture_native_committed_review "$window" "$thread_app"; then
+    if ! capture_native_committed_review "$window" "$thread_app" "$ready"; then
       echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
     fi
-    if ! capture_native_worktree_review "$window" "$thread_app"; then
+    if ! capture_native_worktree_review "$window" "$thread_app" "$ready"; then
       echo "$thread_app: optional Uncommitted fixture did not verify" >&2
     elif ! capture_native_multiple_review_files "$window" "$thread_app"; then
       echo "$thread_app: optional multiple expanded files did not verify" >&2
@@ -4040,17 +4040,35 @@ committed_review_lines() {
 
 # A short, disposable commit is the only data source. A successful native
 # proof requires actual commit content in the expanded diff, not a header.
+request_reference_review_styles() {
+  local bridge=$1 kind=$2 pass request
+  [[ -n "$bridge" && -f "$bridge" && ( "$kind" == committed || "$kind" == working ||
+       "$kind" == scopeMenu || "$kind" == commitMenu ) ]] || return 0
+  request="$bridge.review-style-$kind"
+  : >"$request" || return 0
+  for ((pass=0; pass<10; pass++)); do
+    [[ ! -f "$request.done" ]] || break
+    sleep 0.12
+  done
+  rm -f -- "$request"
+}
+
 capture_native_committed_review() {
   local window=$1 app=$2 prefix="$out/$2-committed-review" marker="$out/$2-committed-review-unverified"
+  local bridge=${3:-}
   local header='520x100+740+0' pane='534x280+742+32'
   local coords x y tick
   touch "$marker" || return 1
   click_project_control "$window" "$prefix-details.png" '265x290+994+54' 'Changes' 11 || return 1
   click_project_control "$window" "$prefix-scope.png" '290x30+742+40' 'Changes' 11 || return 1
   coords=$(await_project_phrase "$window" "$prefix-commits.png" "$pane" 'Commits' 11) || return 1
+  if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" scopeMenu || true; fi
   read -r x y <<<"$coords"
   xdotool mousemove --window "$window" "$x" "$y" || return 1
-  click_project_control "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11 || return 1
+  coords=$(await_project_phrase "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11) || return 1
+  if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" commitMenu || true; fi
+  read -r x y <<<"$coords"
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
   for ((tick=0; tick<14; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-commit.png" || return 1
     if settings_phrase "$prefix-commit.png" "$header" 'Amber review checkpoint' 11 >/dev/null &&
@@ -4086,6 +4104,7 @@ capture_native_committed_review() {
   committed_review_lines "$prefix-expanded.png" "$y" "$pane" || return 1
   printf '%s\n' 'Opened the named commit, expanded its exact file and read both committed line versions.' > "$prefix-notes.txt" || return 1
   rm -f -- "$marker" || return 1
+  if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" committed || true; fi
   return 0
 }
 
@@ -4102,6 +4121,7 @@ working_review_line() {
 
 capture_native_worktree_review() {
   local window=$1 app=$2 prefix="$out/$2-working-review" marker="$out/$2-working-review-unverified"
+  local bridge=${3:-}
   local header='520x100+740+0' pane='534x280+742+32' coords x y tick
   touch "$marker" || return 1
   # The committed line proof is independent: use either this fixture's
@@ -4138,7 +4158,8 @@ capture_native_worktree_review() {
   "${capture[@]}" -window "$window" "$prefix-expanded.png" || return 1
   working_review_line "$prefix-expanded.png" "$pane" "$y" || return 1
   printf '%s\n' 'Uncommitted listed and expanded the exact untracked fixture against HEAD.' >"$prefix-notes.txt" || return 1
-  rm -f -- "$marker"
+  rm -f -- "$marker" || return 1
+  if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" working || true; fi
 }
 
 capture_native_multiple_review_files() {

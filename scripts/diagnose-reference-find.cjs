@@ -21,6 +21,115 @@ const FILE_STYLE_STATES = Object.freeze({
   breadcrumbMenu: "project-note.txt",
 });
 
+// Geometry only, for exactly the two already verified synthetic review
+// fixtures. In particular, do not export code text or repository names.
+const REVIEW_STYLE_STATES = Object.freeze({
+  committed: Object.freeze({
+    scope: "Amber review checkpoint", file: "review-note.txt",
+    lines: Object.freeze([
+      ["change-deletion", "Vermilion before review"],
+      ["change-addition", "Turquoise after review"],
+    ]),
+  }),
+  working: Object.freeze({
+    scope: "Uncommitted", file: "working-review.txt",
+    lines: Object.freeze([["change-addition", "Golden working draft"]]),
+  }),
+  scopeMenu: Object.freeze({
+    scope: "Changes", menu: Object.freeze(["Changes", "Uncommitted", "Commits"]),
+  }),
+  commitMenu: Object.freeze({
+    scope: "Changes", menu: Object.freeze(["Amber review checkpoint"]),
+  }),
+});
+
+async function readReviewStyles(page, kind) {
+  if (!Object.hasOwn(REVIEW_STYLE_STATES, kind)) return null;
+  return page.evaluate(({ scope, file, lines, menu }) => {
+    const selector = '[aria-label="Diff scope: ' + scope + '"]';
+    const trigger = [...document.querySelectorAll(selector)]
+      .find((node) => node.textContent.trim() === scope);
+    if (!trigger || innerWidth !== 1280 || innerHeight !== 800) return null;
+    const props = [
+      "color", "background-color", "font-family", "font-size", "font-weight",
+      "line-height", "letter-spacing", "padding", "margin", "gap", "width",
+      "height", "border-radius", "border-width", "opacity", "tab-size",
+    ];
+    const atoms = new Set([
+      "color", "background-color", "opacity", "font-size", "font-family",
+      "font-weight", "line-height", "letter-spacing", "tab-size",
+    ]);
+    const sample = (node) => {
+      if (!node) return null;
+      const box = node.getBoundingClientRect();
+      if (![box.x, box.y, box.width, box.height].every(Number.isFinite) ||
+          box.width <= 0 || box.height <= 0 || box.x >= innerWidth || box.y >= innerHeight ||
+          box.x + box.width <= 0 || box.y + box.height <= 0) return null;
+      const style = getComputedStyle(node);
+      const css = Object.fromEntries(props.flatMap((key) => {
+        const value = style.getPropertyValue(key).trim();
+        // No url(), files, custom ids, newlines or unbounded CSS values.
+        const safe = value.length <= 160 && /^[#a-zA-Z0-9 .,%()"'-]+$/.test(value) &&
+          !value.toLowerCase().includes("url(");
+        return safe ? [[key, value]] : [];
+      }));
+      return {
+        rect: [box.x, box.y, box.width, box.height].map((n) => Number(n.toFixed(3))),
+        css,
+      };
+    };
+    const compactStyle = (node) => {
+      const result = sample(node);
+      return result && {
+        rect: result.rect,
+        css: Object.fromEntries(Object.entries(result.css).filter(([key]) => atoms.has(key))),
+      };
+    };
+    const triggerStyle = sample(trigger);
+    if (!triggerStyle || triggerStyle.rect[0] < 700 || triggerStyle.rect[1] >= 70) return null;
+    if (menu) {
+      const selector = '[data-slot="menu-radio-item"], [data-slot="menu-sub-trigger"]';
+      for (const popup of [...document.querySelectorAll('[data-slot="menu-popup"]')].slice(0, 8)) {
+        const candidates = [...popup.querySelectorAll(selector)].slice(0, 24);
+        const items = menu.map((label) => candidates.find((node) =>
+          node.textContent.trim() === label ||
+          [...node.querySelectorAll("span")].slice(0, 12).some((child) => child.textContent.trim() === label)));
+        const rect = sample(popup);
+        if (!rect || !items.every((item) => sample(item))) continue;
+        return { scopeTrigger: triggerStyle, popup: rect, rows: items.map(sample) };
+      }
+      return null;
+    }
+    const hosts = [...document.querySelectorAll(".diff-render-surface diffs-container")].slice(0, 24);
+    for (const host of hosts) {
+      const root = host.shadowRoot ?? host;
+      const title = root.querySelector("[data-title]");
+      const header = root.querySelector("[data-diffs-header]");
+      if (title?.textContent.trim() !== file || !sample(header)) continue;
+      const rowStyles = [];
+      for (const [change, text] of lines) {
+        const candidates = [...root.querySelectorAll('[data-line][data-line-type="' + change + '"]')];
+        const row = candidates.find((node) => node.textContent.trim() === text && sample(node));
+        if (!row) break;
+        const column = [...root.querySelectorAll('[data-column-number][data-line-type="' + change + '"]')]
+          .map(sample).find((item) => item && Math.abs(item.rect[1] - row.getBoundingClientRect().y) <= 1);
+        const highlights = [...row.querySelectorAll("[data-diff-span]")];
+        rowStyles.push({
+          body: sample(row), gutter: column ?? null,
+          highlightCount: highlights.length,
+          highlights: highlights.slice(0, 8).map(compactStyle).filter(Boolean),
+          firstToken: compactStyle(row.querySelector("span")),
+        });
+      }
+      if (rowStyles.length === lines.length) {
+        return { scopeTrigger: triggerStyle, host: sample(host), header: sample(header),
+          rows: rowStyles, separator: sample(root.querySelector("[data-separator]")) };
+      }
+    }
+    return null;
+  }, REVIEW_STYLE_STATES[kind]);
+}
+
 async function readFileStyles(page, kind, filename) {
   if (!Object.hasOwn(FILE_STYLE_STATES, kind) || FILE_STYLE_STATES[kind] !== filename) return null;
   return page.evaluate(({ kind, filename }) => {
@@ -365,7 +474,25 @@ async function main() {
       let diagnosed = false;
       const fileStyleResults = {};
       const processedStyles = new Set();
+      const reviewStyleResults = {};
+      const processedReviewStyles = new Set();
       while (!stop.signal.aborted && Date.now() < expires) {
+        if (branch !== undefined) {
+          for (const kind of Object.keys(REVIEW_STYLE_STATES)) {
+            const request = `${ready}.review-style-${kind}`;
+            if (processedReviewStyles.has(kind) || !fs.existsSync(request)) continue;
+            try {
+              const result = await readReviewStyles(page, kind);
+              if (!result || !fs.existsSync(request)) continue;
+              reviewStyleResults[kind] = result;
+              const target = process.argv[3].replace(/renderer-diagnostic\.json$/, "review-style-audit.json");
+              fs.writeFileSync(`${target}.tmp`, JSON.stringify(reviewStyleResults, null, 2) + "\n", { mode: 0o600 });
+              fs.renameSync(`${target}.tmp`, target);
+              processedReviewStyles.add(kind);
+              fs.writeFileSync(`${request}.done`, "", { mode: 0o600, flag: "wx" });
+            } catch {}
+          }
+        }
         if (fileStyles) {
           for (const [kind, filename] of Object.entries(FILE_STYLE_STATES)) {
             const request = `${ready}.style-${kind}`;
@@ -419,4 +546,4 @@ async function main() {
 }
 
 if (require.main === module) void main();
-module.exports = { FILE_STYLE_STATES, readFileStyles };
+module.exports = { FILE_STYLE_STATES, readFileStyles, readReviewStyles };

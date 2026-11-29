@@ -24,6 +24,7 @@ pub struct CommitDiff {
     first_parent: Option<String>,
     pub subject: String,
     metadata: std::sync::Arc<[u8]>,
+    ignore_whitespace: bool,
 }
 
 impl CommitDiff {
@@ -41,7 +42,10 @@ impl CommitDiff {
         Vec<crate::diff_metadata::DiffFileStat<'_>>,
         crate::diff_metadata::InvalidDiffMetadata,
     > {
-        crate::diff_metadata::parse_review_numstat(&self.metadata)
+        crate::diff_metadata::parse_review_numstat_with_whitespace(
+            &self.metadata,
+            self.ignore_whitespace,
+        )
     }
 }
 
@@ -247,18 +251,28 @@ pub fn review_worktree_changes(
     scope: WorkingScope,
     base: Option<&str>,
 ) -> Option<WorkingReview> {
+    review_worktree_changes_with_whitespace(root, scope, base, false)
+}
+
+pub fn review_worktree_changes_with_whitespace(
+    root: &Path,
+    scope: WorkingScope,
+    base: Option<&str>,
+    ignore_whitespace: bool,
+) -> Option<WorkingReview> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        local::review_worktree_changes(
+        local::review_worktree_changes_with_whitespace(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
             scope,
             base,
+            ignore_whitespace,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (root, scope, base);
+        let _ = (root, scope, base, ignore_whitespace);
         None
     }
 }
@@ -270,20 +284,32 @@ pub fn working_review_patch(
     path: &[u8],
     previous: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
+    working_review_patch_with_whitespace(root, head, baseline, path, previous, false)
+}
+
+pub fn working_review_patch_with_whitespace(
+    root: &Path,
+    head: &str,
+    baseline: &str,
+    path: &[u8],
+    previous: Option<&[u8]>,
+    ignore_whitespace: bool,
+) -> Option<Vec<u8>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        local::working_review_patch(
+        local::working_review_patch_with_whitespace(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
             head,
             baseline,
             path,
             previous,
+            ignore_whitespace,
         )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (root, head, baseline, path, previous);
+        let _ = (root, head, baseline, path, previous, ignore_whitespace);
         None
     }
 }
@@ -509,11 +535,22 @@ mod local {
         )
     }
 
-    pub(super) fn review_worktree_changes(
+    #[cfg(test)]
+    fn review_worktree_changes(
         git: &Path,
         root: &Path,
         scope: WorkingScope,
         base: Option<&str>,
+    ) -> Option<WorkingReview> {
+        review_worktree_changes_with_whitespace(git, root, scope, base, false)
+    }
+
+    pub(super) fn review_worktree_changes_with_whitespace(
+        git: &Path,
+        root: &Path,
+        scope: WorkingScope,
+        base: Option<&str>,
+        ignore_whitespace: bool,
     ) -> Option<WorkingReview> {
         use crate::{diff_metadata::ChangeType, review_index::WorktreeSummary};
         let plan = review_worktree_plan(git, root, scope, base)?;
@@ -576,7 +613,8 @@ mod local {
                     omitted += 1;
                     continue;
                 };
-                let Ok(summary) = comparison.change_summary() else {
+                let Ok(summary) = comparison.change_summary_with_whitespace(ignore_whitespace)
+                else {
                     omitted += 1;
                     continue;
                 };
@@ -655,13 +693,26 @@ mod local {
         })
     }
 
-    pub(super) fn working_review_patch(
+    #[cfg(test)]
+    fn working_review_patch(
         git: &Path,
         root: &Path,
         head: &str,
         baseline: &str,
         path: &[u8],
         previous: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
+        working_review_patch_with_whitespace(git, root, head, baseline, path, previous, false)
+    }
+
+    pub(super) fn working_review_patch_with_whitespace(
+        git: &Path,
+        root: &Path,
+        head: &str,
+        baseline: &str,
+        path: &[u8],
+        previous: Option<&[u8]>,
+        ignore_whitespace: bool,
     ) -> Option<Vec<u8>> {
         let directory = worktree(git, root)?;
         if review_head(git, &directory)? != head {
@@ -681,7 +732,9 @@ mod local {
             }
             value.committed = Some(original);
         }
-        let mut patch = crate::review_worktree_patch::working_patch(&value).ok()?;
+        let mut patch =
+            crate::review_worktree_patch::working_patch_with_whitespace(&value, ignore_whitespace)
+                .ok()?;
         if previous.is_some() && patch.is_empty() {
             patch.extend_from_slice(
                 b"diff --git a/working-file b/working-file\nsimilarity index 100%\n",
@@ -1309,6 +1362,7 @@ mod local {
             head,
             first_parent,
             subject,
+            ignore_whitespace,
             metadata: metadata.into(),
         };
         diff.files().ok()?;
@@ -1923,6 +1977,113 @@ mod local {
                     added: 2,
                     removed: 2
                 }
+            );
+        }
+
+        #[test]
+        fn worktree_diff_whitespace_mode_matches_git_without_writing_the_checkout() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            fs::write(root.join("spaces.txt"), b"alpha beta\n").unwrap();
+            fs::write(root.join("newline.txt"), b"last line\n").unwrap();
+            fs::write(root.join("mixed.txt"), b"    context\nbefore\n").unwrap();
+            fs::write(root.join("blank.txt"), b"header\n\n").unwrap();
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Whitespace fixture"]);
+            let index = fs::read(root.join(".git/index")).unwrap();
+            fs::write(root.join("spaces.txt"), b"alpha\tbeta\n").unwrap();
+            fs::write(root.join("newline.txt"), b"last line").unwrap();
+            fs::write(root.join("mixed.txt"), b"context\nafter\n").unwrap();
+            fs::write(root.join("blank.txt"), b"header\n").unwrap();
+            let unfiltered =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            assert_eq!(unfiltered.files.len(), 4);
+            let filtered = review_worktree_changes_with_whitespace(
+                git,
+                root,
+                WorkingScope::Uncommitted,
+                None,
+                true,
+            )
+            .unwrap();
+            assert_eq!(filtered.omitted, 0);
+            let directory = worktree(git, root).unwrap();
+            let expected = run(
+                git,
+                &directory,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-all-space",
+                    "--numstat",
+                    "HEAD",
+                ],
+            )
+            .unwrap();
+            let actual: Vec<u8> = filtered
+                .files
+                .iter()
+                .flat_map(|row| {
+                    let crate::review_index::WorktreeSummary::Text { added, removed } = row.summary
+                    else {
+                        panic!("expected text row");
+                    };
+                    [
+                        format!("{added}\t{removed}\t").into_bytes(),
+                        row.path.clone(),
+                        b"\n".to_vec(),
+                    ]
+                    .concat()
+                })
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(actual, b"0\t1\tblank.txt\n1\t1\tmixed.txt\n");
+            let patch = working_review_patch_with_whitespace(
+                git,
+                root,
+                &filtered.head,
+                &filtered.baseline,
+                b"mixed.txt",
+                None,
+                true,
+            )
+            .unwrap();
+            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
+            assert_eq!(
+                parsed.hunks[0]
+                    .lines
+                    .iter()
+                    .map(|line| line.text)
+                    .collect::<Vec<_>>(),
+                [b"context".as_slice(), b"before", b"after",]
+            );
+            assert_eq!(fs::read(root.join("spaces.txt")).unwrap(), b"alpha\tbeta\n");
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Committed whitespace fixture"]);
+            let tip = read_head(git, &directory).unwrap();
+            let full = probe_commit(git, root, &tip, false).unwrap();
+            assert_eq!(full.files().unwrap().len(), 4);
+            let hidden = probe_commit(git, root, &tip, true).unwrap();
+            assert_eq!(
+                hidden
+                    .files()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.path)
+                    .collect::<Vec<_>>(),
+                [b"blank.txt".as_slice(), b"mixed.txt"]
+            );
+            let bytes = file_patch(git, root, &hidden, b"mixed.txt", true).unwrap();
+            assert_eq!(
+                crate::review_patch::parse_file_patch(&bytes).unwrap().hunks[0].lines[0].text,
+                b"context"
             );
         }
 

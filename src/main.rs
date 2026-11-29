@@ -3870,8 +3870,10 @@ mod ui_tests {
         };
         exec(&["init", "--initial-branch=main", "--template="]);
         fs::write(folder.join("foundation"), b"fixture context\n").unwrap();
-        exec(&["add", "foundation"]);
+        fs::write(folder.join("spaced.txt"), b"left  right\n").unwrap();
+        exec(&["add", "foundation", "spaced.txt"]);
         exec(&["commit", "-m", "Root review fixture"]);
+        fs::write(folder.join("spaced.txt"), b"left right\n").unwrap();
         fs::write(folder.join("alpha.txt"), b"Exact amber patch body\n").unwrap();
         fs::write(folder.join("bravo.txt"), b"Exact cerulean patch body\n").unwrap();
         let index = fs::read(folder.join(".git/index")).unwrap();
@@ -3896,19 +3898,24 @@ mod ui_tests {
                 // The test container remaps trusted system binary ownership.
                 // Exercise UI/worker state with a fixed provider; separate
                 // Rust Git fixtures verify the real filesystem behavior.
-                worktree: std::sync::Arc::new(|_, scope, _| {
+                worktree: std::sync::Arc::new(|_, scope, _, hide_whitespace| {
                     use butler::workspace_branch::{WorkingFileRow, WorkingReview, WorkingScope};
                     (scope == WorkingScope::Uncommitted).then(|| WorkingReview {
                         head: "fixture-head".into(), baseline: "fixture-base".into(), omitted: 0,
-                        files: [b"alpha.txt".as_slice(), b"bravo.txt"].into_iter().map(|path| WorkingFileRow {
+                        files: [b"alpha.txt".as_slice(), b"bravo.txt", b"spaced.txt"].into_iter()
+                            .filter(|path| !hide_whitespace || *path != b"spaced.txt")
+                            .map(|path| WorkingFileRow {
                             path: path.to_vec(), previous_path: None,
-                            summary: butler::review_index::WorktreeSummary::Text { added: 1, removed: 0 },
-                            change: butler::diff_metadata::ChangeType::New,
+                            summary: butler::review_index::WorktreeSummary::Text { added: 1, removed: usize::from(path == b"spaced.txt") },
+                            change: if path == b"spaced.txt" { butler::diff_metadata::ChangeType::Change } else { butler::diff_metadata::ChangeType::New },
                         }).collect(),
                     })
                 }),
-                working_patch: std::sync::Arc::new(|_, head, base, path, previous| {
+                working_patch: std::sync::Arc::new(|_, head, base, path, previous, _| {
                     assert_eq!((head, base, previous), ("fixture-head", "fixture-base", None));
+                    if path == b"spaced.txt" {
+                        return Some(b"diff --git a/working-file b/working-file\n--- a/working-file\n+++ b/working-file\n@@ -1 +1 @@\n-left  right\n+left right\n".to_vec());
+                    }
                     let text = match path {
                         b"alpha.txt" => "Exact amber patch body",
                         b"bravo.txt" => "Exact cerulean patch body",
@@ -4003,8 +4010,19 @@ mod ui_tests {
             sim.click("Enable diff line wrapping").unwrap();
             wait_for("Disable diff line wrapping");
             assert_eq!(present(exact), [true, true]);
+            wait_for("Open spaced.txt");
+            sim.click("Hide whitespace changes").unwrap();
+            wait_for("Show whitespace changes");
+            wait_for("Open alpha.txt");
+            assert!(sim.focus("Open spaced.txt").is_err());
+            sim.click("Show whitespace changes").unwrap();
+            wait_for("Open spaced.txt");
         });
         assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            fs::read(folder.join("spaced.txt")).unwrap(),
+            b"left right\n"
+        );
         assert_eq!(
             fs::read(folder.join("alpha.txt")).unwrap(),
             b"Exact amber patch body\n"

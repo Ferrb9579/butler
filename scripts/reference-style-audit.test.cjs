@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { FILE_STYLE_STATES, readFileStyles } = require("./diagnose-reference-find.cjs");
+const { FILE_STYLE_STATES, readFileStyles, readReviewStyles } = require("./diagnose-reference-find.cjs");
 
 function element(style = {}, children = {}) {
   return {
@@ -41,6 +41,114 @@ function localPage(filename, pane, menus = []) {
     },
   };
 }
+
+function reviewPage({
+  scope = "Amber review checkpoint",
+  file = "review-note.txt",
+  deletion = "Vermilion before review",
+  addition = "Turquoise after review",
+  settled = true,
+  menus = [],
+} = {}) {
+  const node = (textContent, style = {}, rect = { x: 755, y: 80, width: 500, height: 20 }) =>
+    ({ ...element(style), textContent, getBoundingClientRect: () => rect });
+  const unsafeToken = node("token marker that must not be exported", {
+    color: "rgb(12, 13, 14)", "font-family": 'url("file:///a-secret-path")',
+  }, { x: 777, y: 120, width: 32, height: 20 });
+  const makeLine = (text, y, highlight) => ({
+    ...node(text, { "background-color": "color(srgb 0.991 0.939 0.939)" }, { x: 777, y, width: 430, height: 20 }),
+    querySelector: (selector) => selector === "span" ? unsafeToken : null,
+    querySelectorAll: (selector) => selector === "[data-diff-span]" && highlight ? [unsafeToken] : [],
+  });
+  const title = node(file);
+  const header = node("Synthetic header");
+  const host = node("Host text must not be exported");
+  const left = makeLine(deletion, 120, true);
+  const right = makeLine(addition, 140, false);
+  host.shadowRoot = {
+    querySelector: (selector) => ({
+      "[data-title]": title, "[data-diffs-header]": header,
+    })[selector] ?? null,
+    querySelectorAll: (selector) => ({
+      '[data-line][data-line-type="change-deletion"]': [left],
+      '[data-line][data-line-type="change-addition"]': [right],
+      '[data-column-number][data-line-type="change-deletion"]':
+        [node("1", { color: "rgb(150, 0, 0)" }, { x: 750, y: 120, width: 24, height: 20 })],
+    })[selector] ?? [],
+  };
+  const trigger = node(scope, { opacity: settled ? "1" : "0" }, { x: 750, y: 45, width: 130, height: 24 });
+  return {
+    evaluate(callback, fixture) {
+      const names = ["document", "getComputedStyle", "innerWidth", "innerHeight"];
+      const originals = Object.fromEntries(names.map((name) => [name, global[name]]));
+      Object.assign(global, {
+        innerWidth: 1280, innerHeight: settled ? 800 : 700,
+        getComputedStyle: (item) => ({ getPropertyValue: (key) => item.style[key] ?? "" }),
+        document: {
+          querySelectorAll: (query) => {
+            if (query === ".diff-render-surface diffs-container") return [host];
+            if (query === '[data-slot="menu-popup"]') return menus;
+            if (query === '[aria-label="Diff scope: ' + scope + '"]') return [trigger];
+            return [];
+          },
+        },
+      });
+      try {
+        return Promise.resolve(callback(fixture));
+      } finally {
+        Object.assign(global, originals);
+      }
+    },
+  };
+}
+
+test("review audit requires the expected visible scope, exact file and both code rows", async () => {
+  assert.equal(await readReviewStyles(reviewPage({ scope: "Unrelated" }), "committed"), null);
+  assert.equal(await readReviewStyles(reviewPage({ file: "same subject but unrelated file" }), "committed"), null);
+  assert.equal(await readReviewStyles(reviewPage({ deletion: "Wrong code line" }), "committed"), null);
+  assert.equal(await readReviewStyles(reviewPage({ settled: false }), "committed"), null);
+  assert.equal(await readReviewStyles(reviewPage(), "__proto__"), null);
+  const result = await readReviewStyles(reviewPage(), "committed");
+  assert.equal(result.rows.length, 2);
+  assert.equal(result.rows[0].highlightCount, 1);
+  assert.equal(result.rows[0].firstToken.css.color, "rgb(12, 13, 14)");
+  assert.equal(result.rows[0].gutter.rect[1], result.rows[0].body.rect[1]);
+  const packed = JSON.stringify(result);
+  for (const forbidden of ["Vermilion", "Turquoise", "checkpoint", "review-note", "token marker", "a-secret-path"]) {
+    assert.equal(packed.includes(forbidden), false, forbidden);
+  }
+  const working = await readReviewStyles(reviewPage({
+    scope: "Uncommitted", file: "working-review.txt", addition: "Golden working draft",
+  }), "working");
+  assert.equal(working.rows.length, 1);
+  assert.equal(working.rows[0].highlightCount, 0);
+});
+
+test("scope and commits geometry only comes from one complete matching popup", async () => {
+  function popup(labels) {
+    return {
+      ...element({ "border-radius": "8px" }),
+      querySelectorAll: () => labels.map((label) => ({
+        ...element({ "font-size": "14px" }),
+        textContent: typeof label === "string" ? label : label.join(" "),
+        querySelectorAll: () => typeof label === "string" ? [] :
+          label.map((textContent) => ({ textContent })),
+      })),
+    };
+  }
+  const menus = [popup(["Changes", "Uncommitted"]), popup(["Commits"])];
+  assert.equal(await readReviewStyles(reviewPage({ scope: "Changes", menus }), "scopeMenu"), null);
+  menus.push(popup(["Changes", "Uncommitted", "Commits"]));
+  const root = await readReviewStyles(reviewPage({ scope: "Changes", menus }), "scopeMenu");
+  assert.equal(root.rows.length, 3);
+  assert.equal(root.popup.css["border-radius"], "8px");
+  menus.push(popup([["Amber review checkpoint", "1h ago", "beef123"]]));
+  const commits = await readReviewStyles(reviewPage({ scope: "Changes", menus }), "commitMenu");
+  assert.equal(commits.rows.length, 1);
+  const serialized = JSON.stringify(commits);
+  assert.equal(serialized.includes("beef123"), false);
+  assert.equal(serialized.includes("Amber"), false);
+});
 
 test("only the expected known file and its preview pane can emit style data", async () => {
   const title = element({ "font-size": "14px", color: "rgb(1,2,3)" });

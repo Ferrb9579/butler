@@ -26,6 +26,13 @@ pub struct DiffFileStat<'a> {
 pub struct InvalidDiffMetadata;
 
 pub fn parse_review_numstat(raw: &[u8]) -> Result<Vec<DiffFileStat<'_>>, InvalidDiffMetadata> {
+    parse_review_numstat_with_whitespace(raw, false)
+}
+
+pub fn parse_review_numstat_with_whitespace(
+    raw: &[u8],
+    ignore_whitespace: bool,
+) -> Result<Vec<DiffFileStat<'_>>, InvalidDiffMetadata> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
@@ -51,7 +58,22 @@ pub fn parse_review_numstat(raw: &[u8]) -> Result<Vec<DiffFileStat<'_>>, Invalid
             if two_paths {
                 take_path(&mut fields)?;
             }
-            change_types.insert(take_path(&mut fields)?, change);
+            let mut raw_modes = field[1..].split(|byte| *byte == b' ');
+            let before = raw_modes.next().ok_or(InvalidDiffMetadata)?;
+            let after = raw_modes.next().ok_or(InvalidDiffMetadata)?;
+            // Git can emit a raw same-mode M while -w suppresses the
+            // corresponding numstat row. No other incomplete pairing is
+            // accepted (in particular, preserve mode-only and rename rows).
+            let raw_only = ignore_whitespace
+                && status == b"M"
+                && before == after
+                && matches!(before, b"100644" | b"100755");
+            if change_types
+                .insert(take_path(&mut fields)?, (change, raw_only))
+                .is_some()
+            {
+                return Err(InvalidDiffMetadata);
+            }
             continue;
         }
         let mut cols = field.splitn(3, |b| *b == b'\t');
@@ -70,13 +92,13 @@ pub fn parse_review_numstat(raw: &[u8]) -> Result<Vec<DiffFileStat<'_>>, Invalid
         files.push(DiffFileStat {
             path,
             previous_path,
-            change: change_types.remove(path),
+            change: change_types.remove(path).map(|(change, _)| change),
             additions: additions.unwrap_or(0),
             deletions: deletions.unwrap_or(0),
             binary: additions.is_none(),
         });
     }
-    if change_types.is_empty() {
+    if change_types.values().all(|(_, raw_only)| *raw_only) {
         Ok(files)
     } else {
         Err(InvalidDiffMetadata)

@@ -14,7 +14,8 @@ use butler::{
     threads::{Conversation, Workspace},
     workspace_branch::{
         CommitDiff, ReviewCommitList, WorkingReview, WorkingScope, commit_file_patch,
-        review_commits, review_range, review_worktree_changes, working_review_patch,
+        review_commits, review_range, review_worktree_changes_with_whitespace,
+        working_review_patch_with_whitespace,
     },
 };
 use incular::{
@@ -50,6 +51,7 @@ struct WorktreeKey {
     scope: WorkingScope,
     base: Option<String>,
     request: u64,
+    ignore_whitespace: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,12 +60,14 @@ enum PatchSource {
         owner: Owner,
         diff: CommitDiff,
         request: u64,
+        ignore_whitespace: bool,
     },
     Working {
         owner: Owner,
         head: String,
         baseline: String,
         request: u64,
+        ignore_whitespace: bool,
     },
 }
 
@@ -76,13 +80,17 @@ struct PatchFile {
 impl PatchSource {
     fn read(&self, file: &PatchFile, services: &ReviewServices) -> Option<Vec<u8>> {
         match self {
-            Self::Commit { owner, diff, .. } => {
-                commit_file_patch(&owner.root, diff, &file.path, false)
-            }
+            Self::Commit {
+                owner,
+                diff,
+                ignore_whitespace,
+                ..
+            } => commit_file_patch(&owner.root, diff, &file.path, *ignore_whitespace),
             Self::Working {
                 owner,
                 head,
                 baseline,
+                ignore_whitespace,
                 ..
             } => (services.working_patch)(
                 &owner.root,
@@ -90,15 +98,16 @@ impl PatchSource {
                 baseline,
                 &file.path,
                 file.previous.as_deref(),
+                *ignore_whitespace,
             ),
         }
     }
 }
 
 type ReadWorktree =
-    dyn Fn(&Path, WorkingScope, Option<&str>) -> Option<WorkingReview> + Send + Sync;
+    dyn Fn(&Path, WorkingScope, Option<&str>, bool) -> Option<WorkingReview> + Send + Sync;
 type ReadWorkingPatch =
-    dyn Fn(&Path, &str, &str, &[u8], Option<&[u8]>) -> Option<Vec<u8>> + Send + Sync;
+    dyn Fn(&Path, &str, &str, &[u8], Option<&[u8]>, bool) -> Option<Vec<u8>> + Send + Sync;
 type ReadHistory = dyn Fn(&Path, Option<&str>) -> Option<ReviewCommitList> + Send + Sync;
 
 #[derive(Clone)]
@@ -110,8 +119,8 @@ pub struct ReviewServices {
 impl Default for ReviewServices {
     fn default() -> Self {
         Self {
-            worktree: Arc::new(review_worktree_changes),
-            working_patch: Arc::new(working_review_patch),
+            worktree: Arc::new(review_worktree_changes_with_whitespace),
+            working_patch: Arc::new(working_review_patch_with_whitespace),
             history: Arc::new(|root, base| {
                 let range = review_range(root, base)?;
                 review_commits(root, &range.merge_base, &range.head)
@@ -372,6 +381,7 @@ pub struct Pane {
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
     wrap: Signal<bool>,
+    ignore_whitespace: Signal<bool>,
     select_commit: Signal<bool>,
     expanded: Signal<BTreeSet<Vec<u8>>>,
     request: Signal<u64>,
@@ -403,6 +413,7 @@ impl Pane {
             selection: Signal::new(selection),
             layout: Signal::new(layout),
             wrap: Signal::new(true),
+            ignore_whitespace: Signal::new(false),
             owner: Signal::new(None),
             select_commit: Signal::new(false),
             expanded: Signal::new(BTreeSet::new()),
@@ -812,6 +823,7 @@ impl Pane {
         });
         let options = self.selection.get();
         let request = self.request.get();
+        let ignore_whitespace = self.ignore_whitespace.get();
         let scope = owner
             .as_ref()
             .map(|owner| options.selected(owner.thread))
@@ -830,7 +842,14 @@ impl Pane {
         });
         let meta = self.metadata.poll(
             cx,
-            committed_target(owner.is_some(), thread, root, &scope, false, request),
+            committed_target(
+                owner.is_some(),
+                thread,
+                root,
+                &scope,
+                ignore_whitespace,
+                request,
+            ),
         );
         let expanded = self.expanded.get();
         let worktree_key = owner.as_ref().and_then(|owner| {
@@ -844,13 +863,19 @@ impl Pane {
                 scope: kind,
                 base: options.base_ref(owner.thread).map(str::to_owned),
                 request,
+                ignore_whitespace,
             })
         });
         let input = worktree_key.clone();
         let services = self.services.clone();
         let worktree = self.worktree.poll(cx, worktree_key, move || {
             let key = input?;
-            (services.worktree)(&key.owner.root, key.scope, key.base.as_deref())
+            (services.worktree)(
+                &key.owner.root,
+                key.scope,
+                key.base.as_deref(),
+                key.ignore_whitespace,
+            )
         });
         let (source, patch_files) = match (&owner, &meta, &worktree) {
             (Some(owner), Load::Ready(commit), _) => (
@@ -858,6 +883,7 @@ impl Pane {
                     owner: owner.clone(),
                     request,
                     diff: (**commit).clone(),
+                    ignore_whitespace,
                 }),
                 commit
                     .files()
@@ -877,6 +903,7 @@ impl Pane {
                     request,
                     head: review.head.clone(),
                     baseline: review.baseline.clone(),
+                    ignore_whitespace,
                 }),
                 review
                     .files
@@ -1066,6 +1093,37 @@ impl Pane {
                     .label(wrap_label)
                     .state(SemanticState {
                         toggled: Some(wrapped),
+                        ..SemanticState::default()
+                    }),
+            ),
+        );
+        let whitespace = self.ignore_whitespace.clone();
+        let whitespace_label = if ignore_whitespace {
+            "Show whitespace changes"
+        } else {
+            "Hide whitespace changes"
+        };
+        let whitespace_control = Button::with_child(whitespace_label, icon("pilcrow", 14.0, MUTED))
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO)
+                    .background(if ignore_whitespace {
+                        Color::rgba(244, 244, 245, 255)
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .on_click(move || {
+                whitespace.set(!whitespace.get());
+            });
+        controls.push(
+            Widget::from(whitespace_control).semantics(
+                ExplicitSemantics::new(SemanticRole::Button)
+                    .label(whitespace_label)
+                    .state(SemanticState {
+                        toggled: Some(ignore_whitespace),
                         ..SemanticState::default()
                     }),
             ),

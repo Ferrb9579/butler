@@ -217,6 +217,13 @@ impl FileComparison {
     /// complete text patch. Declared filters or custom diff drivers cannot
     /// be used by this read-only backend.
     pub fn change_summary(&self) -> Result<WorktreeSummary, WorktreeSummaryUnavailable> {
+        self.change_summary_with_whitespace(false)
+    }
+
+    pub fn change_summary_with_whitespace(
+        &self,
+        hide_whitespace: bool,
+    ) -> Result<WorktreeSummary, WorktreeSummaryUnavailable> {
         use self::{Attribute::*, WorktreeSummary::*};
         let current = self
             .normalized_working()
@@ -242,10 +249,53 @@ impl FileComparison {
             Unspecified if binary(old) || binary(new) => return Ok(Binary),
             _ => {}
         }
-        let (added, removed) =
-            bounded_line_totals(old, new).ok_or(WorktreeSummaryUnavailable::LargeText)?;
+        let (added, removed) = if hide_whitespace {
+            let (old, new) = whitespace_line_ids(
+                &old.split_inclusive(|byte| *byte == b'\n')
+                    .collect::<Vec<_>>(),
+                &new.split_inclusive(|byte| *byte == b'\n')
+                    .collect::<Vec<_>>(),
+            );
+            bounded_totals(&old, &new)
+        } else {
+            bounded_line_totals(old, new)
+        }
+        .ok_or(WorktreeSummaryUnavailable::LargeText)?;
+        if added == 0
+            && removed == 0
+            && let (Some(before), Some(after)) = (&self.committed, &self.working)
+        {
+            return Ok(if before.executable == after.executable {
+                Unchanged
+            } else {
+                ModeOnly
+            });
+        }
         Ok(Text { added, removed })
     }
+}
+
+// Git -w compares equal text lines regardless of the ASCII whitespace
+// within them (including a final line terminator). It does not join lines
+// or ignore inserted blank rows. Keep original bytes for patch emission.
+pub(crate) fn whitespace_line_ids(old: &[&[u8]], new: &[&[u8]]) -> (Vec<usize>, Vec<usize>) {
+    use std::collections::HashMap;
+    let mut ids = HashMap::<Vec<u8>, usize>::new();
+    let mut index = |lines: &[&[u8]]| {
+        lines
+            .iter()
+            .map(|line| {
+                let compact = line
+                    .iter()
+                    .copied()
+                    .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                    .collect();
+                let unique = ids.len();
+                *ids.entry(compact).or_insert(unique)
+            })
+            .collect()
+    };
+    (index(old), index(new))
 }
 
 fn bounded_line_totals(old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
@@ -253,7 +303,11 @@ fn bounded_line_totals(old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
     // the common edges, since an edit to a huge file is usually localized.
     let old: Vec<_> = old.split_inclusive(|b| *b == b'\n').collect();
     let new: Vec<_> = new.split_inclusive(|b| *b == b'\n').collect();
-    let leading = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    bounded_totals(&old, &new)
+}
+
+fn bounded_totals<T: Eq>(old: &[T], new: &[T]) -> Option<(usize, usize)> {
+    let leading = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let old = &old[leading..];
     let new = &new[leading..];
     let trailing = old
