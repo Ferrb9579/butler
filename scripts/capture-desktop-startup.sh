@@ -263,19 +263,22 @@ capture_one() (
     local preview_done=1
     if capture_native_file_preview "$window"; then
       preview_done=0
-      if capture_native_file_breadcrumb "$window" butler "$runtime/project"; then
-        if ! capture_native_file_breadcrumb_label "$window" butler; then
-          echo 'Optional native butler breadcrumb label navigation did not verify' >&2
-        fi
-      else
-        echo 'Optional native Butler breadcrumb menu did not verify' >&2
-      fi
+      # Start the two-tab test before breadcrumb navigation accumulates a
+      # third file and a folder tab. The selected file then closes to its
+      # actual adjacent tab, not a coincidentally retained arbitrary tab.
       if capture_native_content_search "$window"; then
         if ! capture_native_file_tabs "$window"; then
           echo 'Optional native file tab switch did not verify' >&2
         fi
       else
         echo 'Optional native content search did not verify' >&2
+      fi
+      if capture_native_file_breadcrumb "$window" butler "$runtime/project"; then
+        if ! capture_native_file_breadcrumb_label "$window" butler; then
+          echo 'Optional native butler breadcrumb label navigation did not verify' >&2
+        fi
+      else
+        echo 'Optional native Butler breadcrumb menu did not verify' >&2
       fi
       if ! capture_native_png_preview "$window"; then
         echo 'Optional native PNG preview did not verify' >&2
@@ -321,6 +324,8 @@ capture_one() (
     fi
     if ! capture_native_worktree_review "$window" "$thread_app"; then
       echo "$thread_app: optional Uncommitted fixture did not verify" >&2
+    elif ! capture_native_multiple_review_files "$window" "$thread_app"; then
+      echo "$thread_app: optional multiple expanded files did not verify" >&2
     fi
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
@@ -2660,7 +2665,19 @@ capture_native_file_tree_bulk() {
   touch "$marker" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   await_project_phrase "$window" "$prefix-before.png" "$tree" examples 11 >/dev/null || return 1
-  ! settings_phrase "$prefix-before.png" "$tree" deep-token.txt 11 >/dev/null || return 1
+  if settings_phrase "$prefix-before.png" "$tree" deep-token.txt 11 >/dev/null; then
+    # A previously verified breadcrumb route may already have expanded
+    # examples. Fold only that folder to establish the independent
+    # negative state; keep the source root and other rows untouched.
+    click_project_control "$window" "$prefix-prepare.png" "$tree" examples 11 || return 1
+    for ((tick=0; tick<12; tick++)); do
+      "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
+      if settings_phrase "$prefix-before.png" "$tree" examples 11 >/dev/null &&
+         ! settings_phrase "$prefix-before.png" "$tree" deep-token.txt 11 >/dev/null; then break; fi
+      sleep 0.32
+    done
+    (( tick < 12 )) || return 1
+  fi
   xdotool windowfocus "$window" mousemove --window "$window" 1260 98 click 1 || return 1
   xdotool mousemove 1390 890 || return 1
   await_project_phrase "$window" "$prefix-expanded.png" "$tree" deep-token.txt 11 >/dev/null || return 1
@@ -3927,12 +3944,13 @@ branch_fixture_snapshot() {
   status=$(branch_fixture_git "$home" -C "$repo" status --porcelain=v1 --untracked-files=all) || return 1
   remotes=$(branch_fixture_git "$home" -C "$repo" remote) || return 1
   [[ "$top" == "$repo" && "$ref" == "refs/heads/$branch" &&
-      "$status" == '?? working-review.txt' && -z "$remotes" ]] || return 1
+      "$status" == $'?? working-review.txt\n?? zz-review-file.txt' && -z "$remotes" ]] || return 1
   [[ $(cat -- "$repo/working-review.txt") == 'Golden working draft' ]] || return 1
+  [[ $(cat -- "$repo/zz-review-file.txt") == 'Cobalt second review line' ]] || return 1
   # A missing upstream is expected; nothing should query a remote.
   if branch_fixture_git "$home" -C "$repo" rev-parse --verify '@{upstream}' >/dev/null 2>&1; then return 1; fi
   printf '%s\n' "$commit"
-  (cd -- "$repo" && sha256sum -- working-review.txt) || return 1
+  (cd -- "$repo" && sha256sum -- working-review.txt zz-review-file.txt) || return 1
 }
 
 point_t3_branch_fixture_at_repo() {
@@ -4076,12 +4094,12 @@ capture_native_committed_review() {
 }
 
 working_review_line() {
-  local frame=$1 pane=$2 row_y=$3 delta y
-  if settings_phrase "$frame" "$pane" 'Golden working draft' 11 >/dev/null; then return 0; fi
+  local frame=$1 pane=$2 row_y=$3 phrase=${4:-Golden working draft} delta y
+  if settings_phrase "$frame" "$pane" "$phrase" 11 >/dev/null; then return 0; fi
   for delta in 0 -2 2 -4 4; do
     y=$((row_y + 17 + delta))
     (( y >= 85 && y <= 217 )) || continue
-    if settings_phrase "$frame" "220x19+774+$y" 'Golden working draft' 7 red 400% >/dev/null; then return 0; fi
+    if settings_phrase "$frame" "220x19+774+$y" "$phrase" 7 red 400% >/dev/null; then return 0; fi
   done
   return 1
 }
@@ -4127,16 +4145,48 @@ capture_native_worktree_review() {
   rm -f -- "$marker"
 }
 
+capture_native_multiple_review_files() {
+  local window=$1 app=$2 prefix="$out/$2-working-multiple" marker="$out/$2-working-multiple-unverified"
+  local pane='534x280+742+32' coordinates x y first_y tick
+  touch "$marker" || return 1
+  "${capture[@]}" -window "$window" "$prefix-one.png" || return 1
+  coordinates=$(settings_phrase "$prefix-one.png" "$pane" 'working-review.txt' 11) || return 1
+  read -r x first_y <<<"$coordinates"
+  working_review_line "$prefix-one.png" "$pane" "$first_y" || return 1
+  coordinates=$(settings_phrase "$prefix-one.png" "$pane" 'zz-review-file.txt' 11) || return 1
+  read -r x y <<<"$coordinates"
+  (( x >= 770 && x <= 1095 && y > first_y && y <= 196 )) || return 1
+  # The collapsed state is the negative. Never accept a second body
+  # already present before activating its own file's leading caret.
+  ! working_review_line "$prefix-one.png" "$pane" "$y" 'Cobalt second review line' || return 1
+  if [[ "$app" == t3 ]]; then x=758; else x=764; fi
+  xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<14; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-both.png" || return 1
+    if working_review_line "$prefix-both.png" "$pane" "$first_y" &&
+       working_review_line "$prefix-both.png" "$pane" "$y" 'Cobalt second review line'; then break; fi
+    sleep 0.30
+  done
+  ((tick < 14)) || return 1
+  xdotool mousemove --window "$window" 1200 470 || return 1
+  sleep 0.30
+  "${capture[@]}" -window "$window" "$prefix-both.png" || return 1
+  working_review_line "$prefix-both.png" "$pane" "$first_y" &&
+    working_review_line "$prefix-both.png" "$pane" "$y" 'Cobalt second review line' || return 1
+  printf '%s\n' 'Expanded two exact Uncommitted files and saw both bodies in the same frame.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 verify_native_branch_details() {
   local source=$1 app name runtime binary before after repo git_home fingerprint
   local branch='copperleaf' fixture_sha='e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'
   local notes="$out/branch-details-capture-notes.txt"
   touch "$out/t3-branch-details-unverified" "$out/butler-branch-details-unverified" \
     "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" \
-    "$out/working-review-pair-unverified" || return 1
+    "$out/working-review-pair-unverified" "$out/working-multiple-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
-    "The disposable repository uses actual refs/heads/$branch, one change from main, one immutable untracked fixture, and no upstream or remotes." \
+    "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
     "Pinned T3 v0.1.11 source SQLite SHA256: $fixture_sha. Only its copied project path is set." \
     'The original non-repository reference is the negative control. No menu, branch mutation, provider, or project action is used.' \
     >"$notes" || return 1
@@ -4156,6 +4206,7 @@ verify_native_branch_details() {
   branch_fixture_git "$git_home" -C "$repo" -c user.name='Native Fixture' -c user.email='fixture@example.invalid' \
     commit --quiet --no-gpg-sign -m 'Amber review checkpoint' || return 1
   printf '%s\n' 'Golden working draft' >"$repo/working-review.txt" || return 1
+  printf '%s\n' 'Cobalt second review line' >"$repo/zz-review-file.txt" || return 1
   fingerprint=$(branch_fixture_snapshot "$git_home" "$repo" "$branch") || return 1
   for app in t3 butler; do
     local control="$out/$app-thread-find-transcript.png"
@@ -4213,6 +4264,11 @@ verify_native_branch_details() {
      cmp -s -- "$out/t3-working-review-notes.txt" "$out/butler-working-review-notes.txt" &&
      compare_frames t3-working-review-expanded butler-working-review-expanded working-review-expanded '530x259+744+40'; then
     rm -f -- "$out/working-review-pair-unverified" || return 1
+  fi
+  if [[ ! -e "$out/t3-working-multiple-unverified" && ! -e "$out/butler-working-multiple-unverified" ]] &&
+     cmp -s -- "$out/t3-working-multiple-notes.txt" "$out/butler-working-multiple-notes.txt" &&
+     compare_frames t3-working-multiple-both butler-working-multiple-both working-multiple-both '530x259+744+40'; then
+    rm -f -- "$out/working-multiple-pair-unverified" || return 1
   fi
 }
 

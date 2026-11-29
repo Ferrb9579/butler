@@ -24,8 +24,10 @@ use incular::{
 };
 use std::{
     cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 use uuid::Uuid;
 
@@ -43,14 +45,6 @@ struct HistoryKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct PatchKey {
-    owner: Owner,
-    sha: String,
-    path: Vec<u8>,
-    request: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 struct WorktreeKey {
     owner: Owner,
     scope: WorkingScope,
@@ -59,13 +53,65 @@ struct WorktreeKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct WorkingPatchKey {
-    owner: Owner,
-    head: String,
-    baseline: String,
+enum PatchSource {
+    Commit {
+        owner: Owner,
+        diff: CommitDiff,
+        request: u64,
+    },
+    Working {
+        owner: Owner,
+        head: String,
+        baseline: String,
+        request: u64,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PatchFile {
     path: Vec<u8>,
     previous: Option<Vec<u8>>,
-    request: u64,
+}
+
+impl PatchSource {
+    fn read(&self, file: &PatchFile, services: &ReviewServices) -> Option<Vec<u8>> {
+        match self {
+            Self::Commit { owner, diff, .. } => {
+                commit_file_patch(&owner.root, diff, &file.path, false)
+            }
+            Self::Working {
+                owner,
+                head,
+                baseline,
+                ..
+            } => (services.working_patch)(
+                &owner.root,
+                head,
+                baseline,
+                &file.path,
+                file.previous.as_deref(),
+            ),
+        }
+    }
+}
+
+type ReadWorktree =
+    dyn Fn(&Path, WorkingScope, Option<&str>) -> Option<WorkingReview> + Send + Sync;
+type ReadWorkingPatch =
+    dyn Fn(&Path, &str, &str, &[u8], Option<&[u8]>) -> Option<Vec<u8>> + Send + Sync;
+
+#[derive(Clone)]
+pub struct ReviewServices {
+    pub worktree: Arc<ReadWorktree>,
+    pub working_patch: Arc<ReadWorkingPatch>,
+}
+impl Default for ReviewServices {
+    fn default() -> Self {
+        Self {
+            worktree: Arc::new(review_worktree_changes),
+            working_patch: Arc::new(working_review_patch),
+        }
+    }
 }
 
 enum Query<Value> {
@@ -153,6 +199,166 @@ impl<Key: Clone + Eq + 'static, Value: Send + 'static> Lookup<Key, Value> {
     }
 }
 
+const PATCH_PARALLELISM: usize = 3;
+const PATCH_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const OPEN_DIFF_ROW_BUDGET: usize = 6_000;
+
+#[derive(Clone)]
+struct PatchQueue {
+    revision: Signal<u64>,
+    state: Rc<RefCell<PatchQueueState>>,
+}
+#[derive(Default)]
+struct PatchQueueState {
+    source: Option<PatchSource>,
+    tickets: u64,
+    reading: usize,
+    slots: BTreeMap<Vec<u8>, PatchSlot>,
+}
+struct PatchSlot {
+    file: PatchFile,
+    ticket: u64,
+    status: PatchStatus,
+}
+#[derive(Clone)]
+enum PatchStatus {
+    Waiting,
+    Reading,
+    Ready(Option<Rc<Vec<u8>>>),
+    CacheLimit(usize),
+}
+impl PatchQueueState {
+    fn retained_bytes(&self) -> usize {
+        self.slots
+            .values()
+            .filter_map(|slot| match &slot.status {
+                PatchStatus::Ready(Some(bytes)) => Some(bytes.len()),
+                _ => None,
+            })
+            .sum()
+    }
+
+    fn finish(&mut self, path: &[u8], ticket: u64, bytes: Option<Vec<u8>>) {
+        self.reading = self.reading.saturating_sub(1);
+        let occupied = self.retained_bytes();
+        if let Some(slot) = self.slots.get_mut(path)
+            && slot.ticket == ticket
+        {
+            slot.status = if bytes
+                .as_ref()
+                .is_some_and(|value| occupied.saturating_add(value.len()) > PATCH_CACHE_BYTES)
+            {
+                PatchStatus::CacheLimit(bytes.as_ref().map_or(0, Vec::len))
+            } else {
+                PatchStatus::Ready(bytes.map(Rc::new))
+            };
+        }
+    }
+}
+
+impl Default for PatchQueue {
+    fn default() -> Self {
+        Self {
+            revision: Signal::new(0),
+            state: Default::default(),
+        }
+    }
+}
+impl PatchQueue {
+    fn poll(
+        &self,
+        cx: &BuildContext,
+        source: Option<PatchSource>,
+        files: &[PatchFile],
+        expanded: &BTreeSet<Vec<u8>>,
+        services: &ReviewServices,
+    ) -> BTreeMap<Vec<u8>, PatchStatus> {
+        self.revision.get();
+        let mut state = self.state.borrow_mut();
+        if state.source != source {
+            state.slots.clear();
+            state.source = source.clone();
+        }
+        let Some(source) = source else {
+            return BTreeMap::new();
+        };
+        let wanted: BTreeMap<&[u8], &PatchFile> = files
+            .iter()
+            .filter(|file| expanded.contains(&file.path))
+            .map(|file| (file.path.as_slice(), file))
+            .collect();
+        state.slots.retain(|path, slot| {
+            wanted
+                .get(path.as_slice())
+                .is_some_and(|file| **file == slot.file)
+        });
+        for file in files
+            .iter()
+            .filter(|file| wanted.contains_key(file.path.as_slice()))
+        {
+            if !state.slots.contains_key(&file.path) {
+                state.tickets = state.tickets.wrapping_add(1);
+                let ticket = state.tickets;
+                state.slots.insert(
+                    file.path.clone(),
+                    PatchSlot {
+                        file: file.clone(),
+                        ticket,
+                        status: PatchStatus::Waiting,
+                    },
+                );
+            }
+        }
+        let occupied = state.retained_bytes();
+        for slot in state.slots.values_mut() {
+            if let PatchStatus::CacheLimit(size) = slot.status
+                && occupied.saturating_add(size) <= PATCH_CACHE_BYTES
+            {
+                slot.status = PatchStatus::Waiting;
+            }
+        }
+        let room = PATCH_PARALLELISM.saturating_sub(state.reading);
+        let mut jobs = Vec::new();
+        for file in files {
+            if jobs.len() == room {
+                break;
+            }
+            if let Some(slot) = state.slots.get_mut(&file.path)
+                && matches!(slot.status, PatchStatus::Waiting)
+            {
+                slot.status = PatchStatus::Reading;
+                jobs.push((slot.ticket, file.clone()));
+            }
+        }
+        state.reading += jobs.len();
+        let visible = state
+            .slots
+            .iter()
+            .map(|(path, slot)| (path.clone(), slot.status.clone()))
+            .collect();
+        drop(state);
+        for (ticket, file) in jobs {
+            let path = file.path.clone();
+            let input = source.clone();
+            let queue = self.clone();
+            let services = services.clone();
+            let _ = cx.spawn_blocking(
+                move || input.read(&file, &services),
+                move |result, _| {
+                    queue
+                        .state
+                        .borrow_mut()
+                        .finish(&path, ticket, result.ok().flatten());
+                    queue
+                        .revision
+                        .update(|revision| *revision = revision.wrapping_add(1));
+                },
+            );
+        }
+        visible
+    }
+}
+
 #[derive(Clone)]
 pub struct Pane {
     profile: Option<Profile>,
@@ -160,15 +366,15 @@ pub struct Pane {
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
     select_commit: Signal<bool>,
-    expanded: Signal<Option<(String, Vec<u8>)>>,
+    expanded: Signal<BTreeSet<Vec<u8>>>,
     request: Signal<u64>,
     history: Lookup<HistoryKey, ReviewCommitList>,
     metadata: CommitLookup,
-    patch: Lookup<PatchKey, Vec<u8>>,
+    patches: PatchQueue,
     worktree: Lookup<WorktreeKey, WorkingReview>,
-    working_patch: Lookup<WorkingPatchKey, Vec<u8>>,
     scopes: MenuController,
     copies: diff_panel_view::PathCopy,
+    services: ReviewServices,
 }
 
 impl Pane {
@@ -190,16 +396,22 @@ impl Pane {
             layout: Signal::new(layout),
             owner: Signal::new(None),
             select_commit: Signal::new(false),
-            expanded: Signal::new(None),
+            expanded: Signal::new(BTreeSet::new()),
             request: Signal::new(0),
             history: Lookup::default(),
             metadata: CommitLookup::default(),
-            patch: Lookup::default(),
+            patches: PatchQueue::default(),
             worktree: Lookup::default(),
-            working_patch: Lookup::default(),
             scopes: MenuController::new(),
             copies: diff_panel_view::PathCopy::new(clipboard),
+            services: ReviewServices::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_test_services(mut self, services: ReviewServices) -> Self {
+        self.services = services;
+        self
     }
 
     fn layout_controls(&self) -> Widget {
@@ -265,7 +477,7 @@ impl Pane {
             eprintln!("Could not save diff selection: {error}");
         }
         self.selection.set(selection);
-        self.expanded.set(None);
+        self.expanded.set(BTreeSet::new());
         self.select_commit.set(false);
         self.request.set(self.request.get().wrapping_add(1));
     }
@@ -352,7 +564,7 @@ impl Pane {
     pub fn open(&self, thread: Uuid, root: PathBuf) {
         self.copies.reset();
         self.select_commit.set(false);
-        self.expanded.set(None);
+        self.expanded.set(BTreeSet::new());
         self.owner.set(Some(Owner { thread, root }));
         self.request.set(self.request.get().wrapping_add(1));
     }
@@ -362,7 +574,7 @@ impl Pane {
         self.scopes.close();
         self.owner.set(None);
         self.select_commit.set(false);
-        self.expanded.set(None);
+        self.expanded.set(BTreeSet::new());
     }
 
     pub fn widget(
@@ -403,26 +615,6 @@ impl Pane {
             committed_target(owner.is_some(), thread, root, &scope, false, request),
         );
         let expanded = self.expanded.get();
-        let (patch_key, commit) = match (&owner, &meta, &expanded) {
-            (Some(owner), Load::Ready(commit), Some((sha, path))) if commit.head() == sha => (
-                Some(PatchKey {
-                    owner: owner.clone(),
-                    sha: sha.clone(),
-                    path: path.clone(),
-                    request,
-                }),
-                Some(commit.clone()),
-            ),
-            _ => (None, None),
-        };
-        let patch_input = patch_key.clone();
-        // Pure immutable bytes cross the worker, not the Rc or a widget.
-        let commit = commit.map(|diff| (*diff).clone());
-        let patch = self.patch.poll(cx, patch_key, move || {
-            let key = patch_input?;
-            commit_file_patch(&key.owner.root, &commit?, &key.path, false)
-        });
-
         let worktree_key = owner.as_ref().and_then(|owner| {
             if picking {
                 return None;
@@ -440,40 +632,55 @@ impl Pane {
             })
         });
         let input = worktree_key.clone();
+        let services = self.services.clone();
         let worktree = self.worktree.poll(cx, worktree_key, move || {
             let key = input?;
-            review_worktree_changes(&key.owner.root, key.scope, key.base.as_deref())
+            (services.worktree)(&key.owner.root, key.scope, key.base.as_deref())
         });
-        let working_patch_key = match (&owner, &worktree, &expanded) {
-            (Some(owner), Query::Done(Some(review)), Some((baseline, path)))
-                if *baseline == review.baseline =>
-            {
-                review
-                    .files
-                    .iter()
-                    .find(|row| row.path == *path)
-                    .map(|row| WorkingPatchKey {
+        let (source, patch_files) = if picking {
+            (None, Vec::new())
+        } else {
+            match (&owner, &meta, &worktree) {
+                (Some(owner), Load::Ready(commit), _) => (
+                    Some(PatchSource::Commit {
                         owner: owner.clone(),
-                        head: review.head.clone(),
-                        baseline: baseline.clone(),
-                        path: path.clone(),
-                        previous: row.previous_path.clone(),
                         request,
-                    })
+                        diff: (**commit).clone(),
+                    }),
+                    commit
+                        .files()
+                        .ok()
+                        .filter(|items| items.len() <= 2_500)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|file| PatchFile {
+                            path: file.path.to_vec(),
+                            previous: None,
+                        })
+                        .collect(),
+                ),
+                (Some(owner), _, Query::Done(Some(review))) => (
+                    Some(PatchSource::Working {
+                        owner: owner.clone(),
+                        request,
+                        head: review.head.clone(),
+                        baseline: review.baseline.clone(),
+                    }),
+                    review
+                        .files
+                        .iter()
+                        .map(|file| PatchFile {
+                            path: file.path.clone(),
+                            previous: file.previous_path.clone(),
+                        })
+                        .collect(),
+                ),
+                _ => (None, Vec::new()),
             }
-            _ => None,
         };
-        let input = working_patch_key.clone();
-        let working_patch = self.working_patch.poll(cx, working_patch_key, move || {
-            let key = input?;
-            working_review_patch(
-                &key.owner.root,
-                &key.head,
-                &key.baseline,
-                &key.path,
-                key.previous.as_deref(),
-            )
-        });
+        let patches = self
+            .patches
+            .poll(cx, source, &patch_files, &expanded, &self.services);
         let owner = owner?;
         self.copies.observe(cx);
         let close = self.clone();
@@ -608,6 +815,38 @@ impl Pane {
                 })
                 .into(),
         );
+        if !patch_files.is_empty() {
+            let closed = patch_files
+                .iter()
+                .all(|file| !expanded.contains(&file.path));
+            let expansion = self.expanded.clone();
+            let candidates: BTreeSet<Vec<u8>> =
+                patch_files.into_iter().map(|file| file.path).collect();
+            let (label, glyph) = if closed {
+                ("Expand all files", "chevrons-up-down")
+            } else {
+                ("Collapse all files", "chevrons-down-up")
+            };
+            controls.push(
+                Button::with_child(label, icon(glyph, 14.0, MUTED))
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(28.0, 28.0))
+                            .padding(EdgeInsets::ZERO),
+                    )
+                    .on_click(move || {
+                        expansion.update(|paths| {
+                            if candidates.iter().all(|path| !paths.contains(path)) {
+                                paths.clone_from(&candidates);
+                            } else {
+                                paths.clear();
+                            }
+                        });
+                    })
+                    .into(),
+            );
+        }
         controls.push(self.layout_controls());
         let header = Container::new()
             .height(28.0)
@@ -650,7 +889,7 @@ impl Pane {
                                     }
                                     pane.copies.reset();
                                     pane.selection.set(selection);
-                                    pane.expanded.set(None);
+                                    pane.expanded.set(BTreeSet::new());
                                     pane.select_commit.set(false);
                                 })
                                 .into()
@@ -667,16 +906,14 @@ impl Pane {
                 Load::Hidden => match worktree {
                     Query::Loading => message("Loading changes…"),
                     Query::Done(Some(review)) => {
-                        self.working_files(&review, expanded.as_ref(), working_patch, open_path)
+                        self.working_files(&review, &expanded, &patches, open_path)
                     }
                     Query::Done(None) => message("Could not read this working tree."),
                     Query::Hidden => message("This diff scope is not available yet."),
                 },
                 Load::Waiting => message("Loading commit…"),
                 Load::Unavailable => message("Could not read this commit."),
-                Load::Ready(diff) => {
-                    self.committed_files(&diff, expanded.as_ref(), patch, open_path)
-                }
+                Load::Ready(diff) => self.committed_files(&diff, &expanded, &patches, open_path),
             }
         };
         Some(
@@ -699,8 +936,8 @@ impl Pane {
     fn committed_files(
         &self,
         diff: &CommitDiff,
-        expanded: Option<&(String, Vec<u8>)>,
-        patch: Query<Vec<u8>>,
+        expanded: &BTreeSet<Vec<u8>>,
+        patches: &BTreeMap<Vec<u8>, PatchStatus>,
         open: Rc<dyn Fn(&[u8])>,
     ) -> Widget {
         let Ok(files) = diff.files() else {
@@ -718,25 +955,29 @@ impl Pane {
             ));
         }
         let layout = self.layout.get();
+        let mut budget = OPEN_DIFF_ROW_BUDGET;
         let mut rows = Vec::new();
         for file in files {
-            let is_expanded =
-                expanded.is_some_and(|(sha, path)| sha == diff.head() && path == file.path);
+            let is_expanded = expanded.contains(file.path);
             let path = file.path.to_vec();
             let toggle = self.expanded.clone();
-            let id = (diff.head().to_owned(), path.clone());
+            let selected = path.clone();
             let on_open = open.clone();
             rows.push(diff_panel_view::file_header(
                 &file,
                 is_expanded,
                 move || {
-                    toggle.set((!is_expanded).then_some(id.clone()));
+                    toggle.update(|paths| {
+                        if !paths.remove(&selected) {
+                            paths.insert(selected.clone());
+                        }
+                    });
                 },
                 move || on_open(&path),
                 Some(&self.copies),
             ));
             if is_expanded {
-                Self::render_patch(&patch, layout, &mut rows);
+                Self::render_patch_status(patches.get(file.path), layout, &mut budget, &mut rows);
             }
         }
         Column::new(rows)
@@ -747,8 +988,8 @@ impl Pane {
     fn working_files(
         &self,
         review: &WorkingReview,
-        expanded: Option<&(String, Vec<u8>)>,
-        patch: Query<Vec<u8>>,
+        expanded: &BTreeSet<Vec<u8>>,
+        patches: &BTreeMap<Vec<u8>, PatchStatus>,
         open: Rc<dyn Fn(&[u8])>,
     ) -> Widget {
         let mut rows = Vec::new();
@@ -762,6 +1003,7 @@ impl Pane {
             return message("No net changes in this selection.");
         }
         let layout = self.layout.get();
+        let mut budget = OPEN_DIFF_ROW_BUDGET;
         for row in &review.files {
             let path = row.path.clone();
             let (additions, deletions) = match row.summary {
@@ -776,22 +1018,25 @@ impl Pane {
                 deletions,
                 binary: row.summary == WorktreeSummary::Binary,
             };
-            let is_open =
-                expanded.is_some_and(|(id, path)| id == &review.baseline && path == &row.path);
-            let next = (review.baseline.clone(), path.clone());
+            let is_open = expanded.contains(&row.path);
+            let selected = path.clone();
             let expand = self.expanded.clone();
             let open = open.clone();
             rows.push(diff_panel_view::file_header(
                 &file,
                 is_open,
                 move || {
-                    expand.set((!is_open).then_some(next.clone()));
+                    expand.update(|paths| {
+                        if !paths.remove(&selected) {
+                            paths.insert(selected.clone());
+                        }
+                    });
                 },
                 move || open(&path),
                 Some(&self.copies),
             ));
             if is_open {
-                Self::render_patch(&patch, layout, &mut rows);
+                Self::render_patch_status(patches.get(file.path), layout, &mut budget, &mut rows);
             }
         }
         Column::new(rows)
@@ -799,12 +1044,32 @@ impl Pane {
             .into()
     }
 
-    fn render_patch(patch: &Query<Vec<u8>>, layout: DiffLayout, rows: &mut Vec<Widget>) {
-        match patch {
-            Query::Done(Some(bytes)) if bytes.is_empty() => {
-                rows.push(message("No patch available for this selection."))
+    fn render_patch_status(
+        status: Option<&PatchStatus>,
+        layout: DiffLayout,
+        budget: &mut usize,
+        rows: &mut Vec<Widget>,
+    ) {
+        match status {
+            Some(PatchStatus::Ready(patch)) => {
+                Self::render_patch(patch.as_deref().map(Vec::as_slice), layout, budget, rows)
             }
-            Query::Done(Some(bytes)) => match parse_file_patch(bytes) {
+            Some(PatchStatus::CacheLimit(_)) => {
+                rows.push(message("This patch exceeds the open-diff memory limit."))
+            }
+            _ => rows.push(message("Loading diff…")),
+        }
+    }
+
+    fn render_patch(
+        patch: Option<&[u8]>,
+        layout: DiffLayout,
+        budget: &mut usize,
+        rows: &mut Vec<Widget>,
+    ) {
+        match patch {
+            Some([]) => rows.push(message("No patch available for this selection.")),
+            Some(bytes) => match parse_file_patch(bytes) {
                 Ok(patch) if patch.binary => rows.push(message("Binary file changed.")),
                 Ok(patch)
                     if patch
@@ -817,6 +1082,19 @@ impl Pane {
                     rows.push(message("This patch exceeds the line display limit."));
                 }
                 Ok(patch) => {
+                    let lines: usize = patch
+                        .hunks
+                        .iter()
+                        .flat_map(|hunk| &hunk.lines)
+                        .map(|line| 1 + usize::from(line.no_newline_at_end))
+                        .sum();
+                    if lines > *budget {
+                        rows.push(message(
+                            "Collapse another file to show this many diff lines.",
+                        ));
+                        return;
+                    }
+                    *budget -= lines;
                     if let Some(mode) = patch.mode_change {
                         rows.push(message(&format!("{:06o} → {:06o}", mode.old, mode.new)));
                     }
@@ -845,8 +1123,7 @@ impl Pane {
                 }
                 Err(_) => rows.push(message("Could not read this patch.")),
             },
-            Query::Done(None) => rows.push(message("Could not read this patch.")),
-            _ => rows.push(message("Loading diff…")),
+            None => rows.push(message("Could not read this patch.")),
         }
     }
 }
@@ -856,4 +1133,39 @@ fn message(text: &str) -> Widget {
         .padding(EdgeInsets::symmetric(12.0, 8.0))
         .child(Text::new(text).style(crate::typography::interface().font_size(12.0).color(MUTED)))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_completion_cannot_replace_a_reopened_file_or_exceed_the_cache() {
+        let path = b"same path".to_vec();
+        let mut state = PatchQueueState {
+            reading: 2,
+            ..Default::default()
+        };
+        state.slots.insert(
+            path.clone(),
+            PatchSlot {
+                file: PatchFile {
+                    path: path.clone(),
+                    previous: None,
+                },
+                ticket: 2,
+                status: PatchStatus::Reading,
+            },
+        );
+        state.finish(&path, 1, Some(b"stale bytes".to_vec()));
+        assert_eq!(state.reading, 1);
+        assert!(matches!(state.slots[&path].status, PatchStatus::Reading));
+        state.finish(&path, 2, Some(vec![0; PATCH_CACHE_BYTES + 1]));
+        assert_eq!(state.reading, 0);
+        assert_eq!(state.retained_bytes(), 0);
+        assert!(matches!(
+            state.slots[&path].status,
+            PatchStatus::CacheLimit(_)
+        ));
+    }
 }

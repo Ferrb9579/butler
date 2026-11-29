@@ -113,6 +113,8 @@ fn application_with_transport(
         device,
         clone_transport,
         branch_lookup::Lookup::default(),
+        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        None,
     )
 }
 
@@ -122,6 +124,9 @@ fn application_with_services(
     device: String,
     clone_transport: CloneTransport,
     workspace_branch: branch_lookup::Lookup,
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))] review_services: Option<
+        diff_panel::ReviewServices,
+    >,
 ) -> Result<Application, Box<dyn std::error::Error>> {
     typography::register();
     let settings_open = Signal::new(false);
@@ -186,6 +191,12 @@ fn application_with_services(
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone());
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    let diff_panel = if let Some(services) = review_services {
+        diff_panel.with_test_services(services)
+    } else {
+        diff_panel
+    };
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -3620,6 +3631,7 @@ mod ui_tests {
             branch_lookup::Lookup::with_probe(|root| {
                 root.ends_with("Review Fixture").then(|| "review".into())
             }),
+            None,
         )
         .unwrap();
         interact(&mut app, |sim| {
@@ -3702,6 +3714,183 @@ mod ui_tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn diff_keeps_two_file_bodies_open_and_supports_the_bulk_toggle() {
+        let git = std::path::Path::new("/usr/bin/git");
+        if !git.is_file() {
+            return;
+        }
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let folder = tmp.0.join("Review multiple files");
+        fs::create_dir(&folder).unwrap();
+        let exec = |args: &[&str]| {
+            let output = std::process::Command::new(git)
+                .current_dir(&folder)
+                .env_clear()
+                .envs([
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                    ("GIT_ALLOW_PROTOCOL", ""),
+                ])
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        exec(&["init", "--initial-branch=main", "--template="]);
+        fs::write(folder.join("foundation"), b"fixture context\n").unwrap();
+        exec(&["add", "foundation"]);
+        exec(&["commit", "-m", "Root review fixture"]);
+        fs::write(folder.join("alpha.txt"), b"Exact amber patch body\n").unwrap();
+        fs::write(folder.join("bravo.txt"), b"Exact cerulean patch body\n").unwrap();
+        let index = fs::read(folder.join(".git/index")).unwrap();
+        let project = LocalProjects::new(&state).open(&folder).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Several diff rows".into(),
+                reply: "Review the two unchanged fixtures safely".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application_with_services(
+            Some(state),
+            Some(tmp.0.clone()),
+            "Offline fixture".into(),
+            clone_runner::clone_https,
+            branch_lookup::Lookup::with_probe(|_| Some("main".into())),
+            Some(diff_panel::ReviewServices {
+                // The test container remaps trusted system binary ownership.
+                // Exercise UI/worker state with a fixed provider; separate
+                // Rust Git fixtures verify the real filesystem behavior.
+                worktree: std::sync::Arc::new(|_, scope, _| {
+                    use butler::workspace_branch::{WorkingFileRow, WorkingReview, WorkingScope};
+                    (scope == WorkingScope::Uncommitted).then(|| WorkingReview {
+                        head: "fixture-head".into(), baseline: "fixture-base".into(), omitted: 0,
+                        files: [b"alpha.txt".as_slice(), b"bravo.txt"].into_iter().map(|path| WorkingFileRow {
+                            path: path.to_vec(), previous_path: None,
+                            summary: butler::review_index::WorktreeSummary::Text { added: 1, removed: 0 },
+                            change: butler::diff_metadata::ChangeType::New,
+                        }).collect(),
+                    })
+                }),
+                working_patch: std::sync::Arc::new(|_, head, base, path, previous| {
+                    assert_eq!((head, base, previous), ("fixture-head", "fixture-base", None));
+                    let text = match path {
+                        b"alpha.txt" => "Exact amber patch body",
+                        b"bravo.txt" => "Exact cerulean patch body",
+                        _ => return None,
+                    };
+                    Some(format!("diff --git a/working-file b/working-file\nnew file mode 100644\n--- /dev/null\n+++ b/working-file\n@@ -0,0 +1,1 @@\n+{text}\n").into_bytes())
+                }),
+            }),
+        )
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| send.send(runtime.dispatcher()).unwrap());
+        app.process_runtime_work();
+        let dispatcher = receive.try_recv().unwrap();
+        interact(&mut app, move |sim| {
+            sim.click("Open thread: Several diff rows").unwrap();
+            let wait_for = |label: &str| {
+                assert!(
+                    (0..100).any(|_| {
+                        if sim.focus(label).is_ok() {
+                            true
+                        } else {
+                            std::thread::sleep(Duration::from_millis(5));
+                            false
+                        }
+                    }),
+                    "missing {label}"
+                );
+            };
+            let present = |wants: &'static [&'static str]| {
+                let (send, receive) = std::sync::mpsc::channel();
+                dispatcher.dispatch(move |runtime| {
+                    let tree = runtime.tree().semantics();
+                    let mut ids = tree.roots().to_vec();
+                    let mut hits = vec![false; wants.len()];
+                    while let Some(id) = ids.pop() {
+                        if let Some(node) = tree.node(id) {
+                            for (i, want) in wants.iter().enumerate() {
+                                hits[i] |= node.value.as_deref() == Some(want)
+                                    || node.label.as_deref() == Some(want);
+                            }
+                            ids.extend(node.children.iter().copied());
+                        }
+                    }
+                    send.send(hits).unwrap();
+                });
+                receive.recv_timeout(Duration::from_millis(200)).unwrap()
+            };
+            wait_for("Changes");
+            sim.click("Changes").unwrap();
+            sim.click("Diff scope").unwrap();
+            sim.click("Uncommitted").unwrap();
+            wait_for("Expand alpha.txt");
+            sim.click("Expand alpha.txt").unwrap();
+            sim.click("Expand bravo.txt").unwrap();
+            sim.focus("Collapse alpha.txt").unwrap();
+            sim.focus("Collapse bravo.txt").unwrap();
+            let exact = &["Exact amber patch body", "Exact cerulean patch body"];
+            assert!(
+                (0..100).any(|_| {
+                    let yes = present(exact) == [true, true];
+                    if !yes {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    yes
+                }),
+                "both independently opened paths must show their exact text"
+            );
+            sim.click("Collapse alpha.txt").unwrap();
+            wait_for("Expand alpha.txt");
+            assert_eq!(present(exact), [false, true]);
+            sim.click("Collapse all files").unwrap();
+            wait_for("Expand all files");
+            assert_eq!(present(exact), [false, false]);
+            sim.click("Expand all files").unwrap();
+            wait_for("Collapse alpha.txt");
+            wait_for("Collapse bravo.txt");
+            assert!(
+                (0..100).any(|_| {
+                    let yes = present(exact) == [true, true];
+                    if !yes {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    yes
+                }),
+                "the bulk toggle must schedule and render both patches"
+            );
+        });
+        assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
+        assert_eq!(
+            fs::read(folder.join("alpha.txt")).unwrap(),
+            b"Exact amber patch body\n"
+        );
+        assert_eq!(
+            fs::read(folder.join("bravo.txt")).unwrap(),
+            b"Exact cerulean patch body\n"
+        );
+    }
+
     #[test]
     fn selected_named_branch_is_read_only_text_in_wide_and_compact_details() {
         use incular::{
@@ -3754,6 +3943,8 @@ mod ui_tests {
                 (root.file_name().and_then(|name| name.to_str()) == Some("Branch Fixture"))
                     .then(|| BRANCH.to_owned())
             }),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            None,
         )
         .unwrap();
         let window = app.active_window_ids()[0];
@@ -3946,6 +4137,8 @@ mod ui_tests {
                 CALLS.fetch_add(1, Ordering::Relaxed);
                 Some("never-shown".into())
             }),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            None,
         )
         .unwrap();
         let window = app.active_window_ids()[0];
