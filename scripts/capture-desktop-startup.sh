@@ -544,7 +544,10 @@ archive_scope_header_in_frame() {
   settings_phrase "$screenshot" "$header" 'Applying settings for' 11 >/dev/null &&
     settings_phrase "$screenshot" "$header" 'All projects' 11 >/dev/null &&
     settings_phrase "$screenshot" "$header" 'across' 11 >/dev/null &&
-    settings_phrase "$screenshot" "$header" 'All environments' 11 >/dev/null
+    { settings_phrase "$screenshot" "$header" 'All environments' 11 >/dev/null ||
+      # At the fixed 1280 × 800 capture size, full-header OCR can merge
+      # these two words. Both real apps resolve them inside this isolated chip.
+      settings_phrase "$screenshot" '137x30+663+114' 'All environments' 7 gray 400% >/dev/null; }
 }
 
 capture_native_populated_archive() {

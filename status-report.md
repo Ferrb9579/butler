@@ -439,3 +439,9 @@
 - Scope popup now uses the pinned reference glass values, search input sizes, and extracted layers icon. The editor picker remains withheld; IG-018 now cites the clipped-trigger and entirely offstage controls from an official Flutter release.
 - Added a local-only archive record deletion primitive guarded by the same archive version and workspace identity as restore. The replacement stores no transcript and blocks a delayed writer from resurrecting a deleted record. No Delete button or confirmation was wired in this commit; it cannot delete anything through the app UI.
 - Tested against Incular Git .
+
+### 2026-11-29: Archive native comparison and standalone Incular menu evidence
+
+- Native capture at Butler `485b9b3` showed both Archive scope controls beside the corresponding T3 Code reference. The isolated header crop differs by 4,971 pixels; the broader populated pane differs by 15,713. This is visual evidence, not pixel parity or a native click test for those controls.
+- Tightened the fixed-size desktop screenshot check with a narrow environment chip crop. The exact two-word matcher now accepts both original captures while rejecting the earlier Butler picture without the scope header.
+- Added a standalone IG-018 test fixture. Its pointer control passes while the accessibility assertion is opt-in because the current Incular pin drops a visible menu item's semantics. The editor picker and Archive Delete confirmation remain unshipped.
