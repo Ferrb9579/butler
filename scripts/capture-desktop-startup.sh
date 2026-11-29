@@ -555,7 +555,7 @@ archive_scope_header_in_frame() {
 # heading; neither can accidentally satisfy the two menu-label checks.
 capture_archive_project_menu() {
   local window=$1 app=$2 start=$3 tick point x y opened=0
-  local popup='305x100+494+141'
+  local all_row='101x26+499+151' selected_row='102x23+525+187'
   local stem="$out/$2-archive-project-menu"
   local marker="$stem-unverified"
   touch "$marker" || return 1
@@ -565,20 +565,23 @@ capture_archive_project_menu() {
   xdotool mousemove 1390 890 || return 1
   for ((tick=0; tick<9; tick++)); do
     "${capture[@]}" -window "$window" "$stem.png" || return 1
-    if settings_phrase "$stem.png" "$popup" 'All projects' 11 >/dev/null &&
-       settings_phrase "$stem.png" "$popup" 'Launch Check' 11 >/dev/null; then
+    if settings_phrase "$stem.png" "$all_row" 'All projects' 7 gray 400% >/dev/null &&
+       settings_phrase "$stem.png" "$selected_row" 'Launch Check' 7 gray 400% >/dev/null; then
       opened=1
       break
     fi
     sleep 0.22
   done
   # Dismiss without picking a scope or activating an archive action.
-  xdotool key --window "$window" Escape || return 1
   (( opened )) || return 1
+  # With --window, xdotool uses XSendEvent rather than the real focused
+  # input path. Test the same unmodified Escape a desktop user sends.
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   for ((tick=0; tick<9; tick++)); do
     "${capture[@]}" -window "$window" "$stem-closed.png" || return 1
-    if archive_scope_header_in_frame "$stem-closed.png" &&
-       ! settings_phrase "$stem-closed.png" "$popup" 'All projects' 11 >/dev/null &&
+    if settings_phrase "$stem-closed.png" '113x30+498+110' 'All projects' 7 gray 400% >/dev/null &&
+       ! settings_phrase "$stem-closed.png" "$all_row" 'All projects' 7 gray 400% >/dev/null &&
+       ! settings_phrase "$stem-closed.png" "$selected_row" 'Launch Check' 7 gray 400% >/dev/null &&
        settings_phrase "$stem-closed.png" '920x400+300+102' 'Release launch check' 11 >/dev/null; then
       rm -f -- "$marker"
       return 0

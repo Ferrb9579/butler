@@ -132,3 +132,64 @@ fn archive_scope_searches_more_than_six_registered_projects_and_resets_when_clos
         sim.focus("Project scope: Search Fixture Five").unwrap();
     });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn archive_short_project_menu_dismisses_with_escape_after_pointer_open() {
+    use incular::core::{KeyboardEvent, KeyboardKey, NamedKey};
+    let tmp = Fixture::new();
+    let state = tmp.0.join("profile");
+    Profile::new(&state).complete_onboarding().unwrap();
+    let folder = tmp.0.join("Menu fixture");
+    fs::create_dir_all(&folder).unwrap();
+    LocalProjects::new(&state)
+        .open_named(&folder, "Menu fixture only")
+        .unwrap();
+    let mut app = application(Some(state), Some(tmp.0.clone()), "Archive device".into()).unwrap();
+    let viewport = Size::new(1280.0, 800.0);
+    interact_with_frames(&mut app, viewport, |sim| {
+        sim.click("Open provider settings").unwrap();
+        sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 320.0)).unwrap();
+        sim.focus("Archive").unwrap();
+        sim.press(Code::Enter).unwrap();
+        sim.click("Project scope: All projects").unwrap();
+        sim.move_mouse_to(Offset::new(50.0, 780.0)).unwrap();
+    });
+    let window = app.primary_window();
+    for _ in 0..4 {
+        app.run_window_frame_at(
+            window,
+            Constraints::tight(viewport),
+            std::time::Instant::now(),
+        )
+        .unwrap();
+    }
+    let mut runtime = app.into_runtime();
+    let has_menu_button = |runtime: &incular::runtime::Runtime| {
+        let semantics = runtime.tree().semantics();
+        let mut pending = semantics.roots().to_vec();
+        while let Some(id) = pending.pop() {
+            let Some(node) = semantics.node(id) else {
+                continue;
+            };
+            // The workspace behind Settings can have a same-name text node.
+            // Only the named button in the popup's own region proves it is open.
+            if node.label.as_deref() == Some("Menu fixture only")
+                && node.role == incular::prelude::SemanticRole::Button
+                && (415.0..800.0).contains(&node.bounds.origin.x)
+                && (110.0..410.0).contains(&node.bounds.origin.y)
+            {
+                return true;
+            }
+            pending.extend(node.children.iter().copied());
+        }
+        false
+    };
+    assert!(has_menu_button(&runtime));
+    let key = KeyboardKey::Named(NamedKey::Escape);
+    assert!(runtime.dispatch_keyboard_event(KeyboardEvent::key_down(key.clone(), Code::Escape)));
+    let _ = runtime.dispatch_keyboard_event(KeyboardEvent::key_up(key, Code::Escape));
+    runtime.run_frame(Constraints::tight(viewport)).unwrap();
+    assert!(!has_menu_button(&runtime));
+}

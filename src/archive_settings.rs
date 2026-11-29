@@ -384,6 +384,7 @@ impl Archive {
 #[derive(Clone)]
 struct MenuSession {
     controller: MenuController,
+    trigger_focus: FocusNode,
     input: TextEditingController,
     query: Signal<String>,
     active: Signal<usize>,
@@ -394,6 +395,7 @@ impl MenuSession {
     fn new() -> Self {
         Self {
             controller: MenuController::new(),
+            trigger_focus: FocusNode::new(),
             input: TextEditingController::new(),
             query: Signal::new(String::new()),
             active: Signal::new(0),
@@ -548,6 +550,7 @@ fn scope_menu(
     ));
     items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
     let toggle = session.controller.clone();
+    let trigger_focus = session.trigger_focus.clone();
     let trigger = Button::with_child(
         format!("{axis}: {caption}"),
         // Button size sm has a 6 px gap, with a -2 px margin on each
@@ -575,6 +578,10 @@ fn scope_menu(
             toggle.open(None);
         }
     });
+    let trigger = Focus::new(trigger)
+        .node(trigger_focus.clone())
+        .skip_traversal(true)
+        .include_semantics(false);
     let choose = Rc::new(on_select);
     let close = session.controller.clone();
     let reset = session.clone();
@@ -659,8 +666,9 @@ fn scope_menu(
                         .variant(ButtonVariant::Ghost)
                         .background(if highlighted {
                             Color::rgba(24, 24, 27, 23)
-                        } else if searchable && selected == Some(index) {
-                            Color::rgba(24, 24, 27, 15)
+                        } else if selected == Some(index) {
+                            // MenuRadioItem uses 8% ink; ComboboxItem uses 6%.
+                            Color::rgba(24, 24, 27, if searchable { 15 } else { 20 })
                         } else {
                             Color::TRANSPARENT
                         })
@@ -675,8 +683,19 @@ fn scope_menu(
             ));
             total_height += row_height;
             if !searchable && index == 0 && options.len() > 1 {
-                rows.push(Container::new().height(1.0).color(DIVIDER).into());
-                total_height += 1.0;
+                // MenuSeparator: mx-2, my-1, h-px.
+                rows.push(
+                    Container::new()
+                        .height(9.0)
+                        .padding(EdgeInsets::symmetric(8.0, 4.0))
+                        .child(
+                            Container::new()
+                                .height(1.0)
+                                .color(Color::rgba(228, 228, 231, 255)),
+                        )
+                        .into(),
+                );
+                total_height += 9.0;
             }
         }
         if rows.is_empty() {
@@ -848,6 +867,7 @@ fn scope_menu(
     })
     .use_root_overlay(true)
     .on_close(move || reset.clear_query())
+    .child_focus_node(trigger_focus)
     .child(trigger)
     .into()
 }
