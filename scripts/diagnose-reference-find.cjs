@@ -247,7 +247,42 @@ async function readFileStyles(page, kind, filename) {
 }
 
 // This runs only against the checksum-verified disposable Archive database.
-async function readArchiveConfirmationFocus(page) {
+// Do not log any text, attributes, HTML, selectors from user inputs or paths.
+async function readArchiveConfirmationGeometry(modal) {
+  return modal.evaluate((element) => {
+    const properties = [
+      "box-sizing", "line-height", "font-size", "border-top-width",
+      "padding-top", "padding-bottom", "background-color", "box-shadow",
+    ];
+    const sample = (node) => {
+      if (!node) return null;
+      const box = node.getBoundingClientRect();
+      const coordinates = [box.x, box.y, box.width, box.height];
+      if (!coordinates.every(Number.isFinite) || box.width <= 0 || box.height <= 0) return null;
+      const style = getComputedStyle(node);
+      return {
+        rect: coordinates,
+        style: Object.fromEntries(properties.map((name) => [name, style.getPropertyValue(name)])),
+      };
+    };
+    const item = (slot) => element.querySelector('[data-slot="' + slot + '"]');
+    const footer = item("alert-dialog-footer");
+    const buttons = Array.from(footer?.querySelectorAll("button") ?? []);
+    const measurement = {
+      popup: sample(element),
+      header: sample(item("alert-dialog-header")),
+      title: sample(item("alert-dialog-title")),
+      description: sample(item("alert-dialog-description")),
+      footer: sample(footer),
+      // The source's desktop DOM order is Cancel, then Confirm.
+      cancel: sample(buttons[0]),
+      confirm: sample(buttons[1]),
+    };
+    return Object.values(measurement).every(Boolean) && buttons.length === 2 ? measurement : null;
+  });
+}
+
+async function readArchiveConfirmationFocus(page, onGeometry) {
   const row = page.getByText("Release launch check", { exact: true });
   const remove = page.getByRole("button", { name: "Delete Release launch check", exact: true });
   const modal = page.getByRole("alertdialog", {
@@ -265,6 +300,16 @@ async function readArchiveConfirmationFocus(page) {
       // Wait for the same Base UI focus microtasks as an actual rendered dialog.
       requestAnimationFrame(() => requestAnimationFrame(() => resolve(element === document.activeElement)));
     }));
+    if (onGeometry) {
+      // Avoid comparing the early scaled popup to the settled native frame.
+      // A missing geometry sample must never invalidate the focus proof.
+      await modal.evaluate((element) => Promise.race([
+        Promise.allSettled(element.getAnimations().map((animation) => animation.finished)),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ])).catch(() => {});
+      const geometry = await readArchiveConfirmationGeometry(modal).catch(() => null);
+      if (geometry) onGeometry(geometry);
+    }
     await page.keyboard.press("Tab");
     const tabReachedConfirm = await focused(confirm);
     await page.keyboard.press("Shift+Tab");
@@ -360,11 +405,20 @@ async function main() {
       while (!stop.signal.aborted && Date.now() < expires) {
         if (!focusProbed && fs.existsSync(`${ready}.archive-confirmation-focus`)) {
           focusProbed = true;
-          const focus = await readArchiveConfirmationFocus(page);
+          let geometry;
+          const focus = await readArchiveConfirmationFocus(page, (sample) => { geometry = sample; });
           const target = process.argv[3].replace(/renderer-diagnostic\.json$/, "confirmation-focus.json");
           if (target === process.argv[3]) throw new Error("Archive focus proof requires a dedicated filename");
           fs.writeFileSync(`${target}.tmp`, JSON.stringify(focus) + "\n", { mode: 0o600, flag: "wx" });
           fs.renameSync(`${target}.tmp`, target);
+          if (geometry && !focus.incomplete) {
+            const format = target.replace(/confirmation-focus\.json$/, "confirmation-geometry.json");
+            const temporary = format + ".tmp";
+            try {
+              fs.writeFileSync(temporary, JSON.stringify(geometry) + "\n", { mode: 0o600, flag: "wx" });
+              fs.renameSync(temporary, format);
+            } catch {}
+          }
         }
         await delay(150);
       }
@@ -613,4 +667,4 @@ async function main() {
 }
 
 if (require.main === module) void main();
-module.exports = { FILE_STYLE_STATES, readArchiveConfirmationFocus, readFileStyles, readReviewStyles };
+module.exports = { FILE_STYLE_STATES, readArchiveConfirmationFocus, readArchiveConfirmationGeometry, readFileStyles, readReviewStyles };

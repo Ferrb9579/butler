@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { FILE_STYLE_STATES, readArchiveConfirmationFocus, readFileStyles, readReviewStyles } = require("./diagnose-reference-find.cjs");
+const { FILE_STYLE_STATES, readArchiveConfirmationFocus, readArchiveConfirmationGeometry, readFileStyles, readReviewStyles } = require("./diagnose-reference-find.cjs");
 
 function element(style = {}, children = {}) {
   return {
@@ -292,4 +292,32 @@ test("Archive reference safely dismisses a dialog when focus read fails", async 
   assert.deepEqual(await readArchiveConfirmationFocus(page), { incomplete: true });
   assert.deepEqual(page.inputs, ["open fixture Delete dialog", "Tab", "Escape"]);
   assert.equal(await page.rowPresent(), true);
+});
+
+test("Archive modal geometry keeps fractional boxes but excludes DOM and text", async () => {
+  const cancel = element({ "box-shadow": "rgb(27, 78, 216) 0px 0px 0px 2px", "font-family": "ignore-me" });
+  const confirm = element();
+  const footer = { ...element({ "border-top-width": "1px" }),
+    querySelectorAll: (selector) => selector === "button" ? [cancel, confirm] : [] };
+  const popup = element({ "box-sizing": "border-box" }, {
+    '[data-slot="alert-dialog-header"]': element(),
+    '[data-slot="alert-dialog-title"]': element({ "line-height": "27.5px" }),
+    '[data-slot="alert-dialog-description"]': element(),
+    '[data-slot="alert-dialog-footer"]': footer,
+  });
+  const modal = { evaluate(callback) {
+    const orig = global.getComputedStyle;
+    global.getComputedStyle = (node) => ({ getPropertyValue: (name) => node.style[name] ?? "" });
+    try { return Promise.resolve(callback(popup)); }
+    finally { global.getComputedStyle = orig; }
+  } };
+  const sample = await readArchiveConfirmationGeometry(modal);
+  assert.deepEqual(Object.keys(sample), ["popup", "header", "title", "description", "footer", "cancel", "confirm"]);
+  assert.deepEqual(sample.popup.rect, [13.125, 24.25, 160, 66]);
+  assert.equal(sample.title.style["line-height"], "27.5px");
+  assert.equal(sample.footer.style["border-top-width"], "1px");
+  assert.ok(sample.cancel.style["box-shadow"].includes("27, 78, 216"));
+  assert.doesNotMatch(JSON.stringify(sample), /ignore-me|ignored-private-field|unrelated synthetic text/);
+  footer.querySelectorAll = () => [cancel];
+  assert.equal(await readArchiveConfirmationGeometry(modal), null);
 });
