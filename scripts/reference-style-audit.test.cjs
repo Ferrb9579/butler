@@ -383,3 +383,52 @@ test("Keybindings editor audit accepts only the unsaved form and bounded style f
   save.disabled = false;
   assert.equal(await readEditorStyles(locator(draft), "draft"), null);
 });
+
+test("reference keybinding capture uses the Settings section button and reports a disabled create action", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { captureReferenceKeybindingsEditor } = require("./reference-keybindings-editor.cjs");
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "butler-keybinding-audit-"));
+  try {
+    const prefix = path.join(folder, "fixture");
+    const order = [];
+    const route = '[data-settings-section="/settings/keybindings"]';
+    const active = '[data-settings-section="/settings/keybindings"][aria-current="page"]';
+    const page = {
+      locator(selector) {
+        const node = {
+          filter() { return node; },
+          locator() { return node; },
+          isVisible: async () => false,
+          getByRole: () => node,
+          click: async () => {
+            assert.equal(selector, route);
+            order.push("route");
+          },
+          waitFor: async () => {
+            assert.equal(selector, active);
+            order.push("active");
+          },
+        };
+        return node;
+      },
+      getByRole(role, {name}) {
+        return {
+          async click() {
+            assert.equal(role, "button");
+            assert.equal(name, "Add keybinding");
+            order.push("add");
+            throw Error("unpublished token and local path must not enter diagnostics");
+          },
+        };
+      },
+    };
+    assert.equal(await captureReferenceKeybindingsEditor(page, prefix), false);
+    assert.deepEqual(order, ["route", "active", "add"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(prefix + "-audit.json", "utf8")), {step: "add"});
+    assert.equal(fs.existsSync(prefix + "-geometry.json"), false);
+  } finally {
+    fs.rmSync(folder, {recursive: true, force: true});
+  }
+});

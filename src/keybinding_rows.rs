@@ -72,6 +72,63 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowAction {
+    Reset,
+    Unassign,
+    Remove,
+}
+
+impl RowAction {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Reset => "Reset to default",
+            Self::Unassign => "Unassign",
+            Self::Remove => "Remove",
+        }
+    }
+}
+
+impl Row {
+    pub fn actions(&self) -> impl Iterator<Item = RowAction> {
+        [
+            (
+                self.source == Source::Custom && self.default.is_some(),
+                RowAction::Reset,
+            ),
+            (self.source == Source::Default, RowAction::Unassign),
+            (
+                self.source != Source::Default && !self.unassigned,
+                RowAction::Remove,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(shown, action)| shown.then_some(action))
+    }
+
+    pub fn action_mutation(&self, action: RowAction) -> Option<Mutation> {
+        if !self.actions().any(|candidate| candidate == action) {
+            return None;
+        }
+        let replace = self.identity.target();
+        match action {
+            RowAction::Remove => Some(Mutation::Remove(self.identity.clone())),
+            RowAction::Reset => Some(Mutation::Save(SaveRequest {
+                entry: self.default.as_ref()?.target(),
+                replaces: Some(replace),
+            })),
+            RowAction::Unassign => {
+                let mut entry = replace.clone();
+                entry.when = Some("false".into());
+                Some(Mutation::Save(SaveRequest {
+                    entry,
+                    replaces: Some(replace),
+                }))
+            }
+        }
+    }
+}
+
 pub fn build(rules: &[Rule], defaults: &[Rule]) -> Vec<Row> {
     let defaults: Vec<_> = defaults.iter().map(Identity::from_rule).collect();
     let mut positions = HashMap::new();
@@ -327,6 +384,39 @@ mod tests {
 
     fn rule(command: &str, key: &str, when: Option<&str>) -> Rule {
         Rule::compile(command, key, when).unwrap()
+    }
+
+    #[test]
+    fn row_menus_match_default_custom_unassigned_and_extra_command_permissions() {
+        let default = rule("chat.new", "mod+n", Some("!terminalFocus"));
+        let unset = rule("chat.new", "mod+n", Some("false"));
+        let custom = rule("chat.new", "mod+f9", None);
+        let extra = rule("rightPanel.toggleMaximized", "mod+f12", None);
+        let defaults = std::slice::from_ref(&default);
+
+        let rows = build(&[default.clone(), custom, unset, extra], defaults);
+        assert_eq!(rows[0].actions().collect::<Vec<_>>(), [RowAction::Unassign]);
+        assert_eq!(
+            rows[1].actions().collect::<Vec<_>>(),
+            [RowAction::Reset, RowAction::Remove]
+        );
+        assert_eq!(rows[2].actions().collect::<Vec<_>>(), [RowAction::Reset]);
+        assert_eq!(rows[3].actions().collect::<Vec<_>>(), [RowAction::Remove]);
+        assert_eq!(rows[0].action_mutation(RowAction::Remove), None);
+        assert_eq!(rows[2].action_mutation(RowAction::Remove), None);
+        let Some(Mutation::Save(change)) = rows[0].action_mutation(RowAction::Unassign) else {
+            panic!("expected unassign save")
+        };
+        assert_eq!(change.entry.when.as_deref(), Some("false"));
+        assert_eq!(
+            change.replaces.unwrap().when.as_deref(),
+            Some("!terminalFocus")
+        );
+        let Some(Mutation::Save(change)) = rows[2].action_mutation(RowAction::Reset) else {
+            panic!("expected reset save")
+        };
+        assert_eq!(change.entry.when.as_deref(), Some("!terminalFocus"));
+        assert_eq!(change.replaces.unwrap().when.as_deref(), Some("false"));
     }
 
     #[test]

@@ -23,6 +23,16 @@ impl RecordingField {
         compact: bool,
         on_pill_focus: impl Fn() + Clone + 'static,
     ) -> Widget {
+        self.view_with_autofocus(name, compact, false, on_pill_focus)
+    }
+
+    pub(super) fn view_with_autofocus(
+        &self,
+        name: String,
+        compact: bool,
+        autofocus: bool,
+        on_pill_focus: impl Fn() + Clone + 'static,
+    ) -> Widget {
         let field = self.clone();
         let child = Builder::new(move |_| {
             let draft = field.draft.get();
@@ -71,6 +81,7 @@ impl RecordingField {
         let event_draft = self.draft.clone();
         Focus::new(child)
             .node(self.focus.clone())
+            .autofocus(autofocus)
             .descendants_are_focusable(false)
             .include_semantics(false)
             .on_focus_change(move |focused| {

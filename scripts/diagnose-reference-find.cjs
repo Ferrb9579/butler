@@ -401,7 +401,7 @@ async function main() {
       fs.writeFileSync(`${ready}.tmp`, `${pid} ${xid}\n`, { mode: 0o600, flag: "wx" });
       fs.renameSync(`${ready}.tmp`, ready);
       app.once("close", onStop);
-      const expires = Date.now() + 65_000;
+      const expires = Date.now() + 90_000;
       let focusProbed = false;
       let keybindingsProbed = false;
       while (!stop.signal.aborted && Date.now() < expires) {

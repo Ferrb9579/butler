@@ -9,12 +9,14 @@ use butler::{
     keybindings::{RowData, Rule, catalog as default_rows, command_options, defaults, merge},
 };
 use incular::{prelude::*, runtime::Memo, widgets::StackFit};
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 #[path = "reference_keybindings_icon.rs"]
 mod artwork;
 #[path = "keybinding_editor.rs"]
 mod editor;
+#[path = "keybinding_row_menu.rs"]
+mod row_menu;
 use editor::{Editor, Scope};
 
 const INK: Color = Color::rgba(24, 24, 27, 255);
@@ -69,9 +71,7 @@ fn group_for_command(command: &str) -> (&'static str, usize) {
 
 fn profile_catalog(custom: &[Rule]) -> Option<Rc<[LocalRow]>> {
     let choices = command_options();
-    if custom.is_empty() {
-        return None;
-    }
+
     let defaults = defaults();
     let bindings = keybinding_rows::build(&merge(&defaults, custom), &defaults);
     let mut rows: Vec<_> = bindings
@@ -122,6 +122,7 @@ struct DisplayRow {
     when: String,
     source: Source,
     unassigned: bool,
+    model: Option<BindingRow>,
 }
 
 #[derive(Clone)]
@@ -130,8 +131,11 @@ pub(super) struct Keybindings {
     query: Signal<String>,
     focus: FocusNode,
     local: Memo<Option<Rc<[LocalRow]>>>,
+    factory: Rc<[LocalRow]>,
     editor: Editor,
     scope: Signal<Option<Rc<Scope>>>,
+    row_menus: row_menu::Menus,
+    inline_editors: editor::inline::Sessions,
 }
 
 impl Keybindings {
@@ -140,9 +144,17 @@ impl Keybindings {
             input: TextEditingController::new(),
             query: Signal::new(String::new()),
             focus: FocusNode::new(),
-            local: Memo::new(move || profile_catalog(&local_keys.custom())),
+            local: Memo::new(move || {
+                let custom = local_keys.custom();
+                (!custom.is_empty())
+                    .then(|| profile_catalog(&custom))
+                    .flatten()
+            }),
+            factory: profile_catalog(&[]).unwrap_or_default(),
             editor: Editor::new(),
             scope: Signal::new(None),
+            row_menus: row_menu::Menus::default(),
+            inline_editors: editor::inline::Sessions::default(),
         }
     }
 
@@ -156,6 +168,8 @@ impl Keybindings {
 
     pub(super) fn reset(&self) {
         self.editor.cancel();
+        self.inline_editors.retain(|_| false);
+        self.row_menus.retain(|_| false);
         self.input.set_text("");
         self.query.set(String::new());
     }
@@ -166,7 +180,13 @@ impl Keybindings {
             let local = search.local.get();
             let pane_inset = if compact { 12.0 } else { 16.0 };
             let field = search_field(&search, compact);
-            let writable = search.scope.get().is_some_and(|scope| scope.can_save());
+            let scope = search.scope.get();
+            let writable = scope.as_ref().is_some_and(|scope| scope.can_save());
+            let local = if local.is_none() && writable {
+                Some(search.factory.clone())
+            } else {
+                local
+            };
             let editor_active = search.editor.active.get();
             let begin = search.editor.clone();
             let inline_controls =
@@ -188,11 +208,12 @@ impl Keybindings {
             let mut sections = vec![section("Keybindings", vec![controls.into()], pane_inset)];
             if !writable {
                 sections.push(label(
-                    if local.is_some() {
-                        keybinding_rows::ReadOnlyReason::InsufficientScope.message()
-                    } else {
-                        keybinding_rows::ReadOnlyReason::Disconnected.message()
-                    },
+                    scope
+                        .as_ref()
+                        .map_or(keybinding_rows::ReadOnlyReason::Disconnected, |scope| {
+                            scope.read_only_reason()
+                        })
+                        .message(),
                     12.0,
                     16.0,
                     FontWeight::W400,
@@ -207,7 +228,29 @@ impl Keybindings {
                 };
                 sections.push(group(vec![search.editor.view(compact, pane_inset, rows)]));
             }
+            if !editor_active && let Some(error) = search.editor.failure() {
+                sections.push(label(
+                    format!("Unable to change keybinding: {error}"),
+                    12.0,
+                    18.0,
+                    FontWeight::W400,
+                    crate::ui::DESTRUCTIVE,
+                ));
+            }
             let query = search.query.get();
+            let visible: Vec<_> = local
+                .as_ref()
+                .into_iter()
+                .flat_map(|rows| rows.iter())
+                .filter(|row| row.binding.matches(&query, row.title))
+                .collect();
+            let visible_ids: HashSet<_> = visible
+                .iter()
+                .filter(|_| writable)
+                .map(|row| &row.binding.identity)
+                .collect();
+            search.inline_editors.retain(|id| visible_ids.contains(id));
+            search.row_menus.retain(|id| visible_ids.contains(id));
             let mut grouped = Vec::new();
             let mut title = "";
             let mut append = |group, row| {
@@ -215,13 +258,29 @@ impl Keybindings {
                     sections.push(section(title, std::mem::take(&mut grouped), pane_inset));
                 }
                 title = group;
-                grouped.push(catalog_row(row, pane_inset, compact));
+                let menu = if writable {
+                    row_menu::for_row(&search.row_menus, &search.editor, &row, compact)
+                } else {
+                    None
+                };
+                let editable = row
+                    .model
+                    .as_ref()
+                    .filter(|_| writable)
+                    .map(|model| (search.inline_editors.for_row(model), search.editor.clone()));
+                let stable = row
+                    .model
+                    .as_ref()
+                    .map(|model| format!("{:?}", model.identity));
+                let widget = catalog_row_widgets(row, pane_inset, compact, menu, editable);
+                grouped.push(if let Some(stable) = stable {
+                    widget.with_key(stable.as_str())
+                } else {
+                    widget
+                });
             };
-            if let Some(local) = &local {
-                for row in local
-                    .iter()
-                    .filter(|row| row.binding.matches(&query, row.title))
-                {
+            if local.is_some() {
+                for row in visible {
                     append(
                         row.group,
                         DisplayRow {
@@ -230,6 +289,7 @@ impl Keybindings {
                             when: row.binding.identity.when.clone(),
                             source: row.binding.source,
                             unassigned: row.binding.unassigned,
+                            model: Some(row.binding.clone()),
                         },
                     );
                 }
@@ -432,6 +492,7 @@ impl From<&'static RowData> for DisplayRow {
             when: row.when.to_owned(),
             source: Source::Default,
             unassigned: false,
+            model: None,
         }
     }
 }
@@ -458,7 +519,20 @@ fn source_badge(source: Source, compact: bool) -> Widget {
         .into()
 }
 
+#[cfg(test)]
 fn catalog_row(row: DisplayRow, inset: f32, compact: bool) -> Widget {
+    catalog_row_widgets(row, inset, compact, None, None)
+}
+
+fn catalog_row_widgets(
+    row: DisplayRow,
+    inset: f32,
+    compact: bool,
+    menu: Option<row_menu::Control>,
+    editable: Option<(editor::inline::Inline, Editor)>,
+) -> Widget {
+    let hovered = menu.as_ref().map(|menu| menu.hovered.clone());
+    let menu = menu.map(|menu| menu.widget);
     // SettingsRow's container query uses its content width (after the
     // responsive horizontal padding), not the viewport's sm breakpoint.
     let layout = LayoutBuilder::new(move |_, constraints| {
@@ -471,7 +545,7 @@ fn catalog_row(row: DisplayRow, inset: f32, compact: bool) -> Widget {
                 .cross_axis_alignment(WrapCrossAlignment::Center)
                 .into()
         };
-        let description = if row.unassigned {
+        let unassigned_help = || {
             label(
                 "No keyboard shortcut assigned. Click Unassigned to set one.",
                 12.0,
@@ -479,6 +553,11 @@ fn catalog_row(row: DisplayRow, inset: f32, compact: bool) -> Widget {
                 FontWeight::W400,
                 MUTED,
             )
+        };
+        let description = if let Some((edit, _)) = &editable {
+            edit.condition_view(row.title, row.unassigned.then(unassigned_help))
+        } else if row.unassigned {
+            unassigned_help()
         } else {
             when_clause(&row.when)
         };
@@ -491,33 +570,62 @@ fn catalog_row(row: DisplayRow, inset: f32, compact: bool) -> Widget {
         } else {
             6.0
         };
-        let keys = Container::new()
-            .padding(EdgeInsets::symmetric(
-                chip_inset,
-                if compact { 6.0 } else { 4.0 },
-            ))
-            .child(if row.unassigned {
-                label("Unassigned", 14.0, 20.0, FontWeight::W400, MUTED)
+        let pill = if row.unassigned {
+            label("Unassigned", 14.0, 20.0, FontWeight::W400, MUTED)
+        } else {
+            badges(&row.key)
+        };
+        let keys: Widget =
+            if let Some(((edit, shared), model)) = editable.as_ref().zip(row.model.as_ref()) {
+                edit.view(shared.clone(), row.title, model.clone(), pill, compact)
             } else {
-                badges(&row.key)
-            });
+                Container::new()
+                    .padding(EdgeInsets::symmetric(
+                        chip_inset,
+                        if compact { 6.0 } else { 4.0 },
+                    ))
+                    .child(pill)
+                    .into()
+            };
+        let key_controls: Widget = if let Some(menu) = &menu {
+            Row::new([menu.clone(), keys])
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .spacing(6.0)
+                .into()
+        } else {
+            keys
+        };
         if row_uses_grid(constraints.max_width()) {
-            Row::new([Widget::from(Expanded::new(details)), keys.into()])
+            Row::new([Widget::from(Expanded::new(details)), key_controls])
                 .spacing(32.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .into()
         } else {
-            Column::new([Widget::from(details), keys.into()])
+            Column::new([Widget::from(details), key_controls])
                 .spacing(12.0)
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Start)
                 .into()
         }
     });
-    Container::new()
+    let container = Container::new()
         .padding(EdgeInsets::symmetric(inset, 12.0))
-        .child(layout)
-        .into()
+        .child(layout);
+    if let Some(hovered) = hovered {
+        let entered = hovered.clone();
+        incular::widgets::MouseRegion::new(container)
+            .opaque(false)
+            .on_enter(move |_| {
+                entered.set(true);
+            })
+            .on_exit(move |_| {
+                hovered.set(false);
+            })
+            .into()
+    } else {
+        container.into()
+    }
 }
 
 // The disconnected catalog wraps these in an inert region in T3. Render
@@ -876,6 +984,203 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn owned_desktop_row_actions_unassign_and_reset_the_exact_default_binding() {
+        use butler::profile::Profile;
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp =
+            Temp(std::env::temp_dir().join(format!("butler-row-actions-{}", uuid::Uuid::new_v4())));
+        let profile = Profile::new(&temp.0);
+        profile.complete_onboarding().unwrap();
+        let mut app =
+            crate::application(Some(temp.0.clone()), Some(temp.0.clone()), "Fixture".into())
+                .unwrap();
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || {
+            let until = |name: &str| {
+                assert!(
+                    (0..120).any(|_| {
+                        if simulation.focus(name).is_ok() {
+                            true
+                        } else {
+                            thread::sleep(Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "could not focus {name}"
+                );
+            };
+            until("Settings");
+            simulation.click("Settings").unwrap();
+            simulation.click("Keybindings").unwrap();
+            simulation
+                .type_into("Search keybindings", "sidebar.toggle")
+                .unwrap();
+            let row_menu = "Actions for Sidebar: Toggle";
+            until(row_menu);
+            simulation.click(row_menu).unwrap();
+            simulation.click("Unassign").unwrap();
+            until("Edit shortcut for Sidebar: Toggle: Unassigned");
+            let config = fs::read_to_string(profile.keybinding_config_path()).unwrap();
+            assert!(config.contains(r#""when": "false""#));
+            simulation.click(row_menu).unwrap();
+            assert!(simulation.click("Remove").is_err());
+            simulation.click("Reset to default").unwrap();
+            until("Sidebar: Toggle");
+            assert!((0..120).any(|_| {
+                if simulation
+                    .focus("Edit shortcut for Sidebar: Toggle: Unassigned")
+                    .is_err()
+                {
+                    true
+                } else {
+                    thread::sleep(Duration::from_millis(8));
+                    false
+                }
+            }));
+            let config = fs::read_to_string(profile.keybinding_config_path()).unwrap();
+            assert!(!config.contains(r#""when": "false""#));
+        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(Size::new(1280.0, 800.0)), now)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("owned desktop shortcut row fixture did not finish");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn owned_desktop_edits_cancels_and_removes_an_existing_keybinding() {
+        use butler::profile::Profile;
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Temp(
+            std::env::temp_dir().join(format!("butler-inline-keybinding-{}", uuid::Uuid::new_v4())),
+        );
+        let profile = Profile::new(&temp.0);
+        profile.complete_onboarding().unwrap();
+        let mut app =
+            crate::application(Some(temp.0.clone()), Some(temp.0.clone()), "Fixture".into())
+                .unwrap();
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || {
+            let until = |name: &str| {
+                assert!(
+                    (0..120).any(|_| {
+                        if simulation.focus(name).is_ok() {
+                            true
+                        } else {
+                            thread::sleep(Duration::from_millis(8));
+                            false
+                        }
+                    }),
+                    "could not focus {name}"
+                );
+            };
+            until("Settings");
+            simulation.click("Settings").unwrap();
+            simulation.click("Keybindings").unwrap();
+            simulation
+                .type_into("Search keybindings", "sidebar.toggle")
+                .unwrap();
+            let pill = "Edit shortcut for Sidebar: Toggle: Ctrl+B";
+            let input = "Keybinding for Sidebar: Toggle";
+            until(pill);
+            simulation.click(pill).unwrap();
+            simulation.press(Code::Escape).unwrap();
+            assert!(!profile.keybinding_config_path().exists());
+            assert!(simulation.focus(input).is_err());
+            // Activation without selecting or focusing the pill again proves
+            // that the native Escape path restored its original focus.
+            simulation.press(Code::Enter).unwrap();
+            until(input);
+            let chord = |key, code| {
+                simulation.key_down(Code::ControlLeft).unwrap();
+                simulation.press_key(key, code).unwrap();
+                simulation.key_up(Code::ControlLeft).unwrap();
+            };
+            chord(KeyboardKey::Named(NamedKey::F10), Code::F10);
+            let condition = "Edit when clause for Sidebar: Toggle";
+            simulation.click(condition).unwrap();
+            simulation
+                .type_into("When expression", "isDesktop")
+                .unwrap();
+            simulation.click(condition).unwrap();
+            until("Save");
+            simulation.click("Save").unwrap();
+            until("Edit shortcut for Sidebar: Toggle: Ctrl+F10");
+            let config = fs::read_to_string(profile.keybinding_config_path()).unwrap();
+            assert!(config.contains("mod+f10"));
+            assert!(config.contains(r#""when": "isDesktop""#));
+            simulation.click("Back to workspace").unwrap();
+            chord(KeyboardKey::Named(NamedKey::F10), Code::F10);
+            assert!(!profile.sidebar_open().unwrap());
+            chord(KeyboardKey::Named(NamedKey::F10), Code::F10);
+            assert!(profile.sidebar_open().unwrap());
+            simulation.click("Settings").unwrap();
+            simulation.click("Keybindings").unwrap();
+            simulation
+                .type_into("Search keybindings", "sidebar.toggle")
+                .unwrap();
+            let menu = "Actions for Sidebar: Toggle";
+            until(menu);
+            simulation.click(menu).unwrap();
+            // Keyboard-based action selects the last of Reset and Remove.
+            simulation.press(Code::End).unwrap();
+            simulation.press(Code::Enter).unwrap();
+            until(pill);
+            let config = fs::read_to_string(profile.keybinding_config_path()).unwrap();
+            assert!(!config.contains("mod+f10"));
+        });
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(Size::new(1280.0, 800.0)), now)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("inline shortcut fixture did not finish");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn workspace_keybindings_show_and_search_the_owned_desktop_catalog() {
         workspace_catalog_fixture(false);
     }
@@ -948,12 +1253,16 @@ mod tests {
                 simulation.type_into("Search keybindings", "f9").unwrap();
                 simulation.focus("Sidebar: Toggle").unwrap();
                 simulation.focus("Custom").unwrap();
-                simulation.focus("f9").unwrap();
+                simulation
+                    .focus("Edit shortcut for Sidebar: Toggle: Ctrl+F9")
+                    .unwrap();
                 assert!(simulation.focus("Command Palette: Toggle").is_err());
                 simulation.press(Code::Escape).unwrap();
                 simulation.type_into("Search keybindings", "f12").unwrap();
                 simulation.focus("Right Panel: Toggle Maximized").unwrap();
-                simulation.focus("f12").unwrap();
+                simulation
+                    .focus("Edit shortcut for Right Panel: Toggle Maximized: Ctrl+F12")
+                    .unwrap();
                 return;
             }
             simulation

@@ -60,7 +60,7 @@ async function readEditorStyles(target, stage) {
 }
 
 async function captureReferenceKeybindingsEditor(page, prefix) {
-  const route = page.locator('a[href$="/settings/keybindings"]').filter({ hasText: /^Keybindings$/ });
+  const route = page.locator('[data-settings-section="/settings/keybindings"]').filter({ hasText: /^Keybindings$/ });
   const add = page.getByRole("button", { name: "Add keybinding", exact: true });
   const row = page.locator('[data-slot="settings-row"]').filter({
     has: page.getByRole("heading", { name: "New keybinding", exact: true }),
@@ -69,30 +69,56 @@ async function captureReferenceKeybindingsEditor(page, prefix) {
   const popup = page.locator('[data-slot="select-popup"]').filter({
     has: page.locator('[data-slot="select-item"]'),
   });
+  let step = "route";
+  const status = () => fs.writeFileSync(prefix + "-audit.json", JSON.stringify({ step }) + "\n", { mode: 0o600 });
+  status();
   try {
-    await route.click({ timeout: 2_000 });
-    await add.click({ timeout: 2_000 });
+    await route.click({ timeout: 3_000 });
+    await page.locator('[data-settings-section="/settings/keybindings"][aria-current="page"]')
+      .waitFor({ state: "visible", timeout: 2_000 });
+    step = "add";
+    status();
+    await add.click({ timeout: 3_000 });
+    step = "draft";
+    status();
     await row.waitFor({ state: "visible", timeout: 2_000 });
-    const draft = await readEditorStyles(row, "draft");
-    if (!draft) return false;
     await page.screenshot({ path: prefix + "-draft.png", animations: "disabled", timeout: 2_000 });
+    const draft = await readEditorStyles(row, "draft");
+    step = draft ? "command" : "draft-geometry";
+    status();
     await command.click({ timeout: 2_000 });
     await popup.waitFor({ state: "visible", timeout: 2_000 });
     await page.screenshot({ path: prefix + "-command.png", animations: "disabled", timeout: 2_000 });
     const menu = await readEditorStyles(popup, "command");
-    if (!menu) return false;
+    step = menu ? "cancel" : "command-geometry";
+    status();
     await page.keyboard.press("Escape");
     await popup.waitFor({ state: "hidden", timeout: 2_000 });
     await row.getByRole("button", { name: "Cancel new keybinding", exact: true }).click({ timeout: 2_000 });
     await row.waitFor({ state: "hidden", timeout: 2_000 });
+    if (!(draft && menu)) {
+      step = !draft ? "draft-geometry" : "command-geometry";
+      status();
+      return false;
+    }
     const target = prefix + "-geometry.json";
     fs.writeFileSync(target + ".tmp", JSON.stringify({ draft, command: menu }) + "\n", {
       mode: 0o600, flag: "wx",
     });
     fs.renameSync(target + ".tmp", target);
+    step = "complete";
+    status();
     return true;
   } catch {
-    // This probe never chooses a command or clicks Save.
+    // This probe never chooses a command or clicks Save. Close any transient
+    // it opened before handing the fixture back to the separate Archive audit.
+    if (await popup.isVisible().catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    const cancel = row.getByRole("button", { name: "Cancel new keybinding", exact: true });
+    if (await cancel.isVisible().catch(() => false)) {
+      await cancel.click({ timeout: 800 }).catch(() => {});
+    }
     return false;
   }
 }

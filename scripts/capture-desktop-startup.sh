@@ -355,13 +355,14 @@ capture_one() (
   elif [[ "$name" == t3-markdown-find || "$name" == butler-markdown-find ]]; then
     capture_native_markdown_find "$window" "$thread_app" "$thread_title"
   elif [[ "$name" == *-archive-panel ]]; then
+    if [[ "$name" == t3-archive-panel ]]; then
+      capture_reference_keybindings_editor "$ready" ||
+        printf '%s\n' 'T3: optional connected Keybindings editor did not verify' >&2
+    fi
     capture_native_populated_archive "$window" "${name%%-*}" "$ready" || exit 1
     if [[ "$name" == butler-archive-panel ]]; then
       capture_native_keybindings_catalog "$window" ||
         printf '%s\n' 'Butler: optional owned-desktop Keybindings catalog did not verify' >&2
-    else
-      capture_reference_keybindings_editor "$ready" ||
-        printf '%s\n' 'T3: optional connected Keybindings editor did not verify' >&2
     fi
   fi
 )
@@ -953,7 +954,7 @@ capture_reference_keybindings_editor() {
   local ready=$1 prefix="$out/t3-keybindings-editor" tick
   [[ -s "$ready" ]] || return 1
   touch "$prefix-unverified" "$ready.keybindings-editor" || return 1
-  for ((tick=0; tick<28; tick++)); do
+  for ((tick=0; tick<48; tick++)); do
     if [[ -s "$prefix-geometry.json" && -s "$prefix-draft.png" && -s "$prefix-command.png" ]]; then
       rm -f -- "$prefix-unverified"
       return 0

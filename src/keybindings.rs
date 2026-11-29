@@ -119,6 +119,47 @@ impl Shortcut {
         }
     }
 
+    pub fn display(&self, mac: bool) -> String {
+        let key = match self.key.as_str() {
+            " " => "Space".to_owned(),
+            "escape" => "Esc".to_owned(),
+            "arrowup" => "Up".to_owned(),
+            "arrowdown" => "Down".to_owned(),
+            "arrowleft" => "Left".to_owned(),
+            "arrowright" => "Right".to_owned(),
+            "pageup" => "PageUp".to_owned(),
+            "pagedown" => "PageDown".to_owned(),
+            input => {
+                let mut chars = input.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            }
+        };
+        let modifiers = self.resolved_modifiers(mac);
+        let flags = if mac {
+            [
+                (modifiers.ctrl, "⌃"),
+                (modifiers.alt, "⌥"),
+                (modifiers.shift, "⇧"),
+                (modifiers.meta, "⌘"),
+            ]
+        } else {
+            [
+                (modifiers.ctrl, "Ctrl"),
+                (modifiers.alt, "Alt"),
+                (modifiers.shift, "Shift"),
+                (modifiers.meta, "Meta"),
+            ]
+        };
+        flags
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .chain(std::iter::once(key.as_str()))
+            .collect::<Vec<_>>()
+            .join(if mac { "" } else { "+" })
+    }
+
     pub fn input(&self) -> String {
         let mut parts = Vec::new();
         for (enabled, name) in [
