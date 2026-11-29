@@ -559,11 +559,9 @@ impl Archive {
                     Column::new([
                         // AlertDialogFooter uses the full light --border, not
                         // the lower-contrast Archive group divider.
-                        Widget::from(
-                            Container::new()
-                                .height(1.0)
-                                .color(Color::rgba(228, 228, 231, 255)),
-                        ),
+                        Widget::from(SizedBox::new().height(1.0).child(
+                            ColoredBox::empty(Color::rgba(228, 228, 231, 255)).is_anti_alias(false),
+                        )),
                         Widget::from(footer_body),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -587,6 +585,13 @@ impl Archive {
                     .main_axis_size(MainAxisSize::Min)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 );
+            // CSS dialog-glass fills its entire border box, including the
+            // translucent pixels under the edge. The insets are inside the fill.
+            let border_insets = if narrow {
+                EdgeInsets::from_ltrb(0.0, 1.0, 0.0, 0.0)
+            } else {
+                EdgeInsets::all(1.0)
+            };
             let glass = BackdropFilter::image_filter(
                 ImageFilter::compose(
                     ImageFilter::color(ColorFilter::saturation(1.14)),
@@ -594,6 +599,7 @@ impl Archive {
                 ),
                 Container::new()
                     .color(Color::rgba(252, 252, 252, 204))
+                    .padding(border_insets)
                     .child(
                         Column::new([Widget::from(header), Widget::from(footer)])
                             .main_axis_size(MainAxisSize::Min)
@@ -608,15 +614,8 @@ impl Archive {
             } else {
                 Border::all(edge)
             };
-            // CSS paints the popup border over the glass background. Keep
-            // the border-box insets, but paint the edge above the BackdropFilter.
-            let border_insets = if narrow {
-                EdgeInsets::from_ltrb(0.0, 1.0, 0.0, 0.0)
-            } else {
-                EdgeInsets::all(1.0)
-            };
             let content = Container::new().width(width).child(
-                DecoratedBox::new(Padding::new(border_insets, ClipRRect::new(radius, glass)))
+                DecoratedBox::new(ClipRRect::new(radius, glass))
                     .position(DecorationPosition::Foreground)
                     .decoration(
                         BoxDecoration::new()
@@ -2301,17 +2300,30 @@ mod tests {
             .position(|command| {
                 matches!(
                     command,
-                    PaintCommand::Rect { rect, color } | PaintCommand::HardEdgeRect { rect, color }
+                    PaintCommand::HardEdgeRect { rect, color }
                         if rect.size == Size::new(510.0, 1.0)
-                            && *color == Color::rgba(228, 228, 231, 255)
-                ) || matches!(
-                    command,
-                    PaintCommand::RRect { rrect, brush: incular::rendering::Brush::Solid(color) }
-                        if rrect.rect.size == Size::new(510.0, 1.0)
                             && *color == Color::rgba(228, 228, 231, 255)
                 )
             })
-            .expect("the 1px source footer rule must paint at full opacity");
+            .expect("the opaque 1px footer rule must not spread antialiasing to both rows");
+        let glass_fill = desktop_paint
+            .commands()
+            .iter()
+            .position(|command| match command {
+                PaintCommand::Rect { rect, color } | PaintCommand::HardEdgeRect { rect, color } => {
+                    rect.size.width == 512.0 && *color == Color::rgba(252, 252, 252, 204)
+                }
+                PaintCommand::RRect {
+                    rrect,
+                    brush: incular::rendering::Brush::Solid(color),
+                } => rrect.rect.size.width == 512.0 && *color == Color::rgba(252, 252, 252, 204),
+                _ => false,
+            })
+            .expect("the glass must extend across the whole 512px border box");
+        assert!(
+            glass_fill < footer_line,
+            "the fill must paint before the contents"
+        );
         let popup_edge = desktop_paint
             .commands()
             .iter()

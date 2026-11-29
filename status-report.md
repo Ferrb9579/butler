@@ -523,3 +523,8 @@
 
 - Source and the existing native T3 capture continue to distinguish its OS toolkit popup from framework-painted menus. In a separate two-row experiment using Incular's stock ContextMenuController, right-click, Escape, selection by pointer and screen-reader activation work when the builder returns a fixed-size panel. However, that panel appears at the window edge, not the cursor. The Flutter-style root-overlay-positioned builder instead collapses to zero, so its commands do not render or enter the accessibility tree.
 - Recorded the pinned framework discrepancy, positive controls and ignored repro as IG-019 in `INCULAR-GAPS.md`. No Archive row action, alternative positioning wrapper, or platform substitute was shipped.
+
+### 2026-11-29: Archive confirmation border-box painting
+
+- The previous Linux footer was laid out at logical y=419.5, and its antialiased 1px rectangle was spread across two rows. The source-style opaque rule now uses a hard-edged ColoredBox, keeping the original layout and compact button geometry.
+- The glass now fills through the popup border, as CSS's default border-box background clipping does. Its padding remains inside the fill and the edge is still painted on top. A retained test verifies the entire 512px glass fill, hard-edged 510 × 1 footer, foreground edge paint order and compact geometry. The exact raster comparison for both fixes is still pending.
