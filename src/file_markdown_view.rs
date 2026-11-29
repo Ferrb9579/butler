@@ -118,7 +118,9 @@ pub fn view(
         .enumerate()
         .map(|(index, block)| {
             if let PreviewBlock::Table(table) = block {
-                let gap = if index == 0 { 0.0 } else { previous.max(10.4) };
+                // The equally specific table rule in T3 index.css follows
+                // :first-child / :last-child, so its 0.65rem always applies.
+                let gap = previous.max(10.4);
                 previous = 10.4;
                 let controls = selection
                     .tables
@@ -127,7 +129,12 @@ pub fn view(
                     .or_default()
                     .clone();
                 return Container::new()
-                    .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+                    .padding(EdgeInsets::only(
+                        0.0,
+                        gap,
+                        0.0,
+                        if index + 1 == blocks.len() { 10.4 } else { 0.0 },
+                    ))
                     .child(markdown_table(table, controls, clipboard.clone()))
                     .into();
             }
@@ -372,11 +379,15 @@ fn markdown_table(
                     let left = if index == 0 { 0.0 } else { 12.0 };
                     let right = if index + 1 == columns { 0.0 } else { 12.0 };
                     let y = if header { 8.8 } else { 7.2 };
-                    let style = css_text(14.0, 22.75).color(INK).font_weight(if header {
-                        FontWeight::W600
-                    } else {
-                        FontWeight::W400
-                    });
+                    // T3's default light foreground at 90% opacity on
+                    // the #fcfcfc file surface (#2f2f31 in the native capture).
+                    let style = css_text(14.0, 22.75)
+                        .color(Color::rgba(47, 47, 49, 255))
+                        .font_weight(if header {
+                            FontWeight::W600
+                        } else {
+                            FontWeight::W400
+                        });
                     let span = inline_span(runs, style);
                     let mut measure =
                         incular::text::TextPainter::with_span(span.clone(), TextDirection::Ltr);
@@ -397,7 +408,9 @@ fn markdown_table(
                         text
                     };
                     let cell: Widget = Container::new()
-                        .padding(EdgeInsets::only(left, y, right, y))
+                        // A collapsed CSS bottom border occupies one pixel of
+                        // row height in addition to padding and line height.
+                        .padding(EdgeInsets::only(left, y, right, y + 1.0))
                         .child(text)
                         .into();
                     if header {
@@ -455,7 +468,10 @@ fn markdown_table(
         Container::new()
             .padding(EdgeInsets::only(0.0, 2.0, 0.0, 0.0))
             .alignment(Alignment::CENTER_RIGHT)
-            .child(SelectionContainer::disabled(copy_menu))
+            // T3's -mx-1 footer extends four logical pixels past the prose.
+            .child(SelectionContainer::disabled(
+                incular::widgets::Transform::translation(Offset::new(4.0, 0.0), copy_menu),
+            ))
             .into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -478,6 +494,7 @@ fn table_copy_menu(
     .style(
         ButtonStyle::new()
             .variant(ButtonVariant::Ghost)
+            .background(Color::TRANSPARENT)
             .fixed_size(Size::new(24.0, 24.0))
             .padding(EdgeInsets::ZERO),
     )

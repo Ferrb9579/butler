@@ -2506,6 +2506,7 @@ capture_native_file_markdown() {
   touch "$marker" "$out/$2-file-markdown-clipboard-unverified" \
     "$out/$2-file-markdown-clipboard-html-unverified" "$out/$2-file-markdown-task-unverified" \
     "$out/$2-file-markdown-nested-unverified" "$out/$2-file-markdown-table-unverified" \
+    "$out/$2-file-markdown-table-menu-unverified" \
     "$out/$2-file-markdown-table-selection-unverified" "$out/$2-file-markdown-link-unverified" || return 1
   capture_media_file "$window" prose.md prose "$prefix" || return 1
   for ((tick=0; tick<16; tick++)); do
@@ -2538,7 +2539,11 @@ capture_native_file_markdown() {
   if ! capture_native_file_markdown_nested "$window" "$2" "$3"; then
     echo "Optional $2 nested Markdown pane did not verify its indentation" >&2
   fi
-  if ! capture_native_file_markdown_table "$window" "$2" "$3"; then
+  if capture_native_file_markdown_table "$window" "$2" "$3"; then
+    if ! capture_native_file_markdown_table_menu "$window" "$2" "$3"; then
+      echo "Optional $2 table menu did not verify both actual clipboard payloads" >&2
+    fi
+  else
     echo "Optional $2 Markdown table pane did not verify" >&2
   fi
   if ! capture_native_markdown_table_selection "$window" "$2" "$3"; then
@@ -2737,6 +2742,53 @@ capture_native_file_markdown_table() {
   (( tick < 18 )) || return 1
   [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
   printf '%s\n' 'The rendered table uses two distinct header columns on one visual row, with the two data rows visible below; source bytes unchanged.'     >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
+capture_native_file_markdown_table_menu() {
+  local window=$1 app=$2 root=$3 prefix="$out/$2-file-markdown-table"
+  local file="$root/src/table-layout.md" cedar x y tick format choice coords option_x option_y
+  local marker="$prefix-menu-unverified"
+  if [[ "$app" == t3 ]]; then
+    [[ "$root" == /tmp/t3-launch-check-workspace ]] || return 1
+  else
+    [[ "$root" == "$tmp/butler-file-preview/project" ]] || return 1
+  fi
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  cedar=$(settings_phrase "$prefix-open.png" '270x275+746+76' Cedar 11) || return 1
+  read -r x y <<<"$cedar"
+  # A 24px icon button follows the last bordered row by 2px. Find the final
+  # row in each live frame rather than silently relying on a fixed y-offset.
+  (( x >= 760 && x <= 850 && y >= 130 && y <= 275 )) || return 1
+  y=$((y + 34))
+  for format in markdown csv; do
+    if [[ "$format" == markdown ]]; then choice='Copy as Markdown'; else choice='Copy as CSV'; fi
+    xdotool windowfocus "$window" mousemove --window "$window" 990 "$y" click 1 || return 1
+    for ((tick=0; tick<14; tick++)); do
+      "${capture[@]}" -window "$window" "$prefix-menu-$format.png" || return 1
+      if settings_phrase "$prefix-menu-$format.png" '314x164+711+180' 'Copy as Markdown' 11 >/dev/null &&
+         settings_phrase "$prefix-menu-$format.png" '314x164+711+180' 'Copy as CSV' 11 >/dev/null &&
+         coords=$(settings_phrase "$prefix-menu-$format.png" '314x164+711+180' "$choice" 11); then break; fi
+      sleep 0.22
+    done
+    (( tick < 14 )) || return 1
+    read -r option_x option_y <<<"$coords"
+    xdotool mousemove --window "$window" "$option_x" "$option_y" click 1 || return 1
+    for ((tick=0; tick<12; tick++)); do
+      timeout 3s xclip -selection clipboard -out >"$prefix-menu-$format.txt" 2>/dev/null || true
+      if [[ "$format" == markdown ]]; then
+        if printf '%s' $'| Route | Count |\n| --- | ---: |\n| **Maple** | 12 |\n| Cedar | 3 |' |
+           cmp -s -- "$prefix-menu-$format.txt" -; then break; fi
+      elif printf '%s' $'Route,Count\nMaple,12\nCedar,3' |
+           cmp -s -- "$prefix-menu-$format.txt" -; then
+        break
+      fi
+      sleep 0.2
+    done
+    (( tick < 12 )) || return 1
+  done
+  [[ "$(sha256sum "$file" | cut -d' ' -f1)" == "$(cat "$prefix-source.sha256")" ]] || return 1
+  printf '%s\n' 'Both displayed Copy table menu choices copied the exact native fixture bytes; original source unchanged.' >"$prefix-menu-notes.txt" || return 1
   rm -f -- "$marker"
 }
 
@@ -3852,6 +3904,14 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      cmp -s -- "$out/t3-file-markdown-table-source.sha256" "$out/butler-file-markdown-table-source.sha256" &&
      compare_frames t3-file-markdown-table-open butler-file-markdown-table-open file-markdown-table '284x724+740+76'; then
     rm -f -- "$out/file-markdown-table-pair-unverified"
+  fi
+  touch "$out/file-markdown-table-menu-pair-unverified"
+  if [[ ! -e "$out/t3-file-markdown-table-menu-unverified" && ! -e "$out/butler-file-markdown-table-menu-unverified" &&
+        -f "$out/t3-file-markdown-table-menu-notes.txt" && -f "$out/butler-file-markdown-table-menu-notes.txt" ]] &&
+     cmp -s -- "$out/t3-file-markdown-table-source.sha256" "$out/butler-file-markdown-table-source.sha256" &&
+     cmp -s -- "$out/t3-file-markdown-table-menu-markdown.txt" "$out/butler-file-markdown-table-menu-markdown.txt" &&
+     cmp -s -- "$out/t3-file-markdown-table-menu-csv.txt" "$out/butler-file-markdown-table-menu-csv.txt"; then
+    rm -f -- "$out/file-markdown-table-menu-pair-unverified"
   fi
 fi
 if [[ -n "${CAPTURE_THREAD_FIND_DB:-}" ]]; then

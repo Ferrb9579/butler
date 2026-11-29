@@ -373,9 +373,13 @@ that message. Older records and cross-project indexing are still unported.
   leading padding in its first column or trailing padding in its last,
   12 px inter-column insets, and 8.8 px header/7.2 px data vertical
   padding. Header weight is 600, cells are top-aligned and ordinary
-  column width is capped at 24rem. The Copy table button is in an
-  end-aligned non-selectable footer, with separately tested Markdown
-  and CSV menu actions. Formula cells and native scroll chrome remain
+  column width is capped at 24rem. The later equally specific table
+  style applies the 10.4 px margin even at the start and end of
+  a Markdown document; each collapsed cell border consumes 1 px.
+  The Copy table button uses the pinned 12 px SVG, transparent idle
+  background and 24 px end-aligned, non-selectable footer, extending
+  4 px beyond the prose edge. Markdown/CSV copies have application
+  tests and a distinct paired desktop check. Formula cells and native scroll chrome remain
   separate cases.
 - `ChatMarkdown.tsx:922–968,1507–1528`, `MarkdownFileLink.tsx:335–373`,
   `ContextChip.tsx:8–27` and `packages/shared/src/fileLinks.ts:44–72,184–198`:
