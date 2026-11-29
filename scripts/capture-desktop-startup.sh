@@ -4323,6 +4323,22 @@ capture_native_multiple_review_files() {
 # Measure actual opaque mark pixels only in the verified two-line review.
 # A row filled with the highlight color fails: both bounding boxes must
 # cover only the known changed word range, not the neutral " review".
+review_toolbar_has_no_overflow() {
+  local frame=$1
+  # Flutter and Incular debug mode paint the right edge of an overflowing
+  # row with diagonal yellow/black stripes. This header has no yellow UI.
+  "${transform[@]}" "$frame" -crop '104x28+1176+40' +repage -alpha off -depth 8 RGB:- |
+    python3 -c '
+import sys
+rgb = sys.stdin.buffer.read()
+if len(rgb) != 104 * 28 * 3:
+    sys.exit(1)
+yellow = sum(r >= 225 and g >= 225 and b <= 95
+             for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3]))
+sys.exit(0 if yellow < 6 else 1)
+'
+}
+
 review_word_pixels() {
   local file=$1
   [[ -f "$file" && $("${identify[@]}" -format '%wx%h' "$file") == 1280x800 ]] || return 1
@@ -4373,12 +4389,12 @@ verify_native_branch_details() {
     "$out/t3-committed-context-unverified" "$out/butler-committed-context-unverified" \
     "$out/t3-committed-hover-unverified" "$out/butler-committed-hover-unverified" \
     "$out/t3-branch-totals-unverified" "$out/butler-branch-totals-unverified" \
-    "$out/branch-totals-pair-unverified" || return 1
+    "$out/branch-totals-pair-unverified" "$out/committed-toolbar-pair-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
     "Pinned T3 v0.1.11 source SQLite SHA256: $fixture_sha. Only its copied project path is set." \
-    'The original non-repository reference is the negative control. No menu, branch mutation, provider, or project action is used.' \
+    'The original non-repository reference is the negative control. Interaction stays in disposable fixtures; no branch mutation or live provider is used.' \
     >"$notes" || return 1
   [[ -f "$source" ]] || { echo 'Pinned input missing; branch comparison remains unverified.' >>"$notes"; return 1; }
   repo=$(mktemp -d "$tmp/shared-branch-fixture.XXXXXX") || return 1
@@ -4455,6 +4471,12 @@ verify_native_branch_details() {
      cmp -s -- "$out/t3-committed-review-notes.txt" "$out/butler-committed-review-notes.txt" &&
      compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-review-expanded '530x259+744+40'; then
     rm -f -- "$out/committed-review-pair-unverified" || return 1
+    if review_toolbar_has_no_overflow "$out/t3-committed-review-expanded.png" &&
+       review_toolbar_has_no_overflow "$out/butler-committed-review-expanded.png" &&
+       compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-toolbar '539x28+741+40'; then
+      rm -f -- "$out/committed-toolbar-pair-unverified" || return 1
+      echo 'Committed toolbar: no debug overflow stripes in either verified frame.' >>"$notes"
+    fi
     if review_word_pixels "$out/t3-committed-review-expanded.png" >"$out/t3-committed-review-word-marks.json" &&
        review_word_pixels "$out/butler-committed-review-expanded.png" >"$out/butler-committed-review-word-marks.json" &&
        ! review_word_pixels "$out/t3-committed-review-commit.png" >/dev/null &&

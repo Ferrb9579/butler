@@ -271,6 +271,36 @@ pub fn format_count(count: u64) -> String {
     out
 }
 
+/// DiffStatLabel uses compact units, without the full Details row's commas.
+pub fn format_compact_count(value: u64) -> String {
+    if value < 1_000 {
+        return value.to_string();
+    }
+    let (div, unit) = if value < 999_500 {
+        (1_000, 'k')
+    } else if value < 999_500_000 {
+        (1_000_000, 'm')
+    } else {
+        (1_000_000_000, 'b')
+    };
+    if value < 10 * div {
+        // JS toFixed rounds the represented binary fraction, not the
+        // original decimal numerator. Example: 1.15 becomes 1.1.
+        let binary = (value as f64 / div as f64).to_bits();
+        let mantissa = (binary & ((1 << 52) - 1)) | (1 << 52);
+        let shift = (1075 - ((binary >> 52) & 0x7ff) as i32) as u32;
+        let tenths = (mantissa * 10 + (1 << (shift - 1))) >> shift;
+        if tenths.is_multiple_of(10) {
+            format!("{}{unit}", tenths / 10)
+        } else {
+            format!("{}.{:01}{unit}", tenths / 10, tenths % 10)
+        }
+    } else {
+        let rounded = value / div + u64::from(value % div >= div / 2);
+        format!("{rounded}{unit}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +426,25 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn compact_diff_counts_use_the_reference_units_and_binary_rounding() {
+        let samples = [
+            (999, "999"),
+            (1_000, "1k"),
+            (1_050, "1.1k"),
+            (1_150, "1.1k"),
+            (1_250, "1.3k"),
+            (999_499, "999k"),
+            (999_500, "1m"),
+            (1_249_999, "1.2m"),
+            (1_250_000, "1.3m"),
+            (999_500_000, "1b"),
+        ];
+        for (value, formatted) in samples {
+            assert_eq!(format_compact_count(value), formatted, "{value}");
+        }
     }
 
     #[test]

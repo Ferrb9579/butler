@@ -271,6 +271,97 @@ const PATCH_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const PATCH_CONTEXT_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const OPEN_DIFF_ROW_BUDGET: usize = 6_000;
 
+const HEADER_INSET: f32 = 8.0;
+const HEADER_GROUP_GAP: f32 = 8.0;
+const HEADER_REF_GAP: f32 = 12.0;
+const HEADER_BUTTON: f32 = 28.0;
+const HEADER_SEGMENT: f32 = 32.0;
+const HEADER_SEGMENTS: f32 = HEADER_SEGMENT * 2.0 + 6.0;
+
+// The reference makes actions shrink-0 and gives diff refs the remainder.
+// Button gaps are zero for commits and 4px for other scopes.
+fn header_budget(
+    width: f32,
+    commit: bool,
+    files: bool,
+    tests: bool,
+    counts: f32,
+) -> (f32, f32, f32) {
+    let gap = if commit { 0.0 } else { 4.0 };
+    let action_count = 4 + 2 * usize::from(files) + usize::from(tests);
+    let actions = HEADER_SEGMENTS
+        + HEADER_BUTTON * (action_count - 1) as f32
+        + gap * (action_count - 1) as f32;
+    let content = (width - HEADER_INSET * 2.0 - HEADER_GROUP_GAP).max(0.0);
+    let stat = if counts > 0.0 {
+        counts.min((content - actions - gap - 28.0).max(0.0))
+    } else {
+        0.0
+    };
+    let available = (content - actions - if stat > 0.0 { stat + gap } else { 0.0 }).max(0.0);
+    // The flex pass may deliver a fractional leftover: do not ask the
+    // left group's fixed children to sum to more than its actual constraint.
+    (available.floor(), stat, gap)
+}
+
+fn review_toolbar(left: Vec<Widget>, controls: Vec<Widget>, right_gap: f32) -> Widget {
+    Container::new()
+        .height(28.0)
+        .color(PAGE)
+        .padding(EdgeInsets::symmetric(HEADER_INSET, 0.0))
+        .child(
+            Row::new([
+                Widget::from(Expanded::new(
+                    Row::new(left)
+                        .spacing(HEADER_REF_GAP)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                )),
+                Row::new(controls)
+                    .spacing(right_gap)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into(),
+            ])
+            .spacing(HEADER_GROUP_GAP)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        )
+        .into()
+}
+
+fn toolbar_style(size: f32, color: Color) -> TextStyle {
+    TextStyle::new()
+        .font_family("Liberation Mono")
+        .fallback_family(FontFamily::Monospace)
+        .font_size(size)
+        .line_height_absolute(16.0)
+        .font_features(r#""tnum" 1"#)
+        .color(color)
+}
+
+fn measured_text(text: &str, style: TextStyle) -> f32 {
+    incular::text::TextPainter::compute_max_intrinsic_width(
+        TextSpan::new(text).style(style),
+        TextDirection::Ltr,
+        0.0,
+        f32::INFINITY,
+    )
+    .unwrap_or_default()
+    .ceil()
+}
+
+fn scope_style() -> TextStyle {
+    crate::typography::interface()
+        .font_size(12.0)
+        .font_weight(FontWeight::W500)
+        .line_height_absolute(16.0)
+        .color(Color::rgba(39, 39, 42, 255))
+}
+
+fn scope_width(title: &str) -> f32 {
+    // 7px/5px padding, 1px border, a 14px chevron and 2px visible gap.
+    (measured_text(title, scope_style()) + 31.0).max(52.0)
+}
+
 #[derive(Clone)]
 struct PatchQueue {
     revision: Signal<u64>,
@@ -710,7 +801,7 @@ impl Pane {
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
-                            .fixed_size(Size::new(36.0, 24.0))
+                            .fixed_size(Size::new(HEADER_SEGMENT, 24.0))
                             .padding(EdgeInsets::ZERO)
                             .border_radius(6.0)
                             .background(if active { WHITE } else { Color::TRANSPARENT }),
@@ -776,33 +867,18 @@ impl Pane {
         title: &str,
         selected: &DiffSelection,
         history: Query<ReviewCommitList>,
-        pane_width: f32,
+        width: f32,
     ) -> Widget {
         let menu = self.scopes.clone();
         let base_menu = self.base_menu.clone();
         let label = format!("Diff scope: {title}");
-        let text_style = crate::typography::interface()
-            .font_size(12.0)
-            .font_weight(FontWeight::W500)
-            .line_height_absolute(16.0)
-            .color(Color::rgba(39, 39, 42, 255));
-        let text_width = incular::text::TextPainter::compute_max_intrinsic_width(
-            TextSpan::new(title).style(text_style.clone()),
-            TextDirection::Ltr,
-            0.0,
-            f32::INFINITY,
-        )
-        .unwrap_or_default()
-        .ceil();
-        // T3's 7px padding, 1px border and 4px gap include the icon's
-        // -2px margins on both sides. Reserve the resulting 30px plus
-        // one device-scale unit for intrinsic glyph rounding.
-        let width = (text_width + 31.0).clamp(52.0, (pane_width - 265.0).clamp(72.0, 238.0));
+        let text_style = scope_style();
+        let narrow = width < 29.0;
         let control = Button::with_child(
             label,
             Row::new([
                 Expanded::new(
-                    Text::new(title)
+                    Text::new(if narrow { "" } else { title })
                         .style(text_style)
                         .soft_wrap(false)
                         .max_lines(Some(1))
@@ -824,7 +900,11 @@ impl Pane {
                 .variant(ButtonVariant::Ghost)
                 .fixed_size(Size::new(width, 24.0))
                 .background(Color::rgba(250, 250, 250, 255))
-                .padding(EdgeInsets::only(7.0, 0.0, 5.0, 0.0))
+                .padding(if narrow {
+                    EdgeInsets::ZERO
+                } else {
+                    EdgeInsets::only(7.0, 0.0, 5.0, 0.0)
+                })
                 .border_radius(8.0)
                 .alignment(Alignment::CENTER_LEFT),
         )
@@ -1332,22 +1412,10 @@ impl Pane {
                 ])
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let short_sha = match &meta {
-            Load::Ready(diff) => diff.head().get(..7),
+        let short_sha = match &scope {
+            DiffSelection::Commit { sha, .. } => sha.get(..7),
             _ => None,
         };
-        let mono = |value: &str, color| {
-            Widget::from(
-                Text::new(value).max_lines(Some(1)).style(
-                    TextStyle::new()
-                        .font_family("Liberation Mono")
-                        .fallback_family(FontFamily::Monospace)
-                        .font_size(11.0)
-                        .color(color),
-                ),
-            )
-        };
-        let scope_title = self.scope_switcher(owner.thread, title, &scope, history, width);
         let totals = match &meta {
             Load::Ready(diff) => diff.files().ok().map(|files| {
                 files.iter().fold((0u64, 0u64), |(a, d), file| {
@@ -1374,19 +1442,68 @@ impl Pane {
                 _ => None,
             },
         };
-        let mut controls = vec![scope_title];
-        if let Some(sha) = short_sha {
-            controls.push(mono(sha, MUTED));
+        let counts = totals.filter(|_| !patch_files.is_empty()).map(|(a, d)| {
+            (
+                a,
+                d,
+                format!("+{}", butler::git_action_state::format_compact_count(a)),
+                format!("-{}", butler::git_action_state::format_compact_count(d)),
+            )
+        });
+        let row_text = |value: &str, size, color| {
+            Text::new(value)
+                .style(toolbar_style(size, color))
+                .soft_wrap(false)
+                .max_lines(Some(1))
+                .overflow(TextOverflow::Ellipsis)
+        };
+        let stat_width = counts.as_ref().map_or(0.0, |(_, _, a, d)| {
+            measured_text(a, toolbar_style(11.0, MUTED))
+                + measured_text(d, toolbar_style(11.0, MUTED))
+                + 8.0
+        });
+        let (left_width, stat_budget, right_gap) = header_budget(
+            width,
+            short_sha.is_some(),
+            !patch_files.is_empty(),
+            !test_paths.is_empty(),
+            stat_width,
+        );
+        let sha_width = short_sha.map_or(0.0, |sha| {
+            measured_text(sha, toolbar_style(12.0, MUTED))
+                .min((left_width - HEADER_REF_GAP - 20.0).max(0.0))
+        });
+        let chosen_title_width = scope_width(title).min(
+            (left_width
+                - if sha_width > 0.0 {
+                    sha_width + HEADER_REF_GAP
+                } else {
+                    0.0
+                })
+            .max(0.0),
+        );
+        let mut left =
+            vec![self.scope_switcher(owner.thread, title, &scope, history, chosen_title_width)];
+        if let Some(sha) = short_sha
+            && sha_width > 0.0
+        {
+            left.push(
+                SizedBox::new()
+                    .width(sha_width)
+                    .child(row_text(sha, 12.0, MUTED))
+                    .into(),
+            );
         }
-        // The wide reference can show both refs. In the normal compact
-        // header T3 retains the target and replaces the current head with “vs”.
-        if width >= 418.0
+        let ref_available = (left_width - chosen_title_width - HEADER_REF_GAP).max(0.0);
+        // T3 scopes the ref picker to Changes. Its 20rem container cutoff
+        // depends on the left group, not the full pane width.
+        if matches!(scope, DiffSelection::Changes { .. })
+            && ref_available >= 56.0
             && let Query::Done(Some(refs)) = refs
         {
             let pane = self.clone();
             let expected = owner.clone();
             let selected = options.base_ref(owner.thread);
-            let label = crate::empty_workspace::label("vs", 12.0, FontWeight::W400, MUTED);
             let base = selected
                 .or(refs.automatic.as_deref())
                 .unwrap_or("Automatic");
@@ -1394,41 +1511,98 @@ impl Pane {
                 .strip_prefix("refs/heads/")
                 .or_else(|| base.strip_prefix("refs/remotes/"))
                 .unwrap_or(base);
-            controls.push(
-                incular::widgets::RawTooltip::new(format!("{} → {shown}", refs.head), label)
-                    .prefer_below(false)
-                    .vertical_offset(4.0)
-                    .into(),
+            let wide = left_width > 320.0;
+            let prefix = if wide {
+                format!("{} →", refs.head)
+            } else {
+                "vs".to_owned()
+            };
+            let prefix_style = crate::typography::interface()
+                .font_size(12.0)
+                .line_height_absolute(16.0)
+                .color(MUTED);
+            let prefix_width =
+                measured_text(&prefix, prefix_style.clone()).min((ref_available - 44.0).max(0.0));
+            let label = SizedBox::new().width(prefix_width).child(
+                Text::new(prefix)
+                    .style(prefix_style)
+                    .soft_wrap(false)
+                    .max_lines(Some(1))
+                    .overflow(TextOverflow::Ellipsis),
             );
-            controls.push(self.base_menu.view(
-                &refs,
-                selected,
-                (width - 400.0).clamp(45.0, 192.0),
-                Rc::new(move |chosen| {
-                    if pane.owner.get().as_ref() != Some(&expected) {
-                        return;
-                    }
-                    let mut scope = pane.selection.get();
-                    if scope.base_ref(expected.thread) == chosen.as_deref() {
-                        return;
-                    }
-                    scope.select_base_ref(expected.thread, chosen.as_deref());
-                    if let Some(profile) = &pane.profile
-                        && let Err(error) = profile.save_diff_selections(&scope)
-                    {
-                        eprintln!("Could not save comparison base: {error}");
-                    }
-                    pane.file_tree.reset_selection();
-                    pane.copies.reset();
-                    pane.expanded.set(BTreeSet::new());
-                    pane.selection.set(scope);
-                }),
-            ));
+            let choose = Rc::new(move |chosen: Option<String>| {
+                if pane.owner.get().as_ref() != Some(&expected) {
+                    return;
+                }
+                let mut scope = pane.selection.get();
+                if scope.base_ref(expected.thread) == chosen.as_deref() {
+                    return;
+                }
+                scope.select_base_ref(expected.thread, chosen.as_deref());
+                if let Some(profile) = &pane.profile
+                    && let Err(error) = profile.save_diff_selections(&scope)
+                {
+                    eprintln!("Could not save comparison base: {error}");
+                }
+                pane.file_tree.reset_selection();
+                pane.copies.reset();
+                pane.expanded.set(BTreeSet::new());
+                pane.selection.set(scope);
+            });
+            left.push(
+                Row::new([
+                    Widget::from(
+                        incular::widgets::RawTooltip::new(
+                            format!("{} → {shown}", refs.head),
+                            label,
+                        )
+                        .prefer_below(false)
+                        .vertical_offset(4.0),
+                    ),
+                    self.base_menu.view(
+                        &refs,
+                        selected,
+                        (ref_available - prefix_width - 8.0).clamp(36.0, 192.0),
+                        choose,
+                    ),
+                ])
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            );
         }
-        controls.push(Expanded::new(SizedBox::shrink()).into());
-        if let Some((added, removed)) = totals {
-            controls.push(mono(&format!("+{added}"), Color::rgba(4, 120, 87, 255)));
-            controls.push(mono(&format!("-{removed}"), Color::rgba(185, 28, 28, 255)));
+        let mut controls = Vec::new();
+        if let Some((added, removed, add_text, remove_text)) = counts
+            && stat_budget >= 12.0
+        {
+            let stat_text = stat_budget - 8.0;
+            let positive_expected = measured_text(&add_text, toolbar_style(11.0, MUTED));
+            let negative_expected = measured_text(&remove_text, toolbar_style(11.0, MUTED));
+            let total_expected = (positive_expected + negative_expected).max(1.0);
+            let positive = (stat_text * positive_expected / total_expected).min(positive_expected);
+            let negative = stat_text - positive;
+            controls.push(
+                Widget::from(Padding::new(
+                    EdgeInsets::only(0.0, 0.0, 4.0, 0.0),
+                    Row::new([
+                        Widget::from(SizedBox::new().width(positive).child(row_text(
+                            &add_text,
+                            11.0,
+                            Color::rgba(4, 120, 87, 255),
+                        ))),
+                        SizedBox::new()
+                            .width(negative)
+                            .child(row_text(&remove_text, 11.0, Color::rgba(185, 28, 28, 255)))
+                            .into(),
+                    ])
+                    .spacing(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                ))
+                .semantics(
+                    ExplicitSemantics::new(SemanticRole::GenericContainer)
+                        .label(format!("{added} additions, {removed} deletions")),
+                ),
+            );
         }
         let refresh = self.clone();
         controls.push(
@@ -1436,7 +1610,7 @@ impl Pane {
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
-                        .fixed_size(Size::new(26.0, 26.0))
+                        .fixed_size(Size::new(HEADER_BUTTON, HEADER_BUTTON))
                         .padding(EdgeInsets::ZERO),
                 )
                 .on_click(move || {
@@ -1635,15 +1809,7 @@ impl Pane {
                 ),
             );
         }
-        let header = Container::new()
-            .height(28.0)
-            .color(PAGE)
-            .padding(EdgeInsets::symmetric(8.0, 0.0))
-            .child(
-                Row::new(controls)
-                    .spacing(8.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center),
-            );
+        let header = review_toolbar(left, controls, right_gap);
         let find_state = self.find.state.get();
         let mut find_by_file = BTreeMap::<Vec<u8>, diff_panel_view::FileFind>::new();
         let mut found = 0;
@@ -1857,7 +2023,7 @@ impl Pane {
                 Container::new().width(width).color(PAGE).child(
                     Column::new(vec![
                         Widget::from(tabs),
-                        Widget::from(header),
+                        header,
                         Container::new().height(12.0).color(PAGE).into(),
                         Expanded::new(content).into(),
                     ])
@@ -2438,6 +2604,117 @@ fn message(text: &str) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounted_header_keeps_the_final_button_inside_the_pane_without_stripes() {
+        use incular::runtime::Application;
+        for width in [360.0, 420.0, 537.6, 560.0] {
+            let title =
+                "An unusually long selected commit title that should yield to every review action";
+            let scope = DiffSelection::Commit {
+                sha: "1".repeat(40),
+                base_ref: None,
+            };
+            let pane = Pane::new(None, crate::thread_details::ClipboardWriter::default());
+            let mut app = Application::new(move |_| {
+                let (left, stats, gap) = header_budget(width, true, true, true, 52.0);
+                let reference = 48.0_f32.min((left - HEADER_REF_GAP - 20.0).max(0.0));
+                let scope_width = scope_width(title).min(left - HEADER_REF_GAP - reference);
+                let refs = vec![
+                    pane.scope_switcher(Uuid::nil(), title, &scope, Query::Hidden, scope_width),
+                    SizedBox::new().width(reference).into(),
+                ];
+                let mut actions = vec![Widget::from(SizedBox::new().width(stats))];
+                for name in ["Refresh", "Collapse files"] {
+                    actions.push(test_toolbar_button(name));
+                }
+                actions.push(pane.layout_controls());
+                for name in ["Wrap", "Whitespace", "Hide test files", "File tree"] {
+                    actions.push(test_toolbar_button(name));
+                }
+                Directionality::new(TextDirection::Ltr, review_toolbar(refs, actions, gap)).into()
+            })
+            .unwrap();
+            app.run_window_frame_at(
+                app.primary_window(),
+                Constraints::tight(Size::new(width, 60.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let tree = runtime.tree().semantics();
+                let mut pending = tree.roots().to_vec();
+                let mut end = None;
+                while let Some(id) = pending.pop() {
+                    if let Some(node) = tree.node(id) {
+                        if node.label.as_deref() == Some("File tree") {
+                            end = Some(node.bounds.origin.x + node.bounds.size.width);
+                        }
+                        pending.extend(node.children.iter().copied());
+                    }
+                }
+                let overflow = runtime.tree_mut().take_flex_overflow_diagnostics();
+                send.send((end, overflow)).unwrap();
+            });
+            app.process_runtime_work();
+            let (end, overflow) = receive.try_recv().unwrap();
+            assert!(overflow.is_empty(), "{width}: {overflow:?}");
+            assert!(
+                end.is_some_and(
+                    |x| x <= width - HEADER_INSET + 0.1 && x >= width - HEADER_INSET - 1.0
+                ),
+                "{width}: {end:?}"
+            );
+        }
+    }
+
+    fn test_toolbar_button(name: &str) -> Widget {
+        Button::new(name)
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .padding(EdgeInsets::ZERO)
+                    .fixed_size(Size::new(HEADER_BUTTON, HEADER_BUTTON)),
+            )
+            .on_click(|| {})
+            .into()
+    }
+
+    #[test]
+    fn review_toolbar_reserves_actions_without_sacrificing_the_scope_trigger() {
+        for width in [360.0, 420.0, 537.6, 560.0] {
+            for commit in [false, true] {
+                let expected_gap = if commit { 0.0 } else { 4.0 };
+                for files in [false, true] {
+                    for tests in [false, true] {
+                        for incoming in [0.0, 36.0, 225.0] {
+                            let (left, stats, gap) =
+                                header_budget(width, commit, files, tests, incoming);
+                            assert_eq!(gap, expected_gap);
+                            assert!(
+                                left >= 28.0,
+                                "{width}/{commit}/{files}/{tests}/{incoming}: {left}"
+                            );
+                            let buttons = 4 + 2 * usize::from(files) + usize::from(tests);
+                            let cluster = HEADER_SEGMENTS
+                                + HEADER_BUTTON * (buttons - 1) as f32
+                                + gap * (buttons - 1) as f32;
+                            let used = HEADER_INSET * 2.0
+                                + HEADER_GROUP_GAP
+                                + left
+                                + cluster
+                                + if stats > 0.0 { stats + gap } else { 0.0 };
+                            assert!(
+                                used <= width + 0.01 && used >= width - 1.01,
+                                "{used} vs {width}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn commit_time_labels_floor_at_the_reference_boundaries() {
