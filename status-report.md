@@ -564,3 +564,7 @@
 ### 2026-11-29: Keybinding rule logic
 
 - Translated T3 shortcut aliases, modifier resolution, Boolean condition grammar, default/custom precedence, and the settings conflict test into the Rust model. Tests cover macOS and non-macOS, literal +, unassigned false, latest matching rule, and the composer’s context-dependent Shift modifier. A linked test round-trips all 88 pinned defaults, checking they create no warning conflicts on either platform. The model does not read or write user files, install a native listener, or enable the disconnected editor. Connected persistence, environment permissions, and native event/command dispatch are still open.
+
+### 2026-11-29: Keybinding config edit rules
+
+- Ported editor-side data mutations without touching a user config: recognize rules by parsed shortcut and condition, preserve unrecognized values unchanged, keep sibling defaults when unassigning one default chord, and trim over-limit entries from the oldest end. Fixture tests cover malformed rules, future-schema values, null versus absent conditions, aliases and precedence. This does not write files or expose the connected editor. Reading lenient JSON, atomic writes, environment scope and notifications still need their product integration.

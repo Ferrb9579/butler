@@ -10,7 +10,7 @@ use std::collections::HashSet;
 const MAX_KEY_LENGTH: usize = 64;
 const MAX_WHEN_LENGTH: usize = 256;
 const MAX_WHEN_DEPTH: usize = 64;
-const MAX_RULES: usize = 256;
+pub(crate) const MAX_RULES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Modifiers {
