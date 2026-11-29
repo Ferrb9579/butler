@@ -1998,6 +1998,15 @@ capture_reference_file_preview() {
   return 1
 }
 
+# This pair uses a fixed 1280px viewport and the same Launch Check
+# project, so the measured label-only fallback avoids the adjacent
+# Incular chevrons confusing OCR into merging them with the word "src".
+breadcrumb_fixture_src_coords() {
+  local file=$1
+  settings_phrase "$file" '260x29+750+39' src 11 ||
+    settings_phrase "$file" '23x20+856+41' src 7
+}
+
 capture_native_file_breadcrumb() {
   local window=$1 app=$2 root=$3 prefix="$out/$2-file-breadcrumb" coords x y tick
   local source="$root/src/examples/deep-token.txt" menu_x menu_y menu_crop before
@@ -2014,7 +2023,7 @@ capture_native_file_breadcrumb() {
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$live" || return 1
     if short_fixture_file_contents_visible "$live" &&
-       coords=$(settings_phrase "$live" '260x29+750+39' src 11); then break; fi
+       coords=$(breadcrumb_fixture_src_coords "$live"); then break; fi
     sleep 0.25
   done
   (( tick < 12 )) || return 1
@@ -2057,7 +2066,8 @@ capture_native_file_breadcrumb_label() {
   local window=$1 app=$2 prefix="$out/$2-file-breadcrumb-label" coords x y tick
   local crumbs='332x27+750+40' marker="$out/$2-file-breadcrumb-label-unverified"
   touch "$marker" || return 1
-  coords=$(settings_phrase "$out/$app-file-breadcrumb-file.png" "$crumbs" src 11) || return 1
+  coords=$(settings_phrase "$out/$app-file-breadcrumb-file.png" "$crumbs" src 11 ||
+    breadcrumb_fixture_src_coords "$out/$app-file-breadcrumb-file.png") || return 1
   read -r x y <<<"$coords"
   (( x >= 780 && x <= 1010 && y >= 43 && y <= 66 )) || return 1
   xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
