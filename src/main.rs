@@ -167,10 +167,10 @@ fn application_with_services(
     let clipboard_for_rows = details_clipboard.clone();
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
     let projects = state.map(LocalProjects::new);
-    let settings_navigation = provider_settings::Navigation::new(archive_settings::Archive::new(
-        history_store.clone(),
-        projects.clone(),
-    ));
+    let settings_navigation = provider_settings::Navigation::new(
+        archive_settings::Archive::new(history_store.clone(), projects.clone()),
+        profile.as_ref(),
+    );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
         saved_project

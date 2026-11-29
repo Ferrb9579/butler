@@ -595,3 +595,7 @@
 - Ported the new/edit draft lifecycle underneath the connected UI: Tab only records while recording; Escape clears a new shortcut or restores the existing pill; assigning a disabled rule restores its default condition; an unfinished invalid condition blocks Save without destroying the prior valid draft. Unit tests check the exact normalized replacement request. The disconnected route is unchanged.
 
 - Added a scoped local edit boundary using the real atomic profile store. It validates every selected target and the primary before writing; a malformed target is reported without altering its file or rolling back another target that saved successfully. Tests use disposable profiles; no production connection or editor is enabled by this port.
+
+### 2026-11-29: Read-only local Keybindings overrides
+
+- The real Keybindings settings route now shows valid profile-local overrides and classifies them as Custom; profiles without valid saved rules keep the disconnected catalog. A real mounted fixture opens the route, finds a saved Mod+F9 by search, and verifies it is read-only. The route does not enable Save or open the file, and no remote environment was connected. A writable editor and apply-on-save are still open.

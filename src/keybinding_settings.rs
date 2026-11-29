@@ -4,8 +4,13 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle},
 };
-use butler::keybindings::{RowData, catalog as default_rows};
+use butler::{
+    keybinding_rows::{self, Row as BindingRow, Source},
+    keybindings::{RowData, catalog as default_rows, defaults, merge},
+    profile::Profile,
+};
 use incular::{prelude::*, widgets::StackFit};
+use std::rc::Rc;
 
 #[path = "reference_keybindings_icon.rs"]
 mod artwork;
@@ -28,18 +33,66 @@ fn catalog(query: &str) -> impl Iterator<Item = &'static RowData> {
 }
 
 #[derive(Clone)]
+struct LocalRow {
+    info: &'static RowData,
+    binding: BindingRow,
+}
+
+fn profile_catalog(profile: &Profile) -> Option<Rc<[LocalRow]>> {
+    let catalog = default_rows();
+    let known = |command: &str| catalog.iter().any(|row| row.command == command);
+    // A profile can exist while its Keybindings environment is disconnected.
+    // Only present profile-specific rules when this device actually has them.
+    let document = profile.keybinding_config(&known).ok()?;
+    let custom = document.custom_rules().cloned().collect::<Vec<_>>();
+    if custom.is_empty() {
+        return None;
+    }
+    let defaults = defaults();
+    let bindings = keybinding_rows::build(&merge(&defaults, &custom), &defaults);
+    let mut rows: Vec<_> = bindings
+        .into_iter()
+        .filter_map(|binding| {
+            let (rank, info) = catalog
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.command == binding.identity.command)?;
+            Some((rank, LocalRow { info, binding }))
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.binding.identity.key.cmp(&b.1.binding.identity.key))
+    });
+    Some(Rc::from(
+        rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+    ))
+}
+
+#[derive(Clone)]
+struct DisplayRow {
+    title: &'static str,
+    key: String,
+    when: String,
+    source: Source,
+    unassigned: bool,
+}
+
+#[derive(Clone)]
 pub(super) struct Keybindings {
     input: TextEditingController,
     query: Signal<String>,
     focus: FocusNode,
+    local: Option<Rc<[LocalRow]>>,
 }
 
 impl Keybindings {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(profile: Option<&Profile>) -> Self {
         Self {
             input: TextEditingController::new(),
             query: Signal::new(String::new()),
             focus: FocusNode::new(),
+            local: profile.and_then(profile_catalog),
         }
     }
 
@@ -71,21 +124,47 @@ impl Keybindings {
             let mut sections = vec![
                 section("Keybindings", vec![controls.into()], pane_inset),
                 label(
-                    "Connect an environment to change keybindings.",
+                    if search.local.is_some() {
+                        keybinding_rows::ReadOnlyReason::InsufficientScope.message()
+                    } else {
+                        keybinding_rows::ReadOnlyReason::Disconnected.message()
+                    },
                     12.0,
                     16.0,
                     FontWeight::W400,
                     MUTED,
                 ),
             ];
+            let query = search.query.get();
             let mut grouped = Vec::new();
             let mut title = "";
-            for row in catalog(&search.query.get()) {
-                if !title.is_empty() && title != row.group {
+            let mut append = |group, row| {
+                if !title.is_empty() && title != group {
                     sections.push(section(title, std::mem::take(&mut grouped), pane_inset));
                 }
-                title = row.group;
+                title = group;
                 grouped.push(catalog_row(row, pane_inset, compact));
+            };
+            if let Some(local) = &search.local {
+                for row in local
+                    .iter()
+                    .filter(|row| row.binding.matches(&query, row.info.title))
+                {
+                    append(
+                        row.info.group,
+                        DisplayRow {
+                            title: row.info.title,
+                            key: row.binding.identity.key.clone(),
+                            when: row.binding.identity.when.clone(),
+                            source: row.binding.source,
+                            unassigned: row.binding.unassigned,
+                        },
+                    );
+                }
+            } else {
+                for row in catalog(&query) {
+                    append(row.group, DisplayRow::from(row));
+                }
             }
             if grouped.is_empty() {
                 sections.push(group(vec![
@@ -272,12 +351,65 @@ fn row_uses_grid(content_width: f32) -> bool {
     content_width >= ROW_GRID_MIN
 }
 
-fn catalog_row(row: &'static RowData, inset: f32, compact: bool) -> Widget {
+impl From<&'static RowData> for DisplayRow {
+    fn from(row: &'static RowData) -> Self {
+        Self {
+            title: row.title,
+            key: row.key.to_owned(),
+            when: row.when.to_owned(),
+            source: Source::Default,
+            unassigned: false,
+        }
+    }
+}
+
+fn source_badge(source: Source, compact: bool) -> Widget {
+    let height = if compact { 20.0 } else { 16.0 };
+    let size = if compact { 12.0 } else { 10.0 };
+    Container::new()
+        .height(height)
+        .padding(EdgeInsets::symmetric(4.0, 0.0))
+        .decoration(
+            BoxDecoration::new()
+                .color(Color::rgba(252, 252, 252, 255))
+                .border(Border::new(1.0, INPUT))
+                .border_radius(BorderRadius::circular(4.0)),
+        )
+        .child(
+            Align::new(
+                Alignment::CENTER,
+                label(source.label(), size, size, FontWeight::W500, INK),
+            )
+            .width_factor(1.0),
+        )
+        .into()
+}
+
+fn catalog_row(row: DisplayRow, inset: f32, compact: bool) -> Widget {
     // SettingsRow's container query uses its content width (after the
     // responsive horizontal padding), not the viewport's sm breakpoint.
     let layout = LayoutBuilder::new(move |_, constraints| {
         let title = label(row.title, 14.0, 20.0, FontWeight::W500, INK);
-        let details = Column::new([title, when_clause(row.when)])
+        let title: Widget = if row.source == Source::Default {
+            title
+        } else {
+            Wrap::new([title, source_badge(row.source, compact)])
+                .spacing(8.0)
+                .cross_axis_alignment(WrapCrossAlignment::Center)
+                .into()
+        };
+        let description = if row.unassigned {
+            label(
+                "No keyboard shortcut assigned. Click Unassigned to set one.",
+                12.0,
+                18.0,
+                FontWeight::W400,
+                MUTED,
+            )
+        } else {
+            when_clause(&row.when)
+        };
+        let details = Column::new([title, description])
             .spacing(4.0)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Start);
@@ -291,7 +423,11 @@ fn catalog_row(row: &'static RowData, inset: f32, compact: bool) -> Widget {
                 chip_inset,
                 if compact { 6.0 } else { 4.0 },
             ))
-            .child(badges(row.key));
+            .child(if row.unassigned {
+                label("Unassigned", 14.0, 20.0, FontWeight::W400, MUTED)
+            } else {
+                badges(&row.key)
+            });
         if row_uses_grid(constraints.max_width()) {
             Row::new([Widget::from(Expanded::new(details)), keys.into()])
                 .spacing(32.0)
@@ -435,7 +571,7 @@ mod tests {
         }
 
         let row = catalog("commandPalette.toggle").next().unwrap();
-        let root = Column::new([catalog_row(row, 16.0, false)])
+        let root = Column::new([catalog_row(DisplayRow::from(row), 16.0, false)])
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
         let mut runtime =
             Runtime::new(Directionality::new(TextDirection::Ltr, root).into()).unwrap();
@@ -530,6 +666,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn workspace_keybindings_show_and_search_the_disconnected_catalog() {
+        workspace_catalog_fixture(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn workspace_keybindings_show_loaded_custom_rows_in_read_only_local_settings() {
+        workspace_catalog_fixture(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn workspace_catalog_fixture(saved_override: bool) {
         use std::{
             fs,
             path::PathBuf,
@@ -549,6 +696,13 @@ mod tests {
         butler::profile::Profile::new(&profile)
             .complete_onboarding()
             .unwrap();
+        if saved_override {
+            fs::write(
+                profile.join("keybindings.json"),
+                r#"[{"command":"sidebar.toggle","key":"mod+f9","when":"isDesktop"}]"#,
+            )
+            .unwrap();
+        }
         let workspace = temp.0.join("Workspace");
         fs::create_dir_all(&workspace).unwrap();
         butler::projects::LocalProjects::new(&profile)
@@ -574,6 +728,17 @@ mod tests {
             simulation.focus("Search keybindings").unwrap();
             assert!(simulation.click("Add keybinding").is_err());
             assert!(simulation.click("Open keybindings.json").is_err());
+            if saved_override {
+                simulation
+                    .focus("This connection can view keybindings but cannot change them.")
+                    .unwrap();
+                simulation.type_into("Search keybindings", "f9").unwrap();
+                simulation.focus("Sidebar: Toggle").unwrap();
+                simulation.focus("Custom").unwrap();
+                simulation.focus("f9").unwrap();
+                assert!(simulation.focus("Command Palette: Toggle").is_err());
+                return;
+            }
             simulation
                 .type_into("Search keybindings", "file PICKER")
                 .unwrap();

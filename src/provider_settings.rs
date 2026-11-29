@@ -258,14 +258,17 @@ pub struct Navigation {
 }
 
 impl Navigation {
-    pub fn new(archive: crate::archive_settings::Archive) -> Self {
+    pub fn new(
+        archive: crate::archive_settings::Archive,
+        profile: Option<&butler::profile::Profile>,
+    ) -> Self {
         Self {
             archive,
             section: Signal::new(Section::Providers),
             expanded: Signal::new(None),
             sidebar_scroll: ScrollController::default(),
             license_search: about_settings::LicenseSearch::new(),
-            keybindings: keybinding_settings::Keybindings::new(),
+            keybindings: keybinding_settings::Keybindings::new(profile),
         }
     }
 
