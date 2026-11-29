@@ -1,6 +1,7 @@
 //! Settled T3 v0.1.11 review uses the Pierre worker's `word-alt` settings.
 //! The worker options take precedence over the viewer's plain fallback.
 //! Return UTF-8 byte ranges over the displayed line, not Git path offsets.
+//! The edit ordering and tokenizer follow jsdiff 9; see LICENSES/JSDiff-BSD-3-Clause.txt.
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
