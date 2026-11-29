@@ -673,13 +673,9 @@ archive_delete_cancelled_in_frame() {
     ! settings_phrase "$frame" '530x300+375+249' 'Delete thread' 11 >/dev/null
 }
 
-capture_archive_delete_confirm_cancel() {
-  local window=$1 app=$2 start=$3
-  local marker="$out/$app-archive-delete-confirm-unverified"
-  local capture_open="$out/$app-archive-delete-confirm.png"
-  local capture_closed="$out/$app-archive-delete-cancelled.png"
-  local point unused row_y x y tick
-  touch "$marker" || return 1
+# Both probes open only the fixture's OCR-and-icon-verified Delete trigger.
+open_archive_delete_confirmation() {
+  local window=$1 start=$2 capture_open=$3 point unused row_y x y tick
   point=$(settings_phrase "$start" '920x360+300+99' 'Release launch check' 11) || return 1
   read -r unused row_y <<<"$point"
   [[ "$row_y" =~ ^[0-9]+$ ]] && (( row_y >= 210 && row_y <= 260 )) || return 1
@@ -687,7 +683,6 @@ capture_archive_delete_confirm_cancel() {
   read -r x y <<<"$point"
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
   xdotool mousemove 1390 890 || return 1
-  local opened=0
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$capture_open" || return 1
     if settings_phrase "$capture_open" '530x300+375+249' 'Delete thread' 11 >/dev/null &&
@@ -696,12 +691,102 @@ capture_archive_delete_confirm_cancel() {
        # run 46267733742. Read each measured button independently.
        settings_phrase "$capture_open" '65x27+716+439' 'Cancel' 7 gray 300% >/dev/null &&
        settings_phrase "$capture_open" '75x27+795+439' 'Confirm' 7 gray 300% >/dev/null; then
-      opened=1
-      break
+      return 0
     fi
     sleep 0.23
   done
-  (( opened )) || return 1
+  return 1
+}
+
+# Count a straight span of blue inset ring pixels, not a blue speck. OCR
+# separately confirms the alert and its two controls before any key is sent.
+archive_focus_ring_span() {
+  local frame=$1 action=$2 crop
+  case "$action" in
+    Cancel) crop='60x13+719+433' ;;
+    Confirm) crop='66x13+800+433' ;;
+    *) return 1 ;;
+  esac
+  "${transform[@]}" "$frame" -crop "$crop" +repage -colorspace sRGB -alpha off -depth 8 rgb:- |
+    python3 -c '
+import sys
+raw = sys.stdin.buffer.read()
+width = int(sys.argv[1])
+if len(raw) != width * 13 * 3:
+    raise SystemExit(1)
+best = 0
+for i in range(0, len(raw), width * 3):
+    span = 0
+    for j in range(i, i + width * 3, 3):
+        r, g, b = raw[j:j+3]
+        span = span + 1 if r < 100 and 45 <= g <= 135 and b >= 160 and b - g >= 65 else 0
+        best = max(best, span)
+print(best)
+' "${crop%%x*}"
+}
+
+# Independent of the preceding Escape check. Never send Enter or Space;
+# the fixture modal is closed by Escape even if a diagnostic step fails.
+capture_archive_delete_focus_cycle() {
+  local window=$1 app=$2 start=$3 phase key a b status=0
+  local stem="$out/$2-archive-delete-focus"
+  touch "$stem-unverified" || return 1
+  if open_archive_delete_confirmation "$window" "$start" "$stem-first.png"; then
+    sleep 0.4
+    for phase in settled tab reverse; do
+      case "$phase" in
+        settled) key='' ;;
+        tab) key=Tab ;;
+        reverse) key=Shift+Tab ;;
+      esac
+      if [[ -n "$key" ]]; then
+        xdotool windowfocus "$window" key --clearmodifiers "$key" || { status=1; break; }
+        sleep 0.32
+      fi
+      "${capture[@]}" -window "$window" "$stem-$phase.png" || { status=1; break; }
+    done
+    if (( ! status )); then
+      for phase in first settled tab reverse; do
+        a=$(archive_focus_ring_span "$stem-$phase.png" Cancel) || { status=1; break; }
+        b=$(archive_focus_ring_span "$stem-$phase.png" Confirm) || { status=1; break; }
+        printf '%s Cancel=%s Confirm=%s\n' "$phase" "$a" "$b"
+      done > "$stem-spans.txt"
+      if awk '
+        { split($2, c, "="); split($3, f, "=") }
+        $1 == "settled" { initial = c[2] >= 25 && f[2] < 10 }
+        $1 == "tab" { forward = c[2] < 10 && f[2] >= 25 }
+        $1 == "reverse" { reverse = c[2] >= 25 && f[2] < 10 }
+        END { exit !(initial && forward && reverse) }
+      ' "$stem-spans.txt"; then
+        touch "$stem-ring-match" || status=1
+      else
+        touch "$stem-ring-mismatch" || status=1
+      fi
+    fi
+  else
+    status=1
+  fi
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  for ((a=0; a<6; a++)); do
+    "${capture[@]}" -window "$window" "$stem-closed.png" || return 1
+    if archive_delete_cancelled_in_frame "$stem-closed.png"; then
+      (( ! status )) || return 1
+      rm -f -- "$stem-unverified"
+      return 0
+    fi
+    sleep 0.23
+  done
+  return 1
+}
+
+capture_archive_delete_confirm_cancel() {
+  local window=$1 app=$2 start=$3
+  local marker="$out/$app-archive-delete-confirm-unverified"
+  local capture_open="$out/$app-archive-delete-confirm.png"
+  local capture_closed="$out/$app-archive-delete-cancelled.png"
+  local point x y tick
+  touch "$marker" || return 1
+  open_archive_delete_confirmation "$window" "$start" "$capture_open" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$capture_closed" || return 1
@@ -821,6 +906,11 @@ capture_native_populated_archive() {
   fi
   capture_archive_delete_confirm_cancel "$window" "$app" "$prefix-open.png" ||
     printf '%s: optional Archive Delete confirmation did not verify\n' "$app" >&2
+  if [[ -f "$out/$app-archive-delete-cancelled.png" &&
+        ! -e "$out/$app-archive-delete-confirm-unverified" ]]; then
+    capture_archive_delete_focus_cycle "$window" "$app" "$out/$app-archive-delete-cancelled.png" ||
+      printf '%s: optional Archive focus-ring cycle did not verify\n' "$app" >&2
+  fi
   if archive_scope_header_in_frame "$prefix-open.png"; then
     cp -- "$prefix-open.png" "$out/$app-archive-scope-default.png" || return 1
     capture_archive_project_menu "$window" "$app" "$prefix-open.png" ||
@@ -853,7 +943,8 @@ verify_native_archive_panels() {
     binary="$butler"; [[ "$app" != t3 ]] || binary="$t3/t3code"
     HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false \
       T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 \
-      CAPTURE_PROFILE="paired-archive-panel/$name" capture_one "$name" "$binary"
+      BUTLER_ARCHIVE_FOCUS_TRACE=1 CAPTURE_PROFILE="paired-archive-panel/$name" \
+      capture_one "$name" "$binary"
     rc=$?
     (( rc == 0 )) || printf '%s: optional archive panel did not verify
 ' "$app" >&2

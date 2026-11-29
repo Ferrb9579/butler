@@ -528,3 +528,9 @@
 
 - The previous Linux footer was laid out at logical y=419.5, and its antialiased 1px rectangle was spread across two rows. The source-style opaque rule now uses a hard-edged ColoredBox, keeping the original layout and compact button geometry.
 - The glass now fills through the popup border, as CSS's default border-box background clipping does. Its padding remains inside the fill and the edge is still painted on top. A retained test verifies the entire 512px glass fill, hard-edged 510 × 1 footer, foreground edge paint order and compact geometry. The exact raster comparison for both fixes is still pending.
+
+### 2026-11-29: Diagnose native Delete focus painting
+
+- Verified [native run 46274445783](https://github.com/Ferrb9579/butler/actions/runs/46274445783) on `186a282`. The synthetic Delete dialog still closes on Escape, but the aligned initial Cancel crop has no blue ring in Butler and a visible ring in T3 Code. The previous mounted focus result is not native visual proof.
+- Strengthened the mounted geometry fixture to open from a real pointer packet and process only frames the application requests. The Cancel ring paints without needing a subsequent input. This confirms scheduling in the mounted runner, not the native host/compositor.
+- Added a separate, optional diagnostic capture of first and settled frames and Tab/Shift+Tab with an independent Escape cleanup. It records pixels on either focused action and an opt-in boolean-only focus/build trace in the disposable Butler process. It never activates Confirm or any other archive mutation. The synthetic positive, mismatch, and failed-open tests agree with the historical screenshots; native diagnosis is pending.

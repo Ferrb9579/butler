@@ -460,29 +460,35 @@ impl Archive {
             .on_click(move || cancel_action.cancel_delete());
             // The reference gives initial focus to Cancel.
             let cancel_ring_state = cancel_ring.clone();
-            let cancel = Focus::new(confirmation_focus_ring(cancel, cancel_ring.clone()))
-                .node(cancel_focus.clone())
-                .on_focus_change(move |focused| {
-                    cancel_ring_state.set(focused);
-                })
-                .autofocus(true)
-                .descendants_are_focusable(false)
-                .include_semantics(false)
-                .on_key_event(move |node, event| {
-                    use incular::gestures::KeyEventResult;
-                    if node.has_primary_focus()
-                        && event.state.is_down()
-                        && !event.is_composing
-                        && !event.repeat
-                        && event.modifiers.is_empty()
-                        && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
-                    {
-                        safe_key.cancel_delete();
-                        KeyEventResult::Handled
-                    } else {
-                        KeyEventResult::Ignored
-                    }
-                });
+            let cancel = Focus::new(confirmation_focus_ring(
+                cancel,
+                cancel_ring.clone(),
+                "cancel",
+            ))
+            .node(cancel_focus.clone())
+            .on_focus_change(move |focused| {
+                if cancel_ring_state.set(focused) {
+                    archive_focus_probe("focus", "cancel", focused);
+                }
+            })
+            .autofocus(true)
+            .descendants_are_focusable(false)
+            .include_semantics(false)
+            .on_key_event(move |node, event| {
+                use incular::gestures::KeyEventResult;
+                if node.has_primary_focus()
+                    && event.state.is_down()
+                    && !event.is_composing
+                    && !event.repeat
+                    && event.modifiers.is_empty()
+                    && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                {
+                    safe_key.cancel_delete();
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            });
             let confirm = Button::with_child(
                 "Confirm",
                 text(
@@ -503,28 +509,34 @@ impl Archive {
             )
             .on_click(move || confirm_action.confirm_delete(&confirmed));
             let confirm_ring_state = confirm_ring.clone();
-            let confirm = Focus::new(confirmation_focus_ring(confirm, confirm_ring.clone()))
-                .node(confirm_focus.clone())
-                .on_focus_change(move |focused| {
-                    confirm_ring_state.set(focused);
-                })
-                .descendants_are_focusable(false)
-                .include_semantics(false)
-                .on_key_event(move |node, event| {
-                    use incular::gestures::KeyEventResult;
-                    if node.has_primary_focus()
-                        && event.state.is_down()
-                        && !event.is_composing
-                        && !event.repeat
-                        && event.modifiers.is_empty()
-                        && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
-                    {
-                        confirm_by_key.confirm_delete(&confirmed_by_key);
-                        KeyEventResult::Handled
-                    } else {
-                        KeyEventResult::Ignored
-                    }
-                });
+            let confirm = Focus::new(confirmation_focus_ring(
+                confirm,
+                confirm_ring.clone(),
+                "confirm",
+            ))
+            .node(confirm_focus.clone())
+            .on_focus_change(move |focused| {
+                if confirm_ring_state.set(focused) {
+                    archive_focus_probe("focus", "confirm", focused);
+                }
+            })
+            .descendants_are_focusable(false)
+            .include_semantics(false)
+            .on_key_event(move |node, event| {
+                use incular::gestures::KeyEventResult;
+                if node.has_primary_focus()
+                    && event.state.is_down()
+                    && !event.is_composing
+                    && !event.repeat
+                    && event.modifiers.is_empty()
+                    && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                {
+                    confirm_by_key.confirm_delete(&confirmed_by_key);
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            });
             let buttons: Widget = if narrow {
                 Stack::new([
                     Positioned::new(cancel)
@@ -995,11 +1007,21 @@ struct ScopeOption {
     icon: Option<Widget>,
 }
 
+fn archive_focus_probe(event: &str, action: &str, value: bool) {
+    // CI's disposable Archive profile enables this trace. No titles,
+    // IDs, paths, keyboard content or user data are recorded.
+    if std::env::var_os("BUTLER_ARCHIVE_FOCUS_TRACE").as_deref() == Some("1".as_ref()) {
+        eprintln!("archive-focus-probe {event} {action}={value}");
+    }
+}
+
 /// The alert owns focus on the outer Focus nodes so its action order is fixed.
 /// Paint the pinned button's ring without giving its inner action a second tab stop.
-fn confirmation_focus_ring(button: Button, focused: Signal<bool>) -> Widget {
+fn confirmation_focus_ring(button: Button, focused: Signal<bool>, action: &'static str) -> Widget {
     let overlay = Builder::new(move |_| {
-        if !focused.get() {
+        let visible = focused.get();
+        archive_focus_probe("ring-build", action, visible);
+        if !visible {
             return Container::new().into();
         }
         // button.tsx: 1px ring offset then a 2px inset ring, both inside the
@@ -2275,16 +2297,73 @@ mod tests {
             .pop()
             .unwrap();
         let archive = Archive::new(Some(store.clone()), None);
-        archive.ask_delete(row);
         let viewport = Size::new(560.0, 720.0);
         let mut app = incular::runtime::Application::new(move |_| {
+            let activate = archive.clone();
+            let target = row.clone();
+            let opener = Button::new("Open Archive confirmation")
+                .on_click(move || activate.ask_delete(target.clone()));
             Directionality::new(
                 TextDirection::Ltr,
-                archive.confirmation_overlay(Container::new().color(Color::WHITE).into()),
+                archive.confirmation_overlay(Align::new(Alignment::CENTER, opener).into()),
             )
             .into()
         })
         .unwrap();
+        let window = app.primary_window();
+        let desktop = Constraints::tight(Size::new(1280.0, 800.0));
+        app.run_window_frame_at(window, desktop, Instant::now())
+            .unwrap()
+            .unwrap();
+        use incular::core::{
+            InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+            PointerSampleMetadata,
+        };
+        use incular::platform::{PlatformEvent, WindowEvent};
+        for (phase, buttons) in [
+            (PointerPhase::Down, PRIMARY_POINTER_BUTTON),
+            (PointerPhase::Up, 0),
+        ] {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 1,
+                    device: 0,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons,
+                    button: Some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position: Offset::new(640.0, 400.0),
+                }),
+            ));
+        }
+        // Unlike the simulation, a desktop does not paint unsolicited frames.
+        // Make sure the first ring can arrive solely on requested frames.
+        let mut scheduled_focus_ring = false;
+        for _ in 0..8 {
+            if !app.frame_requested(window) {
+                break;
+            }
+            let (paint, _) = app
+                .run_window_frame_at(window, desktop, Instant::now())
+                .unwrap()
+                .unwrap();
+            scheduled_focus_ring |= paint.commands().iter().any(|command| {
+                matches!(
+                    command,
+                    incular::rendering::PaintCommand::Border { border, .. }
+                        if border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
+                )
+            });
+            if scheduled_focus_ring {
+                break;
+            }
+        }
+        assert!(
+            scheduled_focus_ring,
+            "the first mouse-open ring needs a requested paint"
+        );
         let (desktop_paint, _) = app
             .run_window_frame_at(
                 app.primary_window(),
