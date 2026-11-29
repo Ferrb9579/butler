@@ -4197,13 +4197,48 @@ capture_native_multiple_review_files() {
   rm -f -- "$marker"
 }
 
+# Measure actual opaque mark pixels only in the verified two-line review.
+# A row filled with the highlight color fails: both bounding boxes must
+# cover only the known changed word range, not the neutral " review".
+review_word_pixels() {
+  local file=$1
+  [[ -f "$file" && $("${identify[@]}" -format '%wx%h' "$file") == 1280x800 ]] || return 1
+  "${transform[@]}" "$file" -crop '365x58+775+103' +repage -alpha off -depth 8 RGB:- |
+    python3 -c '
+import json, sys
+w, h = 365, 58
+data = sys.stdin.buffer.read()
+if len(data) != w * h * 3:
+    sys.exit(1)
+result = {}
+for name, rgb, expected_width in (
+    ("deletion", bytes((248, 211, 212)), 125),
+    ("addition", bytes((204, 236, 223)), 117),
+):
+    pts = [(i % w, i // w) for i in range(w * h) if data[3*i:3*i+3] == rgb]
+    if len(pts) < 300:
+        sys.exit(1)
+    xs, ys = zip(*pts)
+    span = max(xs) - min(xs) + 1
+    tall = max(ys) - min(ys) + 1
+    if not (0 <= min(xs) <= 12 and abs(span - expected_width) <= 5 and 12 <= tall <= 23):
+        sys.exit(1)
+    result[name] = {"x": min(xs) + 775, "y": min(ys) + 103, "width": span,
+                    "height": tall, "opaque_pixels": len(pts)}
+if abs(result["addition"]["y"] - result["deletion"]["y"] - 20) > 2:
+    sys.exit(1)
+print(json.dumps(result, sort_keys=True))
+'
+}
+
 verify_native_branch_details() {
   local source=$1 app name runtime binary before after repo git_home fingerprint
   local branch='copperleaf' fixture_sha='e65f15f89a847a264cf4366cd7bcdc31cef1d5fbfd07707ed497cc0f045357b5'
   local notes="$out/branch-details-capture-notes.txt"
   touch "$out/t3-branch-details-unverified" "$out/butler-branch-details-unverified" \
     "$out/branch-details-pair-unverified" "$out/committed-review-pair-unverified" \
-    "$out/working-review-pair-unverified" "$out/working-multiple-pair-unverified" || return 1
+    "$out/working-review-pair-unverified" "$out/working-multiple-pair-unverified" \
+    "$out/committed-review-word-marks-unverified" || return 1
   printf '%s\n' \
     'Optional native branch details at 1280×800: the same local synthetic Git worktree in both apps.' \
     "The disposable repository uses actual refs/heads/$branch, one change from main, two immutable untracked fixtures, and no upstream or remotes." \
@@ -4279,6 +4314,13 @@ verify_native_branch_details() {
      cmp -s -- "$out/t3-committed-review-notes.txt" "$out/butler-committed-review-notes.txt" &&
      compare_frames t3-committed-review-expanded butler-committed-review-expanded committed-review-expanded '530x259+744+40'; then
     rm -f -- "$out/committed-review-pair-unverified" || return 1
+    if review_word_pixels "$out/t3-committed-review-expanded.png" >"$out/t3-committed-review-word-marks.json" &&
+       review_word_pixels "$out/butler-committed-review-expanded.png" >"$out/butler-committed-review-word-marks.json" &&
+       ! review_word_pixels "$out/t3-committed-review-commit.png" >/dev/null &&
+       ! review_word_pixels "$out/butler-committed-review-commit.png" >/dev/null; then
+      rm -f -- "$out/committed-review-word-marks-unverified" || return 1
+      echo 'Committed review: both narrow word spans painted; neither appeared in the collapsed controls.' >>"$notes"
+    fi
   fi
   if [[ ! -e "$out/t3-working-review-unverified" && ! -e "$out/butler-working-review-unverified" ]] &&
      cmp -s -- "$out/t3-working-review-notes.txt" "$out/butler-working-review-notes.txt" &&

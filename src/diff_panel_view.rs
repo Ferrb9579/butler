@@ -1,5 +1,6 @@
 //! Source-derived components for committed and working-tree diff rows.
 use crate::empty_workspace::{INK, MUTED, PAGE};
+use crate::review_word_marks::changed_spans;
 use crate::settings_icons::{diff_file_icon, icon};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::diff_metadata::{ChangeType, DiffFileStat};
@@ -8,7 +9,9 @@ use incular::prelude::*;
 use incular::widgets::internal::{
     ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface, ExplicitSemantics,
 };
-use std::{cell::RefCell, rc::Rc, sync::mpsc::Receiver, time::Duration};
+use std::{
+    cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::mpsc::Receiver, time::Duration,
+};
 
 const FILE_HEADER_HEIGHT: f32 = 32.0;
 const LINE_HEIGHT: f32 = 20.0;
@@ -290,10 +293,105 @@ pub fn file_header(
         .into()
 }
 
+#[derive(Default)]
+struct HunkMarks {
+    deletion: BTreeMap<u64, Vec<Range<usize>>>,
+    addition: BTreeMap<u64, Vec<Range<usize>>>,
+}
+
+impl HunkMarks {
+    fn new(hunk: &Hunk<'_>) -> Self {
+        let mut marks = Self::default();
+        for row in hunk.split_rows() {
+            let (Some(old), Some(new)) = (row.old, row.new) else {
+                continue;
+            };
+            let (LineKind::Deletion, LineKind::Addition, Some(old_number), Some(new_number)) =
+                (old.kind, new.kind, old.old, new.new)
+            else {
+                continue;
+            };
+            let changed = changed_spans(
+                &String::from_utf8_lossy(old.text),
+                &String::from_utf8_lossy(new.text),
+            );
+            if !changed.old.is_empty() {
+                marks.deletion.insert(old_number, changed.old);
+            }
+            if !changed.new.is_empty() {
+                marks.addition.insert(new_number, changed.new);
+            }
+        }
+        marks
+    }
+
+    fn row(&self, line: &Line<'_>) -> &[Range<usize>] {
+        match line.kind {
+            LineKind::Deletion => line.old.and_then(|index| self.deletion.get(&index)),
+            LineKind::Addition => line.new.and_then(|index| self.addition.get(&index)),
+            LineKind::Context => None,
+        }
+        .map_or(&[], Vec::as_slice)
+    }
+}
+
+fn paint_code(
+    raw: &str,
+    marks: &[Range<usize>],
+    kind: LineKind,
+    wrap: bool,
+    palette: DiffPalette,
+) -> Widget {
+    let style = code(palette.text);
+    if marks.is_empty() || kind == LineKind::Context {
+        return Text::new(expand_code_tabs(raw))
+            .style(style)
+            .soft_wrap(wrap)
+            .max_lines(if wrap { None } else { Some(1) })
+            .into();
+    }
+    let background = match kind {
+        LineKind::Addition => palette.addition.word,
+        LineKind::Deletion => palette.deletion.word,
+        LineKind::Context => unreachable!(),
+    };
+    let mut spans = Vec::with_capacity(2 * marks.len() + 1);
+    let mut last = 0;
+    let mut column = 0;
+    for mark in marks {
+        if mark.start < last
+            || mark.start >= mark.end
+            || !raw.is_char_boundary(mark.start)
+            || !raw.is_char_boundary(mark.end)
+        {
+            continue;
+        }
+        if last < mark.start {
+            spans.push(TextSpan::new(expand_tab_piece(
+                &raw[last..mark.start],
+                &mut column,
+            )));
+        }
+        spans.push(
+            TextSpan::new(expand_tab_piece(&raw[mark.clone()], &mut column))
+                .style(TextStyle::new().background_color(background)),
+        );
+        last = mark.end;
+    }
+    if last < raw.len() {
+        spans.push(TextSpan::new(expand_tab_piece(&raw[last..], &mut column)));
+    }
+    RichText::new(TextSpan::empty().style(style).children(spans))
+        .soft_wrap(wrap)
+        .max_lines(if wrap { None } else { Some(1) })
+        .into()
+}
+
 /// The reference's unified layout paints only one line number: the old
 /// number for a deletion, otherwise the new number. The alternate number
 /// remains route data, not a second visible gutter.
 pub fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
+    let marks = HunkMarks::new(hunk);
     let mut rows = Vec::with_capacity(hunk.lines.len());
     for line in &hunk.lines {
         rows.push(stacked_line(
@@ -303,6 +401,7 @@ pub fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: Diff
             line_digits,
             wrap,
             palette,
+            marks.row(line),
         ));
         if line.no_newline_at_end {
             rows.push(stacked_line(
@@ -312,6 +411,7 @@ pub fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: Diff
                 line_digits,
                 false,
                 palette,
+                &[],
             ));
         }
     }
@@ -328,6 +428,7 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
         )
         .into()
     };
+    let marks = HunkMarks::new(hunk);
     let side = |line: Option<&Line<'_>>, old: bool| -> Widget {
         match line {
             Some(line) => stacked_line(
@@ -337,6 +438,7 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
                 digits,
                 wrap,
                 palette,
+                marks.row(line),
             ),
             None => Container::new()
                 .constraints(Constraints::new(
@@ -358,6 +460,7 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
                 digits,
                 false,
                 palette,
+                &[],
             ),
             None => side(None, false),
         }
@@ -376,11 +479,11 @@ pub fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette
         .into()
 }
 
-#[derive(Clone, Copy)]
 struct UnwrappedLine<'a> {
     number: Option<u64>,
     text: &'a [u8],
     kind: LineKind,
+    marks: Vec<Range<usize>>,
 }
 
 /// Horizontal scrolling leaves the number column anchored. The split view
@@ -394,11 +497,12 @@ pub fn unwrapped_patch(
 ) -> Widget {
     let mut old = Vec::new();
     let mut current = Vec::new();
-    fn line<'a>(value: &Line<'a>, number: Option<u64>) -> UnwrappedLine<'a> {
+    fn line<'a>(value: &Line<'a>, number: Option<u64>, marks: &HunkMarks) -> UnwrappedLine<'a> {
         UnwrappedLine {
             number,
             text: value.text,
             kind: value.kind,
+            marks: marks.row(value).to_vec(),
         }
     }
     fn eof<'a>(value: &Line<'a>) -> UnwrappedLine<'a> {
@@ -406,13 +510,15 @@ pub fn unwrapped_patch(
             number: None,
             text: b"No newline at end of file",
             kind: value.kind,
+            marks: Vec::new(),
         }
     }
     for hunk in hunks {
+        let marks = HunkMarks::new(hunk);
         match layout {
             DiffLayout::Stacked => {
                 for value in &hunk.lines {
-                    current.push(Some(line(value, value.new.or(value.old))));
+                    current.push(Some(line(value, value.new.or(value.old), &marks)));
                     if value.no_newline_at_end {
                         current.push(Some(eof(value)));
                     }
@@ -420,8 +526,8 @@ pub fn unwrapped_patch(
             }
             DiffLayout::Split => {
                 for row in hunk.split_rows() {
-                    old.push(row.old.map(|value| line(value, value.old)));
-                    current.push(row.new.map(|value| line(value, value.new)));
+                    old.push(row.old.map(|value| line(value, value.old, &marks)));
+                    current.push(row.new.map(|value| line(value, value.new, &marks)));
                     let left = row.old.filter(|value| value.no_newline_at_end).map(eof);
                     let right = row.new.filter(|value| value.no_newline_at_end).map(eof);
                     if left.is_some() || right.is_some() {
@@ -478,6 +584,7 @@ fn unwrapped_lane(
                 gutter: palette.surface,
                 line: palette.surface,
                 bar_gap: palette.surface,
+                word: palette.surface,
             },
             LineKind::Addition => palette.addition,
             LineKind::Deletion => palette.deletion,
@@ -550,12 +657,7 @@ fn unwrapped_lane(
                 .color(tint.line)
                 .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
                 .alignment(Alignment::CENTER_LEFT)
-                .child(
-                    Text::new(text)
-                        .style(style)
-                        .soft_wrap(false)
-                        .max_lines(Some(1)),
-                )
+                .child(paint_code(&raw, &line.marks, line.kind, false, palette))
                 .into(),
         );
     }
@@ -587,19 +689,19 @@ fn unwrapped_lane(
 }
 
 fn expand_code_tabs(text: &str) -> String {
-    if !text.contains('\t') {
-        return text.to_owned();
-    }
+    expand_tab_piece(text, &mut 0)
+}
+
+fn expand_tab_piece(text: &str, column: &mut usize) -> String {
     let mut output = String::with_capacity(text.len());
-    let mut column = 0;
     for character in text.chars() {
         if character == '\t' {
-            let advance = 2 - column % 2;
+            let advance = 2 - *column % 2;
             output.extend(std::iter::repeat_n(' ', advance));
-            column += advance;
+            *column += advance;
         } else {
             output.push(character);
-            column += 1;
+            *column += 1;
         }
     }
     output
@@ -620,6 +722,7 @@ struct RowTint {
     gutter: Color,
     line: Color,
     bar_gap: Color,
+    word: Color,
 }
 
 impl DiffPalette {
@@ -635,12 +738,14 @@ impl DiffPalette {
             gutter: rgb(238, 249, 245),
             line: rgb(236, 249, 244),
             bar_gap: rgb(238, 249, 245),
+            word: rgb(204, 236, 223),
         },
         deletion: RowTint {
             number: rgb(213, 44, 54),
             gutter: rgb(254, 241, 240),
             line: rgb(254, 240, 240),
             bar_gap: rgb(252, 229, 226),
+            word: rgb(248, 211, 212),
         },
     };
 }
@@ -716,6 +821,7 @@ fn stacked_line(
     digits: u32,
     wrap: bool,
     palette: DiffPalette,
+    marks: &[Range<usize>],
 ) -> Widget {
     let (gutter, background, number_color, leading, bar) = match kind {
         LineKind::Context => (
@@ -767,12 +873,13 @@ fn stacked_line(
         Expanded::new(
             Container::new()
                 .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
-                .child(
-                    Text::new(String::from_utf8_lossy(text).as_ref())
-                        .style(code(palette.text))
-                        .soft_wrap(wrap)
-                        .max_lines(if wrap { None } else { Some(1) }),
-                ),
+                .child(paint_code(
+                    &String::from_utf8_lossy(text),
+                    marks,
+                    kind,
+                    wrap,
+                    palette,
+                )),
         )
         .into(),
     ])
@@ -830,6 +937,67 @@ mod tests {
         assert_eq!(expand_code_tabs("\tfirst"), "  first");
         assert_eq!(expand_code_tabs("x\tfoo\tbar"), "x foo bar");
         assert_eq!(expand_code_tabs("xy\t\tz"), "xy    z");
+    }
+
+    #[test]
+    fn word_backgrounds_are_narrow_and_visible_in_all_four_review_layouts() {
+        use incular::rendering::{Brush, PaintCommand};
+        use incular::runtime::Application;
+        const PATCH: &[u8] = b"diff --git a/sample b/sample\n@@ -1 +1,2 @@\n-Vermilion before review\n+Turquoise after review\n+Unpaired addition alone\n";
+        for layout in [DiffLayout::Stacked, DiffLayout::Split] {
+            for wrap in [true, false] {
+                let mut app = Application::new(move |_| {
+                    let patch = butler::review_patch::parse_file_patch(PATCH).unwrap();
+                    let surface = match (layout, wrap) {
+                        (DiffLayout::Stacked, true) => {
+                            stacked_hunk(&patch.hunks[0], 1, true, DiffPalette::LIGHT)
+                        }
+                        (DiffLayout::Split, true) => {
+                            split_hunk(&patch.hunks[0], 1, true, DiffPalette::LIGHT)
+                        }
+                        (_, false) => unwrapped_patch(&patch.hunks, layout, 1, DiffPalette::LIGHT),
+                    };
+                    Directionality::new(TextDirection::Ltr, surface).into()
+                })
+                .unwrap();
+                let (display, _) = app
+                    .run_window_frame_at(
+                        app.primary_window(),
+                        Constraints::tight(Size::new(520.0, 140.0)),
+                        std::time::Instant::now(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let mut removed = Vec::new();
+                let mut added = Vec::new();
+                for command in display.commands() {
+                    let (rect, color) = match command {
+                        PaintCommand::Rect { rect, color } => (*rect, *color),
+                        PaintCommand::RRect {
+                            rrect,
+                            brush: Brush::Solid(color),
+                        } => (rrect.rect, *color),
+                        _ => continue,
+                    };
+                    if color == DiffPalette::LIGHT.deletion.word {
+                        removed.push(rect.size.width);
+                    }
+                    if color == DiffPalette::LIGHT.addition.word {
+                        added.push(rect.size.width);
+                    }
+                }
+                assert_eq!(removed.len(), 1, "{layout:?}/{wrap:?}: {removed:?}");
+                assert_eq!(added.len(), 1, "{layout:?}/{wrap:?}: {added:?}");
+                assert!(
+                    (122.0..=127.0).contains(&removed[0]),
+                    "{layout:?}/{wrap:?}: {removed:?}"
+                );
+                assert!(
+                    (114.0..=120.0).contains(&added[0]),
+                    "{layout:?}/{wrap:?}: {added:?}"
+                );
+            }
+        }
     }
 
     #[test]

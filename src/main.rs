@@ -39,6 +39,8 @@ mod project_icon_view;
 mod project_identity;
 mod project_picker;
 mod provider_settings;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod review_word_marks;
 mod root_palette;
 mod saved_composer;
 mod settings_icons;
