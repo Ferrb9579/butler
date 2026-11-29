@@ -321,8 +321,13 @@ capture_one() (
     capture_native_branch_details "$window" "$thread_app" "$thread_title" "$BRANCH_DETAILS_REF" || return 1
     if ! capture_native_committed_review "$window" "$thread_app" "$ready"; then
       echo 'Optional committed review did not verify; original branch fixture remains independent.' >&2
-    elif ! capture_native_review_context "$window" "$thread_app"; then
-      echo "$thread_app: optional committed context expansion did not verify" >&2
+    else
+      if ! capture_native_diff_find "$window" "$thread_app"; then
+        echo "$thread_app: optional committed diff Find did not verify" >&2
+      fi
+      if ! capture_native_review_context "$window" "$thread_app"; then
+        echo "$thread_app: optional committed context expansion did not verify" >&2
+      fi
     fi
     if ! capture_native_worktree_review "$window" "$thread_app" "$ready"; then
       echo "$thread_app: optional Uncommitted fixture did not verify" >&2
@@ -4070,8 +4075,14 @@ capture_native_committed_review() {
   read -r x y <<<"$coords"
   xdotool mousemove --window "$window" "$x" "$y" || return 1
   local hover_marker="$out/$app-committed-hover-unverified" activation=hover
+  # The 350px commit list may flip to the left of the scope menu. Search
+  # both possible sides in the same captured frame, never a transcript row.
+  local left=$((x - 365)) top=$((y - 22)) menu_pane
+  (( left >= 8 && top >= 32 && x >= 750 && x <= 1080 )) || return 1
+  menu_pane="$((1276 - left))x238+$left+$top"
+  ! settings_phrase "$prefix-commits.png" "$menu_pane" 'Amber review checkpoint' 11 >/dev/null || return 1
   touch "$hover_marker" || return 1
-  if coords=$(await_project_phrase "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11); then
+  if coords=$(await_project_phrase "$window" "$prefix-list.png" "$menu_pane" 'Amber review checkpoint' 11); then
     rm -f -- "$hover_marker" || return 1
   else
     # Both applications support explicitly activating Commits too. Preserve
@@ -4081,7 +4092,7 @@ capture_native_committed_review() {
     read -r x y <<<"$coords"
     (( x >= 750 && x <= 880 && y >= 185 && y <= 220 )) || return 1
     xdotool mousemove --window "$window" "$x" "$y" click 1 || return 1
-    coords=$(await_project_phrase "$window" "$prefix-list.png" "$pane" 'Amber review checkpoint' 11) || return 1
+    coords=$(await_project_phrase "$window" "$prefix-list.png" "$menu_pane" 'Amber review checkpoint' 11) || return 1
     activation=click
   fi
   printf 'commit_submenu_activation=%s\n' "$activation" >"$prefix-menu-activation.txt" || return 1
@@ -4125,6 +4136,37 @@ capture_native_committed_review() {
   rm -f -- "$marker" || return 1
   if [[ "$app" == t3 ]]; then request_reference_review_styles "$bridge" committed || true; fi
   return 0
+}
+
+capture_native_diff_find() {
+  local window=$1 app=$2 prefix="$out/$2-committed-find"
+  local marker="$out/$2-committed-find-unverified" pane='530x241+744+75'
+  local body='260x165+774+93' coords x y tick
+  touch "$marker" || return 1
+  cp -- "$out/$app-committed-review-expanded.png" "$prefix-before.png" || return 1
+  ! settings_phrase "$prefix-before.png" "$pane" '1 of 2' 11 >/dev/null || return 1
+  coords=$(settings_phrase "$prefix-before.png" "$body" 'Vermilion before review' 11) ||
+    coords=$(settings_phrase "$prefix-before.png" "$body" 'Vermilion before review' 6 red 400%) || return 1
+  read -r x y <<<"$coords"
+  (( x > 779 && x <= 1040 && y > 100 && y < 220 )) || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 key --clearmodifiers ctrl+f || return 1
+  sleep 0.25
+  xdotool type --clearmodifiers --delay 40 'review' || return 1
+  await_project_phrase "$window" "$prefix-first.png" "$pane" '1 of 2' 11 >/dev/null || return 1
+  xdotool key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-next.png" "$pane" '2 of 2' 11 >/dev/null || return 1
+  xdotool key --clearmodifiers Return || return 1
+  await_project_phrase "$window" "$prefix-wrap.png" "$pane" '1 of 2' 11 >/dev/null || return 1
+  xdotool key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<9; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-closed.png" || return 1
+    if ! settings_phrase "$prefix-closed.png" "$pane" '1 of 2' 11 >/dev/null &&
+       settings_phrase "$prefix-closed.png" "$body" 'Vermilion before review' 6 >/dev/null; then break; fi
+    sleep 0.23
+  done
+  (( tick < 9 )) || return 1
+  printf '%s\n' 'Real Diff Find found the shared fixture word twice, advanced, wrapped and closed on Escape.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$marker"
 }
 
 capture_native_review_context() {

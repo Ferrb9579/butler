@@ -7,6 +7,8 @@ mod diff_base_refs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_file_tree;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod diff_find;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel_lookup;
@@ -241,6 +243,11 @@ fn application_with_services(
     .route;
     let route = Signal::new(initial_route);
     let shell_keys = shell_keys::ShellKeys::default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    shell_keys.set_review_find({
+        let review = diff_panel.clone();
+        move |code, shift| review.find_shortcut(code, shift)
+    });
     let error = Signal::new(completed.err().map(|error| error.to_string()));
     let agents_open = Signal::new(true);
     let scratch_open = Signal::new(false);
@@ -1687,6 +1694,33 @@ mod ui_tests {
             thread::park_timeout(Duration::from_millis(1));
         }
         panic!("simulation request was not serviced");
+    }
+
+    /// Pump a complete window frame for assertions that do not inject new
+    /// input. The ordinary input driving helper only drains runtime work.
+    #[cfg(target_os = "linux")]
+    fn interact_with_frames(
+        app: &mut Application,
+        size: Size,
+        test: impl FnOnce(Simulation) + Send + 'static,
+    ) {
+        let simulation = app.simulation();
+        let window = app.primary_window();
+        let worker = thread::spawn(move || test(simulation));
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        while std::time::Instant::now() < deadline {
+            let frame = std::time::Instant::now();
+            app.process_simulation_requests();
+            app.process_runtime_work_at(frame);
+            app.run_window_frame_at(window, Constraints::tight(size), frame)
+                .unwrap();
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        panic!("simulation did not finish while pumping desktop frames");
     }
 
     struct Fixture(PathBuf);
@@ -4079,7 +4113,7 @@ mod ui_tests {
         app.dispatch(move |runtime| send.send(runtime.dispatcher()).unwrap());
         app.process_runtime_work();
         let dispatcher = receive.try_recv().unwrap();
-        interact(&mut app, move |sim| {
+        interact_with_frames(&mut app, Size::new(1280.0, 800.0), move |sim| {
             sim.click("Open thread: Several diff rows").unwrap();
             let wait_for = |label: &str| {
                 assert!(
@@ -4094,17 +4128,27 @@ mod ui_tests {
                     "missing {label}"
                 );
             };
-            let present = |wants: &'static [&'static str]| {
+            let present = |wants: &[&'static str]| {
+                let wants = wants.to_vec();
                 let (send, receive) = std::sync::mpsc::channel();
                 dispatcher.dispatch(move |runtime| {
                     let tree = runtime.tree().semantics();
                     let mut ids = tree.roots().to_vec();
                     let mut hits = vec![false; wants.len()];
+                    for (index, want) in wants.iter().enumerate() {
+                        if *want == "focused search input" {
+                            hits[index] = runtime.focused_element().is_some_and(|node| {
+                                runtime.tree().text_field_placeholder(node) == Some("Search")
+                            });
+                        }
+                    }
                     while let Some(id) = ids.pop() {
                         if let Some(node) = tree.node(id) {
                             for (i, want) in wants.iter().enumerate() {
-                                hits[i] |= node.value.as_deref() == Some(want)
-                                    || node.label.as_deref() == Some(want);
+                                if *want != "focused search input" {
+                                    hits[i] |= node.value.as_deref() == Some(want)
+                                        || node.label.as_deref() == Some(want);
+                                }
                             }
                             ids.extend(node.children.iter().copied());
                         }
@@ -4133,6 +4177,82 @@ mod ui_tests {
                 }),
                 "both independently opened paths must show their exact text"
             );
+            let open_review_find = || {
+                sim.key_down(Code::ControlLeft).unwrap();
+                sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                    .unwrap();
+                sim.key_up(Code::ControlLeft).unwrap();
+                assert!((0..50).any(|_| {
+                    let shown = present(&["Search diff", "Find in thread", "focused search input"])
+                        == [true, false, true];
+                    if !shown {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    shown
+                }));
+            };
+            let expect_review_count = |label: &'static str, phase: &str| {
+                for _ in 0..50 {
+                    if present(&[label]) == [true] {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                panic!(
+                    "Changes search did not show {label} during {phase}; input/result: {:?}",
+                    present(&[
+                        "Exact",
+                        "stable context",
+                        "No results",
+                        "1 of 2",
+                        "2 of 2",
+                        "1 of 4",
+                        "Search diff"
+                    ])
+                );
+            };
+            let enter = || {
+                sim.press_key(KeyboardKey::Named(NamedKey::Enter), Code::Enter)
+                    .unwrap()
+            };
+            let close_review_find = || {
+                sim.press_key(KeyboardKey::Named(NamedKey::Escape), Code::Escape)
+                    .unwrap();
+                assert!((0..50).any(|_| {
+                    let gone = present(&["Search diff"]) == [false];
+                    if !gone {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    gone
+                }));
+            };
+            sim.focus("Collapse bravo.txt").unwrap();
+            open_review_find();
+            sim.type_text("exact").unwrap();
+            expect_review_count("1 of 2", "typing");
+            enter();
+            expect_review_count("2 of 2", "next match");
+            enter();
+            expect_review_count("1 of 2", "wrapping");
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("G".into()), Code::KeyG)
+                .unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            expect_review_count("2 of 2", "previous match");
+            sim.click("Match Case").unwrap();
+            expect_review_count("No results", "case sensitivity");
+            sim.click("Match Case").unwrap();
+            expect_review_count("1 of 2", "restoring case-insensitive search");
+            sim.click("Close search").unwrap();
+            assert!((0..50).any(|_| {
+                let gone = present(&["Search diff"]) == [false];
+                if !gone {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                gone
+            }));
             sim.click("Collapse alpha.txt").unwrap();
             wait_for("Expand alpha.txt");
             assert_eq!(present(exact), [false, true]);
@@ -4172,6 +4292,11 @@ mod ui_tests {
             wait_for("Expand later context");
             let context = &["First stable context line", "Second stable context line"];
             assert_eq!(present(context), [false, false]);
+            sim.focus("Collapse spaced.txt").unwrap();
+            open_review_find();
+            sim.type_text("stable context").unwrap();
+            expect_review_count("No results", "before context reveal");
+            close_review_find();
             sim.click("Expand later context").unwrap();
             assert!(
                 (0..100).any(|_| {
@@ -4186,6 +4311,11 @@ mod ui_tests {
                 "the scope-safe loader must reveal both exact unchanged lines"
             );
             assert!(sim.focus("Expand later context").is_err());
+            sim.focus("Collapse spaced.txt").unwrap();
+            open_review_find();
+            sim.type_text("stable context").unwrap();
+            expect_review_count("1 of 2", "after context reveal");
+            close_review_find();
             sim.click("Disable diff line wrapping").unwrap();
             wait_for("Enable diff line wrapping");
             assert_eq!(present(context), [true, true]);

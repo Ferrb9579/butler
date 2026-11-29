@@ -23,6 +23,9 @@ NAMES = {
     "review-moved": "symbol-moved",
     "review-file": "file-code",
 }
+SEARCH_NAMES = {f"review-search-{name}": name for name in (
+    "case", "whole-word", "regex", "arrow-up", "arrow-down", "close",
+)}
 
 
 def source(path):
@@ -31,10 +34,11 @@ def source(path):
             raise ValueError("package integrity differs from the pinned T3 pnpm lock")
     with tarfile.open(path, "r:gz") as archive:
         raw = archive.extractfile("package/dist/sprite.js").read().decode()
+        editor = archive.extractfile("package/dist/editor/sprite.js").read().decode()
         license_data = archive.extractfile("package/LICENSE.md").read()
     # Parse the literal SVG symbol blocks only, without executing the module.
-    svg = raw.split("const SVGSpriteSheet = `", 1)[1].split("`;", 1)[0]
-    return svg, license_data
+    svg = lambda text: text.split("const SVGSpriteSheet = `", 1)[1].split("`;", 1)[0]
+    return svg(raw), svg(editor), license_data
 
 
 def main():
@@ -42,7 +46,7 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    sprite, license_data = source(args.archive)
+    sprite, editor, license_data = source(args.archive)
     layers_to_rust = runpy.run_path(str(Path(__file__).with_name("export-pierre-file-icons.py")))["layers_to_rust"]
     artifacts = {"LICENSES/Pierre-Diffs-Apache-2.0.txt": license_data}
     rust = [
@@ -53,13 +57,15 @@ def main():
         "pub(super) fn layers(name: &str) -> Option<&'static [Layer]> {",
         "    Some(match name {",
     ]
-    for output, symbol in sorted(NAMES.items()):
-        ident = f"diffs-icon-{symbol}"
+    for output, symbol in sorted((NAMES | SEARCH_NAMES).items()):
+        search = output in SEARCH_NAMES
+        ident = f"diffs-editor-icon-{symbol}" if search else f"diffs-icon-{symbol}"
         pattern = rf'<symbol id="{re.escape(ident)}" viewBox="0 0 16 16">.*?</symbol>'
-        [raw] = re.findall(pattern, sprite, re.S)
+        [raw] = re.findall(pattern, editor if search else sprite, re.S)
         element = ET.fromstring(raw)
         for layer in element:
-            if layer.tag != "path" or not layer.get("d") or not set(layer.attrib) <= {"d", "fill-rule", "clip-rule", "opacity"}:
+            allowed = {"d", "fill-rule", "clip-rule", "opacity"} | ({"fill", "transform"} if search else set())
+            if layer.tag != "path" or not layer.get("d") or not set(layer.attrib) <= allowed:
                 raise ValueError(f"unsupported path in {ident}: {layer.attrib}")
             if layer.get("fill-rule", "nonzero") not in ("nonzero", "evenodd"):
                 raise ValueError(f"invalid fill rule in {ident}")
@@ -87,7 +93,7 @@ def main():
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    print(f"Verified {len(NAMES)} pinned Pierre diff icons.")
+    print(f"Verified {len(NAMES) + len(SEARCH_NAMES)} pinned Pierre diff icons.")
 
 
 if __name__ == "__main__":

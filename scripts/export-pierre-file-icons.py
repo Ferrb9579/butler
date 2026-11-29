@@ -175,7 +175,19 @@ def layers_to_rust(element):
             # This source interleaves a closed single segment with real
             # subpaths. It has zero fill area and leaves the same point.
             data = data.replace("zl3.36-2.08z", "z")
-        parse_path(data, pen)
+        transform = layer.attrib.get("transform")
+        if transform is None:
+            parse_path(data, pen)
+        else:
+            # Only the two known search arrows have a transform, and only
+            # exact quarter-turns about their source viewBox center are legal.
+            from fontTools.pens.transformPen import TransformPen
+            clockwise = (0, 1, -1, 0, 16, 0)
+            counter = (0, -1, 1, 0, 0, 16)
+            rotation = {"rotate(90 8 8)": clockwise, "rotate(-90 8 8)": counter}.get(transform)
+            if rotation is None:
+                raise ValueError("unexpected pinned search-arrow transform")
+            parse_path(data, TransformPen(pen, rotation))
         commands = []
         for operation, pts in pen.value:
             if operation == "endPath":

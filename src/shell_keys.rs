@@ -19,6 +19,7 @@ struct Actions {
     new_thread: Option<Action>,
     new_here: Option<Action>,
     find_thread: Option<Action>,
+    review_find: Option<Rc<dyn Fn(Code, bool) -> bool>>,
     thread_details: Option<Action>,
 }
 
@@ -60,6 +61,10 @@ impl ShellKeys {
                     && !modifiers.alt()
                     && !modifiers.shift()
                 {
+                    let search = actions.borrow().review_find.clone();
+                    if search.is_some_and(|search| search(event.code, false)) {
+                        return true;
+                    }
                     let back = actions.borrow().file_back.clone();
                     if let Some(back) = back {
                         return back();
@@ -68,6 +73,14 @@ impl ShellKeys {
                 }
                 if !primary {
                     return false;
+                }
+                if !modifiers.alt()
+                    && (event.code == Code::KeyG || event.code == Code::KeyF && !modifiers.shift())
+                {
+                    let search = actions.borrow().review_find.clone();
+                    if search.is_some_and(|search| search(event.code, modifiers.shift())) {
+                        return true;
+                    }
                 }
                 let action = {
                     let actions = actions.borrow();
@@ -115,6 +128,11 @@ impl ShellKeys {
 
     pub fn set_settings(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().settings = Some(Rc::new(action));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_review_find(&self, action: impl Fn(Code, bool) -> bool + 'static) {
+        self.actions.borrow_mut().review_find = Some(Rc::new(action));
     }
 
     pub fn set_threads(&self, choose: impl Fn() + 'static, here: Option<impl Fn() + 'static>) {

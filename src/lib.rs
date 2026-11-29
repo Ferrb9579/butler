@@ -21,6 +21,7 @@ pub mod remote_projects;
 pub mod review_context;
 pub mod review_index;
 pub mod review_patch;
+pub mod review_search;
 pub mod review_worktree_candidates;
 pub mod review_worktree_patch;
 mod review_worktree_renames;

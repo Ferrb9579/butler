@@ -2,6 +2,7 @@
 //! Scope changes invalidate in-flight work before making it visible.
 use crate::diff_base_refs::BaseMenu;
 use crate::diff_file_tree::{Entry as FileTreeEntry, RevealBridge, TreePanel};
+use crate::diff_find::Find;
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette, PreparedMarks};
 use crate::diff_test_paths::is_test_or_mock;
@@ -16,6 +17,7 @@ use butler::{
     review_context::{Reveal, RevealDirection, expanded_gaps},
     review_index::WorktreeSummary,
     review_patch::{DiffLayout, parse_file_patch},
+    review_search::{InvalidQuery, Query as ReviewQuery},
     threads::{Conversation, Workspace},
     workspace_branch::{
         CommitDiff, ComparisonRefs, ReviewCommitList, WorkingReview, WorkingScope,
@@ -634,6 +636,7 @@ pub struct Pane {
     file_tree: TreePanel,
     tree_width: Signal<Option<f32>>,
     tree_resize: Separator<()>,
+    find: Find,
 }
 
 impl Pane {
@@ -684,6 +687,7 @@ impl Pane {
             file_tree: TreePanel::new(tree_shown),
             tree_width: Signal::new(tree_width),
             tree_resize: Separator::new(),
+            find: Find::new(),
         }
     }
 
@@ -1059,6 +1063,7 @@ impl Pane {
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
+        self.find.reset();
         self.base_menu.close();
         self.copies.reset();
         self.file_tree.reset_selection();
@@ -1069,6 +1074,7 @@ impl Pane {
     }
 
     pub fn close(&self) {
+        self.find.reset();
         self.base_menu.close();
         self.tree_resize.cancel();
         self.copies.reset();
@@ -1077,6 +1083,18 @@ impl Pane {
         self.owner.set(None);
         self.select_commit.set(false);
         self.expanded.set(BTreeSet::new());
+    }
+
+    pub fn find_shortcut(&self, code: Code, shift: bool) -> bool {
+        if self.owner.get().is_none() {
+            return false;
+        }
+        match (code, shift) {
+            (Code::KeyF, false) => self.find.activate(),
+            (Code::Escape, false) => self.find.escape(),
+            (Code::KeyG, previous) => self.find.step(previous),
+            _ => false,
+        }
     }
 
     pub fn tree_bridge(&self) -> RevealBridge {
@@ -1578,22 +1596,154 @@ impl Pane {
                     .spacing(8.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
             );
+        let find_state = self.find.state.get();
+        let mut find_by_file = BTreeMap::<Vec<u8>, diff_panel_view::FileFind>::new();
+        let mut found = 0;
+        let mut unsupported = false;
+        if find_state.visible {
+            let query = ReviewQuery::new(&find_state.text, find_state.options);
+            unsupported = matches!(query, Err(InvalidQuery::UnsupportedRegex));
+            if let Ok(query) = query {
+                let mut hits = Vec::new();
+                let mut remaining_rows = OPEN_DIFF_ROW_BUDGET;
+                for file in &patch_files {
+                    if hidden(&file.path) || !expanded.contains(&file.path) || found >= 100_000 {
+                        continue;
+                    }
+                    let Some(PatchStatus::Ready(Some(patch))) = patches.get(&file.path) else {
+                        continue;
+                    };
+                    let Ok(parsed) = parse_file_patch(&patch.bytes) else {
+                        continue;
+                    };
+                    let rows = parsed
+                        .hunks
+                        .iter()
+                        .map(|hunk| hunk.lines.len())
+                        .sum::<usize>();
+                    if parsed.binary || rows > 2_500 {
+                        continue;
+                    }
+                    let visible_rows = rows
+                        + parsed
+                            .hunks
+                            .iter()
+                            .flat_map(|hunk| &hunk.lines)
+                            .filter(|line| line.no_newline_at_end)
+                            .count();
+                    if visible_rows > remaining_rows {
+                        continue;
+                    }
+                    remaining_rows -= visible_rows;
+                    let cached = self.patches.context(&file.path);
+                    let context = cached.as_ref().and_then(|(_, status, reveals)| {
+                        if let ContextStatus::Ready(bytes) = status {
+                            Some((parse_file_patch(bytes).ok()?, reveals))
+                        } else {
+                            None
+                        }
+                    });
+                    let mut bands = vec![(&[][..], &[][..]); parsed.hunks.len() + 1];
+                    if let Some((complete, reveals)) = &context
+                        && let Some(gaps) = expanded_gaps(&parsed, complete)
+                    {
+                        for gap in gaps {
+                            let mut reveal =
+                                reveals.get(&gap.before_hunk).copied().unwrap_or_default();
+                            if gap.lines.len() == 1 {
+                                reveal.from_start = 1;
+                            }
+                            let (leading, _, trailing) = reveal.split(gap.lines);
+                            let visible = leading.len() + trailing.len();
+                            if visible <= remaining_rows {
+                                remaining_rows -= visible;
+                                bands[gap.before_hunk] = (leading, trailing);
+                            }
+                        }
+                    }
+                    let file_hits = query.hunks_with_context(
+                        &parsed.hunks,
+                        &bands,
+                        self.layout.get(),
+                        100_000 - found,
+                    );
+                    found += file_hits.len();
+                    if !file_hits.is_empty() {
+                        hits.push((&file.path, file_hits));
+                    }
+                }
+                let current = self.find.current(found);
+                let mut position = 0;
+                for (path, hits) in hits {
+                    let lines = find_by_file.entry(path.clone()).or_default();
+                    for hit in hits {
+                        let anchor =
+                            (Some(position) == current).then(|| self.find.reveal(cx, path, &hit));
+                        lines.entry((hit.side, hit.line)).or_default().push(
+                            diff_panel_view::FindPaint {
+                                range: hit.range,
+                                anchor,
+                            },
+                        );
+                        position += 1;
+                    }
+                }
+            }
+        }
+        self.find.record_total(found);
         let content = match meta {
             Load::Hidden => match worktree {
                 Query::Loading => message("Loading changes…"),
-                Query::Done(Some(review)) => {
-                    self.working_files(&review, &expanded, &patches, open_path, &hidden)
-                }
+                Query::Done(Some(review)) => self.working_files(
+                    &review,
+                    &expanded,
+                    &patches,
+                    open_path,
+                    &hidden,
+                    &find_by_file,
+                ),
                 Query::Done(None) => message("Could not read this working tree."),
                 Query::Hidden => message("This diff scope is not available yet."),
             },
             Load::Waiting => message("Loading commit…"),
             Load::Unavailable => message("Could not read this commit."),
-            Load::Ready(diff) => {
-                self.committed_files(&diff, &expanded, &patches, open_path, &hidden)
-            }
+            Load::Ready(diff) => self.committed_files(
+                &diff,
+                &expanded,
+                &patches,
+                open_path,
+                &hidden,
+                &find_by_file,
+            ),
         };
-        let content: Widget = SingleChildScrollView::new(content).into();
+        let focus = self.find.surface_focus.clone();
+        let content: Widget = incular::widgets::Listener::new(SingleChildScrollView::new(content))
+            .behavior(incular::widgets::HitTestBehavior::Translucent)
+            .on_pointer_down(move |press| {
+                if press.button == Some(incular::core::PRIMARY_POINTER_BUTTON)
+                    && !focus.has_primary_focus()
+                {
+                    focus.request_focus();
+                }
+            })
+            .into();
+        let content = if find_state.visible {
+            let lane_width = if file_tree_shown {
+                width - Bounds::changes_explorer(width).choose(self.tree_width.get())
+            } else {
+                width
+            };
+            Stack::new([
+                content,
+                Positioned::new(self.find.bar(found, lane_width, unsupported))
+                    .right(6.0)
+                    .top(6.0)
+                    .into(),
+            ])
+            .into()
+        } else {
+            content
+        };
         let content = if file_tree_shown && !patch_files.is_empty() {
             let entries: Vec<_> = patch_files
                 .iter()
@@ -1655,10 +1805,8 @@ impl Pane {
             content
         };
         Some(
-            Container::new()
-                .width(width)
-                .color(PAGE)
-                .child(
+            Focus::new(
+                Container::new().width(width).color(PAGE).child(
                     Column::new(vec![
                         Widget::from(tabs),
                         Widget::from(header),
@@ -1666,8 +1814,12 @@ impl Pane {
                         Expanded::new(content).into(),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                )
-                .into(),
+                ),
+            )
+            .node(self.find.surface_focus.clone())
+            .skip_traversal(true)
+            .include_semantics(false)
+            .into(),
         )
     }
 
@@ -1678,6 +1830,7 @@ impl Pane {
         patches: &BTreeMap<Vec<u8>, PatchStatus>,
         open: Rc<dyn Fn(&[u8])>,
         hidden: &impl Fn(&[u8]) -> bool,
+        find_by_file: &BTreeMap<Vec<u8>, diff_panel_view::FileFind>,
     ) -> Widget {
         let Ok(files) = diff.files() else {
             return message("Could not read complete diff statistics.");
@@ -1724,6 +1877,7 @@ impl Pane {
                     file.path,
                     file.change,
                     patches.get(file.path),
+                    find_by_file.get(file.path),
                     layout,
                     wrap,
                     &mut budget,
@@ -1743,6 +1897,7 @@ impl Pane {
         patches: &BTreeMap<Vec<u8>, PatchStatus>,
         open: Rc<dyn Fn(&[u8])>,
         hidden: &impl Fn(&[u8]) -> bool,
+        find_by_file: &BTreeMap<Vec<u8>, diff_panel_view::FileFind>,
     ) -> Widget {
         let mut rows = Vec::new();
         if review.omitted != 0 {
@@ -1796,6 +1951,7 @@ impl Pane {
                     file.path,
                     file.change,
                     patches.get(file.path),
+                    find_by_file.get(file.path),
                     layout,
                     wrap,
                     &mut budget,
@@ -1813,15 +1969,23 @@ impl Pane {
         path: &[u8],
         change: Option<butler::diff_metadata::ChangeType>,
         status: Option<&PatchStatus>,
+        find: Option<&diff_panel_view::FileFind>,
         layout: DiffLayout,
         wrap: bool,
         budget: &mut usize,
         rows: &mut Vec<Widget>,
     ) {
         match status {
-            Some(PatchStatus::Ready(patch)) => {
-                self.render_patch(path, change, patch.as_deref(), layout, wrap, budget, rows)
-            }
+            Some(PatchStatus::Ready(patch)) => self.render_patch(
+                path,
+                change,
+                patch.as_deref(),
+                find,
+                layout,
+                wrap,
+                budget,
+                rows,
+            ),
             Some(PatchStatus::CacheLimit(_)) => {
                 rows.push(message("This patch exceeds the open-diff memory limit."))
             }
@@ -1834,6 +1998,7 @@ impl Pane {
         path: &[u8],
         change: Option<butler::diff_metadata::ChangeType>,
         patch: Option<&PreparedPatch>,
+        find: Option<&diff_panel_view::FileFind>,
         layout: DiffLayout,
         wrap: bool,
         budget: &mut usize,
@@ -1974,10 +2139,12 @@ impl Pane {
                         .flat_map(|line| line.old.into_iter().chain(line.new))
                         .max()
                         .unwrap_or(1);
+                    let no_hits = diff_panel_view::FileFind::new();
                     rows.push(diff_panel_view::patch_with_context(
                         &patch.hunks,
                         &bands,
                         &prepared.marks,
+                        find.unwrap_or(&no_hits),
                         layout,
                         max_line.max(1).ilog10() + 1,
                         wrap,

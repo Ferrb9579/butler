@@ -5,6 +5,7 @@ use crate::settings_icons::{diff_file_icon, icon};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::diff_metadata::{ChangeType, DiffFileStat};
 use butler::review_patch::{DiffLayout, Hunk, Line, LineKind};
+use butler::review_search::Side;
 use incular::prelude::*;
 use incular::widgets::internal::{
     ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface, ExplicitSemantics,
@@ -373,56 +374,103 @@ impl PreparedMarks {
     }
 }
 
+#[derive(Clone)]
+pub struct FindPaint {
+    pub range: Range<usize>,
+    pub anchor: Option<incular::widgets::GlobalKey>,
+}
+pub type FileFind = BTreeMap<(Side, u64), Vec<FindPaint>>;
+
+fn find_line(find: &FileFind, side: Side, number: Option<u64>) -> &[FindPaint] {
+    number
+        .and_then(|line| find.get(&(side, line)))
+        .map_or(&[], Vec::as_slice)
+}
+
+fn stacked_side(kind: LineKind) -> Side {
+    if kind == LineKind::Deletion {
+        Side::Before
+    } else {
+        Side::After
+    }
+}
+
 fn paint_code(
     raw: &str,
     marks: &[Range<usize>],
+    found: &[FindPaint],
     kind: LineKind,
     wrap: bool,
     palette: DiffPalette,
 ) -> Widget {
     let style = code(palette.text);
-    if marks.is_empty() || kind == LineKind::Context {
+    if marks.is_empty() && found.is_empty() {
         return Text::new(expand_code_tabs(raw))
             .style(style)
             .soft_wrap(wrap)
             .max_lines(if wrap { None } else { Some(1) })
             .into();
     }
-    let background = match kind {
+    let word = match kind {
         LineKind::Addition => palette.addition.word,
         LineKind::Deletion => palette.deletion.word,
-        LineKind::Context => unreachable!(),
+        LineKind::Context => palette.surface,
     };
-    let mut spans = Vec::with_capacity(2 * marks.len() + 1);
-    let mut last = 0;
-    let mut column = 0;
-    for mark in marks {
-        if mark.start < last
-            || mark.start >= mark.end
-            || !raw.is_char_boundary(mark.start)
-            || !raw.is_char_boundary(mark.end)
-        {
-            continue;
-        }
-        if last < mark.start {
-            spans.push(TextSpan::new(expand_tab_piece(
-                &raw[last..mark.start],
-                &mut column,
-            )));
-        }
-        spans.push(
-            TextSpan::new(expand_tab_piece(&raw[mark.clone()], &mut column))
-                .style(TextStyle::new().background_color(background)),
-        );
-        last = mark.end;
+    let valid = |range: &Range<usize>| {
+        range.start < range.end
+            && raw.is_char_boundary(range.start)
+            && raw.is_char_boundary(range.end)
+    };
+    let marks: Vec<_> = marks.iter().filter(|range| valid(range)).collect();
+    let found: Vec<_> = found.iter().filter(|hit| valid(&hit.range)).collect();
+    let mut bounds = vec![0, raw.len()];
+    for range in marks
+        .iter()
+        .copied()
+        .chain(found.iter().map(|hit| &hit.range))
+    {
+        bounds.extend([range.start, range.end]);
     }
-    if last < raw.len() {
-        spans.push(TextSpan::new(expand_tab_piece(&raw[last..], &mut column)));
+    bounds.sort_unstable();
+    bounds.dedup();
+    let mut spans = Vec::with_capacity(bounds.len());
+    let (mut column, mut marked, mut matched) = (0, 0, 0);
+    for pair in bounds.windows(2) {
+        let start = pair[0];
+        while marks.get(marked).is_some_and(|range| range.end <= start) {
+            marked += 1;
+        }
+        while found.get(matched).is_some_and(|hit| hit.range.end <= start) {
+            matched += 1;
+        }
+        let color = if let Some(hit) = found.get(matched).filter(|hit| hit.range.contains(&start)) {
+            Some(if hit.anchor.is_some() {
+                Color::rgba(0, 159, 255, 115)
+            } else {
+                Color::rgba(255, 150, 50, 136)
+            })
+        } else {
+            marks
+                .get(marked)
+                .filter(|range| range.contains(&start))
+                .map(|_| word)
+        };
+        let mut span = TextSpan::new(expand_tab_piece(&raw[start..pair[1]], &mut column));
+        if let Some(color) = color {
+            span = span.style(TextStyle::new().background_color(color));
+        }
+        spans.push(span);
     }
-    RichText::new(TextSpan::empty().style(style).children(spans))
-        .soft_wrap(wrap)
-        .max_lines(if wrap { None } else { Some(1) })
-        .into()
+    let content = Widget::from(
+        RichText::new(TextSpan::empty().style(style).children(spans))
+            .soft_wrap(wrap)
+            .max_lines(if wrap { None } else { Some(1) }),
+    );
+    if let Some(key) = found.iter().find_map(|hit| hit.anchor) {
+        content.with_key(key)
+    } else {
+        content
+    }
 }
 
 /// The reference's unified layout paints only one line number: the old
@@ -430,7 +478,14 @@ fn paint_code(
 /// remains route data, not a second visible gutter.
 #[cfg(test)]
 fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
-    stacked_prepared(hunk, line_digits, wrap, palette, &HunkMarks::new(hunk))
+    stacked_prepared(
+        hunk,
+        line_digits,
+        wrap,
+        palette,
+        &HunkMarks::new(hunk),
+        &FileFind::new(),
+    )
 }
 
 fn stacked_prepared(
@@ -439,6 +494,7 @@ fn stacked_prepared(
     wrap: bool,
     palette: DiffPalette,
     marks: &HunkMarks,
+    find: &FileFind,
 ) -> Widget {
     let mut rows = Vec::with_capacity(hunk.lines.len());
     for line in &hunk.lines {
@@ -450,6 +506,7 @@ fn stacked_prepared(
             wrap,
             palette,
             marks.row(line),
+            find_line(find, stacked_side(line.kind), line.new.or(line.old)),
         ));
         if line.no_newline_at_end {
             rows.push(stacked_line(
@@ -459,6 +516,7 @@ fn stacked_prepared(
                 line_digits,
                 false,
                 palette,
+                &[],
                 &[],
             ));
         }
@@ -470,7 +528,14 @@ fn stacked_prepared(
 
 #[cfg(test)]
 fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
-    split_prepared(hunk, digits, wrap, palette, &HunkMarks::new(hunk))
+    split_prepared(
+        hunk,
+        digits,
+        wrap,
+        palette,
+        &HunkMarks::new(hunk),
+        &FileFind::new(),
+    )
 }
 
 fn split_prepared(
@@ -479,6 +544,7 @@ fn split_prepared(
     wrap: bool,
     palette: DiffPalette,
     marks: &HunkMarks,
+    find: &FileFind,
 ) -> Widget {
     let pair = |old: Widget, new: Widget| -> Widget {
         incular::widgets::IntrinsicHeight::new(
@@ -497,6 +563,11 @@ fn split_prepared(
                 wrap,
                 palette,
                 marks.row(line),
+                if old {
+                    find_line(find, Side::Before, line.old)
+                } else {
+                    find_line(find, Side::After, line.new)
+                },
             ),
             None => Container::new()
                 .constraints(Constraints::new(
@@ -518,6 +589,7 @@ fn split_prepared(
                 digits,
                 false,
                 palette,
+                &[],
                 &[],
             ),
             None => side(None, false),
@@ -548,13 +620,14 @@ pub fn patch_with_context(
     hunks: &[Hunk<'_>],
     bands: &[ContextBand<'_, '_>],
     marks: &PreparedMarks,
+    find: &FileFind,
     layout: DiffLayout,
     digits: u32,
     wrap: bool,
     palette: DiffPalette,
 ) -> Widget {
     if !wrap {
-        return unwrapped_with_context(hunks, bands, marks, layout, digits, palette);
+        return unwrapped_with_context(hunks, bands, marks, find, layout, digits, palette);
     }
     let mut widgets = Vec::new();
     let draw = match layout {
@@ -579,6 +652,7 @@ pub fn patch_with_context(
                         true,
                         palette,
                         &neutral,
+                        find,
                     )
                 };
                 if !band.before.is_empty() {
@@ -592,7 +666,7 @@ pub fn patch_with_context(
                 }
             }
             if let Some(hunk) = hunk {
-                widgets.push(draw(hunk, digits, true, palette, mark));
+                widgets.push(draw(hunk, digits, true, palette, mark, find));
             }
         };
     for (index, hunk) in hunks.iter().enumerate() {
@@ -609,6 +683,7 @@ pub fn patch_with_context(
 }
 
 struct UnwrappedLine<'a> {
+    side: Side,
     number: Option<u64>,
     text: &'a [u8],
     kind: LineKind,
@@ -626,13 +701,22 @@ pub fn unwrapped_patch(
     palette: DiffPalette,
 ) -> Widget {
     let marks = PreparedMarks(hunks.iter().map(HunkMarks::new).collect());
-    unwrapped_with_context(hunks, &[], &marks, layout, digits, palette)
+    unwrapped_with_context(
+        hunks,
+        &[],
+        &marks,
+        &FileFind::new(),
+        layout,
+        digits,
+        palette,
+    )
 }
 
 fn unwrapped_with_context<'text>(
     hunks: &[Hunk<'text>],
     bands: &[ContextBand<'_, 'text>],
     prepared: &PreparedMarks,
+    find: &FileFind,
     layout: DiffLayout,
     digits: u32,
     palette: DiffPalette,
@@ -640,8 +724,14 @@ fn unwrapped_with_context<'text>(
     let mut old = Vec::new();
     let mut current = Vec::new();
     let mut separators = BTreeMap::new();
-    fn line<'a>(value: &Line<'a>, number: Option<u64>, marks: &HunkMarks) -> UnwrappedLine<'a> {
+    fn line<'a>(
+        value: &Line<'a>,
+        number: Option<u64>,
+        marks: &HunkMarks,
+        side: Side,
+    ) -> UnwrappedLine<'a> {
         UnwrappedLine {
+            side,
             number,
             text: value.text,
             kind: value.kind,
@@ -650,6 +740,7 @@ fn unwrapped_with_context<'text>(
     }
     fn eof<'a>(value: &Line<'a>) -> UnwrappedLine<'a> {
         UnwrappedLine {
+            side: Side::After,
             number: None,
             text: b"No newline at end of file",
             kind: value.kind,
@@ -679,6 +770,7 @@ fn unwrapped_with_context<'text>(
             for value in group {
                 if layout == DiffLayout::Split {
                     old.push(Some(UnwrappedLine {
+                        side: Side::Before,
                         number: value.old,
                         text: value.text,
                         kind: value.kind,
@@ -686,6 +778,7 @@ fn unwrapped_with_context<'text>(
                     }));
                 }
                 current.push(Some(UnwrappedLine {
+                    side: Side::After,
                     number: value.new.or(value.old),
                     text: value.text,
                     kind: value.kind,
@@ -707,7 +800,12 @@ fn unwrapped_with_context<'text>(
         match layout {
             DiffLayout::Stacked => {
                 for value in &hunk.lines {
-                    current.push(Some(line(value, value.new.or(value.old), marks)));
+                    current.push(Some(line(
+                        value,
+                        value.new.or(value.old),
+                        marks,
+                        stacked_side(value.kind),
+                    )));
                     if value.no_newline_at_end {
                         current.push(Some(eof(value)));
                     }
@@ -715,8 +813,14 @@ fn unwrapped_with_context<'text>(
             }
             DiffLayout::Split => {
                 for row in hunk.split_rows() {
-                    old.push(row.old.map(|value| line(value, value.old, marks)));
-                    current.push(row.new.map(|value| line(value, value.new, marks)));
+                    old.push(
+                        row.old
+                            .map(|value| line(value, value.old, marks, Side::Before)),
+                    );
+                    current.push(
+                        row.new
+                            .map(|value| line(value, value.new, marks, Side::After)),
+                    );
                     let left = row.old.filter(|value| value.no_newline_at_end).map(eof);
                     let right = row.new.filter(|value| value.no_newline_at_end).map(eof);
                     if left.is_some() || right.is_some() {
@@ -744,17 +848,17 @@ fn unwrapped_with_context<'text>(
         })
         .collect();
     let body: Widget = match layout {
-        DiffLayout::Stacked => unwrapped_lane(&current, &heights, digits, palette),
+        DiffLayout::Stacked => unwrapped_lane(&current, &heights, digits, palette, find),
         DiffLayout::Split => Row::new([
             Widget::from(Expanded::new(unwrapped_lane(
-                &old, &heights, digits, palette,
+                &old, &heights, digits, palette, find,
             ))),
             Container::new()
                 .width(1.0)
                 .height(heights.iter().sum())
                 .color(palette.surface)
                 .into(),
-            Expanded::new(unwrapped_lane(&current, &heights, digits, palette)).into(),
+            Expanded::new(unwrapped_lane(&current, &heights, digits, palette, find)).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .into(),
@@ -785,6 +889,7 @@ fn unwrapped_lane(
     heights: &[f32],
     digits: u32,
     palette: DiffPalette,
+    find: &FileFind,
 ) -> Widget {
     let gutter_width = number_gutter_width(digits);
     let height = heights.iter().sum();
@@ -884,7 +989,14 @@ fn unwrapped_lane(
                 .color(tint.line)
                 .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
                 .alignment(Alignment::CENTER_LEFT)
-                .child(paint_code(&raw, &line.marks, line.kind, false, palette))
+                .child(paint_code(
+                    &raw,
+                    &line.marks,
+                    find_line(find, line.side, line.number),
+                    line.kind,
+                    false,
+                    palette,
+                ))
                 .into(),
         );
     }
@@ -1049,6 +1161,7 @@ fn stacked_line(
     wrap: bool,
     palette: DiffPalette,
     marks: &[Range<usize>],
+    found: &[FindPaint],
 ) -> Widget {
     let (gutter, background, number_color, leading, bar) = match kind {
         LineKind::Context => (
@@ -1103,6 +1216,7 @@ fn stacked_line(
                 .child(paint_code(
                     &String::from_utf8_lossy(text),
                     marks,
+                    found,
                     kind,
                     wrap,
                     palette,
@@ -1239,6 +1353,86 @@ mod tests {
                     (114.0..=120.0).contains(&added[0]),
                     "{layout:?}/{wrap:?}: {added:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn search_paints_active_and_ordinary_hits_in_all_four_review_layouts() {
+        use incular::rendering::{Brush, PaintCommand};
+        use incular::runtime::Application;
+        const PATCH: &[u8] =
+            b"diff --git a/sample b/sample\n@@ -1 +1 @@\n-Exact removed\n+Exact added\n";
+        for layout in [DiffLayout::Stacked, DiffLayout::Split] {
+            for wrap in [true, false] {
+                let mut app = Application::new(move |_| {
+                    let patch = butler::review_patch::parse_file_patch(PATCH).unwrap();
+                    let find = FileFind::from([
+                        (
+                            (Side::Before, 1),
+                            vec![FindPaint {
+                                range: 0..5,
+                                anchor: None,
+                            }],
+                        ),
+                        (
+                            (Side::After, 1),
+                            vec![FindPaint {
+                                range: 0..5,
+                                anchor: Some(incular::widgets::GlobalKey::new()),
+                            }],
+                        ),
+                    ]);
+                    Directionality::new(
+                        TextDirection::Ltr,
+                        patch_with_context(
+                            &patch.hunks,
+                            &[],
+                            &PreparedMarks::from_patch(PATCH),
+                            &find,
+                            layout,
+                            1,
+                            wrap,
+                            DiffPalette::LIGHT,
+                        ),
+                    )
+                    .into()
+                })
+                .unwrap();
+                let (display, _) = app
+                    .run_window_frame_at(
+                        app.primary_window(),
+                        Constraints::tight(Size::new(520.0, 140.0)),
+                        std::time::Instant::now(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let mut visible = [Vec::<f32>::new(), Vec::new()];
+                for command in display.commands() {
+                    let (rect, color) = match command {
+                        PaintCommand::Rect { rect, color } => (*rect, *color),
+                        PaintCommand::RRect {
+                            rrect,
+                            brush: Brush::Solid(color),
+                        } => (rrect.rect, *color),
+                        _ => continue,
+                    };
+                    for (index, tint) in [
+                        Color::rgba(255, 150, 50, 136),
+                        Color::rgba(0, 159, 255, 115),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if tint == color {
+                            visible[index].push(rect.size.width);
+                        }
+                    }
+                }
+                for widths in visible {
+                    assert_eq!(widths.len(), 1, "{layout:?}/{wrap:?}: {widths:?}");
+                    assert!((36.0..=44.0).contains(&widths[0]), "{widths:?}");
+                }
             }
         }
     }
