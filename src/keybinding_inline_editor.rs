@@ -1,6 +1,6 @@
 //! Inline capture replaces a single rendered shortcut pill, not the row or
 //! its identity. Writes run through the same scoped mutation queue as Add.
-use super::{ConditionEditor, Editor, recording::RecordingField};
+use super::{ConditionEditor, Editor, recording::RecordingField, save_style};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
     keybinding_rows::{Draft, Identity, Mutation, Row as BindingRow},
@@ -147,11 +147,7 @@ impl Inline {
                 let save = editor.clone();
                 widgets.push(
                     Button::new(if saving { "Saving" } else { "Save" })
-                        .style(
-                            ButtonStyle::new()
-                                .height(height)
-                                .variant(ButtonVariant::Primary),
-                        )
+                        .style(save_style(compact))
                         .enabled(!saving)
                         .on_click(move || save.queue(Mutation::Save(change.clone()), false))
                         .into(),

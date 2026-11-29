@@ -31,6 +31,26 @@ use recording::RecordingField;
 mod condition_editor;
 use condition_editor::ConditionEditor;
 
+const SAVE_FILL: Color = Color::rgba(27, 78, 216, 255);
+
+// T3 Button variant=default, size=sm: primary fill/foreground remain
+// present when disabled; the whole control is painted at 64% opacity.
+fn save_style(compact: bool) -> ButtonStyle {
+    ButtonStyle::new()
+        .variant(ButtonVariant::Primary)
+        .height(if compact { 32.0 } else { 28.0 })
+        .background(SAVE_FILL)
+        .foreground(Color::WHITE)
+        .padding(EdgeInsets::symmetric(9.0, 0.0))
+        .border_radius(8.0)
+        .text_style(
+            crate::typography::interface()
+                .font_size(if compact { 16.0 } else { 14.0 })
+                .line_height_absolute(if compact { 24.0 } else { 20.0 })
+                .font_weight(FontWeight::W500),
+        )
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct Target {
     pub(super) id: String,
@@ -540,11 +560,7 @@ impl Editor {
         controls.extend([
             self.recorder.view(recording_name, compact, || {}),
             Button::new(if saving { "Saving" } else { "Save" })
-                .style(
-                    ButtonStyle::new()
-                        .height(height)
-                        .variant(ButtonVariant::Primary),
-                )
+                .style(save_style(compact))
                 .enabled(!saving && draft.save_request().is_some())
                 .on_click(move || save_action.save())
                 .into(),
@@ -603,5 +619,49 @@ impl Editor {
                     .spacing(12.0),
             )
             .into()
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use incular::{
+        core::time::Instant,
+        rendering::{Brush, PaintCommand},
+        runtime::Runtime,
+    };
+
+    #[test]
+    fn enabled_and_disabled_save_share_reference_primary_fill_and_control_height() {
+        crate::typography::register();
+        for (compact, height) in [(false, 28.0), (true, 32.0)] {
+            for enabled in [false, true] {
+                let app = Directionality::new(
+                    TextDirection::Ltr,
+                    Align::new(
+                        Alignment::CENTER,
+                        Button::new("Save")
+                            .style(save_style(compact))
+                            .enabled(enabled)
+                            .on_click(|| panic!("paint is not an action")),
+                    ),
+                );
+                let mut runtime = Runtime::new(app.into()).unwrap();
+                let (display, _) = runtime
+                    .run_frame_at(Constraints::tight(Size::new(200.0, 120.0)), Instant::now())
+                    .unwrap();
+                assert!(display.commands().iter().any(|draw| matches!(draw,
+                    PaintCommand::RRect {rrect,brush:Brush::Solid(color)}
+                      if *color==SAVE_FILL && rrect.rect.size.height==height-1.0)));
+                // Incular lowers Flutter's opacity through the nearest
+                // 8-bit alpha. Allow half a step of quantization.
+                let faded = display.commands().iter().any(|draw| {
+                    matches!(
+                    draw, PaintCommand::PushOpacity { alpha, .. }
+                        if (*alpha - 0.64).abs() <= 0.5 / 255.0)
+                });
+                assert_eq!(faded, !enabled);
+            }
+        }
     }
 }
