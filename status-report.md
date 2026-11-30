@@ -775,3 +775,5 @@
 - Advanced all 23 Incular Git packages to tested master `f87799ec2d3ba9c76198a9bce5ab352b1f7aee7e`. Only the Incular revision changed in the lockfile. All 496 default locked tests, formatting and the locked build passed. The native desktop comparison is separate.
 
 - Advanced all 23 Incular Git packages to tested master `a595c7ad04e7aeca832855a40b172756a7ac6f86`; only the Incular revision changed in the lockfile. The 496 default locked tests, formatting, and the locked build passed. Native desktop parity is still separate.
+
+- The paired Linux capture now adds passive diagnostics for the known T3 file/Files tab fixture: trusted Escape and pointer release, plus the following frame and 300 ms settled sample, with DOM order, tab position, lift/transform flags and selection. This does not send input or change the existing OCR gates. The mocked renderer replay confirms fixture-only collection and phase ordering; native confirmation remains pending.

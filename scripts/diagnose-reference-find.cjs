@@ -44,6 +44,61 @@ const REVIEW_STYLE_STATES = Object.freeze({
   }),
 });
 
+// Passive, fixture-only telemetry. The OS still sends all input and the
+// existing screenshot gates, not this trace, determine native parity.
+function installTabDragTrace({ width, height }) {
+  if (innerWidth !== width || innerHeight !== height) return null;
+  const samples = [];
+  const started = performance.now();
+  const read = () => {
+    const tabs = [...document.querySelectorAll("div[data-active-tab]")]
+      .filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.y >= 0 && rect.y < 34 && rect.x > 690 && rect.width > 10;
+      })
+      .map((node) => {
+        const label = node.querySelector("button span.truncate")?.textContent.trim();
+        const kind = label === "project-note.txt" ? "file" : label === "Files" ? "files" : null;
+        if (kind === null) return null;
+        const style = getComputedStyle(node);
+        const { x, width: tabWidth } = node.getBoundingClientRect();
+        return {
+          kind, x: Math.round(x * 10) / 10, width: Math.round(tabWidth * 10) / 10,
+          active: node.dataset.activeTab === "true",
+          lifted: style.zIndex === "10", transformed: style.transform !== "none",
+        };
+      }).filter(Boolean);
+    return tabs.length === 2 && tabs[0].kind !== tabs[1].kind ? tabs : null;
+  };
+  let seq = 0;
+  let tracking = false;
+  function sample(phase, eventId) {
+    if (samples.length >= 80) return;
+    const tabs = read();
+    if (tabs) samples.push({ phase, eventId, ms: Math.round(performance.now() - started), tabs });
+  }
+  function event(e) {
+    if (!e.isTrusted || (e.type === "keydown" ? e.key !== "Escape" : e.button !== 0)) return;
+    if (e.type === "pointerdown") {
+      const tab = e.target instanceof Element && e.target.closest("div[data-active-tab]");
+      tracking = Boolean(tab && read());
+    }
+    if (!tracking) return;
+    const eventId = ++seq;
+    const phase = e.type === "keydown" ? "escape" : e.type;
+    sample(phase, eventId);
+    if (phase === "escape" || phase === "pointerup") {
+      requestAnimationFrame(() => sample(phase + "-frame", eventId));
+      setTimeout(() => sample(phase + "-settled", eventId), 300);
+    }
+    if (phase === "pointerup") tracking = false;
+  }
+  for (const type of ["keydown", "pointerdown", "pointerup"]) {
+    window.addEventListener(type, event, { capture: true, passive: true });
+  }
+  return samples;
+}
+
 async function readReviewStyles(page, kind) {
   if (!Object.hasOwn(REVIEW_STYLE_STATES, kind)) return null;
   return page.evaluate(({ scope, file, lines, menu }) => {
@@ -340,7 +395,8 @@ async function main() {
   const markdown = process.argv[8] === "--markdown-fixture";
   const fileStyles = process.argv[8] === "--file-preview-styles";
   const archive = process.argv[8] === "--archive-panel";
-  const branch = markdown || fileStyles || archive ? undefined : process.argv[8];
+  const tabDragTrace = process.argv[8] === "--tab-drag-trace";
+  const branch = markdown || fileStyles || archive || tabDragTrace ? undefined : process.argv[8];
   const failures = { page: 0, console: 0 };
   const report = (summary) => fs.writeFileSync(process.argv[3], JSON.stringify(summary) + "\n", {
     mode: 0o600,
@@ -604,7 +660,28 @@ async function main() {
       const processedStyles = new Set();
       const reviewStyleResults = {};
       const processedReviewStyles = new Set();
+      let lastTabDragTrace = "";
+      let tabDragSamples;
+      if (tabDragTrace) {
+        try {
+          // Retain this handle in the Playwright host rather than attaching
+          // inspection state to window or intercepting upstream events.
+          tabDragSamples = await page.evaluateHandle(installTabDragTrace, size);
+        } catch {}
+      }
       while (!stop.signal.aborted && Date.now() < expires) {
+        if (tabDragSamples) {
+          try {
+            const observed = await tabDragSamples.jsonValue();
+            const serialized = JSON.stringify(observed);
+            if (observed?.length && serialized !== lastTabDragTrace) {
+              const target = process.argv[3].replace(/renderer-diagnostic\.json$/, "tab-drag-trace.json");
+              fs.writeFileSync(`${target}.tmp`, serialized + "\n", { mode: 0o600 });
+              fs.renameSync(`${target}.tmp`, target);
+              lastTabDragTrace = serialized;
+            }
+          } catch {}
+        }
         if (branch !== undefined) {
           for (const kind of Object.keys(REVIEW_STYLE_STATES)) {
             const request = `${ready}.review-style-${kind}`;

@@ -51,6 +51,7 @@ capture_one() (
     if [[ "$name" == t3-markdown-find ]]; then set -- "$@" --markdown-fixture; fi
     if [[ "$name" == t3-file-preview ]]; then set -- "$@" --file-preview-styles; fi
     if [[ "$name" == t3-archive-panel ]]; then set -- "$@" --archive-panel; fi
+    if [[ "$name" == t3-empty-launcher ]]; then set -- "$@" --tab-drag-trace; fi
     # Do not upload raw helper or Chromium logs.
     log=/dev/null
   elif [[ "$name" == butler-compact-details ]]; then
