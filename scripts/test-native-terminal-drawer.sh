@@ -2,9 +2,38 @@
 set -euo pipefail
 source <(awk '/^drawer_sidebar_phrase\(\)/{take=1} /^capture_empty_launcher\(\)/{take=0} take' "$(dirname -- "${BASH_SOURCE[0]}")/capture-desktop-startup.sh")
 out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
+capture_dir="$out"
+trap 'rm -rf -- "$capture_dir"' EXIT
 capture=(frame)
-frame() { touch "${@: -1}"; }
+if command -v magick >/dev/null; then transform=(magick); else transform=(convert); fi
+for key in 400 440 442 520 light double; do
+  draw=()
+  case "$key" in
+    light) ;;
+    double) draw=(-fill '#e9e9ec' -draw 'line 620,437 679,437 line 620,443 679,443') ;;
+    *) draw=(-fill '#e9e9ec' -draw "line 620,$key 679,$key") ;;
+  esac
+  "${transform[@]}" -size 1280x800 xc:'#fcfcfc' "${draw[@]}" "$out/$key.png"
+done
+mkdir "$out/captures"
+frame() {
+  local dest=${@: -1} key
+  case "$dest" in
+    *-before.png) key=light ;;
+    *-split.png) key=520 ;;
+    *-resized.png) if [[ $case == missing-drag-edge ]]; then key=400; else key=440; fi ;;
+    *-hidden.png)
+      case "$case" in
+        occluded-labels) key=440 ;;
+        reset-edge-on-hide) key=520 ;;
+        ambiguous-edge) key=double ;;
+        unreadable-image)  : >"$dest"; return ;;
+        *) key=light ;;
+      esac ;;
+    *-reopened.png) if [[ $case == wrong-reopened-edge ]]; then key=400; else key=442; fi ;;
+  esac
+  cp -- "$capture_dir/$key.png" "$dest"
+}
 thread_find_transcript() { [[ $case != wrong-transcript ]]; }
 xdotool() {
   if [[ $1 == getwindowfocus ]]; then
@@ -30,10 +59,13 @@ settings_phrase() {
  if [[ "$query" == 'Terminal 2' ]]; then row=$((row + 26)); fi
  printf '1180 %s\n' "$row"
 }
-for case in valid wrong-transcript wrong-window bad-drag lost-second wrong-orientation partial-hide wrong-height; do
+out="$out/captures"
+for case in valid wrong-transcript wrong-window bad-drag lost-second wrong-orientation partial-hide wrong-height \
+    missing-drag-edge occluded-labels reset-edge-on-hide ambiguous-edge unreadable-image wrong-reopened-edge; do
  rm -f "$out/"*
- if capture_terminal_drawer 1 butler; then
+ if capture_terminal_drawer 1 butler 2>"$out/replay.stderr"; then
   [[ $case == valid && -s "$out/butler-terminal-drawer-notes.txt" && ! -e "$out/butler-terminal-drawer-content-unverified" ]]
+  grep -Fxq -- 'Reopen: first row y=485 divider y=442.' "$out/butler-terminal-drawer-gates.txt"
  else
   [[ $case != valid && -e "$out/butler-terminal-drawer-content-unverified" && ! -e "$out/butler-terminal-drawer-notes.txt" ]]
  fi

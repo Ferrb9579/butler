@@ -3771,12 +3771,51 @@ drawer_terminal_labels_absent() {
     ! drawer_sidebar_phrase "$1" 'Terminal 2' >/dev/null
 }
 
+# The light fixture renders a one-pixel divider spanning the middle of the
+# transcript. Require matching flat bands above/below a darker center line.
+# Search close to the expected geometry, independently of sidebar OCR.
+drawer_divider_y() {
+  local frame=$1 expected=$2 rows top
+  top=$((expected - 9))
+  rows=$("${transform[@]}" "$frame" -crop "60x19+620+$top" +repage \
+    -colorspace gray -scale '1x19!' -depth 8 gray:- | od -An -v -tu1) || return 2
+  awk -v top="$top" '
+    {for (i=1; i<=NF; i++) {
+      if ($i !~ /^[0-9]+$/ || $i > 255) bad=1
+      line[n++]=$i
+    }}
+    END {
+      if (bad || n != 19) exit 2
+      for (i=4; i<=14; i++) {
+        if (line[i-2] < 245 || line[i-1] < 245 ||
+            line[i+1] < 245 || line[i+2] < 245 ||
+            line[i-1] - line[i] < 12 || line[i+1] - line[i] < 12) continue
+        y=top+i
+        count++
+      }
+      if (count > 1) exit 2
+      if (!count) exit 1
+      print y
+    }' <<<"$rows"
+}
+
+drawer_divider_absent() {
+  local rc=0
+  drawer_divider_y "$@" >/dev/null || rc=$?
+  # A malformed or ambiguous capture must not count as a hidden divider.
+  (( rc == 1 ))
+}
+
 capture_terminal_drawer() {
   local window=$1 app=$2 prefix="$out/$2-terminal-drawer" initial resized reopened tick
+  local divider resized_divider reopened_divider expected_resize
+  local gate="$prefix-gates.txt"
+  printf '%s\n' 'Beginning command-free saved-thread drawer probe.' >"$gate" || return 1
   touch "$prefix-content-unverified" || return 1
   "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
   thread_find_transcript "$app" "$prefix-before.png" || return 1
   drawer_terminal_labels_absent "$prefix-before.png" || return 1
+  printf '%s\n' 'Saved transcript verified; no terminal labels before open.' >>"$gate" || return 1
 
   xdotool windowfocus "$window" key --clearmodifiers ctrl+j || return 1
   sleep .5
@@ -3784,43 +3823,59 @@ capture_terminal_drawer() {
   xdotool mousemove --window "$window" 620 640 click 1 key --clearmodifiers ctrl+shift+d || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-split.png" || return 1
-    if initial=$(drawer_terminal_labels "$prefix-split.png"); then break; fi
+    if initial=$(drawer_terminal_labels "$prefix-split.png") &&
+       divider=$(drawer_divider_y "$prefix-split.png" 520); then break; fi
     sleep .25
   done
   (( tick < 16 && initial >= 530 && initial <= 640 )) || return 1
+  printf 'Split: first row y=%s divider y=%s.\n' "$initial" "$divider" >>"$gate" || return 1
 
-  # Initial height is 280px on this new 800px fixture. Drag the top grip
-  # upward 80px, then compare OCR coordinates rather than colors.
-  xdotool mousemove --window "$window" 650 522 mousedown 1 || return 1
+  # Both native fixtures paint the divider two pixels above the grip point.
+  # Use the actual position rather than trusting a fixed screen coordinate.
+  expected_resize=$((divider - 80))
+  xdotool mousemove --window "$window" 650 "$((divider + 2))" mousedown 1 || return 1
   sleep .15
-  if ! xdotool mousemove --window "$window" 650 442; then xdotool mouseup 1; return 1; fi
+  if ! xdotool mousemove --window "$window" 650 "$((expected_resize + 2))"; then
+    xdotool mouseup 1
+    return 1
+  fi
   sleep .15
   xdotool mouseup 1 || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-resized.png" || return 1
     if resized=$(drawer_terminal_labels "$prefix-resized.png") &&
-       (( initial - resized >= 72 && initial - resized <= 88 )); then break; fi
+       resized_divider=$(drawer_divider_y "$prefix-resized.png" "$expected_resize") &&
+       (( initial - resized >= 72 && initial - resized <= 88 &&
+          divider - resized_divider >= 72 && divider - resized_divider <= 88 )); then break; fi
     sleep .25
   done
   (( tick < 12 )) || return 1
+  printf 'Resize: first row y=%s divider y=%s.\n' "$resized" "$resized_divider" >>"$gate" || return 1
 
   xdotool key --clearmodifiers ctrl+j || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-hidden.png" || return 1
     if drawer_terminal_labels_absent "$prefix-hidden.png" &&
+       drawer_divider_absent "$prefix-before.png" "$resized_divider" &&
+       drawer_divider_absent "$prefix-hidden.png" "$resized_divider" &&
+       drawer_divider_absent "$prefix-hidden.png" "$divider" &&
        thread_find_transcript "$app" "$prefix-hidden.png"; then break; fi
     sleep .25
   done
   (( tick < 12 )) || return 1
+  printf '%s\n' 'Hide: original transcript present; labels and divider gone.' >>"$gate" || return 1
   xdotool key --clearmodifiers ctrl+j || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-reopened.png" || return 1
     if reopened=$(drawer_terminal_labels "$prefix-reopened.png") &&
-       (( reopened - resized >= -4 && reopened - resized <= 4 )); then break; fi
+       reopened_divider=$(drawer_divider_y "$prefix-reopened.png" "$resized_divider") &&
+       (( reopened - resized >= -4 && reopened - resized <= 4 &&
+          reopened_divider - resized_divider >= -2 && reopened_divider - resized_divider <= 2 )); then break; fi
     sleep .25
   done
   (( tick < 12 )) || return 1
-  printf 'Verified two terminal rows, native drag (%spx), hide, and re-open at the resized position. No shell commands typed.\n' \
+  printf 'Reopen: first row y=%s divider y=%s.\n' "$reopened" "$reopened_divider" >>"$gate" || return 1
+  printf 'Verified two terminal rows, native drag (%spx), divider disappearance on hide, and re-open at the resized position. No shell commands typed.\n' \
     "$((initial - resized))" >"$prefix-notes.txt" || return 1
   rm -f -- "$prefix-content-unverified"
 }
