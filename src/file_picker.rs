@@ -1036,6 +1036,11 @@ impl Files {
         let location = active.key.path.to_string_lossy().into_owned();
         let folder = active.folder_trail().is_some();
         let trail = active.folder_trail().unwrap_or(&active.key.path).to_owned();
+        // T3's root Files surface has no preview path: the explorer
+        // fills the split immediately below its tab bar. A root reached
+        // through a file breadcrumb still retains the descendant trail.
+        let launcher_root =
+            folder && active.key.path.as_os_str().is_empty() && trail.as_os_str().is_empty();
         let state = self.clone();
         let close_key = active.key.clone();
         let close = Button::with_child("Close file preview", icon("x", 14.0, MUTED))
@@ -1559,18 +1564,15 @@ impl Files {
         } else {
             body
         };
+        let mut rows = vec![tab.into()];
+        if !launcher_root {
+            rows.extend([breadcrumb.into(), space(12.0)]);
+        }
+        rows.push(Expanded::new(contents).into());
         Some(
             Container::new()
                 .color(PAGE)
-                .child(
-                    Column::new(vec![
-                        tab.into(),
-                        breadcrumb.into(),
-                        space(12.0),
-                        Expanded::new(contents).into(),
-                    ])
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                )
+                .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch))
                 .into(),
         )
     }

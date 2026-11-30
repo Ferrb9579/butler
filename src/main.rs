@@ -7791,6 +7791,102 @@ mod ui_tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launcher_root_files_puts_search_and_tree_directly_below_the_split_header() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("Launcher files fixture");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("root-entry.txt"), "root file control").unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Launcher geometry fixture".into(),
+                reply: "Saved chat next to Files.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Open thread: Launcher geometry fixture").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open workspace file: root-entry.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+        });
+        let window = app.primary_window();
+        app.run_window_frame_at(
+            window,
+            Constraints::tight(viewport),
+            std::time::Instant::now(),
+        )
+        .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut pending = tree.roots().to_vec();
+            let mut search = None;
+            let mut refresh = None;
+            let mut first_file = None;
+            let mut crumb = false;
+            while let Some(id) = pending.pop() {
+                let Some(node) = tree.node(id) else { continue };
+                if node.bounds.origin.x >= 740.0 {
+                    match node.label.as_deref() {
+                        Some("Search Launcher files fixture files") => search = Some(node.bounds),
+                        Some("Refresh workspace files") => refresh = Some(node.bounds),
+                        Some("Open workspace file: root-entry.txt") => {
+                            first_file = Some(node.bounds)
+                        }
+                        Some("Launcher files fixture") => crumb = true,
+                        _ => {}
+                    }
+                    crumb |= node.state.tooltip.as_deref() == Some("Launcher files fixture");
+                }
+                pending.extend(node.children.iter().copied());
+            }
+            send.send((search, refresh, first_file, crumb)).unwrap();
+        });
+        app.process_runtime_work();
+        let (search, refresh, first_file, crumb) = receive.try_recv().unwrap();
+        assert!(
+            !crumb,
+            "the root Files surface should not have a preview breadcrumb"
+        );
+        let search = search.unwrap();
+        let refresh = refresh.unwrap();
+        let first_file = first_file.unwrap();
+        assert!(
+            (search.origin.y + search.size.height * 0.5 - 58.0).abs() <= 2.0,
+            "Files search: {search:?}"
+        );
+        assert!(
+            (refresh.origin.y + refresh.size.height * 0.5 - 58.0).abs() <= 2.0,
+            "Files refresh: {refresh:?}"
+        );
+        assert!(
+            (first_file.origin.y + first_file.size.height * 0.5 - 92.0).abs() <= 4.0,
+            "first explorer entry: {first_file:?}"
+        );
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn empty_right_panel_launcher_routes_only_available_actions() {
