@@ -9087,6 +9087,61 @@ mod ui_tests {
         app.process_runtime_work();
         let bounds = receive.try_recv().unwrap();
         assert!(bounds.contains(Offset::new(893.0, 20.0)), "{bounds:?}");
+        let add_background = |app: &mut Application| {
+            use incular::rendering::{Brush, CornerRadii, PaintCommand};
+            let (frame, _) = app
+                .run_window_frame_at(
+                    app.primary_window(),
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![incular::core::Transform::IDENTITY];
+            let mut fills: Vec<(CornerRadii, Color)> = Vec::new();
+            for command in frame.commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } if rrect.rect.size == Size::new(24.0, 24.0) && color.alpha > 0 => {
+                        let center = transforms
+                            .last()
+                            .unwrap()
+                            .transform_point(rrect.rect.origin + Offset::new(12.0, 12.0));
+                        if bounds.contains(center) {
+                            fills.push((rrect.radii, *color));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            fills
+        };
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(700.0, 350.0)).unwrap();
+        });
+        assert!(
+            add_background(&mut app).is_empty(),
+            "idle Add inherits its toolbar background"
+        );
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(893.0, 20.0)).unwrap();
+        });
+        assert_eq!(
+            add_background(&mut app),
+            vec![(
+                incular::rendering::CornerRadii::uniform(8.0),
+                Color::rgba(244, 244, 245, 255)
+            )],
+            "hover Add uses the reference surface size, radius and accent",
+        );
         interact_with_frames(&mut app, viewport, |sim| {
             sim.click_at(Offset::new(893.0, 20.0)).unwrap();
             sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)

@@ -2059,7 +2059,10 @@ impl Files {
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
                     .fixed_size(Size::new(24.0, 24.0))
-                    .border_radius(6.0)
+                    // Pinned T3 ghost-muted is transparent when idle.
+                    // The outer CSS --control-radius is 0.5rem (8px).
+                    .background(Color::TRANSPARENT)
+                    .border_radius(8.0)
                     .padding(EdgeInsets::ZERO),
             )
             .on_click(move || {
