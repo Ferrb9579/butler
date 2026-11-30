@@ -114,7 +114,8 @@ pub(crate) struct Panel {
     pending_close: Signal<Option<CloseRequest>>,
     close_preference: crate::terminal_close_setting::Preference,
     clipboard: ClipboardBridge,
-    drawer_heights: Signal<BTreeMap<Scope, f32>>,
+    drawer_heights: Signal<BTreeMap<uuid::Uuid, f32>>,
+    drawer_profile: Option<butler::profile::Profile>,
     drawer_drag: Signal<Option<DrawerDrag>>,
 }
 
@@ -129,6 +130,7 @@ impl Default for Panel {
             close_preference: crate::terminal_close_setting::Preference::new(None),
             clipboard: ClipboardBridge::default(),
             drawer_heights: Signal::new(BTreeMap::new()),
+            drawer_profile: None,
             drawer_drag: Signal::new(None),
         }
     }
@@ -1180,6 +1182,39 @@ impl Panel {
         )
     }
 
+    pub fn with_drawer_profile(mut self, profile: Option<butler::profile::Profile>) -> Self {
+        let heights = profile
+            .as_ref()
+            .and_then(|p| p.terminal_drawer_heights().ok())
+            .unwrap_or_default();
+        self.drawer_heights.set(heights);
+        self.drawer_profile = profile;
+        self
+    }
+
+    fn remember_drawer_height(&self, thread: uuid::Uuid, height: Option<f32>) {
+        let mut next = self.drawer_heights.get_untracked();
+        let before = next.get(&thread).copied();
+        if before == height {
+            return;
+        }
+        match height {
+            Some(height) => {
+                next.insert(thread, height);
+            }
+            None => {
+                next.remove(&thread);
+            }
+        }
+        if let Some(profile) = &self.drawer_profile
+            && let Err(error) = profile.save_terminal_drawer_heights(&next)
+        {
+            eprintln!("Could not save terminal drawer height: {error}");
+        }
+        // A read-only or unavailable profile still keeps the live preference.
+        self.drawer_heights.set(next);
+    }
+
     pub fn toggle_drawer(&self, scope: &Scope) -> std::io::Result<()> {
         if self.is_active(scope) {
             if self
@@ -1214,9 +1249,7 @@ impl Panel {
             self.activate(scope);
         }
         if !self.has_tab(scope) {
-            self.drawer_heights.update(|heights| {
-                heights.remove(scope);
-            });
+            self.remember_drawer_height(scope.thread, None);
         }
     }
 
@@ -1232,7 +1265,7 @@ impl Panel {
         let requested = self
             .drawer_heights
             .get()
-            .get(scope)
+            .get(&scope.thread)
             .copied()
             .unwrap_or(DRAWER_HEIGHT);
         let preview = self.drawer_drag.get().filter(|drag| drag.scope == *scope);
@@ -1275,7 +1308,7 @@ impl Panel {
         let start = self.drawer_drag.clone();
         let move_state = self.drawer_drag.clone();
         let stop = self.drawer_drag.clone();
-        let saved = self.drawer_heights.clone();
+        let owner = self.clone();
         let end = Rc::new(move |event: incular::gestures::RawPointerEvent| {
             let Some(drag) = stop
                 .get_untracked()
@@ -1284,10 +1317,8 @@ impl Panel {
                 return;
             };
             stop.set(None);
-            if drag.height != drag.start_height {
-                saved.update(|heights| {
-                    heights.insert(drag.scope, drag.height);
-                });
+            if drag.height > 0.0 && drag.height != drag.start_height {
+                owner.remember_drawer_height(drag.scope.thread, Some(drag.height));
             }
         });
         let canceled = end.clone();

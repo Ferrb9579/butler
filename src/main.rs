@@ -235,7 +235,8 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let drawer_terminals = terminal_panel::Panel::default()
         .with_close_preference(terminals_close_preference.clone())
-        .with_clipboard(terminal_clipboard.clone());
+        .with_clipboard(terminal_clipboard.clone())
+        .with_drawer_profile(profile.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -10807,10 +10808,12 @@ mod ui_tests {
         fs::create_dir_all(&root).unwrap();
         let project = LocalProjects::new(&state).open(&root).unwrap();
         Profile::new(&state).complete_onboarding().unwrap();
-        for name in ["Drawer north", "Drawer south"] {
+        let north = uuid::Uuid::new_v4();
+        let south = uuid::Uuid::new_v4();
+        for (name, id) in [("Drawer north", north), ("Drawer south", south)] {
             ThreadStore::new(&state)
                 .save(&Conversation {
-                    id: uuid::Uuid::new_v4(),
+                    id,
                     workspace: Workspace::Local(project.root.clone()),
                     prompt: name.into(),
                     reply: "A saved thread.".into(),
@@ -10818,7 +10821,8 @@ mod ui_tests {
                 })
                 .unwrap();
         }
-        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let mut app =
+            application(Some(state.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
         let viewport = Size::new(1280.0, 800.0);
         let primary = if cfg!(target_os = "macos") {
             Code::MetaLeft
@@ -10880,47 +10884,57 @@ mod ui_tests {
             }
         }
         assert!(verified, "drawer shell did not return the fixture reply");
-        app.dispatch(|rt| {
-            use incular::core::{
-                InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
-                PointerSampleMetadata,
-            };
-            for (phase, position, buttons, button) in [
-                (
-                    PointerPhase::Down,
-                    Offset::new(500.0, 522.0),
-                    PRIMARY_POINTER_BUTTON,
-                    Some(PRIMARY_POINTER_BUTTON),
-                ),
-                (
-                    PointerPhase::Move,
-                    Offset::new(500.0, 422.0),
-                    PRIMARY_POINTER_BUTTON,
-                    None,
-                ),
-                (
-                    PointerPhase::Up,
-                    Offset::new(500.0, 422.0),
-                    0,
-                    Some(PRIMARY_POINTER_BUTTON),
-                ),
-            ] {
-                let _ = rt.handle_input(InputEvent::PointerWithMetadata {
-                    pointer: 1,
-                    device: 1,
-                    kind: PointerDeviceKind::Mouse,
-                    position,
-                    phase,
-                    buttons,
-                    button,
-                    sample: PointerSampleMetadata::default(),
-                });
-            }
-        });
-        app.process_runtime_work();
+        let drag_height = |app: &mut Application, from_y, to_y| {
+            app.dispatch(move |rt| {
+                use incular::core::{
+                    InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+                    PointerSampleMetadata,
+                };
+                for (phase, position, buttons, button) in [
+                    (
+                        PointerPhase::Down,
+                        Offset::new(500.0, from_y),
+                        PRIMARY_POINTER_BUTTON,
+                        Some(PRIMARY_POINTER_BUTTON),
+                    ),
+                    (
+                        PointerPhase::Move,
+                        Offset::new(500.0, to_y),
+                        PRIMARY_POINTER_BUTTON,
+                        None,
+                    ),
+                    (
+                        PointerPhase::Up,
+                        Offset::new(500.0, to_y),
+                        0,
+                        Some(PRIMARY_POINTER_BUTTON),
+                    ),
+                ] {
+                    let _ = rt.handle_input(InputEvent::PointerWithMetadata {
+                        pointer: 1,
+                        device: 1,
+                        kind: PointerDeviceKind::Mouse,
+                        position,
+                        phase,
+                        buttons,
+                        button,
+                        sample: PointerSampleMetadata::default(),
+                    });
+                }
+            });
+            app.process_runtime_work();
+        };
+        drag_height(&mut app, 522.0, 422.0);
+        assert_eq!(
+            Profile::new(&state)
+                .terminal_drawer_heights()
+                .unwrap()
+                .get(&north),
+            Some(&380.0)
+        );
         let check_height = |app: &mut Application, target: f32| {
             app.run_window_frame_at(
-                window,
+                app.primary_window(),
                 Constraints::tight(viewport),
                 std::time::Instant::now(),
             )
@@ -10997,6 +11011,12 @@ mod ui_tests {
             assert!(sim.focus("FixtureReply:x").is_err());
         });
         check_height(&mut app, 280.0);
+        assert!(
+            !Profile::new(&state)
+                .terminal_drawer_heights()
+                .unwrap()
+                .contains_key(&north)
+        );
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.focus("Terminal drawer input").unwrap();
             sim.key_down(primary).unwrap();
@@ -11014,6 +11034,25 @@ mod ui_tests {
             // The equally numbered right-panel process still exists.
             sim.focus("Terminal input").unwrap();
         });
+
+        drag_height(&mut app, 522.0, 422.0);
+        check_height(&mut app, 380.0);
+        drop(app);
+        let mut reopened = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact_with_frames(&mut reopened, viewport, move |sim| {
+            sim.click("Open thread: Drawer north").unwrap();
+            assert!(sim.focus("Terminal drawer input").is_err());
+            press_toggle(&sim);
+            sim.focus("Terminal drawer input").unwrap();
+            assert!(sim.focus("FixtureReply:x").is_err());
+        });
+        check_height(&mut reopened, 380.0);
+        interact_with_frames(&mut reopened, viewport, move |sim| {
+            sim.click("Open thread: Drawer south").unwrap();
+            press_toggle(&sim);
+            sim.focus("Terminal drawer input").unwrap();
+        });
+        check_height(&mut reopened, 280.0);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

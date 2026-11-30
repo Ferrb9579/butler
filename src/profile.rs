@@ -1,5 +1,6 @@
 //! Profile-local, durable first-run completion. Missing data is not completion.
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -13,12 +14,18 @@ const PREFERRED_EDITOR_FILE: &str = "preferred-editor-v1";
 const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
 const RIGHT_PANELS_FILE: &str = "right-panels-v1.json";
 const RIGHT_PANELS_LIMIT: u64 = 1024 * 1024;
+const TERMINAL_DRAWER_HEIGHTS_FILE: &str = "terminal-drawer-heights-v1.json";
+const TERMINAL_DRAWER_HEIGHTS_LIMIT: u64 = 256 * 1024;
 const DIFF_SELECTIONS_FILE: &str = "diff-selections-v1.json";
 const DIFF_SELECTIONS_LIMIT: u64 = 1024 * 1024;
 const KEYBINDING_CONFIG_FILE: &str = "keybindings.json";
 // Larger than a full valid config; leave room for retained opaque values.
 const KEYBINDING_CONFIG_LIMIT: u64 = 4 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn valid_drawer_height(height: f32) -> bool {
+    height.is_finite() && height > 0.0 && height <= 20_000.0
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Profile {
@@ -563,6 +570,47 @@ impl Profile {
         )
     }
 
+    pub fn terminal_drawer_heights(&self) -> io::Result<BTreeMap<uuid::Uuid, f32>> {
+        let file = match File::open(self.directory.join(TERMINAL_DRAWER_HEIGHTS_FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(TERMINAL_DRAWER_HEIGHTS_LIMIT + 1)
+            .read_to_end(&mut data)?;
+        if data.len() as u64 <= TERMINAL_DRAWER_HEIGHTS_LIMIT
+            && let Ok(heights) = serde_json::from_slice::<BTreeMap<uuid::Uuid, f32>>(&data)
+            && heights.values().all(|h| valid_drawer_height(*h))
+        {
+            return Ok(heights);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid terminal drawer heights.",
+        ))
+    }
+
+    pub fn save_terminal_drawer_heights(
+        &self,
+        heights: &BTreeMap<uuid::Uuid, f32>,
+    ) -> io::Result<()> {
+        if !heights.values().all(|h| valid_drawer_height(*h)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid terminal drawer height.",
+            ));
+        }
+        let data = serde_json::to_vec(heights)?;
+        if data.len() as u64 > TERMINAL_DRAWER_HEIGHTS_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Terminal drawer storage limit exceeded.",
+            ));
+        }
+        self.write_setting(TERMINAL_DRAWER_HEIGHTS_FILE, &data)
+    }
+
     pub fn saved_right_panels(&self) -> io::Result<SavedRightPanels> {
         let file = match File::open(self.directory.join(RIGHT_PANELS_FILE)) {
             Ok(file) => file,
@@ -1093,6 +1141,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(profile.saved_right_panels().unwrap(), state);
+    }
+
+    #[test]
+    fn terminal_drawer_height_storage_is_bounded_and_valid() {
+        let root = TestRoot::create();
+        let profile = Profile::new(&root.0);
+        let north = uuid::Uuid::new_v4();
+        let south = uuid::Uuid::new_v4();
+        let heights = BTreeMap::from([(north, 380.0), (south, 195.0)]);
+        assert!(profile.terminal_drawer_heights().unwrap().is_empty());
+        profile.save_terminal_drawer_heights(&heights).unwrap();
+        assert_eq!(
+            Profile::new(&root.0).terminal_drawer_heights().unwrap(),
+            heights
+        );
+        assert_eq!(
+            profile
+                .save_terminal_drawer_heights(&BTreeMap::from([(north, f32::NAN)]))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(profile.terminal_drawer_heights().unwrap(), heights);
+        fs::write(
+            root.0.join(TERMINAL_DRAWER_HEIGHTS_FILE),
+            vec![b' '; TERMINAL_DRAWER_HEIGHTS_LIMIT as usize + 1],
+        )
+        .unwrap();
+        assert_eq!(
+            profile.terminal_drawer_heights().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
