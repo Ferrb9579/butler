@@ -1218,6 +1218,12 @@ impl Pane {
         }
     }
 
+    pub(crate) fn reposition_mixed_tab(&self, thread: Uuid, root: &Path, position: usize) {
+        if let Some((active, _)) = self.mixed_tab_position(thread, root) {
+            self.set_mixed_tab(thread, root, (active, position));
+        }
+    }
+
     pub(crate) fn inserted_file_tab(
         &self,
         thread: Uuid,

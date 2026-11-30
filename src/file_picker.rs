@@ -26,7 +26,7 @@ enum FileTabMenuAction {
     CloseAll,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum TabMenuTarget {
     File { key: FileKey, copy_path: bool },
     Diff { root: PathBuf, thread: uuid::Uuid },
@@ -158,6 +158,108 @@ impl AddPanelLauncher {
         }
     }
 }
+#[derive(Clone, PartialEq)]
+struct ActiveTabDrag {
+    origin: Offset,
+    from: usize,
+    keys: Vec<incular::widgets::GlobalKey>,
+    geometry: crate::tab_drag::MeasuredStrip,
+    preview: crate::tab_drag::SortPreview,
+}
+struct DragMeasurement {
+    keys: std::collections::HashMap<TabMenuTarget, incular::widgets::GlobalKey>,
+    ordered: Vec<incular::widgets::GlobalKey>,
+    scope: Option<PaneScope>,
+    scroll: ScrollController,
+    clip: incular::widgets::GlobalKey,
+    revision: u64,
+    active: Signal<Option<ActiveTabDrag>>,
+    published: std::sync::Arc<std::sync::Mutex<Option<crate::tab_drag::MeasuredStrip>>>,
+}
+impl Default for DragMeasurement {
+    fn default() -> Self {
+        Self {
+            keys: Default::default(),
+            ordered: Vec::new(),
+            scope: None,
+            scroll: ScrollController::new(),
+            clip: incular::widgets::GlobalKey::new(),
+            revision: 0,
+            active: Signal::new(None),
+            published: Default::default(),
+        }
+    }
+}
+impl DragMeasurement {
+    fn build(&mut self, scope: PaneScope) {
+        if self.scope.as_ref() != Some(&scope) {
+            self.keys.clear();
+            self.clip = incular::widgets::GlobalKey::new();
+            self.scroll = ScrollController::new();
+            self.scope = Some(scope);
+        }
+        self.ordered.clear();
+    }
+
+    fn tab(
+        &mut self,
+        target: TabMenuTarget,
+        child: Widget,
+        files: &Files,
+        draggable: bool,
+    ) -> Widget {
+        let key = *self.keys.entry(target.clone()).or_default();
+        self.ordered.push(key);
+        if !draggable {
+            return Widget::from(SizedBox::new().child(child)).with_key(key);
+        }
+        let sizing = files.clone();
+        let notice = files.clone();
+        let child = crate::tab_drag::surface(
+            child,
+            Rc::new(move || sizing.drag_tab_rect(key)),
+            Rc::new(move |phase| notice.drag_tab_event(&target, key, phase)),
+        );
+        let active = self.active.clone();
+        let shifted = Builder::new(move |_| {
+            let x = active
+                .get()
+                .and_then(|drag| {
+                    let index = drag.keys.iter().position(|slot| *slot == key)?;
+                    Some(if index == drag.from {
+                        drag.preview.active_shift
+                    } else {
+                        drag.preview.sibling_shifts[index]
+                    })
+                })
+                .unwrap_or_default();
+            incular::widgets::Transform::translation(Offset::new(x, 0.0), child.clone()).into()
+        });
+        Widget::from(SizedBox::new().child(shifted)).with_key(key)
+    }
+
+    fn request(&mut self, cx: &incular::runtime::BuildContext) {
+        self.keys.retain(|_, key| self.ordered.contains(key));
+        if self.ordered.len() < 2 {
+            return;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        let scroll_at_layout = {
+            // Hit tests compensate from the last strip frame; scroller
+            // notifications should not rebuild unrelated workspace menus.
+            let _untracked = incular::core::reactivity::TrackingGuard::enter(|_| {});
+            self.scroll.offset()
+        };
+        crate::tab_drag::queue_measured_strip(
+            cx,
+            self.clip,
+            self.ordered.clone(),
+            self.published.clone(),
+            self.revision,
+            scroll_at_layout,
+        );
+    }
+}
 
 #[derive(Clone)]
 pub struct Files {
@@ -173,6 +275,7 @@ pub struct Files {
     pending_large_files: Rc<RefCell<Vec<PendingFile>>>,
     large_files: Rc<RefCell<std::collections::HashMap<FileKey, crate::large_file_pane::Pane>>>,
     file_generation: Rc<Cell<u64>>,
+    drag_measurement: Rc<RefCell<DragMeasurement>>,
     opened: Signal<Vec<Rc<OpenedFile>>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     mixed_review: Option<crate::diff_panel::Pane>,
@@ -232,6 +335,7 @@ impl Files {
             pending_large_files: Default::default(),
             large_files: Default::default(),
             file_generation: Default::default(),
+            drag_measurement: Default::default(),
             opened: Signal::new(Vec::new()),
             panel_layout: None,
             mixed_review: None,
@@ -1375,6 +1479,16 @@ impl Files {
         tabs: &[Rc<OpenedFile>],
         selected: Option<&FileKey>,
     ) -> (Widget, bool) {
+        self.drag_measurement
+            .borrow_mut()
+            .build((root.to_owned(), thread));
+        let draggable = tabs.len()
+            + usize::from(thread.is_some_and(|id| {
+                self.mixed_review
+                    .as_ref()
+                    .is_some_and(|review| review.mixed_tab_position(id, root).is_some())
+            }))
+            > 1;
         let mut tab_buttons = tabs
             .iter()
             .map(|file| {
@@ -1421,13 +1535,16 @@ impl Files {
                 };
                 let labels = (name.into_owned(), semantic, close, container);
                 let tab = self.file_surface_tab(key, active, labels, graphic);
-                self.tab_menu(
-                    TabMenuTarget::File {
-                        key: close_key,
-                        copy_path: !folder,
-                    },
-                    tab,
-                )
+                let target = TabMenuTarget::File {
+                    key: close_key,
+                    copy_path: !folder,
+                };
+                let child = self.tab_menu(target.clone(), tab);
+                let child = self
+                    .drag_measurement
+                    .borrow_mut()
+                    .tab(target, child, self, draggable);
+                child
             })
             .collect::<Vec<Widget>>();
         if let Some(thread) = thread {
@@ -1452,16 +1569,20 @@ impl Files {
                         close.close_mixed_diff(&close_path, thread);
                     },
                 );
-                tab_buttons.insert(
-                    index.min(tab_buttons.len()),
-                    self.tab_menu(
-                        TabMenuTarget::Diff {
-                            root: root.to_owned(),
-                            thread,
-                        },
-                        tab,
-                    ),
-                );
+                let target = TabMenuTarget::Diff {
+                    root: root.to_owned(),
+                    thread,
+                };
+                let child = self.tab_menu(target.clone(), tab);
+                let index = index.min(tab_buttons.len());
+                let child = {
+                    let mut measured = self.drag_measurement.borrow_mut();
+                    let child = measured.tab(target, child, self, draggable);
+                    let key = measured.ordered.pop().unwrap();
+                    measured.ordered.insert(index, key);
+                    child
+                };
+                tab_buttons.insert(index, child);
             }
             tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
         }
@@ -1483,10 +1604,14 @@ impl Files {
             tab_row.into()
         };
         let tabs = incular::widgets::ScrollConfiguration::new(
-            SingleChildScrollView::new(tab_row).scroll_direction(Axis::Horizontal),
+            SingleChildScrollView::new(tab_row)
+                .scroll_direction(Axis::Horizontal)
+                .controller(self.drag_measurement.borrow().scroll.clone()),
         )
         .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
-        (tabs.into(), has_root_files_tab)
+        let tabs: Widget = tabs.into();
+        let tabs = tabs.with_key(self.drag_measurement.borrow().clip);
+        (tabs, has_root_files_tab)
     }
 
     pub fn panel(
@@ -2381,6 +2506,165 @@ impl Files {
             TabMenuTarget::Diff { .. } => diff?.1,
         };
         Some((index, total))
+    }
+    fn drag_tab_rect(&self, key: incular::widgets::GlobalKey) -> Option<Rect> {
+        let drag = self.drag_measurement.borrow();
+        if drag.ordered.len() < 2 {
+            return None;
+        }
+        let index = drag.ordered.iter().position(|item| *item == key)?;
+        let measured = drag.published.lock().ok()?;
+        let frame = measured
+            .as_ref()
+            .filter(|sample| sample.keys == drag.ordered)?;
+        let mut bounds = *frame.tabs.get(index)?;
+        bounds.origin.x += frame.scroll - drag.scroll.offset();
+        Some(bounds)
+    }
+    pub(crate) fn measure_drag_strip(&self, cx: &incular::runtime::BuildContext) {
+        self.drag_measurement.borrow_mut().request(cx);
+    }
+    pub(crate) fn cancel_tab_drag(&self) -> bool {
+        let active = self.drag_measurement.borrow().active.clone();
+        if active.get().is_some() {
+            active.set(None);
+            true
+        } else {
+            false
+        }
+    }
+    fn drag_tab_event(
+        &self,
+        target: &TabMenuTarget,
+        key: incular::widgets::GlobalKey,
+        phase: crate::tab_drag::Phase,
+    ) {
+        use crate::tab_drag::Phase;
+        let active = self.drag_measurement.borrow().active.clone();
+        match phase {
+            Phase::StartFrom(origin, point) => {
+                let drag = self.drag_measurement.borrow();
+                let Some(from) = drag.ordered.iter().position(|slot| *slot == key) else {
+                    return;
+                };
+                let Some(geometry) = drag.published.lock().ok().and_then(|read| {
+                    read.as_ref()
+                        .filter(|g| g.keys == drag.ordered)
+                        .map(|sample| sample.at_scroll(drag.scroll.offset()))
+                }) else {
+                    return;
+                };
+                if !geometry.tabs[from].contains(origin) {
+                    return;
+                }
+                let Some(preview) = geometry.preview(from, point - origin, geometry.scroll) else {
+                    return;
+                };
+                active.set(Some(ActiveTabDrag {
+                    origin,
+                    from,
+                    keys: drag.ordered.clone(),
+                    geometry,
+                    preview,
+                }));
+            }
+            Phase::Move(point) | Phase::Drop(point) => {
+                let Some(mut drag) = active.get() else {
+                    return;
+                };
+                if drag.keys.get(drag.from) != Some(&key) {
+                    return;
+                }
+                let state = self.drag_measurement.borrow();
+                let current = state.ordered.clone();
+                let scroll = state.scroll.offset();
+                drop(state);
+                if current != drag.keys {
+                    active.set(None);
+                    return;
+                }
+                let Some(preview) = drag
+                    .geometry
+                    .preview(drag.from, point - drag.origin, scroll)
+                else {
+                    return;
+                };
+                if matches!(phase, Phase::Drop(_)) {
+                    active.set(None);
+                    self.move_tab(target, drag.from, preview.target);
+                } else {
+                    drag.preview = preview;
+                    active.set(Some(drag));
+                }
+            }
+            Phase::Cancel => {
+                self.cancel_tab_drag();
+            }
+            Phase::ClickAt(point, bounds) => {
+                let local = point - bounds.origin;
+
+                if (6.0..22.0).contains(&local.x) && (4.0..20.0).contains(&local.y) {
+                    self.run_tab_menu(target, FileTabMenuAction::Close);
+                } else if local.x >= 24.0 && bounds.contains(point) {
+                    match target {
+                        TabMenuTarget::File { key, .. } => self.select_file(key.clone()),
+                        TabMenuTarget::Diff { root, thread } => {
+                            if let Some(review) = &self.mixed_review {
+                                review.switch_mixed_tab(*thread, root, true);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn move_tab(&self, target: &TabMenuTarget, from: usize, to: usize) {
+        let Some((index, count)) = self.tab_menu_position(target) else {
+            return;
+        };
+        if index != from || from == to || to >= count {
+            return;
+        }
+        let (root, thread) = match target {
+            TabMenuTarget::File { key, .. } => (key.root.as_path(), key.thread),
+            TabMenuTarget::Diff { root, thread } => (root.as_path(), Some(*thread)),
+        };
+        let mut opened = self.opened.get();
+        let slots: Vec<_> = opened
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.key.in_scope(root, thread))
+            .map(|(index, _)| index)
+            .collect();
+        let mut order: Vec<_> = slots
+            .iter()
+            .map(|&index| Some(opened[index].clone()))
+            .collect();
+        let review = self
+            .mixed_review
+            .as_ref()
+            .zip(thread)
+            .and_then(|(review, id)| {
+                review
+                    .mixed_tab_position(id, root)
+                    .map(|(_, index)| (review, id, index))
+            });
+        if let Some((_, _, position)) = review {
+            order.insert(position.min(order.len()), None);
+        }
+        let moving = order.remove(from);
+        order.insert(to, moving);
+        if let Some((review, id, _)) = review
+            && let Some(position) = order.iter().position(Option::is_none)
+        {
+            review.reposition_mixed_tab(id, root, position);
+        }
+        for (index, tab) in slots.into_iter().zip(order.into_iter().flatten()) {
+            opened[index] = tab;
+        }
+        self.opened.set(opened);
     }
 
     fn run_tab_menu(&self, target: &TabMenuTarget, action: FileTabMenuAction) {
@@ -3947,6 +4231,143 @@ mod tests {
         assert_ne!(initial.popup, different.popup);
         let returned = files.launcher_for(root, first);
         assert!(initial.menu != returned.menu);
+    }
+
+    #[test]
+    fn drag_registration_measures_the_real_file_and_files_tab_in_order() {
+        use incular::runtime::Application;
+        let files = Files::new(None, Default::default());
+        let root = PathBuf::from("/fixture/repo");
+        let thread = uuid::Uuid::new_v4();
+        files.open_path(
+            root.clone(),
+            Some(thread),
+            "src/project-note.txt".into(),
+            None,
+        );
+        files.open_root_folder(root.clone(), thread);
+        let measurement = files.drag_measurement.borrow().published.clone();
+        let mut app = Application::new(move |cx| {
+            let opened = files.opened.get();
+            let (strip, has_files) = files.file_tabs_strip(&root, Some(thread), &opened, None);
+            assert!(has_files);
+            files.drag_measurement.borrow_mut().request(cx);
+            incular::widgets::Directionality::new(incular::widgets::TextDirection::Ltr, strip)
+                .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let viewport = Constraints::tight(Size::new(240.0, 40.0));
+        for _ in 0..10 {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, viewport, std::time::Instant::now())
+                .unwrap();
+            app.process_runtime_work();
+            if measurement.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        let sample = measurement
+            .lock()
+            .unwrap()
+            .take()
+            .expect("mounted strip was measured");
+        assert_eq!(sample.tabs.len(), 2);
+        assert_eq!(sample.clip.size.width, 240.0);
+        assert!(sample.tabs[0].size.width > sample.tabs[1].size.width);
+        assert!(sample.tabs[0].origin.x < sample.tabs[1].origin.x);
+        assert_eq!(sample.tabs[0].size.height, 24.0);
+        assert_eq!(sample.tabs[1].size.height, 24.0);
+    }
+
+    #[test]
+    fn drag_drop_moves_only_the_scoped_file_diff_strip_and_preserves_selection() {
+        use butler::profile::SavedRightSurface::{Diff, File};
+        let root = PathBuf::from("/fixture/repo");
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let layout = crate::right_panel_layout::Layout::default();
+        let review = crate::diff_panel::Pane::new(None, Default::default())
+            .with_panel_layout(layout.clone());
+        let files = Files::new(None, Default::default())
+            .with_panel_layout(layout.clone())
+            .with_mixed_review(review.clone());
+        let first_scope = crate::right_panel_layout::Scope {
+            root: root.clone(),
+            thread: first,
+        };
+        let second_scope = crate::right_panel_layout::Scope {
+            root: root.clone(),
+            thread: second,
+        };
+        for (thread, path) in [(first, "a.txt"), (second, "isolated.txt"), (first, "b.txt")] {
+            files.open_path(root.clone(), Some(thread), path.into(), None);
+        }
+        review.open_from_file_tabs(first, root.clone(), 1);
+        let key = FileKey {
+            root: root.clone(),
+            thread: Some(first),
+            path: "a.txt".into(),
+        };
+        files.select_file(key.clone());
+        let initial = files.saved_panel(&first_scope, &layout);
+        assert_eq!(
+            initial.surfaces,
+            vec![
+                File {
+                    path: "a.txt".into()
+                },
+                Diff,
+                File {
+                    path: "b.txt".into()
+                }
+            ]
+        );
+        assert_eq!(initial.active, Some(0));
+        let other = files.saved_panel(&second_scope, &layout);
+        let diff = TabMenuTarget::Diff {
+            root: root.clone(),
+            thread: first,
+        };
+        files.move_tab(&diff, 0, 2);
+        assert_eq!(
+            files.saved_panel(&first_scope, &layout),
+            initial,
+            "ignore a stale origin"
+        );
+        files.move_tab(&diff, 1, 2);
+        files.move_tab(
+            &TabMenuTarget::File {
+                key,
+                copy_path: true,
+            },
+            0,
+            2,
+        );
+        let after = files.saved_panel(&first_scope, &layout);
+        assert_eq!(
+            after.surfaces,
+            vec![
+                File {
+                    path: "b.txt".into()
+                },
+                Diff,
+                File {
+                    path: "a.txt".into()
+                }
+            ]
+        );
+        assert_eq!(
+            after.active,
+            Some(2),
+            "still selected A, not the destination slot"
+        );
+        assert_eq!(review.mixed_tab_position(first, &root), Some((false, 1)));
+        assert_eq!(
+            files.saved_panel(&second_scope, &layout),
+            other,
+            "do not move or activate another thread"
+        );
     }
 
     #[test]

@@ -59,6 +59,8 @@ mod saved_composer;
 mod settings_icons;
 mod shell_keys;
 mod sidebar_search;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod tab_drag;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
@@ -284,6 +286,11 @@ fn application_with_services(
     .route;
     let route = Signal::new(initial_route);
     let shell_keys = shell_keys::ShellKeys::new(local_keys.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let files = files.clone();
+        shell_keys.set_tab_drag_cancel(Rc::new(move || files.cancel_tab_drag()));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_review_find({
         let review = diff_panel.clone();
@@ -780,6 +787,10 @@ fn application_with_services(
                 };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_right_surface = file_panel.is_some();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if has_right_surface {
+                    files.measure_drag_strip(cx);
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_hidden = right_control
                     .as_ref()
@@ -9117,6 +9128,374 @@ mod ui_tests {
             sim.click("Open thread: Open launcher").unwrap();
             assert!(sim.focus("Open a surface").is_err());
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mixed_files_drag_preview_escape_drop_and_keyboard_close_use_real_tabs() {
+        use incular::core::{
+            InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+            PointerSampleMetadata,
+        };
+        use incular::platform::PlatformEvent;
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/project-note.txt"),
+            "Pocket compass from the saved file",
+        )
+        .unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Drag fixture".into(),
+                reply: "Saved chat next to the tab strip.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let title = "Show file: src/project-note.txt";
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Open thread: Drag fixture").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.type_text("project-note").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open file: src/project-note.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Show file: src/project-note.txt").unwrap();
+        });
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Add panel surface").unwrap();
+            sim.click("Files").unwrap();
+            sim.focus("Show files").unwrap();
+        });
+        let window = app.primary_window();
+        let settle = |app: &mut Application| {
+            for _ in 0..3 {
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+            }
+            app.process_runtime_work();
+        };
+        let positions = |app: &mut Application| {
+            settle(app);
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let find = |title| {
+                    runtime
+                        .tree()
+                        .semantics()
+                        .iter()
+                        .find_map(|(_, n)| (n.label.as_deref() == Some(title)).then_some(n.bounds))
+                        .unwrap()
+                };
+                send.send([find(title), find("Show files")]).unwrap();
+            });
+            app.process_runtime_work();
+            receive.try_recv().unwrap()
+        };
+        let pointer = |app: &mut Application, phase, point| {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 0,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Up {
+                        0
+                    } else {
+                        PRIMARY_POINTER_BUTTON
+                    },
+                    button: (phase != PointerPhase::Move).then_some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position: point,
+                }),
+            ));
+            settle(app);
+        };
+        let [old_file, old_files] = positions(&mut app);
+        assert!(old_file.origin.x < old_files.origin.x);
+        let center = |r: Rect| r.origin + Offset::new(r.size.width * 0.5, r.size.height * 0.5);
+        let start = center(old_file);
+        let end = center(old_files);
+        pointer(&mut app, PointerPhase::Down, start);
+        pointer(&mut app, PointerPhase::Move, start + Offset::new(4.0, 0.0));
+        pointer(&mut app, PointerPhase::Up, start + Offset::new(4.0, 0.0));
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(
+                (0..100).any(|_| {
+                    if sim.focus("Edit file: src/project-note.txt").is_ok() {
+                        return true;
+                    }
+                    thread::park_timeout(Duration::from_millis(8));
+                    false
+                }),
+                "short pointer motion must still activate the file"
+            );
+            sim.focus("Show files").unwrap();
+            sim.press(Code::Enter).unwrap();
+            assert!(
+                sim.focus("Edit file: src/project-note.txt").is_err(),
+                "Files must be selected before starting the drag"
+            );
+        });
+        let [before_file, before_files] = positions(&mut app);
+        assert!(before_file.origin.x < before_files.origin.x);
+
+        pointer(&mut app, PointerPhase::Down, start);
+        pointer(&mut app, PointerPhase::Move, end);
+        let [lifted_file, slid_files] = positions(&mut app);
+        assert!(
+            slid_files.origin.x < lifted_file.origin.x,
+            "show a moved layout before cancelling"
+        );
+        interact_with_frames(&mut app, viewport, |sim| sim.press(Code::Escape).unwrap());
+        let [cancelled_file, cancelled_files] = positions(&mut app);
+        assert!(cancelled_file.origin.x < cancelled_files.origin.x);
+        pointer(&mut app, PointerPhase::Up, end);
+        let [released_file, released_files] = positions(&mut app);
+        assert!(released_file.origin.x < released_files.origin.x);
+
+        pointer(&mut app, PointerPhase::Down, start);
+        pointer(&mut app, PointerPhase::Move, end);
+        pointer(&mut app, PointerPhase::Up, end);
+        let [committed_file, committed_files] = positions(&mut app);
+        assert!(committed_files.origin.x < committed_file.origin.x);
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Edit file: src/project-note.txt").is_err());
+            sim.focus("Show files").unwrap();
+            sim.focus("Saved chat next to the tab strip.").unwrap();
+            sim.focus("Close file tab: src/project-note.txt").unwrap();
+            sim.press(Code::Enter).unwrap();
+            assert!(sim.focus("Show file: src/project-note.txt").is_err());
+            sim.focus("Show files").unwrap();
+        });
+        assert_eq!(
+            fs::read(root.join("src/project-note.txt")).unwrap(),
+            b"Pocket compass from the saved file"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mixed_drag_persists_a_real_file_diff_file_strip_without_changing_selection() {
+        use butler::profile::SavedRightSurface::{Diff, File};
+        use incular::core::{
+            InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+            PointerSampleMetadata,
+        };
+        use incular::platform::PlatformEvent;
+        let temp = Fixture::new();
+        let state = temp.0.join("profile");
+        let root = temp.0.join("repo");
+        fs::create_dir_all(&root).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["init", "-q", "-b", "main"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(root.join("alpha.txt"), "Original alpha").unwrap();
+        fs::write(root.join("beta.txt"), "Original beta").unwrap();
+        let git = |args: &[&str]| {
+            let run = std::process::Command::new("git")
+                .current_dir(&root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    "user.name=Butler Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "{:?}: {}",
+                args,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        };
+        git(&["add", "--", "alpha.txt", "beta.txt"]);
+        git(&["commit", "-qm", "Disposable mixed reorder fixture"]);
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        let thread = uuid::Uuid::new_v4();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: thread,
+                workspace: Workspace::Local(project.root.clone()),
+                prompt: "Mixed reorder persistence".into(),
+                reply: "Saved chat next to both files and review.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let new_app =
+            || application(Some(state.clone()), Some(temp.0.clone()), "Fixture".into()).unwrap();
+        let open_in_explorer = |sim: &Simulation, name: &str| {
+            assert!(
+                (0..100).any(|_| {
+                    if sim.click(&format!("Open workspace file: {name}")).is_ok() {
+                        return true;
+                    }
+                    thread::park_timeout(Duration::from_millis(8));
+                    false
+                }),
+                "explorer did not list {name}"
+            );
+            sim.focus(&format!("Show file: {name}")).unwrap();
+        };
+        let mut app = new_app();
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Mixed reorder persistence").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            open_in_explorer(&sim, "alpha.txt");
+        });
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Add panel surface").unwrap();
+            sim.click("Diff").unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.click("Files").unwrap();
+            open_in_explorer(&sim, "beta.txt");
+        });
+        let positions = |app: &mut Application| {
+            for _ in 0..3 {
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    app.primary_window(),
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+            }
+            app.process_runtime_work();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let tab = |title| {
+                    runtime
+                        .tree()
+                        .semantics()
+                        .iter()
+                        .find_map(|(_, node)| {
+                            (node.label.as_deref() == Some(title)).then_some(node.bounds)
+                        })
+                        .unwrap()
+                };
+                send.send([
+                    tab("Show file: alpha.txt"),
+                    tab("Show Diff tab"),
+                    tab("Show file: beta.txt"),
+                ])
+                .unwrap();
+            });
+            app.process_runtime_work();
+            receive.try_recv().unwrap()
+        };
+        let [alpha, diff, beta] = positions(&mut app);
+        assert!(alpha.origin.x < diff.origin.x && diff.origin.x < beta.origin.x);
+        let center = |r: Rect| r.origin + Offset::new(r.size.width * 0.5, r.size.height * 0.5);
+        let end = center(beta) + Offset::new(12.0, 0.0);
+        for (phase, point) in [
+            (PointerPhase::Down, center(diff)),
+            (PointerPhase::Move, end),
+            (PointerPhase::Up, end),
+        ] {
+            app.handle_window_event(WindowEvent::platform(
+                app.primary_window(),
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 0,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Up {
+                        0
+                    } else {
+                        PRIMARY_POINTER_BUTTON
+                    },
+                    button: (phase != PointerPhase::Move).then_some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position: point,
+                }),
+            ));
+            app.run_window_frame_at(
+                app.primary_window(),
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        }
+        let [alpha, diff, beta] = positions(&mut app);
+        assert!(alpha.origin.x < beta.origin.x && beta.origin.x < diff.origin.x);
+        let saved = profile.saved_right_panels().unwrap();
+        let panel = saved.get(&project.root, thread).unwrap();
+        assert_eq!(
+            panel.surfaces,
+            vec![
+                File {
+                    path: "alpha.txt".into()
+                },
+                File {
+                    path: "beta.txt".into()
+                },
+                Diff
+            ]
+        );
+        assert_eq!(panel.active, Some(1));
+        drop(app);
+        let mut reopened = new_app();
+        interact_with_frames(&mut reopened, viewport, |sim| {
+            sim.click("Open thread: Mixed reorder persistence").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Edit file: beta.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+            sim.focus("Saved chat next to both files and review.")
+                .unwrap();
+        });
+        let [alpha, diff, beta] = positions(&mut reopened);
+        assert!(alpha.origin.x < beta.origin.x && beta.origin.x < diff.origin.x);
+        assert_eq!(fs::read(root.join("alpha.txt")).unwrap(), b"Original alpha");
+        assert_eq!(fs::read(root.join("beta.txt")).unwrap(), b"Original beta");
     }
 
     #[cfg(target_os = "linux")]

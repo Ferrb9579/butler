@@ -26,6 +26,8 @@ struct Actions {
     thread_details: Option<Action>,
     diff_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_close: Option<Rc<dyn Fn() -> bool>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    tab_drag_cancel: Option<Rc<dyn Fn() -> bool>>,
     right_panel_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
@@ -171,6 +173,13 @@ impl ShellKeys {
                     }
                 }
                 if plain_escape {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        let drag = actions.borrow().tab_drag_cancel.clone();
+                        if drag.is_some_and(|cancel| cancel()) {
+                            return true;
+                        }
+                    }
                     let modal = actions.borrow().modal_dismiss.clone();
                     if modal.is_some_and(|modal| modal()) {
                         return true;
@@ -303,6 +312,11 @@ impl ShellKeys {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_right_panel_maximize(&self, action: Option<Rc<dyn Fn() -> bool>>) {
         self.actions.borrow_mut().right_panel_maximize = action;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_tab_drag_cancel(&self, cancel: Rc<dyn Fn() -> bool>) {
+        self.actions.borrow_mut().tab_drag_cancel = Some(cancel);
     }
 
     pub fn set_thread_view(&self, find: Option<Action>, details: Option<Action>) {
