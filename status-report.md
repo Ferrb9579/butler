@@ -921,3 +921,7 @@ The local profile now saves a thread's requested drawer height only after a comp
 ### Capped drawer restart regression
 
 The mounted restart check now measures separate 380px and 315px saved heights. Opening the first in a shorter desktop window caps its visible extent, but pressing and releasing the resize grip without movement does not overwrite the taller preference. Growing the window recovers 380px, and the second thread retains 315px. The existing last-close reset check remains. Locked build, formatting and 531 default tests passed (6 opt-in skips).
+
+### Incular pin: ee2f904
+
+Updated to the observed Incular Git master commit `ee2f904d2745a235647716619443cdb83d7f0c8a`, including retained render/root-composition tests and detached platform view scheduling. The locked build, formatting, all 531 default tests, and the drawer capture gate replay passed (6 opt-in Rust skips).
