@@ -11,6 +11,8 @@ const ADD_PROJECT_BASE_FILE: &str = "add-project-base-directory";
 const CLONE_HOST_LAYOUT_FILE: &str = "clone-into-host-folders";
 const PREFERRED_EDITOR_FILE: &str = "preferred-editor-v1";
 const BASE_DIRECTORY_LIMIT: usize = 128 * 1024;
+const RIGHT_PANELS_FILE: &str = "right-panels-v1.json";
+const RIGHT_PANELS_LIMIT: u64 = 1024 * 1024;
 const DIFF_SELECTIONS_FILE: &str = "diff-selections-v1.json";
 const DIFF_SELECTIONS_LIMIT: u64 = 1024 * 1024;
 const KEYBINDING_CONFIG_FILE: &str = "keybindings.json";
@@ -90,6 +92,107 @@ impl FilePaneWidths {
     }
 }
 
+/// Durable local right-panel state. Do not store file bytes, a pending
+/// reveal line, find state, focus, current pointer state, or secret data.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum SavedRightSurface {
+    File { path: PathBuf },
+    Folder { path: PathBuf, trail: PathBuf },
+    Diff,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedRightPanel {
+    pub root: PathBuf,
+    pub thread: uuid::Uuid,
+    pub surfaces: Vec<SavedRightSurface>,
+    pub active: Option<usize>,
+    pub hidden: bool,
+    pub maximized: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedRightPanels {
+    panels: Vec<SavedRightPanel>,
+}
+
+impl SavedRightPanel {
+    const MAX_SURFACES: usize = 128;
+
+    fn valid(&self) -> bool {
+        if !self.root.is_absolute()
+            || !self
+                .root
+                .to_str()
+                .is_some_and(|root| root.len() <= 4096 && !root.contains('\0'))
+            || self.surfaces.len() > Self::MAX_SURFACES
+            || self
+                .active
+                .is_some_and(|active| active >= self.surfaces.len())
+            || self.maximized && (self.hidden || self.active.is_none())
+        {
+            return false;
+        }
+        let mut paths = std::collections::BTreeSet::new();
+        let mut diff = false;
+        self.surfaces.iter().all(|surface| match surface {
+            SavedRightSurface::File { path } => valid_tree_relative(path) && paths.insert(path),
+            SavedRightSurface::Folder { path, trail } => {
+                (path.as_os_str().is_empty() || valid_tree_relative(path))
+                    && (trail.as_os_str().is_empty() || valid_tree_relative(trail))
+                    && trail.starts_with(path)
+                    && paths.insert(path)
+            }
+            SavedRightSurface::Diff => !std::mem::replace(&mut diff, true),
+        })
+    }
+}
+
+impl SavedRightPanels {
+    const MAX_SCOPES: usize = 128;
+
+    fn valid(&self) -> bool {
+        let mut scopes = std::collections::BTreeSet::new();
+        self.panels.len() <= Self::MAX_SCOPES
+            && self
+                .panels
+                .iter()
+                .all(|panel| panel.valid() && scopes.insert((&panel.root, panel.thread)))
+    }
+
+    pub fn get(&self, root: &Path, thread: uuid::Uuid) -> Option<&SavedRightPanel> {
+        self.panels
+            .iter()
+            .find(|panel| panel.root == root && panel.thread == thread)
+    }
+
+    /// Returns whether the durable view changed. An empty default view
+    /// removes the entry while an explicitly hidden view remains saved.
+    pub fn set(&mut self, panel: SavedRightPanel) -> io::Result<bool> {
+        if !panel.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid right panel.",
+            ));
+        }
+        let previous = self.get(&panel.root, panel.thread);
+        let empty = panel.surfaces.is_empty() && !panel.hidden;
+        if previous == Some(&panel) || previous.is_none() && empty {
+            return Ok(false);
+        }
+        self.panels
+            .retain(|prior| prior.root != panel.root || prior.thread != panel.thread);
+        if !empty {
+            self.panels.push(panel);
+            if self.panels.len() > Self::MAX_SCOPES {
+                self.panels.remove(0);
+            }
+        }
+        Ok(true)
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FileTreeExpansion {
     root: PathBuf,
@@ -103,7 +206,9 @@ const FILE_TREE_FOLDER_LIMIT: usize = 256;
 
 fn valid_tree_relative(path: &Path) -> bool {
     !path.as_os_str().is_empty()
-        && path.to_str().is_some_and(|p| p.len() <= 4096)
+        && path
+            .to_str()
+            .is_some_and(|p| p.len() <= 4096 && !p.contains('\0'))
         && path
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(name) if name != ".git"))
@@ -431,6 +536,43 @@ impl Profile {
                 DiffLayout::Split => b"split",
             },
         )
+    }
+
+    pub fn saved_right_panels(&self) -> io::Result<SavedRightPanels> {
+        let file = match File::open(self.directory.join(RIGHT_PANELS_FILE)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(error) => return Err(error),
+        };
+        let mut data = Vec::new();
+        file.take(RIGHT_PANELS_LIMIT + 1).read_to_end(&mut data)?;
+        if data.len() as u64 <= RIGHT_PANELS_LIMIT
+            && let Ok(panels) = serde_json::from_slice::<SavedRightPanels>(&data)
+            && panels.valid()
+        {
+            return Ok(panels);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid saved right panels.",
+        ))
+    }
+
+    pub fn save_right_panels(&self, panels: &SavedRightPanels) -> io::Result<()> {
+        if !panels.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid right panels.",
+            ));
+        }
+        let data = serde_json::to_vec(panels)?;
+        if data.len() as u64 > RIGHT_PANELS_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Right panel storage limit exceeded.",
+            ));
+        }
+        self.write_setting(RIGHT_PANELS_FILE, &data)
     }
 
     pub fn diff_selections(&self) -> io::Result<crate::diff_selection::DiffSelections> {
@@ -869,6 +1011,107 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn local_right_panels_restore_independent_order_without_preview_state() {
+        use SavedRightSurface::{Diff, File, Folder};
+        let root = TestRoot::create();
+        let profile = Profile::new(&root.0);
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+        let project = root.0.join("workspace");
+        let first = SavedRightPanel {
+            root: project.clone(),
+            thread: a,
+            surfaces: vec![
+                File {
+                    path: "src/project-note.txt".into(),
+                },
+                Diff,
+                Folder {
+                    path: "src".into(),
+                    trail: "src/project-note.txt".into(),
+                },
+            ],
+            active: Some(1),
+            hidden: false,
+            maximized: true,
+        };
+        let other = SavedRightPanel {
+            root: project.clone(),
+            thread: b,
+            surfaces: vec![],
+            active: None,
+            hidden: true,
+            maximized: false,
+        };
+        let mut state = profile.saved_right_panels().unwrap();
+        assert!(state.set(first.clone()).unwrap());
+        assert!(state.set(other.clone()).unwrap());
+        assert!(!state.set(first.clone()).unwrap());
+        profile.save_right_panels(&state).unwrap();
+        let reopened = Profile::new(&root.0).saved_right_panels().unwrap();
+        assert_eq!(reopened.get(&project, a), Some(&first));
+        assert_eq!(reopened.get(&project, b), Some(&other));
+        assert!(reopened.get(&project.join("another"), a).is_none());
+    }
+
+    #[test]
+    fn local_right_panel_storage_rejects_escaping_paths_and_invalid_state() {
+        let root = TestRoot::create();
+        let profile = Profile::new(&root.0);
+        let mut panel = SavedRightPanel {
+            root: root.0.join("workspace"),
+            thread: uuid::Uuid::new_v4(),
+            surfaces: vec![SavedRightSurface::Diff],
+            active: Some(0),
+            hidden: false,
+            maximized: false,
+        };
+        let mut state = profile.saved_right_panels().unwrap();
+        state.set(panel.clone()).unwrap();
+        for path in [
+            "../private.txt",
+            ".git/config",
+            "src/../../private.txt",
+            "nul\0.txt",
+            "",
+        ] {
+            panel
+                .surfaces
+                .push(SavedRightSurface::File { path: path.into() });
+            assert_eq!(
+                state.set(panel.clone()).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            panel.surfaces.pop();
+        }
+        panel.surfaces.push(SavedRightSurface::Diff);
+        assert_eq!(
+            state.set(panel.clone()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        panel.surfaces.pop();
+        panel.active = Some(1);
+        assert_eq!(
+            state.set(panel.clone()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        panel.active = Some(0);
+        panel.hidden = true;
+        panel.maximized = true;
+        let corrupt = SavedRightPanels {
+            panels: vec![panel],
+        };
+        let bytes = serde_json::to_vec(&corrupt).unwrap();
+        let path = root.0.join(RIGHT_PANELS_FILE);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            profile.saved_right_panels().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

@@ -95,6 +95,64 @@ pub(crate) struct Scope {
     pub thread: Uuid,
 }
 
+/// Connect the profile snapshot only to live, validated local thread IDs.
+pub(crate) struct Persistence {
+    store: Option<(
+        butler::profile::Profile,
+        std::cell::RefCell<butler::profile::SavedRightPanels>,
+    )>,
+    restored: std::cell::RefCell<BTreeSet<Scope>>,
+}
+
+impl Persistence {
+    pub fn new(profile: Option<butler::profile::Profile>) -> Self {
+        let store = profile.and_then(|profile| match profile.saved_right_panels() {
+            Ok(state) => Some((profile, std::cell::RefCell::new(state))),
+            Err(error) => {
+                eprintln!("Could not read saved right panels: {error}");
+                None
+            }
+        });
+        Self {
+            store,
+            restored: Default::default(),
+        }
+    }
+
+    pub fn sync(&self, scope: Scope, layout: &Layout, files: &crate::file_picker::Files) {
+        let Some((profile, saved)) = &self.store else {
+            return;
+        };
+        if self.restored.borrow_mut().insert(scope.clone()) {
+            let previous = saved.borrow().get(&scope.root, scope.thread).cloned();
+            if let Some(panel) = previous {
+                files.restore_panel(&panel, layout);
+            }
+        }
+        let panel = files.saved_panel(&scope, layout);
+        let mut pending = {
+            let state = saved.borrow();
+            match state.get(&scope.root, scope.thread) {
+                Some(previous) if previous == &panel => return,
+                None if panel.surfaces.is_empty() && !panel.hidden => return,
+                _ => state.clone(),
+            }
+        };
+        match pending.set(panel) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                eprintln!("Could not snapshot the right panel: {error}");
+                return;
+            }
+        }
+        match profile.save_right_panels(&pending) {
+            Ok(()) => *saved.borrow_mut() = pending,
+            Err(error) => eprintln!("Could not save the right panel: {error}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Layout {
     maximized: Signal<BTreeSet<Scope>>,
@@ -159,6 +217,20 @@ impl Layout {
         let mut hidden = self.hidden.get();
         if hidden.insert(scope.clone()) {
             self.hidden.set(hidden);
+        }
+    }
+
+    pub(crate) fn restore(&self, scope: &Scope, hidden: bool, maximized: bool) {
+        if hidden {
+            self.hide(scope);
+        } else {
+            self.show(scope);
+            if maximized {
+                let mut state = self.maximized.get();
+                if state.insert(scope.clone()) {
+                    self.maximized.set(state);
+                }
+            }
         }
     }
 

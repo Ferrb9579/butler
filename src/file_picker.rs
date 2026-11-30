@@ -654,6 +654,176 @@ impl Files {
         self
     }
 
+    pub(crate) fn saved_panel(
+        &self,
+        scope: &crate::right_panel_layout::Scope,
+        layout: &crate::right_panel_layout::Layout,
+    ) -> butler::profile::SavedRightPanel {
+        use butler::profile::{SavedRightPanel, SavedRightSurface};
+        let selected = self
+            .selected_files
+            .get()
+            .into_iter()
+            .find(|key| key.in_scope(&scope.root, Some(scope.thread)));
+        let mut active = None;
+        let mut surfaces = self
+            .opened
+            .get()
+            .iter()
+            .filter(|tab| tab.key.in_scope(&scope.root, Some(scope.thread)))
+            .enumerate()
+            .map(|(index, tab)| {
+                if selected.as_ref() == Some(&tab.key) {
+                    active = Some(index);
+                }
+                match tab.folder_trail() {
+                    Some(trail) => SavedRightSurface::Folder {
+                        path: tab.key.path.clone(),
+                        trail: trail.to_owned(),
+                    },
+                    None => SavedRightSurface::File {
+                        path: tab.key.path.clone(),
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        if let Some((diff_active, index)) = self
+            .mixed_review
+            .as_ref()
+            .and_then(|review| review.saved_tab(scope.thread, &scope.root, surfaces.len()))
+        {
+            let index = index.min(surfaces.len());
+            surfaces.insert(index, SavedRightSurface::Diff);
+            active = if diff_active {
+                Some(index)
+            } else {
+                active.map(|active| active + usize::from(index <= active))
+            };
+        }
+        let control = layout.control(scope.clone(), 1.0, false);
+        SavedRightPanel {
+            root: scope.root.clone(),
+            thread: scope.thread,
+            surfaces,
+            active,
+            hidden: control.hidden(),
+            maximized: active.is_some() && control.maximized(),
+        }
+    }
+
+    /// Call once for a verified registered local root and saved active
+    /// thread. This queues ordinary anchored reads, never an editor reveal
+    /// or an Add command (which changes Diff scope).
+    pub(crate) fn restore_panel(
+        &self,
+        panel: &butler::profile::SavedRightPanel,
+        layout: &crate::right_panel_layout::Layout,
+    ) {
+        use butler::profile::SavedRightSurface::{Diff, File, Folder};
+        let scope = crate::right_panel_layout::Scope {
+            root: panel.root.clone(),
+            thread: panel.thread,
+        };
+        let mut opened = self.opened.get();
+        let mut choices = Vec::new();
+        let mut file_index = 0;
+        let mut diff = None;
+        for (index, surface) in panel.surfaces.iter().enumerate() {
+            let (path, folder) = match surface {
+                File { path }
+                    if project_file_views::saved_view_exists(&scope.root, path, false) =>
+                {
+                    (path, None)
+                }
+                Folder { path, trail }
+                    if project_file_views::saved_view_exists(&scope.root, path, true) =>
+                {
+                    (
+                        path,
+                        Some(
+                            if project_file_views::saved_view_exists(&scope.root, trail, false)
+                                || project_file_views::saved_view_exists(&scope.root, trail, true)
+                            {
+                                trail
+                            } else {
+                                path
+                            },
+                        ),
+                    )
+                }
+                Diff if self.mixed_review.is_some()
+                    && std::fs::symlink_metadata(scope.root.join(".git"))
+                        .is_ok_and(|entry| entry.is_dir() || entry.is_file()) =>
+                {
+                    diff = Some((index, file_index));
+                    choices.push((index, None));
+                    continue;
+                }
+                _ => continue,
+            };
+            let key = FileKey {
+                root: scope.root.clone(),
+                thread: Some(scope.thread),
+                path: path.clone(),
+            };
+            let body = if let Some(trail) = folder {
+                Loading::Ready(Rc::new(PaneContent::Folder(trail.clone())))
+            } else {
+                Loading::Pending
+            };
+            let id = self.file_generation.get().wrapping_add(1);
+            self.file_generation.set(id);
+            opened.push(Rc::new(OpenedFile {
+                key: key.clone(),
+                id,
+                line: None,
+                from_markdown_link: false,
+                body,
+            }));
+            self.preview_scrolls
+                .borrow_mut()
+                .insert(key.clone(), FileViewport::default());
+            if folder.is_none() {
+                self.pending_file.borrow_mut().push(PendingFile {
+                    id,
+                    key: key.clone(),
+                    line: None,
+                });
+            }
+            choices.push((index, Some(key)));
+            file_index += 1;
+        }
+        // An unavailable active path falls right, then left, like Close.
+        let active = panel.active.and_then(|requested| {
+            choices
+                .iter()
+                .find(|(index, _)| *index >= requested)
+                .or_else(|| choices.last())
+        });
+        if let Some((_, Some(key))) = active {
+            let mut selected = self.selected_files.get();
+            selected.push(key.clone());
+            self.selected_files.set(selected);
+        } else if let Some((_, Some(key))) = choices.iter().find(|(_, key)| key.is_some()) {
+            // Keep a mounted file fallback behind an active Diff.
+            let mut selected = self.selected_files.get();
+            selected.push(key.clone());
+            self.selected_files.set(selected);
+        }
+        if let Some((original, position)) = diff
+            && let Some(review) = &self.mixed_review
+        {
+            review.restore_tab(
+                scope.thread,
+                &scope.root,
+                active.is_some_and(|(index, _)| *index == original),
+                position,
+            );
+        }
+        self.opened.set(opened);
+        layout.restore(&scope, panel.hidden, panel.maximized && active.is_some());
+    }
+
     /// Open the registered workspace root as a folder surface, not as a file
     /// preview. An empty relative path has no file bytes to load.
     pub fn open_root_folder(&self, root: PathBuf, thread: uuid::Uuid) {

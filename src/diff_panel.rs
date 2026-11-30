@@ -1186,6 +1186,24 @@ impl Pane {
         }
     }
 
+    pub(crate) fn saved_tab(
+        &self,
+        thread: Uuid,
+        root: &Path,
+        file_count: usize,
+    ) -> Option<(bool, usize)> {
+        self.mixed_tab_position(thread, root).or_else(|| {
+            self.owns_standalone(thread, root)
+                .then_some((true, file_count))
+        })
+    }
+
+    pub(crate) fn restore_tab(&self, thread: Uuid, root: &Path, active: bool, index: usize) {
+        // Restoration is not Add Diff: retain its scope and comparison base,
+        // and leave keyboard focus and deferred reveals alone.
+        self.set_mixed_tab(thread, root, (active, index));
+    }
+
     pub(crate) fn switch_mixed_tab(&self, thread: Uuid, root: &Path, review: bool) {
         if let Some((_, position)) = self.mixed_tab_position(thread, root) {
             self.set_mixed_tab(thread, root, (review, position));

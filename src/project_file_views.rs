@@ -309,6 +309,28 @@ fn root_descriptor(root: &Path) -> io::Result<rustix::fd::OwnedFd> {
     descend(fs::open("/", flags, Mode::empty())?, anchor)
 }
 
+/// Check a saved view against the registered project without reading its
+/// contents or following a symlink. Actual preview reads recheck the path.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn saved_view_exists(root: &Path, relative: &Path, folder: bool) -> bool {
+    use rustix::fs::{self, AtFlags, FileType};
+    if folder && relative.as_os_str().is_empty() {
+        return root_descriptor(root).is_ok();
+    }
+    let Ok((directory, leaf)) = anchored_target(root, relative) else {
+        return false;
+    };
+    let Ok(metadata) = fs::statat(&directory, leaf, AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    let expected = if folder {
+        FileType::Directory
+    } else {
+        FileType::RegularFile
+    };
+    FileType::from_raw_mode(metadata.st_mode) == expected
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std::fs::File, u64)> {
     use rustix::fs::{self, Mode, OFlags};

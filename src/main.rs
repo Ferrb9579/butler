@@ -214,6 +214,8 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let right_persistence = right_panel_layout::Persistence::new(profile.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -380,6 +382,17 @@ fn application_with_services(
                     root,
                 })
             });
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(target) = &commit_target {
+                right_persistence.sync(
+                    right_panel_layout::Scope {
+                        root: target.root.clone(),
+                        thread: target.thread,
+                    },
+                    &right_layout,
+                    &files,
+                );
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let commit_load = commit_session.poll(cx, commit_target.as_ref());
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8806,8 +8819,30 @@ mod ui_tests {
             sim.focus("Show Diff tab").unwrap();
             sim.focus("Diff scope: Changes").unwrap();
             sim.focus("Independent saved conversation.").unwrap();
+            sim.click("Diff scope: Changes").unwrap();
+            sim.click("Uncommitted").unwrap();
             sim.click("Open thread: Mixed review fixture").unwrap();
             assert!(sim.focus("Show Diff tab").is_err());
+            await_editor(&sim, "Edit file: workspace-note.txt");
+        });
+        drop(app);
+        let mut cold = application(
+            Some(state.clone()),
+            Some(tmp.0.clone()),
+            "Reopened offline review".into(),
+        )
+        .unwrap();
+        interact_with_frames(&mut cold, viewport, |sim| {
+            sim.click("Open thread: Independent review fixture")
+                .unwrap();
+            sim.focus("Show files").unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            sim.focus("Diff scope: Uncommitted").unwrap();
+            sim.focus("Independent saved conversation.").unwrap();
+            assert!(sim.focus("Show file: review-note.txt").is_err());
+            sim.click("Open thread: Mixed review fixture").unwrap();
+            assert!(sim.focus("Show Diff tab").is_err());
+            sim.focus("Show file: workspace-note.txt").unwrap();
             await_editor(&sim, "Edit file: workspace-note.txt");
         });
         assert_eq!(
@@ -8817,6 +8852,117 @@ mod ui_tests {
         assert_eq!(
             fs::read(root.join("workspace-note.txt")).unwrap(),
             b"A second unmodified file"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cold_local_thread_right_panels_restore_distinct_files_and_visibility() {
+        let temp = Fixture::new();
+        let state = temp.0.join("profile");
+        let root = temp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("north-note.txt"), "A north file").unwrap();
+        fs::write(root.join("south-note.txt"), "A south file").unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        let north = uuid::Uuid::new_v4();
+        let south = uuid::Uuid::new_v4();
+        for (id, label) in [(north, "North"), (south, "South")] {
+            ThreadStore::new(&state)
+                .save(&Conversation {
+                    id,
+                    workspace: Workspace::Local(project.root.clone()),
+                    prompt: format!("{label} thread"),
+                    reply: format!("{label} saved conversation."),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+        }
+        let viewport = Size::new(1280.0, 800.0);
+        let spawn =
+            || application(Some(state.clone()), Some(temp.0.clone()), "Fixture".into()).unwrap();
+        let mut first = spawn();
+        interact_with_frames(&mut first, viewport, |sim| {
+            for (label, file) in [("North", "north-note.txt"), ("South", "south-note.txt")] {
+                sim.click(&format!("Open thread: {label} thread")).unwrap();
+                sim.key_down(Code::ControlLeft).unwrap();
+                sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                    .unwrap();
+                sim.key_up(Code::ControlLeft).unwrap();
+                sim.type_text(file).unwrap();
+                assert!((0..100).any(|_| {
+                    if sim.focus(&format!("Open file: {file}")).is_ok() {
+                        return true;
+                    }
+                    thread::park_timeout(Duration::from_millis(8));
+                    false
+                }));
+                sim.press(Code::Enter).unwrap();
+                sim.focus(&format!("Show file: {file}")).unwrap();
+                if label == "North" {
+                    sim.click("Maximize panel").unwrap();
+                    sim.focus("Restore panel size").unwrap();
+                } else {
+                    sim.key_down(Code::ControlLeft).unwrap();
+                    sim.key_down(Code::AltLeft).unwrap();
+                    sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                        .unwrap();
+                    sim.key_up(Code::AltLeft).unwrap();
+                    sim.key_up(Code::ControlLeft).unwrap();
+                    sim.focus("South saved conversation.").unwrap();
+                    assert!(sim.focus("Show file: south-note.txt").is_err());
+                }
+            }
+        });
+        let saved = profile.saved_right_panels().unwrap();
+        assert!(saved.get(&project.root, north).unwrap().maximized);
+        assert!(saved.get(&project.root, south).unwrap().hidden);
+        drop(first);
+
+        let mut cold = spawn();
+        interact_with_frames(&mut cold, viewport, |sim| {
+            sim.click("Open thread: North thread").unwrap();
+            sim.focus("Show file: north-note.txt").unwrap();
+            sim.focus("Restore panel size").unwrap();
+            assert!(sim.focus("Show file: south-note.txt").is_err());
+            sim.click("Open thread: South thread").unwrap();
+            sim.focus("South saved conversation.").unwrap();
+            assert!(sim.focus("Show file: south-note.txt").is_err());
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Show file: south-note.txt").unwrap();
+            sim.focus("Maximize panel").unwrap();
+            assert!(sim.focus("Show file: north-note.txt").is_err());
+        });
+        drop(cold);
+        let outside = temp.0.join("outside.txt");
+        fs::write(&outside, "Outside the project").unwrap();
+        let pathname = root.join("north-note.txt");
+        let original = root.join("removed-north-note.txt");
+        fs::rename(&pathname, &original).unwrap();
+        std::os::unix::fs::symlink(&outside, &pathname).unwrap();
+        let mut after_path_change = spawn();
+        interact_with_frames(&mut after_path_change, viewport, |sim| {
+            sim.click("Open thread: North thread").unwrap();
+            sim.focus("North saved conversation.").unwrap();
+            assert!(sim.focus("Show file: north-note.txt").is_err());
+        });
+        assert_eq!(fs::read(&outside).unwrap(), b"Outside the project");
+        fs::remove_file(&pathname).unwrap();
+        fs::rename(&original, &pathname).unwrap();
+        assert_eq!(
+            fs::read(root.join("north-note.txt")).unwrap(),
+            b"A north file"
+        );
+        assert_eq!(
+            fs::read(root.join("south-note.txt")).unwrap(),
+            b"A south file"
         );
     }
 
