@@ -3017,6 +3017,58 @@ empty_launcher_files_ready() {
     ! settings_phrase "$frame" '315x36+740+417' 'Could not preview file' 11 >/dev/null
 }
 
+files_tab_icon_mask() {
+  # Same 16px close slot in the aligned root tab; threshold removes the
+  # noninteractive background and isolates dark vector ink.
+  "${transform[@]}" "$1" -crop '16x16+755+12' +repage -colorspace gray -alpha off -threshold 60% -depth 8 gray:"$2" || return 1
+  [[ "$(wc -c < "$2")" -eq 256 ]] || return 1
+  local ink
+  ink=$(LC_ALL=C tr -cd '\000' < "$2" | wc -c)
+  (( ink >= 4 && ink < 128 ))
+}
+
+capture_files_tab_hover_close() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
+  local saved="$prefix-files-before-hover.png" hover="$prefix-files-hover.png"
+  local away="$prefix-files-after-hover.png" closed="$prefix-files-after-close.png"
+  local marker="$prefix-files-hover-close-unverified"
+  touch "$marker" || return 1
+  xdotool mousemove --window "$window" 703 351 || return 1
+  sleep 0.3
+  "${capture[@]}" -window "$window" "$saved" || return 1
+  empty_launcher_files_ready "$saved" || return 1
+  files_tab_icon_mask "$saved" "$prefix-files-icon-normal.gray" || return 1
+  xdotool mousemove --window "$window" 787 20 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$hover" || return 1
+    files_tab_icon_mask "$hover" "$prefix-files-icon-over.gray" || return 1
+    if ! cmp -s "$prefix-files-icon-normal.gray" "$prefix-files-icon-over.gray"; then break; fi
+    sleep 0.2
+  done
+  (( tick < 10 )) || return 1
+  empty_launcher_files_ready "$hover" || return 1
+  xdotool mousemove --window "$window" 703 351 || return 1
+  sleep 0.3
+  "${capture[@]}" -window "$window" "$away" || return 1
+  files_tab_icon_mask "$away" "$prefix-files-icon-away.gray" || return 1
+  cmp -s "$prefix-files-icon-normal.gray" "$prefix-files-icon-away.gray" || return 1
+  xdotool mousemove --window "$window" 763 20 click 1 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$closed" || return 1
+    if thread_find_transcript "$app" "$closed" &&
+       ! empty_launcher_files_ready "$closed" &&
+       ! settings_phrase "$closed" '675x740+605+60' 'Open a surface' 11 >/dev/null &&
+       ! settings_phrase "$closed" '205x28+760+43' 'Search files' 7 gray 400% >/dev/null &&
+       ! settings_phrase "$closed" '535x350+745+75' 'decoy.txt' 11 >/dev/null; then
+      break
+    fi
+    sleep 0.3
+  done
+  (( tick < 12 )) || return 1
+  printf '%s\n' 'Root Files icon changed on title hover, recovered on exit, and the close slot left the original transcript.' >"$prefix-files-hover-close-notes.txt"
+  rm -f -- "$marker"
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3039,6 +3091,10 @@ capture_empty_launcher() {
   done
   (( tick < 12 )) || return 1
   printf '%s\n' 'Native input opened the empty launcher and its Files route from the saved thread.' > "$prefix-notes.txt"
+  # Preserve the verified opening comparison even if a new close test fails.
+  if ! capture_files_tab_hover_close "$window" "$app"; then
+    printf '%s\n' 'Root Files hover-close probe remained unverified.' >&2
+  fi
 }
 
 capture_file_panel_toggle() {

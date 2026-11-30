@@ -4278,6 +4278,32 @@ mod ui_tests {
         assert_eq!(store.load(thread.id).unwrap(), Some(thread));
     }
 
+    // Accessibility bounds clip against the viewport independently of the
+    // retained text transform. Scroll regression checks use the paint origin.
+    fn painted_text_runs(display: &incular::rendering::DisplayList) -> Vec<(Offset, Vec<u16>)> {
+        use incular::{core::Transform, rendering::PaintCommand};
+        let mut transforms = vec![Transform::IDENTITY];
+        let mut positions = Vec::new();
+        for command in display.commands() {
+            match command {
+                PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                }
+                PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                PaintCommand::GlyphRun { run, .. } => {
+                    positions.push((
+                        transforms.last().unwrap().transform_point(run.origin),
+                        run.glyphs.iter().map(|glyph| glyph.id).collect(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        positions
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn unwrapped_split_review_scrolls_each_code_lane_without_moving_either_gutter() {
@@ -4307,56 +4333,38 @@ mod ui_tests {
         .unwrap();
         let window = app.primary_window();
         let measure = |app: &mut Application| {
-            app.run_window_frame_at(
-                window,
-                Constraints::tight(Size::new(520.0, 180.0)),
-                std::time::Instant::now(),
-            )
-            .unwrap()
-            .unwrap();
-            let (send, receive) = std::sync::mpsc::channel();
-            app.dispatch(move |runtime| {
-                let tree = runtime.tree().semantics();
-                let mut ids = tree.roots().to_vec();
-                let mut parts = [None, None];
-                let mut gutters = Vec::new();
-                while let Some(id) = ids.pop() {
-                    if let Some(node) = tree.node(id) {
-                        let label = node
-                            .label
-                            .as_deref()
-                            .or(node.value.as_deref())
-                            .unwrap_or_default();
-                        if label.starts_with("LEFT_MARKER") {
-                            parts[0] = Some(node.bounds.origin.x);
-                        } else if label.starts_with("RIGHT_MARKER") {
-                            parts[1] = Some(node.bounds.origin.x);
-                        } else if label == "1" {
-                            gutters.push(node.bounds.origin.x);
-                        }
-                        ids.extend(node.children.iter().copied());
-                    }
-                }
-                gutters.sort_by(f32::total_cmp);
-                send.send((parts, gutters)).unwrap();
-            });
-            app.process_runtime_work();
-            receive.try_recv().unwrap()
+            let (display, _) = app
+                .run_window_frame_at(
+                    window,
+                    Constraints::tight(Size::new(520.0, 180.0)),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let runs = painted_text_runs(&display);
+            let lanes: Vec<_> = runs
+                .iter()
+                .filter(|(_, glyphs)| glyphs.len() > 100)
+                .map(|(origin, _)| origin.x)
+                .collect();
+            let gutters: Vec<_> = runs
+                .iter()
+                .filter(|(_, glyphs)| glyphs.len() == 1)
+                .map(|(origin, _)| origin.x)
+                .collect();
+            assert_eq!(lanes.len(), 2, "exactly two long fixture code lines");
+            assert_eq!(gutters.len(), 2, "exactly two single-digit fixture gutters");
+            (lanes, gutters)
         };
         let (before, gutters) = measure(&mut app);
-        assert_eq!(gutters.len(), 2);
-        let [Some(old_start), Some(new_start)] = before else {
-            panic!("no exact split lines: {before:?}")
-        };
+        let (old_start, new_start) = (before[0], before[1]);
         assert!(old_start < 100.0 && new_start > 260.0);
         interact(&mut app, |sim| {
             sim.move_mouse_to(Offset::new(125.0, 10.0)).unwrap();
             sim.scroll(Offset::new(120.0, 0.0)).unwrap();
         });
         let (after, same_gutters) = measure(&mut app);
-        let [Some(old_after), Some(new_after)] = after else {
-            panic!("code lanes missing after scroll: {after:?}")
-        };
+        let (old_after, new_after) = (after[0], after[1]);
         assert!(old_after + 50.0 < old_start, "{before:?} -> {after:?}");
         assert!((new_after - new_start).abs() <= 1.0);
         assert_eq!(same_gutters, gutters);
@@ -10012,9 +10020,10 @@ mod ui_tests {
         });
         let window = app.primary_window();
         let bounds = Constraints::tight(Size::new(1280.0, 800.0));
-        let measure = |app: &mut Application| {
+        let snapshot = |app: &mut Application| {
             app.process_runtime_work();
-            app.run_window_frame_at(window, bounds, Instant::now())
+            let (display, _) = app
+                .run_window_frame_at(window, bounds, Instant::now())
                 .unwrap()
                 .unwrap();
             let (send, receive) = std::sync::mpsc::channel();
@@ -10037,14 +10046,20 @@ mod ui_tests {
                 send.send(found).unwrap();
             });
             app.process_runtime_work();
-            receive
-                .try_recv()
-                .unwrap()
-                .expect("first column remains in frame")
+            (receive.try_recv().unwrap(), painted_text_runs(&display))
         };
-        let before = measure(&mut app);
-        let point = Offset::new(840.0, before.origin.y + 22.0);
-        let mut after = before;
+        let (initial, initial_runs) = snapshot(&mut app);
+        let initial = initial.expect("first column is accessible before scrolling");
+        let (before, header_glyphs) = initial_runs
+            .iter()
+            .find(|(origin, _)| {
+                (origin.x - initial.origin.x).abs() < 1.0
+                    && origin.y >= initial.origin.y
+                    && origin.y < initial.origin.y + initial.size.height
+            })
+            .expect("identify the first header's real paint run using initial accessible bounds");
+        let point = Offset::new(840.0, initial.origin.y + 22.0);
+        let mut after = *before;
         for dx in [-150.0, 150.0] {
             app.handle_window_event(WindowEvent::platform(
                 window,
@@ -10053,18 +10068,23 @@ mod ui_tests {
                     delta: Offset::new(dx, 0.0),
                 }),
             ));
-            after = measure(&mut app);
-            if (after.origin.x - before.origin.x).abs() > 20.0
-                || (after.size.width - before.size.width).abs() > 20.0
-            {
+            let (_, runs) = snapshot(&mut app);
+            after = runs
+                .iter()
+                .find(|(origin, glyphs)| {
+                    glyphs == header_glyphs && (origin.y - before.y).abs() < 0.5
+                })
+                .expect("the same header is retained and painted under the horizontal clip")
+                .0;
+            if after.x < before.x - 20.0 {
                 break;
             }
         }
         assert!(
-            after.origin.x < before.origin.x - 20.0 || after.size.width < before.size.width - 20.0,
-            "horizontal position did not move: {before:?} -> {after:?}"
+            after.x < before.x - 20.0,
+            "horizontal paint position did not move: {before:?} -> {after:?}"
         );
-        assert!((after.origin.y - before.origin.y).abs() < 0.5);
+        assert!((after.y - before.y).abs() < 0.5);
         assert_eq!(fs::read_to_string(file).unwrap(), source);
     }
 
