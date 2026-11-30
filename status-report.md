@@ -897,3 +897,7 @@ Updated to the observed Incular Git master commit `9b6fbd60494175774f016ab137b75
 ### Bottom terminal drawer
 
 Added the local saved-thread drawer as a separate terminal owner below the transcript. Platform Mod+J opens or hides it without shutting down its shell, and returning to a thread restores that thread's drawer state and in-memory height. The default is 280 pixels and a six-pixel top grip resizes it within the reference window cap and the local composer's minimum allowance. When both surfaces are open, focused terminal shortcuts affect their own owner. A mounted PTY fixture verifies independent right-panel and drawer sessions, real output surviving hide and thread switches, a 280→380 pixel drag, split routing, cancel/confirm, and last-close reset. Formatting, locked build and 530 default tests passed (6 opt-in skips). Exact multi-group sidebar styling, the measured expanded composer height, height persistence across app restarts, remote/draft scopes, touch resize, and paired native drawer captures remain open.
+
+### Incular pin: dac93ab
+
+Updated to the observed Incular Git master commit `dac93ab5bb18a11f14c41b1b6ff377ebe949459b` (typed action diagnostics, shader capture tests, and worker cleanup checks). The locked build, formatting and all 530 default tests passed, with 6 opt-in skips. No native screenshot parity claim.
