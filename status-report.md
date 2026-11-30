@@ -1004,3 +1004,7 @@ Added hover hints to the terminal split, new and close controls. They show the c
 
 - In pinned native run `46480655961`, the short T3 file filled only y80–175 in white, with the first active editor row at y88; Butler incorrectly filled the entire viewport and started the row at y80. Pierre's checked `1.7.0-beta.4` package uses 8px block spacing for a headerless file. The editable file now owns the white surface only at its visual row count plus 8px at each edge; the unused pane stays at the reference #fcfcfc.
 - A mounted file-palette regression checks the 8px active-line offset, finite two-line white paint, and unchanged automatic typing focus. Reveal and scrollbar calculations include the same block inset. Fresh paired native evidence is still pending.
+
+### Incular Git checkpoint
+
+- Retested exact Incular Git revision `072e14f911cd8a9f8c374d71cf6a2de6c88e3e5c`, which includes upstream mounted form registration/rebinding and reorder proxy updates. The locked build, 541 tests (six opt-in skips) and both synthetic capture gates passed. No new native form or drag parity is claimed.
