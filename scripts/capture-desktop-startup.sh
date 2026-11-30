@@ -3197,6 +3197,40 @@ capture_files_search_focus() {
   rm -f -- "$marker"
 }
 
+capture_files_tab_middle_close() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-middle-close" tick
+  local launcher="$prefix-launcher.png" before="$prefix-before.png" after="$prefix-after.png"
+  local marker="$prefix-unverified"
+  touch "$marker" || return 1
+  [[ -f "$out/$app-empty-launcher-files-hover-close-notes.txt" ]] || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+alt+b || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$launcher" || return 1
+    if settings_phrase "$launcher" '675x740+605+60' 'Open a surface' 11 >/dev/null; then break; fi
+    sleep .2
+  done
+  (( tick < 12 )) || return 1
+  xdotool key --clearmodifiers f || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$before" || return 1
+    if empty_launcher_files_ready "$before" && files_split_transcript "$app" "$before"; then break; fi
+    sleep .2
+  done
+  (( tick < 12 )) || return 1
+  xdotool mousemove --window "$window" 785 20 click 2 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$after" || return 1
+    if thread_find_transcript "$app" "$after" &&
+       ! empty_launcher_files_ready "$after" &&
+       ! settings_phrase "$after" '675x740+605+60' 'Open a surface' 11 >/dev/null &&
+       ! settings_phrase "$after" '535x350+745+75' 'decoy.txt' 11 >/dev/null; then break; fi
+    sleep .2
+  done
+  (( tick < 12 )) || return 1
+  printf '%s\n' 'Middle-clicked the reopened Files tab title. The explorer closed and the same conversation remained.' >"$prefix-notes.txt"
+  rm -f -- "$marker"
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3235,6 +3269,9 @@ capture_empty_launcher() {
   # Preserve the verified opening comparison even if a new close test fails.
   if ! capture_files_tab_hover_close "$window" "$app"; then
     printf '%s\n' 'Root Files hover-close probe remained unverified.' >&2
+  fi
+  if ! capture_files_tab_middle_close "$window" "$app"; then
+    printf '%s\n' 'Root Files middle-click close probe remained unverified.' >&2
   fi
 }
 

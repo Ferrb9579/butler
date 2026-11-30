@@ -8298,6 +8298,70 @@ mod ui_tests {
             sim.focus("Show files").unwrap();
             sim.focus("Show file: root-entry.txt").unwrap();
         });
+        // The root Files tab is selected and the regular file remains to
+        // its left. A genuine middle-button tap on that inactive tab must
+        // close only it; right click is not the same input.
+        use incular::core::{
+            InputEvent, PointerDeviceKind, PointerPhase, PointerSampleMetadata,
+            SECONDARY_POINTER_BUTTON, TERTIARY_POINTER_BUTTON,
+        };
+        use incular::platform::PlatformEvent;
+        let position = |app: &mut Application, label: &'static str| {
+            let (send, receive) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let tab = runtime.tree().semantics().iter().find_map(|(_, node)| {
+                    (node.label.as_deref() == Some(label)).then_some(node.bounds)
+                });
+                send.send(tab.unwrap()).unwrap();
+            });
+            app.process_runtime_work();
+            let tab = receive.try_recv().unwrap();
+            Offset::new(
+                tab.origin.x + tab.size.width * 0.5,
+                tab.origin.y + tab.size.height * 0.5,
+            )
+        };
+        let window = app.primary_window();
+        let click = |app: &mut Application, position, button| {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                app.handle_window_event(WindowEvent::platform(
+                    window,
+                    PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                        pointer: 0,
+                        device: 1,
+                        kind: PointerDeviceKind::Mouse,
+                        buttons: if phase == PointerPhase::Down {
+                            button
+                        } else {
+                            0
+                        },
+                        button: Some(button),
+                        sample: PointerSampleMetadata::default(),
+                        phase,
+                        position,
+                    }),
+                ));
+            }
+        };
+        let root_tab = position(&mut app, "Show files");
+        click(&mut app, root_tab, TERTIARY_POINTER_BUTTON);
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Show files").is_err());
+            sim.focus("Edit file: root-entry.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.click("Files").unwrap();
+        });
+        let file_tab = position(&mut app, "Show file: root-entry.txt");
+        click(&mut app, file_tab, SECONDARY_POINTER_BUTTON);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Show file: root-entry.txt").unwrap();
+        });
+        click(&mut app, file_tab, TERTIARY_POINTER_BUTTON);
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Show file: root-entry.txt").is_err());
+            sim.focus("Show files").unwrap();
+            sim.focus("Saved chat next to Files.").unwrap();
+        });
         assert_eq!(
             fs::read(root.join("root-entry.txt")).unwrap(),
             b"root file control"

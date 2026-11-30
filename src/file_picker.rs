@@ -1070,13 +1070,15 @@ impl Files {
                     format!("Show file: {}", key.path.display())
                 };
                 let active = key == selected;
+                let close_key = key.clone();
                 let select = self.clone();
                 let root_files_tab = key.path.as_os_str().is_empty()
                     && file
                         .folder_trail()
                         .is_some_and(|trail| trail.as_os_str().is_empty());
                 if root_files_tab {
-                    return self.root_files_tab(key, active);
+                    let tab = self.root_files_tab(key, active);
+                    return self.middle_click_file_tab(close_key, tab);
                 }
                 let color = if active { INK } else { MUTED };
                 let graphic = if folder {
@@ -1084,7 +1086,7 @@ impl Files {
                 } else {
                     file_preview_tab_icon(&key.path, 14.0, MUTED)
                 };
-                Button::with_child(
+                let tab = Button::with_child(
                     &semantic,
                     Row::new([graphic, preview_label(&name, 12.0, color)])
                         .spacing(6.0)
@@ -1103,8 +1105,8 @@ impl Files {
                             Color::TRANSPARENT
                         }),
                 )
-                .on_click(move || select.select_file(key.clone()))
-                .into()
+                .on_click(move || select.select_file(key.clone()));
+                self.middle_click_file_tab(close_key, tab.into())
             })
             .collect::<Vec<Widget>>();
         if let Some(thread) = thread {
@@ -1827,6 +1829,16 @@ impl Files {
         })
         .child(trigger)
         .into()
+    }
+
+    fn middle_click_file_tab(&self, key: FileKey, tab: Widget) -> Widget {
+        // T3 RightPanelTabs handles the middle-button auxiliary click,
+        // leaving the tab's normal activate/close actions separate.
+        let state = self.clone();
+        GestureDetector::new(tab)
+            .exclude_from_semantics(true)
+            .on_tertiary_tap_up(move |_| state.close_file(&key))
+            .into()
     }
 
     fn root_files_tab(&self, key: FileKey, active: bool) -> Widget {
