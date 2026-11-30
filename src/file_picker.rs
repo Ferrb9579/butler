@@ -148,6 +148,7 @@ pub struct Files {
     file_generation: Rc<Cell<u64>>,
     opened: Signal<Vec<Rc<OpenedFile>>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
+    mixed_review: Option<crate::diff_panel::Pane>,
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, FileViewport>>>,
     image_zoom: Signal<Vec<(FileKey, f32)>>,
@@ -205,6 +206,7 @@ impl Files {
             file_generation: Default::default(),
             opened: Signal::new(Vec::new()),
             panel_layout: None,
+            mixed_review: None,
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
             image_zoom: Signal::new(Vec::new()),
@@ -852,8 +854,15 @@ impl Files {
             explorer.reveal(&key.path);
         }
         selected.retain(|previous| !previous.in_scope(&key.root, key.thread));
+        let key_thread = key.thread;
+        let key_root = key.root.clone();
         selected.push(key);
         self.selected_files.set(selected);
+        if let Some(review) = &self.mixed_review
+            && let Some(thread) = key_thread
+        {
+            review.switch_mixed_tab(thread, &key_root, false);
+        }
     }
 
     /// Match the active right-surface close button, rather than closing
@@ -917,6 +926,11 @@ impl Files {
         {
             self.panel_resize.cancel();
             self.explorer_resize.cancel();
+            if let Some(review) = &self.mixed_review
+                && let Some(thread) = key.thread
+            {
+                review.switch_mixed_tab(thread, &key.root, true);
+            }
         }
         self.opened.set(tabs);
         self.selected_files.set(selected);
@@ -929,6 +943,24 @@ impl Files {
             eprintln!("Could not save file pane width: {error}");
         }
         self.widths.set(widths);
+    }
+
+    pub(crate) fn with_mixed_review(mut self, review: crate::diff_panel::Pane) -> Self {
+        self.mixed_review = Some(review);
+        self
+    }
+
+    pub(crate) fn mixed_review_title(&self, root: &Path, thread: uuid::Uuid) -> Option<Widget> {
+        if self.mixed_review.as_ref()?.mixed_tab_in(thread, root) != Some(true) {
+            return None;
+        }
+        let tabs = self
+            .opened
+            .get()
+            .into_iter()
+            .filter(|file| file.key.in_scope(root, Some(thread)))
+            .collect::<Vec<_>>();
+        Some(self.file_tabs_strip(root, Some(thread), &tabs, None).0)
     }
 
     pub fn panel_shell(
@@ -1021,6 +1053,121 @@ impl Files {
         blocks
     }
 
+    fn file_tabs_strip(
+        &self,
+        root: &Path,
+        thread: Option<uuid::Uuid>,
+        tabs: &[Rc<OpenedFile>],
+        selected: Option<&FileKey>,
+    ) -> (Widget, bool) {
+        let mut tab_buttons = tabs
+            .iter()
+            .map(|file| {
+                let key = file.key.clone();
+                let name = key
+                    .path
+                    .file_name()
+                    .map_or_else(|| "Files".into(), |name| name.to_string_lossy());
+                let folder = file.folder_trail().is_some();
+                let semantic = if folder {
+                    if key.path.as_os_str().is_empty() {
+                        "Show files".to_owned()
+                    } else {
+                        format!("Show folder: {}", key.path.display())
+                    }
+                } else {
+                    format!("Show file: {}", key.path.display())
+                };
+                let active = selected == Some(&key);
+                let close_key = key.clone();
+                let root_files_tab = key.path.as_os_str().is_empty()
+                    && file
+                        .folder_trail()
+                        .is_some_and(|trail| trail.as_os_str().is_empty());
+                let foreground = if active { INK } else { MUTED };
+                let graphic = if root_files_tab {
+                    icon("files", 12.0, foreground)
+                } else if folder {
+                    icon("folder-tree", 12.0, foreground)
+                } else {
+                    file_preview_tab_icon(&key.path, 12.0, foreground)
+                };
+                let close = if root_files_tab {
+                    "Close Files".to_owned()
+                } else if folder {
+                    format!("Close folder tab: {}", key.path.display())
+                } else {
+                    format!("Close file tab: {}", key.path.display())
+                };
+                let container = if root_files_tab {
+                    "Files tab".to_owned()
+                } else {
+                    format!("{} tab", name)
+                };
+                let labels = (name.into_owned(), semantic, close, container);
+                let tab = self.file_surface_tab(key, active, labels, graphic);
+                self.file_tab_menu(close_key, tab, !folder)
+            })
+            .collect::<Vec<Widget>>();
+        if let Some(thread) = thread {
+            if let Some(review) = self.mixed_review.as_ref()
+                && let Some(active) = review.mixed_tab_in(thread, root)
+            {
+                let review = review.clone();
+                let path = root.to_owned();
+                let close = review.clone();
+                let close_path = path.clone();
+                let middle_close = close.clone();
+                let middle_path = close_path.clone();
+                let tab = Self::panel_surface_tab(
+                    active,
+                    (
+                        "Diff".into(),
+                        "Show Diff tab".into(),
+                        "Close Diff tab".into(),
+                        "Diff tab".into(),
+                    ),
+                    icon("file-diff", 12.0, if active { INK } else { MUTED }),
+                    move || review.switch_mixed_tab(thread, &path, true),
+                    move || {
+                        close.close_for(thread, &close_path);
+                    },
+                );
+                tab_buttons.push(
+                    GestureDetector::new(tab)
+                        .exclude_from_semantics(true)
+                        .on_tertiary_tap_up(move |_| {
+                            middle_close.close_for(thread, &middle_path);
+                        })
+                        .into(),
+                );
+            }
+            tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
+        }
+        let has_root_files_tab = tabs.iter().any(|tab| {
+            tab.key.path.as_os_str().is_empty()
+                && tab
+                    .folder_trail()
+                    .is_some_and(|trail| trail.as_os_str().is_empty())
+        });
+        let tab_row = Row::new(tab_buttons)
+            .spacing(4.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center);
+        let tab_row: Widget = if has_root_files_tab {
+            // Center 24px root tab in the 40px toolbar without
+            // changing the toolbar controls or the horizontal scroll.
+            Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tab_row).into()
+        } else {
+            tab_row.into()
+        };
+        let tabs = incular::widgets::ScrollConfiguration::new(
+            SingleChildScrollView::new(tab_row).scroll_direction(Axis::Horizontal),
+        )
+        .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
+        (tabs.into(), has_root_files_tab)
+    }
+
     pub fn panel(
         &self,
         root: &Path,
@@ -1060,79 +1207,7 @@ impl Files {
                     .padding(EdgeInsets::ZERO),
             )
             .on_click(move || state.close_file(&close_key));
-        let mut tab_buttons = tabs
-            .iter()
-            .map(|file| {
-                let key = file.key.clone();
-                let name = key
-                    .path
-                    .file_name()
-                    .map_or_else(|| "Files".into(), |name| name.to_string_lossy());
-                let folder = file.folder_trail().is_some();
-                let semantic = if folder {
-                    if key.path.as_os_str().is_empty() {
-                        "Show files".to_owned()
-                    } else {
-                        format!("Show folder: {}", key.path.display())
-                    }
-                } else {
-                    format!("Show file: {}", key.path.display())
-                };
-                let active = key == selected;
-                let close_key = key.clone();
-                let root_files_tab = key.path.as_os_str().is_empty()
-                    && file
-                        .folder_trail()
-                        .is_some_and(|trail| trail.as_os_str().is_empty());
-                let foreground = if active { INK } else { MUTED };
-                let graphic = if root_files_tab {
-                    icon("files", 12.0, foreground)
-                } else if folder {
-                    icon("folder-tree", 12.0, foreground)
-                } else {
-                    file_preview_tab_icon(&key.path, 12.0, foreground)
-                };
-                let close = if root_files_tab {
-                    "Close Files".to_owned()
-                } else if folder {
-                    format!("Close folder tab: {}", key.path.display())
-                } else {
-                    format!("Close file tab: {}", key.path.display())
-                };
-                let container = if root_files_tab {
-                    "Files tab".to_owned()
-                } else {
-                    format!("{} tab", name)
-                };
-                let labels = (name.into_owned(), semantic, close, container);
-                let tab = self.file_surface_tab(key, active, labels, graphic);
-                self.file_tab_menu(close_key, tab, !folder)
-            })
-            .collect::<Vec<Widget>>();
-        if let Some(thread) = thread {
-            tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
-        }
-        let has_root_files_tab = tabs.iter().any(|tab| {
-            tab.key.path.as_os_str().is_empty()
-                && tab
-                    .folder_trail()
-                    .is_some_and(|trail| trail.as_os_str().is_empty())
-        });
-        let tab_row = Row::new(tab_buttons)
-            .spacing(4.0)
-            .main_axis_size(MainAxisSize::Min)
-            .cross_axis_alignment(CrossAxisAlignment::Center);
-        let tab_row: Widget = if has_root_files_tab {
-            // Center 24px root tab in the 40px toolbar without
-            // changing the toolbar controls or the horizontal scroll.
-            Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tab_row).into()
-        } else {
-            tab_row.into()
-        };
-        let tabs = incular::widgets::ScrollConfiguration::new(
-            SingleChildScrollView::new(tab_row).scroll_direction(Axis::Horizontal),
-        )
-        .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
+        let (tabs, has_root_files_tab) = self.file_tabs_strip(root, thread, &tabs, Some(&selected));
         let mut title_controls = vec![Widget::from(Expanded::new(tabs))];
         if let Some(presentation) = presentation {
             title_controls.push(presentation.widget());
@@ -1625,6 +1700,11 @@ impl Files {
         let state = self.clone();
         let show_disabled_diff = !std::fs::symlink_metadata(root.join(".git"))
             .is_ok_and(|entry| entry.is_dir() || entry.is_file());
+        let open_diff = if show_disabled_diff {
+            None
+        } else {
+            self.mixed_review.clone()
+        };
         let glyph = Builder::new(move |_| {
             let ink = if show_trigger_focus.get() {
                 Color::rgba(27, 78, 216, 255)
@@ -1686,7 +1766,11 @@ impl Files {
             });
         RawMenuAnchor::new(controller, move |_, bounds| {
             const WIDTH: f32 = 160.0;
-            let height = if show_disabled_diff { 66.0 } else { 38.0 };
+            let height = if show_disabled_diff || open_diff.is_some() {
+                66.0
+            } else {
+                38.0
+            };
             let x = bounds
                 .anchor_rect
                 .origin
@@ -1697,11 +1781,21 @@ impl Files {
             let open = state.clone();
             let root = root.clone();
             let action_close = close.clone();
+            let files_root = root.clone();
             let choose = Rc::new(move || {
                 action_close.close();
-                open.open_root_folder(root.clone(), thread);
+                open.open_root_folder(files_root.clone(), thread);
             });
             let choose_by_button = choose.clone();
+            let choose_diff: Option<Rc<dyn Fn()>> = open_diff.as_ref().map(|review| {
+                let review = review.clone();
+                let path = root.clone();
+                let close = close.clone();
+                Rc::new(move || {
+                    close.close();
+                    review.open_from_file_tabs(thread, path.clone());
+                }) as Rc<dyn Fn()>
+            });
             let row = |title: &'static str, shortcut: &'static str, glyph: &'static str| {
                 Button::with_child(
                     title,
@@ -1741,6 +1835,9 @@ impl Files {
                     "Diff is only available for server threads in Git repositories.",
                     disabled.into(),
                 ));
+            } else if let Some(run) = &choose_diff {
+                let run = run.clone();
+                rows.push(row("Diff", "D", "file-diff").on_click(move || run()).into());
             }
             let action = Column::new(rows);
             let dismiss = close.clone();
@@ -1767,6 +1864,17 @@ impl Files {
                             ) == Some('f') =>
                         {
                             choose();
+                            KeyEventResult::Handled
+                        }
+                        KeyboardKey::Character(key)
+                            if choose_diff.is_some()
+                                && crate::right_panel_layout::launcher_letter(
+                                    key,
+                                    event.code,
+                                    event.modifiers,
+                                ) == Some('d') =>
+                        {
+                            choose_diff.as_ref().unwrap()();
                             KeyEventResult::Handled
                         }
                         _ if matches!(
@@ -1842,33 +1950,51 @@ impl Files {
         let Some(index) = scoped.iter().position(|tab| tab == key) else {
             return;
         };
+        let review = self
+            .mixed_review
+            .as_ref()
+            .zip(key.thread)
+            .and_then(|(review, thread)| {
+                review
+                    .mixed_tab_in(thread, &key.root)
+                    .map(|active| (review, thread, active))
+            });
+        let close_review = || {
+            if let Some((review, thread, _)) = review {
+                review.close_for(thread, &key.root);
+            }
+        };
         use FileTabMenuAction::*;
         match action {
             CopyPath => self
                 .clipboard
                 .write(key.path.to_string_lossy().into_owned()),
             Close => self.close_file(key),
-            CloseOthers if scoped.len() > 1 => {
+            CloseOthers if scoped.len() > 1 || review.is_some() => {
                 self.select_file(key.clone());
+                close_review();
                 for tab in scoped.iter().filter(|tab| *tab != key) {
                     self.close_file(tab);
                 }
             }
-            CloseRight if index + 1 < scoped.len() => {
+            CloseRight if index + 1 < scoped.len() || review.is_some() => {
                 let removed = &scoped[index + 1..];
                 if self
                     .selected_files
                     .get()
                     .iter()
                     .any(|tab| removed.contains(tab))
+                    || review.is_some_and(|(_, _, active)| active)
                 {
                     self.select_file(key.clone());
                 }
+                close_review();
                 for tab in removed {
                     self.close_file(tab);
                 }
             }
             CloseAll => {
+                close_review();
                 for tab in scoped.iter().rev() {
                     self.close_file(tab);
                 }
@@ -1906,6 +2032,11 @@ impl Files {
                 .filter(|tab| tab.key.in_scope(&key.root, key.thread))
                 .collect();
             let at = scoped.iter().position(|tab| tab.key == key);
+            let mixed_review = state
+                .mixed_review
+                .as_ref()
+                .zip(key.thread)
+                .is_some_and(|(review, thread)| review.mixed_tab_in(thread, &key.root).is_some());
             const WIDTH: f32 = 168.0;
             let height = if copy_path { 150.0 } else { 122.0 };
             let point = bounds.position.unwrap_or(Offset::ZERO);
@@ -1922,12 +2053,12 @@ impl Files {
                 (
                     "Close others",
                     CloseOthers,
-                    at.is_some() && scoped.len() > 1,
+                    at.is_some() && (scoped.len() > 1 || mixed_review),
                 ),
                 (
                     "Close to the right",
                     CloseRight,
-                    at.is_some_and(|index| index + 1 < scoped.len()),
+                    at.is_some_and(|index| index + 1 < scoped.len() || mixed_review),
                 ),
                 ("Close all", CloseAll, at.is_some()),
             ]);
@@ -2048,12 +2179,29 @@ impl Files {
         labels: (String, String, String, String),
         file_graphic: Widget,
     ) -> Widget {
+        let select = self.clone();
+        let close = self.clone();
+        let close_key = key.clone();
+        Self::panel_surface_tab(
+            active,
+            labels,
+            file_graphic,
+            move || select.select_file(key.clone()),
+            move || close.close_file(&close_key),
+        )
+    }
+
+    fn panel_surface_tab(
+        active: bool,
+        labels: (String, String, String, String),
+        file_graphic: Widget,
+        select: impl Fn() + 'static,
+        close_action: impl Fn() + 'static,
+    ) -> Widget {
         let (caption, select_label, close_label, container_label) = labels;
         let foreground = if active { INK } else { MUTED };
         let tab_hover = Signal::new(false);
         let close_focus = Signal::new(false);
-        let close = self.clone();
-        let close_key = key.clone();
         let hover_icon = tab_hover.clone();
         let focus_icon = close_focus.clone();
         let graphic = Builder::new(move |_| {
@@ -2071,7 +2219,7 @@ impl Files {
                     .fixed_size(Size::new(16.0, 16.0))
                     .padding(EdgeInsets::ZERO),
             )
-            .on_click(move || close.close_file(&close_key));
+            .on_click(close_action);
         // Observe the existing close button's focus; this wrapper is not
         // another stop and does not intercept its keyboard activation.
         let close = Focus::new(close)
@@ -2080,7 +2228,6 @@ impl Files {
             .on_focus_change(move |focused| {
                 close_focus.set(focused);
             });
-        let select = self.clone();
         let title = Builder::new({
             let hover_title = tab_hover.clone();
             move |_| {
@@ -2094,7 +2241,7 @@ impl Files {
         let title = ActionSurface::with_child(title)
             .label(select_label)
             .mouse_cursor(MouseCursor::Click)
-            .on_press(move || select.select_file(key.clone()));
+            .on_press(select);
         let title: Widget = Container::new()
             .constraints(Constraints::new(0.0, 112.0, 0.0, 24.0))
             .child(title)
@@ -3201,6 +3348,43 @@ mod tests {
         assert_eq!(selected(thread), None);
         assert_eq!(names(other), [PathBuf::from("unrelated")]);
         assert_eq!(selected(other), Some("unrelated".into()));
+    }
+
+    #[test]
+    fn mixed_file_close_commands_scope_the_retained_diff_and_preserve_other_threads() {
+        let clipboard = crate::thread_details::ClipboardWriter::default();
+        let review = crate::diff_panel::Pane::new(None, clipboard.clone());
+        let files = Files::new(None, clipboard).with_mixed_review(review.clone());
+        let root = PathBuf::from("/example/project");
+        let thread = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let key = FileKey {
+            root: root.clone(),
+            thread: Some(thread),
+            path: "note.txt".into(),
+        };
+        files.open_path(root.clone(), Some(thread), key.path.clone(), None);
+        files.open_path(root.clone(), Some(other), "other.txt".into(), None);
+        review.open_from_file_tabs(thread, root.clone());
+        assert_eq!(review.mixed_tab_in(thread, &root), Some(true));
+        files.run_file_tab_menu(&key, FileTabMenuAction::CloseRight);
+        assert_eq!(review.mixed_tab_in(thread, &root), None);
+        assert!(files.selected_files.get().contains(&key));
+
+        review.open_from_file_tabs(thread, root.clone());
+        files.select_file(key.clone());
+        assert_eq!(review.mixed_tab_in(thread, &root), Some(false));
+        files.close_file(&key);
+        assert_eq!(review.mixed_tab_in(thread, &root), Some(true));
+        assert!(!files.opened.get().iter().any(|tab| tab.key == key));
+        assert!(
+            files
+                .opened
+                .get()
+                .iter()
+                .any(|tab| tab.key.in_scope(&root, Some(other)))
+        );
+        assert_eq!(review.mixed_tab_in(other, &root), None);
     }
 
     #[test]

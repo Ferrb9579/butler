@@ -709,6 +709,7 @@ impl PatchQueue {
 pub struct Pane {
     profile: Option<Profile>,
     owner: Signal<Option<Owner>>,
+    mixed_tab: Signal<Option<bool>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
@@ -768,6 +769,7 @@ impl Pane {
             ignore_whitespace: Signal::new(false),
             hide_test_files: Signal::new(hide_test_files),
             owner: Signal::new(None),
+            mixed_tab: Signal::new(None),
             panel_layout: None,
             select_commit: Signal::new(false),
             expanded: Signal::new(BTreeSet::new()),
@@ -1156,11 +1158,42 @@ impl Pane {
         self
     }
 
+    pub(crate) fn mixed_tab_in(&self, thread: Uuid, root: &Path) -> Option<bool> {
+        self.owner
+            .get()
+            .filter(|owner| owner.thread == thread && owner.root == root)
+            .and_then(|_| self.mixed_tab.get())
+    }
+
+    pub(crate) fn switch_mixed_tab(&self, thread: Uuid, root: &Path, review: bool) {
+        if self.mixed_tab_in(thread, root).is_some() {
+            self.mixed_tab.set(Some(review));
+        }
+    }
+
+    pub(crate) fn open_from_file_tabs(&self, thread: Uuid, root: PathBuf) {
+        let mut options = self.selection.get();
+        options.select_changes(thread);
+        if let Some(profile) = &self.profile
+            && let Err(error) = profile.save_diff_selections(&options)
+        {
+            eprintln!("Could not save diff selection: {error}");
+        }
+        self.selection.set(options);
+        if self.mixed_tab_in(thread, &root).is_some() {
+            self.switch_mixed_tab(thread, &root, true);
+        } else {
+            self.open(thread, root);
+            self.mixed_tab.set(Some(true));
+        }
+    }
+
     pub fn active_in(&self, scope: &crate::right_panel_layout::Scope) -> bool {
-        !self
-            .panel_layout
-            .as_ref()
-            .is_some_and(|layout| layout.hidden(scope))
+        self.mixed_tab_in(scope.thread, &scope.root) != Some(false)
+            && !self
+                .panel_layout
+                .as_ref()
+                .is_some_and(|layout| layout.hidden(scope))
             && self
                 .owner
                 .get()
@@ -1168,6 +1201,7 @@ impl Pane {
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
+        self.mixed_tab.set(None);
         if let Some(layout) = &self.panel_layout {
             layout.show(&crate::right_panel_layout::Scope {
                 root: root.clone(),
@@ -1227,6 +1261,7 @@ impl Pane {
         self.file_tree.reset_selection();
         self.scopes.close();
         self.owner.set(None);
+        self.mixed_tab.set(None);
         self.select_commit.set(false);
         self.expanded.set(BTreeSet::new());
     }
@@ -1314,6 +1349,29 @@ impl Pane {
         workspace_revision: u64,
         open_path: Rc<dyn Fn(&[u8])>,
         presentation: Option<&crate::right_panel_layout::Control>,
+    ) -> Option<Widget> {
+        self.widget_with_tabs(
+            cx,
+            thread,
+            root,
+            width,
+            workspace_revision,
+            open_path,
+            presentation,
+            None,
+        )
+    }
+
+    pub(crate) fn widget_with_tabs(
+        &self,
+        cx: &BuildContext,
+        thread: Option<&Conversation>,
+        root: Option<&Path>,
+        width: f32,
+        workspace_revision: u64,
+        open_path: Rc<dyn Fn(&[u8])>,
+        presentation: Option<&crate::right_panel_layout::Control>,
+        mixed_title: Option<Widget>,
     ) -> Option<Widget> {
         let owner = self.owner.get().filter(|owner| {
             root == Some(owner.root.as_path())
@@ -1477,11 +1535,18 @@ impl Pane {
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let mut title_controls = vec![Widget::from(tab), Expanded::new(SizedBox::shrink()).into()];
+        let mixed = mixed_title.is_some();
+        let mut title_controls = if let Some(title) = mixed_title {
+            vec![Widget::from(Expanded::new(title))]
+        } else {
+            vec![Widget::from(tab), Expanded::new(SizedBox::shrink()).into()]
+        };
         if let Some(presentation) = presentation {
             title_controls.push(presentation.widget());
         }
-        title_controls.push(close_button.into());
+        if !mixed {
+            title_controls.push(close_button.into());
+        }
         let tabs = Container::new()
             .height(40.0)
             .color(PAGE)

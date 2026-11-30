@@ -697,8 +697,10 @@ fn application_with_services(
                             })
                         });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let scoped_files = files.clone().with_mixed_review(diff_panel.clone());
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = project.as_ref().and_then(|row| {
-                    files.panel_shell(
+                    scoped_files.panel_shell(
                         &row.root,
                         &row.title(),
                         current.as_ref().map(|turn| turn.id),
@@ -716,7 +718,7 @@ fn application_with_services(
                     let registered = project.as_ref().map(|row| row.root.clone());
                     let open_root = registered.clone();
                     let open_thread = current.as_ref().map(|turn| turn.id);
-                    let open_files = files.clone();
+                    let open_files = scoped_files.clone();
                     let close_review = diff_panel.clone();
                     let open_path = Rc::new(move |path: &[u8]| {
                         if let Some(root) = &open_root {
@@ -726,24 +728,45 @@ fn application_with_services(
                                 std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)),
                                 None,
                             );
-                            close_review.close();
+                            if let Some(thread) = open_thread
+                                && close_review.mixed_tab_in(thread, root).is_some()
+                            {
+                                close_review.switch_mixed_tab(thread, root, false);
+                            } else {
+                                close_review.close();
+                            }
                         }
                     });
                     let width = (viewport.width * 0.42).clamp(360.0, 560.0);
-                    diff_panel
-                        .widget(
-                            cx,
-                            current.as_ref(),
-                            registered.as_deref(),
-                            right_control
-                                .as_ref()
-                                .map_or(width, |control| control.width(width)),
-                            registered
-                                .as_deref()
-                                .map_or(0, |root| files.workspace_revision(root)),
-                            open_path,
-                            right_control.as_ref(),
-                        )
+                    let mode = registered
+                        .as_ref()
+                        .zip(current.as_ref())
+                        .and_then(|(root, thread)| diff_panel.mixed_tab_in(thread.id, root));
+                    let mixed_title =
+                        registered
+                            .as_ref()
+                            .zip(current.as_ref())
+                            .and_then(|(root, thread)| {
+                                scoped_files.mixed_review_title(root, thread.id)
+                            });
+                    (mode != Some(false))
+                        .then(|| {
+                            diff_panel.widget_with_tabs(
+                                cx,
+                                current.as_ref(),
+                                registered.as_deref(),
+                                right_control
+                                    .as_ref()
+                                    .map_or(width, |control| control.width(width)),
+                                registered
+                                    .as_deref()
+                                    .map_or(0, |root| files.workspace_revision(root)),
+                                open_path,
+                                right_control.as_ref(),
+                                mixed_title,
+                            )
+                        })
+                        .flatten()
                         .or(file_panel)
                 };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8418,6 +8441,190 @@ mod ui_tests {
         assert_eq!(
             fs::read(root.join("root-entry.txt")).unwrap(),
             b"root file control"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_add_diff_restores_the_remembered_base_and_keeps_the_file_tab() {
+        use butler::diff_selection::DiffSelection;
+        use butler::workspace_branch::{ComparisonRef, ComparisonRefs};
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("mixed-project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("review-note.txt"), b"The original file").unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    "user.name=Butler Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "current"]);
+        git(&["add", "--", "review-note.txt"]);
+        git(&["commit", "-qm", "Disposable review seed"]);
+        git(&["branch", "stable"]);
+        git(&["branch", "main"]);
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        let thread = uuid::Uuid::new_v4();
+        let mut selection = profile.diff_selections().unwrap();
+        selection.select_base_ref(thread, Some("refs/heads/stable"));
+        selection.select_uncommitted(thread);
+        profile.save_diff_selections(&selection).unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: thread,
+                workspace: Workspace::Local(project.root),
+                prompt: "Mixed review fixture".into(),
+                reply: "Saved chat next to the file.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application_with_services(
+            Some(state),
+            Some(tmp.0.clone()),
+            "Offline mixed review".into(),
+            clone_runner::clone_https,
+            branch_lookup::Lookup::with_probe(|root| {
+                root.ends_with("mixed-project").then(|| "current".into())
+            }),
+            Some(diff_panel::ReviewServices {
+                comparison_refs: std::sync::Arc::new(|_| {
+                    Some(ComparisonRefs {
+                        head: "current".into(),
+                        automatic: Some("main".into()),
+                        local: vec![
+                            ComparisonRef {
+                                name: "main".into(),
+                                full: "refs/heads/main".into(),
+                                remote: None,
+                            },
+                            ComparisonRef {
+                                name: "stable".into(),
+                                full: "refs/heads/stable".into(),
+                                remote: None,
+                            },
+                        ],
+                        remote: vec![],
+                    })
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Mixed review fixture").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            assert!((0..100).any(|_| {
+                if sim.click("Open workspace file: review-note.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+            sim.focus("Show file: review-note.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            sim.focus("Show file: review-note.txt").unwrap();
+            assert_eq!(
+                profile.diff_selections().unwrap().selected(thread),
+                DiffSelection::Changes {
+                    base_ref: Some("refs/heads/stable".into())
+                }
+            );
+            sim.click("Show file: review-note.txt").unwrap();
+            assert!(sim.focus("Close diff").is_err());
+            sim.focus("Show Diff tab").unwrap();
+            sim.focus("Edit file: review-note.txt").unwrap();
+            sim.click("Close Diff tab").unwrap();
+            assert!(sim.focus("Show Diff tab").is_err());
+            sim.focus("Edit file: review-note.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            assert!(sim.focus("Close diff").is_err());
+            sim.focus("Close Diff tab").unwrap();
+            sim.press(Code::Enter).unwrap();
+            assert!(sim.focus("Show Diff tab").is_err());
+            sim.focus("Edit file: review-note.txt").unwrap();
+            sim.focus("Saved chat next to the file.").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.click("Show file: review-note.txt").unwrap();
+        });
+        use incular::platform::PlatformEvent;
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let bounds = runtime.tree().semantics().iter().find_map(|(_, node)| {
+                (node.label.as_deref() == Some("Show Diff tab")).then_some(node.bounds)
+            });
+            send.send(bounds.unwrap()).unwrap();
+        });
+        app.process_runtime_work();
+        let bounds = receive.try_recv().unwrap();
+        let position = Offset::new(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + bounds.size.height * 0.5,
+        );
+        let window = app.primary_window();
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 1,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Down {
+                        TERTIARY_POINTER_BUTTON
+                    } else {
+                        0
+                    },
+                    button: Some(TERTIARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position,
+                }),
+            ));
+        }
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Show Diff tab").is_err());
+            sim.focus("Edit file: review-note.txt").unwrap();
+            sim.focus("Saved chat next to the file.").unwrap();
+        });
+        assert_eq!(
+            fs::read(root.join("review-note.txt")).unwrap(),
+            b"The original file"
         );
     }
 
