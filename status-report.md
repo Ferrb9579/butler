@@ -873,3 +873,7 @@ The native comparison showed a black header and the tab 8 pixels too high. Appli
 ### Incular pin: d34d1f6
 
 Updated the Git dependency and lockfile to Incular master `d34d1f6d512f4e8709d4787a7ad636db987bb39b`. Upstream changes cover Navigator routing/restoration and ordered Overlay updates. Formatting, locked build and 523 default tests passed, with 6 opt-in skips. This does not change Butler's terminal implementation or establish native screenshot parity.
+
+### Terminal clipboard paste
+
+Added the pinned reference’s terminal paste chords: Command+V on macOS and Ctrl+Shift+V or Shift+Insert on Linux. The focused pane reads plain text from its window clipboard only after the shortcut; withdrawing focus or replacing the gesture discards an outstanding reply. Matched the exact shipped Ghostty byte encoding for LF, CRLF, UTF-8 and control bytes, using bracketed paste only when the child requests it. A paste is queued atomically with a 64 KiB encoded limit; no prefix reaches the PTY after size or queue rejection. A mounted in-memory clipboard and real PTY check both wire formats and the visible output. A second PTY test checks that an oversize paste is rejected and an 8 KiB paste finishes before subsequent input. Formatting, locked build and 526 default tests passed (6 opt-in skips). Native clipboard, context menu paste, text selection/copy, and paste beyond Butler's size limit are still open.

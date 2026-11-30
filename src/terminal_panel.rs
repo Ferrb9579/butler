@@ -9,12 +9,13 @@ use butler::{
         terminal_label,
     },
     terminal_view::{self, Geometry, Theme},
-    terminal_worker::{SessionStatus, TerminalWorker},
+    terminal_worker::{MAX_PASTE_BYTES, RejectedInput, SessionStatus, TerminalWorker},
 };
 use incular::{
     animation::scheduler::{
         FrameDeadlineHandle, current_system_frame_time, schedule_frame_deadline,
     },
+    platform::{TransferFormat, TransferReadRequest},
     prelude::*,
 };
 use portable_pty::{CommandBuilder, PtySize};
@@ -22,6 +23,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -33,6 +35,57 @@ const INITIAL: PtySize = PtySize {
 };
 const POLL: Duration = Duration::from_millis(32);
 
+#[derive(Clone, Default)]
+pub(crate) struct ClipboardBridge(Arc<OnceLock<UiDispatcher>>);
+
+impl ClipboardBridge {
+    pub fn bind(&self, dispatcher: UiDispatcher) {
+        let _ = self.0.set(dispatcher);
+    }
+
+    fn read(&self, delivery: Arc<Mutex<PasteRead>>) {
+        let Some(dispatcher) = self.0.get() else {
+            return;
+        };
+        let sequence = delivery.lock().unwrap().invalidate();
+        dispatcher.dispatch(move |runtime| {
+            if delivery.lock().unwrap().sequence != sequence {
+                return;
+            }
+            let Ok(transfer) =
+                runtime.read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+            else {
+                return;
+            };
+            let Ok(Some(text)) = transfer.plain_text_value() else {
+                return;
+            };
+            let mut delivery = delivery.lock().unwrap();
+            if delivery.sequence == sequence && !text.is_empty() {
+                delivery.result = Some(if text.len() > MAX_PASTE_BYTES {
+                    Err(RejectedInput::TooLarge)
+                } else {
+                    Ok(text.to_string())
+                });
+            }
+        });
+    }
+}
+
+#[derive(Default)]
+struct PasteRead {
+    sequence: u64,
+    result: Option<Result<String, RejectedInput>>,
+}
+
+impl PasteRead {
+    fn invalidate(&mut self) -> u64 {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.result = None;
+        self.sequence
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Panel {
     sessions: Rc<RefCell<BTreeMap<Scope, Workspace>>>,
@@ -41,6 +94,7 @@ pub(crate) struct Panel {
     sequence: Rc<Cell<u64>>,
     pending_close: Signal<Option<CloseRequest>>,
     close_preference: crate::terminal_close_setting::Preference,
+    clipboard: ClipboardBridge,
 }
 
 impl Default for Panel {
@@ -52,6 +106,7 @@ impl Default for Panel {
             sequence: Rc::default(),
             pending_close: Signal::new(None),
             close_preference: crate::terminal_close_setting::Preference::new(None),
+            clipboard: ClipboardBridge::default(),
         }
     }
 }
@@ -101,6 +156,8 @@ struct Session {
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
     input_backpressure: Signal<bool>,
+    paste_too_large: Signal<bool>,
+    paste_read: Arc<Mutex<PasteRead>>,
     deadline: RefCell<Option<FrameDeadlineHandle>>,
 }
 
@@ -146,11 +203,27 @@ impl Scrollbar {
 
 impl Session {
     fn write(&self, bytes: &[u8]) {
+        self.paste_too_large.set(false);
         let sent = self.worker.send(bytes);
         self.input_backpressure.set(matches!(
             sent,
             Err(butler::terminal_worker::RejectedInput::Full)
         ));
+    }
+
+    fn poll_paste(&self) {
+        let result = self.paste_read.lock().unwrap().result.take();
+        if let Some(result) = result.filter(|_| self.focus.has_primary_focus()) {
+            let sent = result.and_then(|text| {
+                let bracketed = self.grid.borrow().screen().bracketed_paste();
+                self.worker
+                    .send_paste(crate::terminal_paste::encode(&text, bracketed))
+            });
+            self.input_backpressure
+                .set(sent == Err(RejectedInput::Full));
+            self.paste_too_large
+                .set(sent == Err(RejectedInput::TooLarge));
+        }
     }
 
     fn scroll_to(&self, offset: usize) {
@@ -375,6 +448,7 @@ fn tick(session: &Rc<Session>) {
             s.changed.set(s.changed.get().wrapping_add(1));
         }
         let bytes = s.worker.drain(&mut s.grid.borrow_mut(), 16);
+        s.poll_paste();
         let status = s.worker.status();
         if *s.last_status.borrow() != status || bytes != 0 {
             *s.last_status.borrow_mut() = status.clone();
@@ -394,6 +468,11 @@ impl Panel {
         value: crate::terminal_close_setting::Preference,
     ) -> Self {
         self.close_preference = value;
+        self
+    }
+
+    pub fn with_clipboard(mut self, clipboard: ClipboardBridge) -> Self {
+        self.clipboard = clipboard;
         self
     }
 
@@ -500,6 +579,15 @@ impl Panel {
                            printf 'FixtureArrow:%s-%s-%s\n' "$1" "$2" "$3"
                            stty echo icanon
                            ;;
+                        m) stty -echo -icanon -icrnl -ixon min 1 time 1
+                           printf '\033[?2004hFixturePasteBracketed\n'
+                           set -- $(dd bs=1 count=16 2>/dev/null | od -An -tx1 -v)
+                           printf 'FixtureBracketed:'; printf '%s' "$@"; printf '\n'
+                           printf '\033[?2004lFixturePastePlain\n'
+                           set -- $(dd bs=1 count=4 2>/dev/null | od -An -tx1 -v)
+                           printf 'FixturePlain:%s\n' "$*"
+                           stty echo icanon icrnl ixon
+                           ;;
                         q|h|j|r|u|v) set -- $(stty size); printf 'FixtureSize%s:%sx%s\n' "$line" "$1" "$2" ;;
                         *) printf 'FixtureReply:%s\n' "$line" ;;
                     esac
@@ -525,6 +613,8 @@ impl Panel {
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
             input_backpressure: Signal::new(false),
+            paste_too_large: Signal::new(false),
+            paste_read: Arc::default(),
             deadline: RefCell::new(None),
         });
         tick(&session);
@@ -997,6 +1087,8 @@ impl Panel {
     fn viewport(&self, scope: &Scope, id: &str, session: Rc<Session>) -> Widget {
         let keyboard = session.clone();
         let wheel = session.clone();
+        let paste_scope = session.paste_read.clone();
+        let clipboard = self.clipboard.clone();
         let focus = session.focus.clone();
         let body = LayoutBuilder::new(move |_, constraints| {
             let _ = session.changed.get();
@@ -1019,6 +1111,7 @@ impl Panel {
             let notice = match &*status {
                 SessionStatus::Failed(_) => Some("Could not start terminal."),
                 SessionStatus::Exited(_) => Some("Terminal exited."),
+                _ if session.paste_too_large.get() => Some("Clipboard text is too large to paste."),
                 _ if session.input_backpressure.get() => {
                     Some("Terminal is busy. Type again when ready.")
                 }
@@ -1070,9 +1163,18 @@ impl Panel {
         )
         .node(focus)
         .include_semantics(false)
+        .on_focus_change(move |focused| {
+            if !focused {
+                paste_scope.lock().unwrap().invalidate();
+            }
+        })
         .on_key_event(move |focus, event| {
             if !event.state.is_down() || event.is_composing || !focus.has_primary_focus() {
                 return KeyEventResult::Ignored;
+            }
+            if is_paste_shortcut(&event, cfg!(target_os = "macos")) {
+                clipboard.read(keyboard.paste_read.clone());
+                return KeyEventResult::Handled;
             }
             if keyboard.history_key(&event) {
                 return KeyEventResult::Handled;
@@ -1084,6 +1186,19 @@ impl Panel {
             KeyEventResult::Handled
         });
         body.into()
+    }
+}
+
+fn is_paste_shortcut(event: &KeyboardEvent, mac: bool) -> bool {
+    let m = event.modifiers;
+    let v = event.code == Code::KeyV
+        || matches!(&event.key, KeyboardKey::Character(s) if s.eq_ignore_ascii_case("v"));
+    if mac {
+        v && m.meta()
+    } else if event.code == Code::Insert || event.key == KeyboardKey::Named(NamedKey::Insert) {
+        m.shift() && !m.ctrl() && !m.meta()
+    } else {
+        v && m.ctrl() && m.shift()
     }
 }
 

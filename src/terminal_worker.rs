@@ -17,6 +17,8 @@ use std::{
 };
 
 const CHUNK_BYTES: usize = 4096;
+/// Each explicit paste occupies one queue slot and is sent in order.
+pub const MAX_PASTE_BYTES: usize = 64 * 1024;
 const INPUT_QUEUE: usize = 32;
 const OUTPUT_QUEUE: usize = 32;
 const POLL_INTERVAL: Duration = Duration::from_millis(12);
@@ -114,6 +116,13 @@ impl TerminalWorker {
             return Err(RejectedInput::TooLarge);
         }
         self.submit(Input::Data(bytes.to_owned()))
+    }
+
+    pub fn send_paste(&self, encoded: Vec<u8>) -> Result<(), RejectedInput> {
+        if encoded.len() > MAX_PASTE_BYTES {
+            return Err(RejectedInput::TooLarge);
+        }
+        self.submit(Input::Data(encoded))
     }
 
     pub fn resize(&self, size: PtySize) -> Result<(), RejectedInput> {
@@ -237,7 +246,7 @@ fn work(
             return Ok(());
         }
         if let Some((data, sent)) = pending.as_mut() {
-            match terminal.write_input(&data[*sent..]) {
+            match terminal.write_input(&data[*sent..data.len().min(*sent + CHUNK_BYTES)]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => {
                     *sent += count;
@@ -342,6 +351,32 @@ mod tests {
             vt100::Color::Idx(2)
         );
         assert_eq!(worker.send(b"not allowed"), Err(RejectedInput::Closed));
+    }
+
+    #[test]
+    fn paste_larger_than_one_write_reaches_the_pty_before_following_input() {
+        let worker = TerminalWorker::start(
+            shell("stty -echo -icanon; printf 'paste-ready\\n'; dd bs=1 count=8192 2>/dev/null | wc -c; dd bs=1 count=3 2>/dev/null; printf '\\n'"),
+            size(24, 80),
+        ).unwrap();
+        let mut grid = TerminalGrid::new(24, 80).unwrap();
+        until(|| {
+            worker.drain(&mut grid, 8);
+            grid.screen().contents().contains("paste-ready")
+        });
+        assert_eq!(
+            worker.send_paste(vec![b'x'; MAX_PASTE_BYTES + 1]),
+            Err(RejectedInput::TooLarge)
+        );
+        worker.send_paste(vec![b'x'; 8192]).unwrap();
+        worker.send(b"end").unwrap();
+        until(|| {
+            worker.drain(&mut grid, 8);
+            worker.status() == SessionStatus::Exited(0) && worker.output_closed()
+        });
+        let text = grid.screen().contents();
+        assert!(text.lines().any(|line| line.trim() == "8192"), "{text}");
+        assert!(text.lines().any(|line| line == "end"), "{text}");
     }
 
     #[test]

@@ -64,6 +64,8 @@ mod tab_drag;
 mod terminal_close_setting;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_panel;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod terminal_paste;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
@@ -221,7 +223,11 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let terminals = terminal_panel::Panel::default().with_close_preference(terminal_close);
+    let terminal_clipboard = terminal_panel::ClipboardBridge::default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let terminals = terminal_panel::Panel::default()
+        .with_close_preference(terminal_close)
+        .with_clipboard(terminal_clipboard.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2081,6 +2087,8 @@ fn application_with_services(
     })?;
     app.dispatch(move |runtime| {
         details_clipboard.bind(runtime.dispatcher());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        terminal_clipboard.bind(runtime.dispatcher());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let _ = diff_tree_bridge.set(runtime.dispatcher());
     });
@@ -10725,6 +10733,114 @@ mod ui_tests {
             sim.scroll(Offset::new(0.0, -18.0)).unwrap();
         });
         wait_output(&mut app, "FixtureArrow:27-79-65");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_clipboard_chords_reach_the_real_pty_with_ghostty_encoding() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Terminal paste fixture".into(),
+                reply: "A saved thread.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let primary = if cfg!(target_os = "macos") {
+            Code::MetaLeft
+        } else {
+            Code::ControlLeft
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Terminal paste fixture").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.press_key(KeyboardKey::Character("m".into()), Code::KeyM)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        let window = app.primary_window();
+        let wait_output = |app: &mut Application, expected: &'static str| {
+            for _ in 0..180 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+                let (send, recv) = std::sync::mpsc::channel();
+                app.dispatch(move |runtime| {
+                    let nodes = runtime.tree().semantics();
+                    send.send(
+                        nodes
+                            .iter()
+                            .any(|(_, n)| n.label.as_deref() == Some(expected)),
+                    )
+                    .unwrap()
+                });
+                app.process_runtime_work();
+                if recv.try_recv().unwrap() {
+                    return;
+                }
+            }
+            panic!("terminal output never appeared: {expected}");
+        };
+        wait_output(&mut app, "FixturePasteBracketed");
+        app.dispatch(|runtime| runtime.set_clipboard_text("A\nB\x1b"));
+        app.process_runtime_work();
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal input").unwrap();
+            sim.key_down(primary).unwrap();
+            if !cfg!(target_os = "macos") {
+                sim.key_down(Code::ShiftLeft).unwrap();
+            }
+            sim.press_key(KeyboardKey::Character("v".into()), Code::KeyV)
+                .unwrap();
+            if !cfg!(target_os = "macos") {
+                sim.key_up(Code::ShiftLeft).unwrap();
+            }
+            sim.key_up(primary).unwrap();
+        });
+        wait_output(&mut app, "FixturePastePlain");
+        app.dispatch(|runtime| runtime.set_clipboard_text("C\nD\x7f"));
+        app.process_runtime_work();
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal input").unwrap();
+            if cfg!(target_os = "macos") {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("v".into()), Code::KeyV)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+            } else {
+                sim.key_down(Code::ShiftLeft).unwrap();
+                sim.press(Code::Insert).unwrap();
+                sim.key_up(Code::ShiftLeft).unwrap();
+            }
+        });
+        wait_output(&mut app, "FixturePlain:43 0d 44 20");
+        wait_output(
+            &mut app,
+            "FixtureBracketed:1b5b3230307e410a42201b5b3230317e",
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
