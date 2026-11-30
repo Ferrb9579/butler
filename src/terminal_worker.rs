@@ -1,0 +1,365 @@
+//! Worker-owned local terminal. Requests are bounded; Close is a separate
+//! signal that never has to wait behind pending PTY input or output.
+use crate::{
+    local_pty::{CancelOutput, LocalPty},
+    terminal_grid::TerminalGrid,
+};
+use portable_pty::{CommandBuilder, PtySize};
+use std::{
+    io::{self, Read},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+const CHUNK_BYTES: usize = 4096;
+const INPUT_QUEUE: usize = 32;
+const OUTPUT_QUEUE: usize = 32;
+const POLL_INTERVAL: Duration = Duration::from_millis(12);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionStatus {
+    Starting,
+    Running,
+    Exited(u32),
+    Failed(String),
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectedInput {
+    Closed,
+    Full,
+    TooLarge,
+    InvalidSize,
+}
+
+enum Input {
+    Data(Vec<u8>),
+    Resize(PtySize),
+}
+
+struct Shared {
+    closing: AtomicBool,
+    reader_done: AtomicBool,
+    status: Mutex<SessionStatus>,
+    cancel: Mutex<Option<CancelOutput>>,
+}
+
+pub struct TerminalWorker {
+    input: mpsc::SyncSender<Input>,
+    output: async_channel::Receiver<Vec<u8>>,
+    shared: Arc<Shared>,
+}
+
+impl TerminalWorker {
+    pub fn start(command: CommandBuilder, size: PtySize) -> io::Result<Self> {
+        // Keep the native viewport and the parser on the same valid bounds.
+        validate(size)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Invalid terminal size"))?;
+        let (input, input_queue) = mpsc::sync_channel(INPUT_QUEUE);
+        let (output_queue, output) = async_channel::bounded(OUTPUT_QUEUE);
+        let shared = Arc::new(Shared {
+            closing: AtomicBool::new(false),
+            reader_done: AtomicBool::new(false),
+            status: Mutex::new(SessionStatus::Starting),
+            cancel: Mutex::new(None),
+        });
+        let controller = shared.clone();
+        thread::Builder::new()
+            .name("butler-terminal-control".into())
+            .spawn(move || {
+                if let Err(error) = work(command, size, input_queue, &output_queue, &controller) {
+                    controller.set(SessionStatus::Failed(error.to_string()));
+                    controller.stop_reader();
+                    output_queue.close();
+                    if controller
+                        .cancel
+                        .lock()
+                        .expect("terminal cancel lock")
+                        .is_none()
+                    {
+                        controller.reader_done.store(true, Ordering::Release);
+                    }
+                }
+            })?;
+        Ok(Self {
+            input,
+            output,
+            shared,
+        })
+    }
+
+    pub fn status(&self) -> SessionStatus {
+        self.shared
+            .status
+            .lock()
+            .expect("terminal status lock")
+            .clone()
+    }
+
+    pub fn send(&self, bytes: &[u8]) -> Result<(), RejectedInput> {
+        if bytes.len() > CHUNK_BYTES {
+            return Err(RejectedInput::TooLarge);
+        }
+        self.submit(Input::Data(bytes.to_owned()))
+    }
+
+    pub fn resize(&self, size: PtySize) -> Result<(), RejectedInput> {
+        validate(size)?;
+        self.submit(Input::Resize(size))
+    }
+
+    fn submit(&self, input: Input) -> Result<(), RejectedInput> {
+        if self.shared.closing.load(Ordering::Acquire) {
+            return Err(RejectedInput::Closed);
+        }
+        self.input.try_send(input).map_err(|error| match error {
+            mpsc::TrySendError::Disconnected(_) => RejectedInput::Closed,
+            mpsc::TrySendError::Full(_) => RejectedInput::Full,
+        })
+    }
+
+    /// Feed ordered bytes into a persistent parser. Bound each call so
+    /// the renderer can coalesce notifications by frame.
+    pub fn drain(&self, grid: &mut TerminalGrid, chunks: usize) -> usize {
+        let mut received = 0;
+        for _ in 0..chunks.min(OUTPUT_QUEUE) {
+            let Ok(bytes) = self.output.try_recv() else {
+                break;
+            };
+            received += bytes.len();
+            grid.push(&bytes);
+        }
+        received
+    }
+
+    pub fn output_closed(&self) -> bool {
+        self.shared.reader_done.load(Ordering::Acquire) && self.output.is_empty()
+    }
+
+    pub fn close(&self) {
+        self.shared.closing.store(true, Ordering::Release);
+        // Unblock a reader parked on a full queue before waking poll.
+        self.output.close();
+        self.shared.stop_reader();
+    }
+}
+
+impl Drop for TerminalWorker {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Shared {
+    fn stop_reader(&self) {
+        if let Some(cancel) = self.cancel.lock().expect("terminal cancel lock").as_ref() {
+            cancel.cancel();
+        }
+    }
+
+    fn set(&self, status: SessionStatus) {
+        *self.status.lock().expect("terminal status lock") = status;
+    }
+}
+
+fn validate(size: PtySize) -> Result<(), RejectedInput> {
+    use crate::terminal_grid::{MAX_COLS, MAX_ROWS};
+    if (1..=MAX_ROWS).contains(&size.rows) && (1..=MAX_COLS).contains(&size.cols) {
+        Ok(())
+    } else {
+        Err(RejectedInput::InvalidSize)
+    }
+}
+
+fn work(
+    command: CommandBuilder,
+    size: PtySize,
+    input: mpsc::Receiver<Input>,
+    output: &async_channel::Sender<Vec<u8>>,
+    shared: &Arc<Shared>,
+) -> io::Result<()> {
+    if shared.closing.load(Ordering::Acquire) {
+        output.close();
+        shared.reader_done.store(true, Ordering::Release);
+        shared.set(SessionStatus::Closed);
+        return Ok(());
+    }
+    let (mut terminal, mut reader, cancel) = LocalPty::spawn_cancellable(command, size)?;
+    *shared.cancel.lock().expect("terminal cancel lock") = Some(cancel);
+    let bytes = output.clone();
+    let read_state = shared.clone();
+    let reader_thread = thread::Builder::new()
+        .name("butler-terminal-output".into())
+        .spawn(move || {
+            let mut buffer = [0; CHUNK_BYTES];
+            while let Ok(count) = reader.read(&mut buffer) {
+                if count == 0 || bytes.send_blocking(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+            bytes.close();
+            read_state.reader_done.store(true, Ordering::Release);
+        });
+    if let Err(error) = reader_thread {
+        shared.reader_done.store(true, Ordering::Release);
+        return Err(error);
+    }
+    shared.set(SessionStatus::Running);
+    let mut pending = None::<(Vec<u8>, usize)>;
+    loop {
+        if shared.closing.load(Ordering::Acquire) {
+            if let Some(cancel) = shared.cancel.lock().expect("terminal cancel lock").take() {
+                cancel.cancel();
+            }
+            terminal.close()?;
+            shared.set(SessionStatus::Closed);
+            return Ok(());
+        }
+        if let Some(exit) = terminal.try_wait()? {
+            // Scope the process and byte-stream lifetimes independently.
+            // The reader may still hold the last output or see a slave
+            // inherited by a descendant; explicit Close cancels it.
+            shared.set(SessionStatus::Exited(exit.exit_code()));
+            return Ok(());
+        }
+        if let Some((data, sent)) = pending.as_mut() {
+            match terminal.write_input(&data[*sent..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => {
+                    *sent += count;
+                    if *sent == data.len() {
+                        pending = None;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(POLL_INTERVAL)
+                }
+                Err(error) => return Err(error),
+            }
+            continue;
+        }
+        match input.recv_timeout(POLL_INTERVAL) {
+            Ok(command) => {
+                // Close can race with receive; never submit a queued line
+                // after the controller has observed its close request.
+                if shared.closing.load(Ordering::Acquire) {
+                    continue;
+                }
+                match command {
+                    Input::Data(data) if !data.is_empty() => pending = Some((data, 0)),
+                    Input::Data(_) => {}
+                    Input::Resize(size) => terminal.resize(size)?,
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                shared.closing.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn size(rows: u16, cols: u16) -> PtySize {
+        PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+
+    fn shell(script: &str) -> CommandBuilder {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.env_clear();
+        command.env("PATH", "/usr/bin:/bin");
+        command.args(["-c", script]);
+        command
+    }
+
+    fn until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "terminal worker fixture timed out"
+            );
+            thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    #[test]
+    fn real_terminal_worker_orders_resize_input_and_final_colored_output() {
+        let worker = TerminalWorker::start(
+            shell("IFS= read -r value; stty size; printf '\\033[32mseen:%s\\033[0m\\n' \"$value\"; exit 23"),
+            size(24, 80),
+        ).unwrap();
+        worker.resize(size(31, 92)).unwrap();
+        worker.send(b"fixture-input\n").unwrap();
+        assert_eq!(worker.resize(size(0, 92)), Err(RejectedInput::InvalidSize));
+        assert_eq!(
+            worker.send(&[0; CHUNK_BYTES + 1]),
+            Err(RejectedInput::TooLarge)
+        );
+        let mut grid = TerminalGrid::new(31, 92).unwrap();
+        until(|| {
+            worker.drain(&mut grid, 8);
+            worker.status() == SessionStatus::Exited(23) && worker.output_closed()
+        });
+        let contents = grid.screen().contents();
+        assert!(contents.contains("31 92\n"), "{contents}");
+        assert!(contents.contains("seen:fixture-input"), "{contents}");
+        let row = contents
+            .lines()
+            .position(|s| s == "seen:fixture-input")
+            .unwrap();
+        assert_eq!(
+            grid.screen().cell(row as u16, 0).unwrap().fgcolor(),
+            vt100::Color::Idx(2)
+        );
+        assert_eq!(worker.send(b"not allowed"), Err(RejectedInput::Closed));
+    }
+
+    #[test]
+    fn failed_shell_launch_is_visible_and_closes_the_byte_stream() {
+        let worker = TerminalWorker::start(
+            CommandBuilder::new("/butler-test-no-such-program"),
+            size(24, 80),
+        )
+        .unwrap();
+        until(|| matches!(worker.status(), SessionStatus::Failed(_)) && worker.output_closed());
+        assert_eq!(worker.send(b"unable to run"), Err(RejectedInput::Closed));
+    }
+
+    #[test]
+    fn close_reaps_the_shell_even_with_a_full_output_queue() {
+        let worker = TerminalWorker::start(
+            shell("while :; do printf 'bounded-terminal-output-saturation\\n'; done"),
+            size(24, 80),
+        )
+        .unwrap();
+        until(|| worker.output.len() == OUTPUT_QUEUE);
+        let start = Instant::now();
+        worker.close();
+        assert!(
+            start.elapsed() < Duration::from_millis(250),
+            "Close blocked the caller"
+        );
+        until(|| {
+            worker.status() == SessionStatus::Closed
+                && worker.shared.reader_done.load(Ordering::Acquire)
+        });
+        assert_eq!(worker.send(b"not allowed"), Err(RejectedInput::Closed));
+    }
+}

@@ -4,6 +4,7 @@ use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native
 use std::io::{self, Read, Write};
 
 pub type OutputReader = Box<dyn Read + Send>;
+type InputWriter = Box<dyn Write + Send>;
 
 /// A worker-friendly output reader. Its independent wake descriptor
 /// lets the UI request cancellation without joining a blocked reader.
@@ -51,7 +52,14 @@ impl Read for PollingOutput {
             let master_events = sources[1].revents();
             if !master_events.is_empty() {
                 match self.master.read(buffer) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        continue;
+                    }
                     // Linux reports EIO rather than zero after the last
                     // slave closes. Preserve a successful pending read.
                     Err(e)
@@ -71,7 +79,7 @@ impl Read for PollingOutput {
 
 pub struct LocalPty {
     // Close the input writer explicitly before dropping the master.
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Option<InputWriter>,
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
 }
@@ -81,19 +89,20 @@ impl LocalPty {
     /// nothing is read or executed from terminal output.
     pub fn spawn(command: CommandBuilder, size: PtySize) -> io::Result<(Self, OutputReader)> {
         Self::spawn_with(command, size, |master| {
-            master.try_clone_reader().map_err(pty_error)
+            let reader = master.try_clone_reader().map_err(pty_error)?;
+            let writer = master.take_writer().map_err(pty_error)?;
+            Ok((writer, reader))
         })
     }
 
     fn spawn_with<R>(
         command: CommandBuilder,
         size: PtySize,
-        output: impl FnOnce(&dyn MasterPty) -> io::Result<R>,
+        channels: impl FnOnce(&dyn MasterPty) -> io::Result<(InputWriter, R)>,
     ) -> io::Result<(Self, R)> {
         validate_size(size)?;
         let pair = native_pty_system().openpty(size).map_err(pty_error)?;
-        let reader = output(pair.master.as_ref())?;
-        let writer = pair.master.take_writer().map_err(pty_error)?;
+        let (writer, reader) = channels(pair.master.as_ref())?;
         let child = pair.slave.spawn_command(command).map_err(pty_error)?;
         drop(pair.slave);
         Ok((
@@ -124,19 +133,42 @@ impl LocalPty {
             // SAFETY: the master owned by this live immutable borrow keeps
             // its descriptor open until the duplicate is obtained.
             let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+            // Avoid portable-pty writer's implicit newline on drop.
+            // The Unix master file is a duplex descriptor; keep one
+            // nonblocking duplicate for reads, one for writes, and no
+            // write-all loop in the controller.
+            let read = std::fs::File::from(owned);
+            let write = read.try_clone()?;
+            let flags = rustix::fs::fcntl_getfl(&read)?;
+            rustix::fs::fcntl_setfl(&read, flags | rustix::fs::OFlags::NONBLOCK)?;
             let (receiver, sender) = UnixStream::pair()?;
             Ok((
-                PollingOutput {
-                    master: std::fs::File::from(owned),
-                    wake: receiver,
-                    stopped: false,
-                },
-                CancelOutput(sender),
+                Box::new(write),
+                (
+                    PollingOutput {
+                        master: read,
+                        wake: receiver,
+                        stopped: false,
+                    },
+                    CancelOutput(sender),
+                ),
             ))
         })?;
         Ok((terminal, reader, cancel))
     }
 
+    /// Write an available prefix without concealing partial progress.
+    /// With spawn_cancellable the Unix descriptor is nonblocking.
+    pub fn write_input(&mut self, input: &[u8]) -> io::Result<usize> {
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "Terminal input is closed"))?;
+        writer.write(input)
+    }
+
+    /// For the ordinary blocking transport only. The cancellable Unix
+    /// controller instead retains any unwritten suffix from write_input.
     pub fn send_input(&mut self, input: &[u8]) -> io::Result<()> {
         let writer = self
             .writer

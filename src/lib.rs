@@ -43,5 +43,7 @@ mod review_worktree_renames;
 pub mod scratch;
 pub mod terminal_grid;
 pub mod terminal_surface;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod terminal_worker;
 pub mod threads;
 pub mod workspace_branch;
