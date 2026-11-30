@@ -1,0 +1,353 @@
+//! Incular primitive viewport for a terminal cell grid, translated from
+//! the pinned T3Code Ghostty terminal's geometry and theme defaults.
+use incular::prelude::*;
+use incular::widgets::StackFit;
+
+const PADDING: f32 = 4.0;
+const LIGHT: [u32; 16] = [
+    0x000000, 0xcd3131, 0x107c10, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0x555555, 0x666666,
+    0xcd3131, 0x14ce14, 0xb5ba00, 0x0451a5, 0xbc05bc, 0x0598bc, 0xa5a5a5,
+];
+const DARK: [u32; 16] = [
+    0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
+    0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xe5e5e5,
+];
+
+const fn rgb(hex: u32) -> Color {
+    Color::rgba((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    pub dark: bool,
+    pub background: Color,
+    pub foreground: Color,
+    pub cursor: Color,
+}
+
+impl Theme {
+    pub const fn default_for(dark: bool) -> Self {
+        if dark {
+            Self {
+                dark,
+                background: rgb(0),
+                foreground: rgb(0xf5f5f5),
+                cursor: rgb(0xb4cbff),
+            }
+        } else {
+            Self {
+                dark,
+                background: rgb(0xfcfcfc),
+                foreground: rgb(0x18181b),
+                cursor: rgb(0x26384e),
+            }
+        }
+    }
+
+    fn color(self, value: vt100::Color, fallback: Color) -> Color {
+        match value {
+            vt100::Color::Default => fallback,
+            vt100::Color::Rgb(r, g, b) => Color::rgba(r, g, b, 255),
+            vt100::Color::Idx(index) if index < 16 => {
+                rgb((if self.dark { DARK } else { LIGHT })[usize::from(index)])
+            }
+            vt100::Color::Idx(index) if index < 232 => {
+                let index = index - 16;
+                let component = |part| if part == 0 { 0 } else { 55 + 40 * part };
+                Color::rgba(
+                    component(index / 36),
+                    component((index / 6) % 6),
+                    component(index % 6),
+                    255,
+                )
+            }
+            vt100::Color::Idx(index) => {
+                let gray = 8 + 10 * (index - 232);
+                Color::rgba(gray, gray, gray, 255)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub font_size: f32,
+    pub cell: Size,
+}
+
+impl Geometry {
+    pub fn measure(requested_size: f32) -> Self {
+        let font_size = if requested_size.is_finite() {
+            requested_size.round().clamp(6.0, 32.0)
+        } else {
+            12.0
+        };
+        let width = incular::text::TextPainter::compute_max_intrinsic_width(
+            TextSpan::new("M").style(font(font_size, Color::BLACK, false, false)),
+            TextDirection::Ltr,
+            0.0,
+            f32::INFINITY,
+        )
+        .unwrap_or(font_size * 0.6)
+        .max(1.0);
+        Self {
+            font_size,
+            cell: Size::new(width, (font_size * 1.35).round().max(1.0)),
+        }
+    }
+
+    pub fn grid_size(self, viewport: Size) -> (u16, u16) {
+        use crate::terminal_grid::{MAX_COLS, MAX_ROWS};
+        let count = |pixels: f32, step: f32, limit: u16| {
+            (((pixels - 2.0 * PADDING) / step).floor() as u16).clamp(1, limit)
+        };
+        (
+            count(viewport.height, self.cell.height, MAX_ROWS),
+            count(viewport.width, self.cell.width, MAX_COLS),
+        )
+    }
+
+    fn rect(self, row: u16, from: u16, to: u16) -> Rect {
+        Rect::from_origin_size(
+            Offset::new(
+                PADDING + f32::from(from) * self.cell.width,
+                PADDING + f32::from(row) * self.cell.height,
+            ),
+            Size::new(f32::from(to - from) * self.cell.width, self.cell.height),
+        )
+    }
+}
+
+fn font(size: f32, color: Color, bold: bool, italic: bool) -> TextStyle {
+    TextStyle::new()
+        .font_family("SF Mono")
+        .fallback_family(FontFamily::Named("SFMono-Regular".into()))
+        .fallback_family(FontFamily::Named("Menlo".into()))
+        .fallback_family(FontFamily::Named("Consolas".into()))
+        .fallback_family(FontFamily::Named("Liberation Mono".into()))
+        .fallback_family(FontFamily::Named("Symbols Nerd Font Mono".into()))
+        .fallback_family(FontFamily::Named("Symbols Nerd Font".into()))
+        .fallback_family(FontFamily::Named("JetBrainsMono Nerd Font".into()))
+        .fallback_family(FontFamily::Named("JetBrainsMono NF".into()))
+        .fallback_family(FontFamily::Named("FiraCode Nerd Font".into()))
+        .fallback_family(FontFamily::Named("Hack Nerd Font".into()))
+        .fallback_family(FontFamily::Named("MesloLGS NF".into()))
+        .fallback_family(FontFamily::Named("CaskaydiaCove Nerd Font".into()))
+        .fallback_family(FontFamily::Named("PowerlineSymbols".into()))
+        .fallback_family(FontFamily::Monospace)
+        .font_size(size)
+        .font_weight(if bold {
+            FontWeight::W700
+        } else {
+            FontWeight::W400
+        })
+        .font_style(if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        })
+        .line_height_absolute((size * 1.35).round())
+        .color(color)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ink {
+    foreground: Color,
+    background: Color,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+}
+
+fn ink(cell: &vt100::Cell, theme: Theme) -> Ink {
+    let fg = theme.color(cell.fgcolor(), theme.foreground);
+    let bg = theme.color(cell.bgcolor(), theme.background);
+    let (foreground, background) = if cell.inverse() { (bg, fg) } else { (fg, bg) };
+    Ink {
+        foreground,
+        background,
+        bold: cell.bold(),
+        italic: cell.italic(),
+        underline: cell.underline(),
+    }
+}
+
+fn positioned(child: impl Into<Widget>, bounds: Rect) -> Widget {
+    Positioned::new(child)
+        .left(bounds.origin.x)
+        .top(bounds.origin.y)
+        .width(bounds.size.width)
+        .height(bounds.size.height)
+        .into()
+}
+
+/// One mounted surface using low-level widgets, not a design-system terminal.
+/// Scroll position and focus come from the owner. The model never executes
+/// anything recorded in the grid.
+pub fn viewport(
+    screen: &vt100::Screen,
+    geometry: Geometry,
+    theme: Theme,
+    cursor_on: bool,
+) -> Widget {
+    let (rows, cols) = screen.size();
+    let mut layers = Vec::<Widget>::new();
+    let paint_cell = |color| Container::new().color(color);
+    for row in 0..rows {
+        let mut col = 0;
+        while col < cols {
+            let Some(cell) = screen.cell(row, col) else {
+                break;
+            };
+            let current = ink(cell, theme).background;
+            let from = col;
+            col += 1;
+            while col < cols
+                && screen
+                    .cell(row, col)
+                    .is_some_and(|next| ink(next, theme).background == current)
+            {
+                col += 1;
+            }
+            if current != theme.background {
+                layers.push(positioned(
+                    paint_cell(current),
+                    geometry.rect(row, from, col),
+                ));
+            }
+        }
+        col = 0;
+        while col < cols {
+            let Some(cell) = screen.cell(row, col) else {
+                break;
+            };
+            if !cell.has_contents() {
+                col += 1;
+                continue;
+            }
+            let current = ink(cell, theme);
+            let from = col;
+            let mut text = String::new();
+            let mut wide = cell.is_wide();
+            loop {
+                let Some(next) = screen.cell(row, col) else {
+                    break;
+                };
+                if !next.has_contents()
+                    || ink(next, theme) != current
+                    || (col > from && (wide || next.is_wide()))
+                {
+                    break;
+                }
+                text.push_str(next.contents());
+                wide = next.is_wide();
+                col = (col + if wide { 2 } else { 1 }).min(cols);
+                if col == cols || wide {
+                    break;
+                }
+            }
+            let bounds = geometry.rect(row, from, col);
+            if !text.trim().is_empty() {
+                layers.push(positioned(
+                    Text::new(text)
+                        .style(font(
+                            geometry.font_size,
+                            current.foreground,
+                            current.bold,
+                            current.italic,
+                        ))
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Clip),
+                    bounds,
+                ));
+            }
+            if current.underline {
+                let rule = Rect::from_origin_size(
+                    bounds.origin + Offset::new(0.0, bounds.size.height - 2.0),
+                    Size::new(bounds.size.width, 1.0),
+                );
+                layers.push(positioned(paint_cell(current.foreground), rule));
+            }
+        }
+    }
+    if cursor_on && !screen.hide_cursor() && screen.scrollback() == 0 {
+        let (row, col) = screen.cursor_position();
+        let col = col.min(cols.saturating_sub(1));
+        let wide = screen.cell(row, col).is_some_and(vt100::Cell::is_wide);
+        let cursor = geometry.rect(row, col, (col + if wide { 2 } else { 1 }).min(cols));
+        layers.push(positioned(
+            Container::new()
+                .decoration(BoxDecoration::new().border(Border::new(1.0, theme.cursor))),
+            cursor,
+        ));
+    }
+    Container::new()
+        .color(theme.background)
+        .child(incular::widgets::Directionality::new(
+            TextDirection::Ltr,
+            Stack::new(layers).fit(StackFit::Expand),
+        ))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_retains_reference_named_colors_and_resolves_extended_cells() {
+        let light = Theme::default_for(false);
+        let dark = Theme::default_for(true);
+        for (theme, expected) in [(light, rgb(0x107c10)), (dark, rgb(0x0dbc79))] {
+            assert_eq!(
+                theme.color(vt100::Color::Idx(2), theme.foreground),
+                expected
+            );
+        }
+        assert_eq!(
+            dark.color(vt100::Color::Idx(196), dark.foreground),
+            rgb(0xff0000)
+        );
+        assert_eq!(
+            light.color(vt100::Color::Idx(255), light.background),
+            rgb(0xeeeeee)
+        );
+        assert_eq!(
+            light.color(vt100::Color::Rgb(12, 34, 56), light.foreground),
+            rgb(0x0c2238)
+        );
+    }
+
+    #[test]
+    fn viewport_grid_uses_four_pixel_inset_and_measured_mono_width() {
+        let geometry = Geometry::measure(13.0);
+        assert_eq!(geometry.cell.height, 18.0);
+        assert!(geometry.cell.width >= 6.0 && geometry.cell.width <= 10.0);
+        let viewport = Size::new(8.01 + 20.0 * geometry.cell.width, 80.0);
+        assert_eq!(geometry.grid_size(viewport), (4, 20));
+        assert_eq!(geometry.rect(0, 0, 1).origin, Offset::new(4.0, 4.0));
+    }
+
+    #[test]
+    fn viewport_mounts_real_ansi_colors_text_and_cursor_in_incular() {
+        use incular::{
+            rendering::{Brush, PaintCommand},
+            widgets::internal::WidgetTree,
+        };
+        let geometry = Geometry::measure(13.0);
+        let theme = Theme::default_for(false);
+        let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        grid.push(b"\x1b[31;44;4mAB\x1b[0mC");
+        let mut tree = WidgetTree::new();
+        tree.mount(viewport(grid.screen(), geometry, theme, true))
+            .unwrap();
+        tree.layout(Constraints::tight(Size::new(220.0, 90.0)))
+            .unwrap();
+        let display = tree.paint();
+        let commands = display.commands();
+        assert!(commands.iter().any(|command| matches!(command, PaintCommand::GlyphRun { color, .. } if *color == rgb(0xcd3131))), "styled terminal text must paint");
+        assert!(commands.iter().any(|command| matches!(command, PaintCommand::RRect { rrect, brush: Brush::Solid(color) } if *color == rgb(0x0451a5) && (rrect.rect.size.width - geometry.cell.width * 2.0).abs() < 0.01)), "two ANSI blue background cells coalesce");
+        assert!(commands.iter().any(|command| matches!(command, PaintCommand::RRect { rrect, brush: Brush::Solid(color) } if *color == rgb(0xcd3131) && rrect.rect.size.height == 1.0)), "underline is separately painted");
+        assert!(commands.iter().any(|command| matches!(command, PaintCommand::Border { rrect, border } if border.color == theme.cursor && rrect.rect.size == geometry.cell)), "cursor occupies one cell");
+    }
+}
