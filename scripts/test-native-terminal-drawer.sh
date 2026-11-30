@@ -6,12 +6,13 @@ capture_dir="$out"
 trap 'rm -rf -- "$capture_dir"' EXIT
 capture=(frame)
 if command -v magick >/dev/null; then transform=(magick); else transform=(convert); fi
-for key in 400 440 442 520 light double; do
+for key in 400 440 442 520 light double prompt-split; do
   draw=()
   case "$key" in
     light) ;;
-    double) draw=(-fill '#e9e9ec' -draw 'line 620,437 679,437 line 620,443 679,443') ;;
-    *) draw=(-fill '#e9e9ec' -draw "line 620,$key 679,$key") ;;
+    double) draw=(-fill '#e9e9ec' -draw 'line 620,437 909,437 line 620,443 909,443') ;;
+    prompt-split) draw=(-fill '#e9e9ec' -draw 'line 620,520 909,520 line 620,525 679,525') ;;
+    *) draw=(-fill '#e9e9ec' -draw "line 620,$key 909,$key") ;;
   esac
   "${transform[@]}" -size 1280x800 xc:'#fcfcfc' "${draw[@]}" "$out/$key.png"
 done
@@ -20,7 +21,7 @@ frame() {
   local dest=${@: -1} key
   case "$dest" in
     *-before.png) key=light ;;
-    *-split.png) key=520 ;;
+    *-split.png) key=prompt-split ;;
     *-resized.png) if [[ $case == missing-drag-edge ]]; then key=400; else key=440; fi ;;
     *-hidden.png)
       case "$case" in

@@ -3773,23 +3773,31 @@ drawer_terminal_labels_absent() {
 
 # The light fixture renders a one-pixel divider spanning the middle of the
 # transcript. Require matching flat bands above/below a darker center line.
+# Match the row across two distant samples, so a shell prompt or local
+# antialiasing in just one sample cannot masquerade as another divider.
 # Search close to the expected geometry, independently of sidebar OCR.
 drawer_divider_y() {
-  local frame=$1 expected=$2 rows top
+  local frame=$1 expected=$2 rows="" top x sample
   top=$((expected - 9))
-  rows=$("${transform[@]}" "$frame" -crop "60x19+620+$top" +repage \
-    -colorspace gray -scale '1x19!' -depth 8 gray:- | od -An -v -tu1) || return 2
+  for x in 620 850; do
+    sample=$("${transform[@]}" "$frame" -crop "60x19+$x+$top" +repage \
+      -colorspace gray -scale '1x19!' -depth 8 gray:- | od -An -v -tu1) || return 2
+    rows+=" $sample"
+  done
   awk -v top="$top" '
+    function edge(i) {
+      return line[i-2] >= 245 && line[i-1] >= 245 &&
+             line[i+1] >= 245 && line[i+2] >= 245 &&
+             line[i-1] - line[i] >= 12 && line[i+1] - line[i] >= 12
+    }
     {for (i=1; i<=NF; i++) {
       if ($i !~ /^[0-9]+$/ || $i > 255) bad=1
       line[n++]=$i
     }}
     END {
-      if (bad || n != 19) exit 2
+      if (bad || n != 38) exit 2
       for (i=4; i<=14; i++) {
-        if (line[i-2] < 245 || line[i-1] < 245 ||
-            line[i+1] < 245 || line[i+2] < 245 ||
-            line[i-1] - line[i] < 12 || line[i+1] - line[i] < 12) continue
+        if (!edge(i) || !edge(i+19)) continue
         y=top+i
         count++
       }
