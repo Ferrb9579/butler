@@ -937,3 +937,7 @@ Updated to the observed Incular Git master commit `7a8c290f49b0559eaa5ce9487e42f
 ### Native drawer split evidence and follow-up
 
 [Linux run 46443274201](https://github.com/Ferrb9579/butler/actions/runs/46443274201) captured a stacked drawer with both labels in both apps. The fixture stopped before dragging because its OCR helper rejected the requested scale. The corrected supported scale recognizes the original split captures independently: Terminal 1 is at y=581 in both. The replay now enforces the same supported scales. Based on the captures and T3Code source, the drawer sidebar now uses transparent member actions, 12px labels, four-pixel list insets and a flat, divided 22px toolbar. Composer size updates publish after layout, eliminating the build-time diagnostic while preserving the multiline and cold restart regression. Locked build, formatting, 531 default tests and capture replay passed (6 opt-in Rust skips). Native resize, reopen and updated pixels still await a new paired capture.
+
+### Incular pin: 6304696
+
+Updated to the observed Incular Git master commit `630469679df0d7607411657dba8f05daafe74ac7`, including localized glyph/cache shaping and retained native resource checks. Locked build, formatting, 531 default tests and the drawer gate replay passed (6 opt-in Rust skips).
