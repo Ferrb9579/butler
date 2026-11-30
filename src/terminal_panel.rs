@@ -36,6 +36,7 @@ const INITIAL: PtySize = PtySize {
     pixel_height: 0,
 };
 const POLL: Duration = Duration::from_millis(32);
+const CURSOR_BLINK: Duration = Duration::from_millis(500);
 const DRAWER_HEIGHT: f32 = 280.0;
 const DRAWER_MIN: f32 = 180.0;
 
@@ -167,6 +168,61 @@ struct CloseRequest {
     confirm: FocusNode,
 }
 
+/// A mounted terminal schedules only the next 500ms cursor edge. A
+/// reset withdraws the prior edge; an unmounted pane cannot re-arm it.
+struct CursorBlink {
+    on: Signal<bool>,
+    timer: RefCell<Option<FrameDeadlineHandle>>,
+}
+
+impl CursorBlink {
+    fn new() -> Self {
+        Self {
+            on: Signal::new(true),
+            timer: RefCell::new(None),
+        }
+    }
+
+    fn reset(&self) {
+        self.timer.borrow_mut().take();
+        if !self.on.get_untracked() {
+            self.on.set(true);
+        }
+    }
+
+    fn visible(self: &Rc<Self>, enabled: bool, raw_now: Instant) -> bool {
+        if !enabled {
+            self.reset();
+            return true;
+        }
+        if self.timer.borrow().is_none() {
+            let weak = Rc::downgrade(self);
+            *self.timer.borrow_mut() =
+                Some(schedule_frame_deadline(raw_now + CURSOR_BLINK, move |_| {
+                    if let Some(state) = weak.upgrade() {
+                        state.timer.borrow_mut().take();
+                        state.on.set(!state.on.get_untracked());
+                    }
+                }));
+        }
+        self.on.get()
+    }
+}
+
+fn cursor_blinks(screen: &vt100::Screen, focused: bool, reduced_motion: bool, sized: bool) -> bool {
+    focused
+        && !reduced_motion
+        && sized
+        && !screen.hide_cursor()
+        && screen.scrollback() == 0
+        && matches!(
+            screen.cursor_style(),
+            vt100::CursorStyle::BlinkBlock
+                | vt100::CursorStyle::BlinkUnderline
+                | vt100::CursorStyle::BlinkVerticalBar
+        )
+}
+
 struct Session {
     worker: TerminalWorker,
     grid: RefCell<TerminalGrid>,
@@ -181,6 +237,7 @@ struct Session {
     scrollbar_hover: Signal<bool>,
     drawer_row_hover: Signal<bool>,
     cursor_focused: Signal<bool>,
+    cursor_blink: Rc<CursorBlink>,
     requested: Cell<PtySize>,
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
@@ -477,6 +534,9 @@ fn tick(session: &Rc<Session>) {
             s.changed.set(s.changed.get().wrapping_add(1));
         }
         let bytes = s.worker.drain(&mut s.grid.borrow_mut(), 16);
+        if bytes != 0 {
+            s.cursor_blink.reset();
+        }
         s.poll_paste();
         let status = s.worker.status();
         if *s.last_status.borrow() != status || bytes != 0 {
@@ -650,6 +710,7 @@ impl Panel {
             scrollbar_hover: Signal::new(false),
             drawer_row_hover: Signal::new(false),
             cursor_focused: Signal::new(false),
+            cursor_blink: Rc::new(CursorBlink::new()),
             requested: Cell::new(INITIAL),
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
@@ -1618,9 +1679,10 @@ impl Panel {
         let wheel = session.clone();
         let paste_scope = session.paste_read.clone();
         let cursor_focus = session.cursor_focused.clone();
+        let cursor_blink = session.cursor_blink.clone();
         let clipboard = self.clipboard.clone();
         let focus = session.focus.clone();
-        let body = LayoutBuilder::new(move |_, constraints| {
+        let body = LayoutBuilder::new(move |context, constraints| {
             let _ = session.changed.get();
             let geometry = Geometry::measure(13.0);
             session.cell_height.set(geometry.cell.height);
@@ -1631,14 +1693,23 @@ impl Panel {
                 pixel_width: 0,
                 pixel_height: 0,
             });
+            let grid = session.grid.borrow();
+            let focused = session.cursor_focused.get();
+            let sized = constraints.biggest().width > 0.0 && constraints.biggest().height > 0.0;
+            let blink = cursor_blinks(grid.screen(), focused, context.reduced_motion(), sized);
+            let cursor_on = session.cursor_blink.visible(
+                blink,
+                current_system_frame_time().unwrap_or_else(Instant::now),
+            );
             let view = terminal_view::viewport(
-                session.grid.borrow().screen(),
+                grid.screen(),
                 geometry,
                 Theme::default_for(false),
-                true,
-                session.cursor_focused.get(),
+                cursor_on,
+                focused,
                 constraints.max_height(),
             );
+            drop(grid);
             let status = session.last_status.borrow();
             let notice = match &*status {
                 SessionStatus::Failed(_) => Some("Could not start terminal."),
@@ -1697,6 +1768,7 @@ impl Panel {
         .node(focus)
         .include_semantics(false)
         .on_focus_change(move |focused| {
+            cursor_blink.reset();
             cursor_focus.set(focused);
             if !focused {
                 paste_scope.lock().unwrap().invalidate();
@@ -1821,5 +1893,71 @@ fn encode_character(key: &KeyboardKey, modifiers: Modifiers) -> Option<Vec<u8>> 
             Some(s.as_bytes().to_vec())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod cursor_blink_tests {
+    use super::*;
+    use incular::animation::scheduler::{begin_frame, end_frame, next_scheduled_frame_deadline};
+
+    #[test]
+    fn terminal_blink_deadline_toggles_at_500ms_and_cancels_on_reset_or_disable() {
+        let blink = Rc::new(CursorBlink::new());
+        let now = Instant::now();
+        let advance = |time| {
+            begin_frame(time);
+            end_frame(time);
+        };
+        assert!(blink.visible(true, now));
+        assert_eq!(next_scheduled_frame_deadline(), Some(now + CURSOR_BLINK));
+        advance(now + CURSOR_BLINK - Duration::from_millis(1));
+        assert!(blink.visible(true, now + CURSOR_BLINK - Duration::from_millis(1)));
+        advance(now + CURSOR_BLINK);
+        assert!(!blink.visible(true, now + CURSOR_BLINK));
+        assert_eq!(
+            next_scheduled_frame_deadline(),
+            Some(now + CURSOR_BLINK * 2)
+        );
+
+        advance(now + CURSOR_BLINK * 2);
+        assert!(blink.visible(true, now + CURSOR_BLINK * 2));
+        assert_eq!(
+            next_scheduled_frame_deadline(),
+            Some(now + CURSOR_BLINK * 3)
+        );
+        advance(now + CURSOR_BLINK * 3);
+        assert!(!blink.visible(true, now + CURSOR_BLINK * 3));
+
+        blink.reset(); // focus, output, or preference change restarts from on.
+        assert!(blink.on.get());
+        assert!(next_scheduled_frame_deadline().is_none());
+        assert!(blink.visible(true, now + CURSOR_BLINK * 3));
+        assert!(blink.visible(false, now + CURSOR_BLINK * 3));
+        assert!(next_scheduled_frame_deadline().is_none());
+        advance(now + CURSOR_BLINK * 4);
+        assert!(blink.on.get());
+    }
+
+    #[test]
+    fn terminal_only_blinks_explicit_vt_styles_while_focused_and_visible() {
+        let mut grid = TerminalGrid::new(4, 20).unwrap();
+        assert!(!cursor_blinks(grid.screen(), true, false, true)); // Ghostty default is steady.
+        for sequence in [b"\x1b[1 q", b"\x1b[3 q", b"\x1b[5 q"] {
+            grid.push(sequence);
+            assert!(cursor_blinks(grid.screen(), true, false, true));
+            assert!(!cursor_blinks(grid.screen(), false, false, true));
+            assert!(!cursor_blinks(grid.screen(), true, true, true));
+            assert!(!cursor_blinks(grid.screen(), true, false, false));
+        }
+        grid.push(b"\x1b[?25l");
+        assert!(!cursor_blinks(grid.screen(), true, false, true));
+        grid.push(b"\x1b[?25h\x1b[4 q");
+        assert!(!cursor_blinks(grid.screen(), true, false, true));
+        grid.push(b"\x1b[5 qone\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert!(cursor_blinks(grid.screen(), true, false, true));
+        grid.scrollback(1);
+        assert_eq!(grid.screen().scrollback(), 1);
+        assert!(!cursor_blinks(grid.screen(), true, false, true));
     }
 }
