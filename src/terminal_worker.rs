@@ -59,6 +59,34 @@ pub struct TerminalWorker {
     shared: Arc<Shared>,
 }
 
+/// Native shell startup, independent of the pane or drawer hosting the PTY.
+/// On POSIX an explicit argv preserves T3Code's interactive, non-login
+/// Linux bash behavior (portable-pty's default always requests login).
+pub fn interactive_shell_command() -> CommandBuilder {
+    #[cfg(unix)]
+    {
+        let inherited = CommandBuilder::new_default_prog();
+        let shell = inherited.get_shell();
+        return posix_shell_command(&shell, cfg!(target_os = "macos"));
+    }
+    #[cfg(not(unix))]
+    CommandBuilder::new_default_prog()
+}
+
+#[cfg(unix)]
+fn posix_shell_command(shell: &str, macos: bool) -> CommandBuilder {
+    let mut command = CommandBuilder::new(shell);
+    match std::path::Path::new(shell)
+        .file_name()
+        .and_then(|part| part.to_str())
+    {
+        Some("zsh") => command.args(["-o", "nopromptsp"]),
+        Some("bash") if macos => command.arg("-l"),
+        _ => {}
+    }
+    command
+}
+
 impl TerminalWorker {
     pub fn start(command: CommandBuilder, size: PtySize) -> io::Result<Self> {
         // Keep the native viewport and the parser on the same valid bounds.
@@ -318,6 +346,86 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(8));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_shell_flags_match_reference_startup() {
+        assert_eq!(
+            posix_shell_command("/bin/bash", false).get_argv(),
+            &["/bin/bash"]
+        );
+        assert_eq!(
+            posix_shell_command("/bin/bash", true).get_argv(),
+            &["/bin/bash", "-l"]
+        );
+        for macos in [false, true] {
+            assert_eq!(
+                posix_shell_command("/tmp/my shell/zsh", macos).get_argv(),
+                &["/tmp/my shell/zsh", "-o", "nopromptsp"],
+            );
+            assert_eq!(
+                posix_shell_command("/bin/sh", macos).get_argv(),
+                &["/bin/sh"]
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_bash_keeps_interactive_non_login_startup_in_the_real_pty() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        use std::os::unix::fs::DirBuilderExt;
+        let path = std::env::temp_dir().join(format!("butler-pty-shell-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        let home = Temp(path);
+        std::fs::write(
+            home.0.join(".bashrc"),
+            "PS1='FixturePrompt>'\nprintf 'FixtureRcLoaded\\n'\n",
+        )
+        .unwrap();
+        let mut command = posix_shell_command("/bin/bash", false);
+        command.env_clear();
+        command.env("PATH", "/usr/bin:/bin");
+        command.env("TERM", "xterm-256color");
+        command.env("HOME", &home.0);
+        command.cwd(&home.0);
+        let worker = TerminalWorker::start(command, size(24, 110)).unwrap();
+        let mut grid = TerminalGrid::new(24, 110).unwrap();
+        until(|| {
+            worker.drain(&mut grid, 8);
+            let text = grid.screen().contents();
+            assert!(
+                !matches!(
+                    worker.status(),
+                    SessionStatus::Failed(_) | SessionStatus::Exited(_)
+                ),
+                "{:?}: {text}",
+                worker.status()
+            );
+            text.contains("FixturePrompt>") && text.contains("FixtureRcLoaded")
+        });
+        worker
+            .send(b"shopt -q login_shell; printf 'FixtureShellMode:%s\\n' \"$?\"; exit\n")
+            .unwrap();
+        until(|| {
+            worker.drain(&mut grid, 8);
+            worker.status() == SessionStatus::Exited(0) && worker.output_closed()
+        });
+        let text = grid.screen().contents();
+        assert!(text.lines().any(|line| line == "FixtureRcLoaded"), "{text}");
+        assert!(
+            text.lines().any(|line| line == "FixtureShellMode:1"),
+            "{text}"
+        );
     }
 
     #[test]

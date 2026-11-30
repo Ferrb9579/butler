@@ -18,7 +18,9 @@ use incular::{
     platform::{TransferFormat, TransferReadRequest},
     prelude::*,
 };
-use portable_pty::{CommandBuilder, PtySize};
+#[cfg(test)]
+use portable_pty::CommandBuilder;
+use portable_pty::PtySize;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -587,7 +589,7 @@ impl Panel {
             ));
         }
         #[cfg(not(test))]
-        let mut command = CommandBuilder::new_default_prog();
+        let mut command = butler::terminal_worker::interactive_shell_command();
         #[cfg(test)]
         let mut command = {
             let mut command = CommandBuilder::new("/bin/sh");
