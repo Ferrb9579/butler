@@ -1071,44 +1071,66 @@ impl Files {
                 };
                 let active = key == selected;
                 let select = self.clone();
-                Button::with_child(
-                    &semantic,
-                    Row::new(vec![
-                        if folder {
-                            icon("folder-tree", 14.0, MUTED)
-                        } else {
-                            file_preview_tab_icon(&key.path, 14.0, MUTED)
-                        },
-                        preview_label(&name, 12.0, if active { INK } else { MUTED }),
-                    ])
-                    .spacing(6.0)
-                    .main_axis_size(MainAxisSize::Min)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .into(),
-                )
-                .style(
+                let root_files_tab = key.path.as_os_str().is_empty()
+                    && file
+                        .folder_trail()
+                        .is_some_and(|trail| trail.as_os_str().is_empty());
+                // The plain Files surface uses the 12px Lucide Files mark
+                // in a 16px slot; breadcrumb folders keep their own glyph.
+                let color = if active { INK } else { MUTED };
+                let graphic = if root_files_tab {
+                    SizedBox::new()
+                        .width(16.0)
+                        .height(16.0)
+                        .child(Center::new(icon("files", 12.0, color)))
+                        .into()
+                } else if folder {
+                    icon("folder-tree", 14.0, MUTED)
+                } else {
+                    file_preview_tab_icon(&key.path, 14.0, MUTED)
+                };
+                let style = if root_files_tab {
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(24.0)
+                        .border_radius(6.0)
+                        .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
+                } else {
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
                         .height(29.0)
                         .padding(EdgeInsets::symmetric(8.0, 0.0))
-                        .background(if active {
-                            Color::rgba(244, 244, 245, 255)
-                        } else {
-                            Color::TRANSPARENT
-                        }),
+                };
+                Button::with_child(
+                    &semantic,
+                    Row::new([graphic, preview_label(&name, 12.0, color)])
+                        .spacing(if root_files_tab { 2.0 } else { 6.0 })
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .into(),
                 )
+                .style(style.background(if active {
+                    Color::rgba(244, 244, 245, 255)
+                } else {
+                    Color::TRANSPARENT
+                }))
                 .on_click(move || select.select_file(key.clone()))
                 .into()
             })
             .collect::<Vec<Widget>>();
+        let tab_row = Row::new(tab_buttons)
+            .spacing(4.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center);
+        let tab_row: Widget = if launcher_root {
+            // Center 24px root tab in the 40px toolbar without
+            // changing the toolbar controls or the horizontal scroll.
+            Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tab_row).into()
+        } else {
+            tab_row.into()
+        };
         let tabs = incular::widgets::ScrollConfiguration::new(
-            SingleChildScrollView::new(
-                Row::new(tab_buttons)
-                    .spacing(4.0)
-                    .main_axis_size(MainAxisSize::Min)
-                    .cross_axis_alignment(CrossAxisAlignment::Center),
-            )
-            .scroll_direction(Axis::Horizontal),
+            SingleChildScrollView::new(tab_row).scroll_direction(Axis::Horizontal),
         )
         .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
         let mut title_controls = vec![Widget::from(Expanded::new(tabs))];
@@ -1119,7 +1141,12 @@ impl Files {
         let tab = Container::new()
             .height(40.0)
             .color(PAGE)
-            .padding(EdgeInsets::only(10.0, 0.0, 6.0, 0.0))
+            .padding(EdgeInsets::only(
+                if launcher_root { 8.0 } else { 10.0 },
+                0.0,
+                6.0,
+                0.0,
+            ))
             .child(
                 Row::new(title_controls)
                     .spacing(8.0)

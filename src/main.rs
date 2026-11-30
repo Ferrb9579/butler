@@ -7832,12 +7832,46 @@ mod ui_tests {
             }));
         });
         let window = app.primary_window();
-        app.run_window_frame_at(
-            window,
-            Constraints::tight(viewport),
-            std::time::Instant::now(),
-        )
-        .unwrap();
+        let (display, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        use incular::{
+            core::Transform,
+            rendering::{Brush, PaintCommand},
+        };
+        let mut transforms = vec![Transform::IDENTITY];
+        let mut tab_paint = Vec::new();
+        for command in display.commands() {
+            match command {
+                PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform))
+                }
+                PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                PaintCommand::RRect {
+                    rrect,
+                    brush: Brush::Solid(color),
+                } if *color == Color::rgba(244, 244, 245, 255)
+                    && rrect.rect.size.height >= 23.5
+                    && rrect.rect.size.height <= 24.5 =>
+                {
+                    let origin = transforms
+                        .last()
+                        .unwrap()
+                        .transform_point(rrect.rect.origin);
+                    if origin.x >= 740.0 && origin.y < 40.0 {
+                        tab_paint.push((origin, rrect.rect.size));
+                    }
+                }
+                _ => {}
+            }
+        }
         let (send, receive) = std::sync::mpsc::channel();
         app.dispatch(move |runtime| {
             let tree = runtime.tree().semantics();
@@ -7845,6 +7879,7 @@ mod ui_tests {
             let mut search = None;
             let mut refresh = None;
             let mut first_file = None;
+            let mut files_tab = None;
             let mut crumb = false;
             while let Some(id) = pending.pop() {
                 let Some(node) = tree.node(id) else { continue };
@@ -7855,6 +7890,7 @@ mod ui_tests {
                         Some("Open workspace file: root-entry.txt") => {
                             first_file = Some(node.bounds)
                         }
+                        Some("Show files") => files_tab = Some(node.bounds),
                         Some("Launcher files fixture") => crumb = true,
                         _ => {}
                     }
@@ -7862,10 +7898,19 @@ mod ui_tests {
                 }
                 pending.extend(node.children.iter().copied());
             }
-            send.send((search, refresh, first_file, crumb)).unwrap();
+            send.send((search, refresh, first_file, files_tab, crumb))
+                .unwrap();
         });
         app.process_runtime_work();
-        let (search, refresh, first_file, crumb) = receive.try_recv().unwrap();
+        let (search, refresh, first_file, files_tab, crumb) = receive.try_recv().unwrap();
+        let tab = files_tab.expect("the root Files tab remains operable");
+        assert_eq!(tab_paint, vec![(tab.origin, tab.size)]);
+        assert_eq!(tab.origin, Offset::new(749.0, 8.0));
+        assert_eq!(tab.size.height, 24.0);
+        assert!(
+            (55.0..=61.0).contains(&tab.size.width),
+            "Files tab: {tab:?}"
+        );
         assert!(
             !crumb,
             "the root Files surface should not have a preview breadcrumb"
