@@ -7942,7 +7942,7 @@ mod ui_tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 38.0)]);
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 66.0)]);
         // The popup's action is also exposed where it paints, not at the
         // trigger or in its original pre-overlay local coordinates.
         let (send, receive) = std::sync::mpsc::channel();
@@ -7965,6 +7965,63 @@ mod ui_tests {
             "{accessible_rows:?}"
         );
         assert!(!accessible_rows[0].contains(Offset::new(823.0, 20.0)));
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let disabled = semantics
+                .iter()
+                .find(|(_, node)| {
+                    node.label.as_deref() == Some("Diff")
+                        && !node.state.enabled
+                        && !node
+                            .actions
+                            .contains(&incular::semantics::SemanticActionKind::Activate)
+                })
+                .map(|(_, node)| node.bounds);
+            let reason = semantics
+                .iter()
+                .find(|(_, node)| {
+                    node.state.tooltip.as_deref()
+                        == Some("Diff is only available for server threads in Git repositories.")
+                })
+                .map(|(_, node)| node.bounds);
+            send.send((disabled, reason)).unwrap();
+        });
+        app.process_runtime_work();
+        let (disabled, reason) = receive.try_recv().unwrap();
+        let disabled = disabled.expect("non-Git Diff row is disabled");
+        assert_eq!(reason, Some(disabled));
+        assert!(disabled.contains(Offset::new(900.0, 86.0)));
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.move_mouse_to(Offset::new(900.0, 86.0)).unwrap();
+        });
+        let started = std::time::Instant::now();
+        let window = app.primary_window();
+        loop {
+            let now = std::time::Instant::now();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(viewport), now)
+                .unwrap();
+            if let Some(tooltip) = app
+                .transient_surfaces(window)
+                .into_iter()
+                .find(|surface| surface.role == incular::widgets::TransientRole::Tooltip)
+            {
+                assert_eq!(tooltip.anchor_rect, disabled);
+                break;
+            }
+            assert!(
+                now.duration_since(started) < Duration::from_secs(2),
+                "hovering the disabled Add Diff row did not display its reason"
+            );
+            thread::park_timeout(Duration::from_millis(4));
+        }
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click_at(Offset::new(900.0, 86.0)).unwrap();
+        });
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 66.0)]);
         interact_with_frames(&mut app, viewport, |sim| {
             sim.press(Code::Escape).unwrap();
             assert!(sim.focus("Files").is_err());
@@ -8011,7 +8068,7 @@ mod ui_tests {
         interact_with_frames(&mut app, viewport, |sim| {
             sim.press(Code::Enter).unwrap();
         });
-        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 38.0)]);
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 66.0)]);
         assert!(
             !trigger_ring(&mut app),
             "focused popup does not leave the plus ring on"

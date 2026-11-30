@@ -1621,6 +1621,8 @@ impl Files {
         let menu_by_key = controller.clone();
         let focus_by_key = popup_focus.clone();
         let state = self.clone();
+        let show_disabled_diff = !std::fs::symlink_metadata(root.join(".git"))
+            .is_ok_and(|entry| entry.is_dir() || entry.is_file());
         let glyph = Builder::new(move |_| {
             let ink = if show_trigger_focus.get() {
                 Color::rgba(27, 78, 216, 255)
@@ -1682,14 +1684,14 @@ impl Files {
             });
         RawMenuAnchor::new(controller, move |_, bounds| {
             const WIDTH: f32 = 160.0;
-            const HEIGHT: f32 = 38.0;
+            let height = if show_disabled_diff { 66.0 } else { 38.0 };
             let x = bounds
                 .anchor_rect
                 .origin
                 .x
                 .clamp(4.0, (bounds.overlay_size.width - WIDTH - 4.0).max(4.0));
             let y = (bounds.anchor_rect.origin.y + bounds.anchor_rect.size.height + 6.0)
-                .min((bounds.overlay_size.height - HEIGHT - 4.0).max(4.0));
+                .min((bounds.overlay_size.height - height - 4.0).max(4.0));
             let open = state.clone();
             let root = root.clone();
             let action_close = close.clone();
@@ -1698,36 +1700,47 @@ impl Files {
                 open.open_root_folder(root.clone(), thread);
             });
             let choose_by_button = choose.clone();
-            let action = Button::with_child(
-                "Files",
-                Row::new([
-                    icon("files", 16.0, Color::rgba(113, 113, 122, 204)),
-                    Expanded::new(preview_label("Files", 14.0, Color::rgba(24, 24, 27, 255)))
-                        .into(),
-                    Text::new("F")
-                        .style(
-                            crate::typography::interface()
-                                .font_size(12.0)
-                                .line_height_absolute(16.0)
-                                .font_weight(FontWeight::W500)
-                                .letter_spacing(1.2)
-                                .color(MUTED),
-                        )
-                        .into(),
-                ])
-                .spacing(6.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .into(),
-            )
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Ghost)
-                    .fixed_size(Size::new(150.0, 28.0))
-                    .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
-                    .border_radius(4.0)
-                    .alignment(Alignment::CENTER_LEFT),
-            )
-            .on_click(move || choose_by_button());
+            let row = |title: &'static str, shortcut: &'static str, glyph: &'static str| {
+                Button::with_child(
+                    title,
+                    Row::new([
+                        icon(glyph, 16.0, Color::rgba(113, 113, 122, 204)),
+                        Expanded::new(preview_label(title, 14.0, Color::rgba(24, 24, 27, 255)))
+                            .into(),
+                        Text::new(shortcut)
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(12.0)
+                                    .line_height_absolute(16.0)
+                                    .font_weight(FontWeight::W500)
+                                    .letter_spacing(1.2)
+                                    .color(MUTED),
+                            )
+                            .into(),
+                    ])
+                    .spacing(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into(),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(150.0, 28.0))
+                        .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
+                        .border_radius(4.0)
+                        .alignment(Alignment::CENTER_LEFT),
+                )
+            };
+            let action = row("Files", "F", "files").on_click(move || choose_by_button());
+            let mut rows = vec![action.into()];
+            if show_disabled_diff {
+                let disabled = row("Diff", "D", "file-diff").enabled(false);
+                rows.push(crate::right_panel_layout::unavailable_tooltip(
+                    "Diff is only available for server threads in Git repositories.",
+                    disabled.into(),
+                ));
+            }
+            let action = Column::new(rows);
             let dismiss = close.clone();
             let trigger = return_to_trigger.clone();
             let restore_ring = mark_restored_focus.clone();
@@ -1773,7 +1786,7 @@ impl Files {
                 });
             let panel = Container::new()
                 .width(WIDTH)
-                .height(HEIGHT)
+                .height(height)
                 .decoration(
                     BoxDecoration::new()
                         .color(Color::rgba(255, 255, 255, 213))
@@ -1794,7 +1807,7 @@ impl Files {
             .expect("supported dropdown backdrop effects");
             let panel = Container::new()
                 .width(WIDTH)
-                .height(HEIGHT)
+                .height(height)
                 .decoration(
                     BoxDecoration::new()
                         .border_radius(BorderRadius::circular(8.0))
