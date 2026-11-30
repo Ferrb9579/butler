@@ -787,3 +787,5 @@
 - Advanced all 23 Incular Git packages to tested master `6c97607c46b0717b634b0bc141627665683f0ffa`; no other locked dependencies changed. All 496 default locked tests, the locked build and formatting passed. The paired desktop result is separate.
 
 - The native tab-cancel check now focuses the window before pressing the mouse and sends an OS Escape keydown/up without refocusing while the button is held. It records whether the X11 focus matched and, separately, whether Electron saw the native event before renderer dispatch. The previous verified T3 trace recorded no renderer Escape and did show a settled reordered DOM on release. The screenshot gates are unchanged. Both collector replays pass; live cancellation still needs verification.
+
+- Advanced all 23 Incular Git packages to tested master `2b63060e8fdf69230f7c4aaf6ac9d40d9fbeb525`; no other locked dependencies changed. All 496 default locked tests, the locked build and formatting passed. The native desktop result is separate.
