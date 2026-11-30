@@ -277,6 +277,9 @@ capture_one() (
     if ! capture_large_file_search "$window" t3; then
       echo 'Optional reference large-file search did not verify its control' >&2
     fi
+    if ! capture_native_gif_preview "$window" t3; then
+      echo 'Optional native t3 animated GIF did not verify' >&2
+    fi
     if ! capture_native_file_markdown "$window" t3 /tmp/t3-launch-check-workspace; then
       echo 'Optional reference file Markdown route did not verify' >&2
     fi
@@ -352,6 +355,9 @@ capture_one() (
     fi
     if ! capture_native_jpeg_webp "$window"; then
       echo 'Optional native JPEG/WebP did not verify' >&2
+    fi
+    if ! capture_native_gif_preview "$window" butler; then
+      echo 'Optional native butler animated GIF did not verify' >&2
     fi
     if ! capture_native_file_markdown "$window" butler "$runtime/project"; then
       echo 'Optional Butler file Markdown route did not verify' >&2
@@ -2977,6 +2983,7 @@ PYTHON
   fixtures="$(dirname -- "${BASH_SOURCE[0]}")/../assets/test-media"
   cp -- "$fixtures/fixture.jpg" "$root/preview-still.jpg" || return 1
   cp -- "$fixtures/fixture-native-motion.webp" "$root/preview-motion.webp" || return 1
+  cp -- "$fixtures/fixture-motion.gif" "$root/preview-animation.gif" || return 1
   python3 - "$root/letterbox.png" <<'PYTHON'
 import pathlib
 import struct
@@ -2993,7 +3000,7 @@ PYTHON
 preview_workspace_manifest() (
   local root=$1 editable=$2
   cd -- "$root" || return 1
-  sha256sum -- decoy.txt letterbox.png preview-motion.webp preview-still.jpg \
+  sha256sum -- decoy.txt letterbox.png preview-animation.gif preview-motion.webp preview-still.jpg \
     src/beyond-limit.txt src/depth-control.txt src/examples/deep-token.txt src/project-note.txt src/prose.md src/search-notes.txt || return 1
   if [[ "$editable" == include ]]; then sha256sum -- src/editor-check.txt || return 1; fi
 )
@@ -5203,6 +5210,61 @@ media_color_bounds() {
     -fuzz 0% -trim -format '%wx%h' info:
 }
 
+native_gif_frame_has_patch() {
+  local frame=$1 color=$2 size fraction
+  # The fixed-DPI fit path does not upscale. Check both the number and
+  # bounds of the unique frame color within the shared right preview lane.
+  local -a mask=( "$frame" -crop '510x630+752+105' +repage -alpha off
+    -fuzz 0% -fill black +opaque "$color" -fill white -opaque "$color" )
+  size=$("${transform[@]}" "${mask[@]}" -trim -format '%wx%h' info: 2>/dev/null) || return 1
+  [[ "$size" == 12x8 ]] || return 1
+  fraction=$("${transform[@]}" "${mask[@]}" -format '%[fx:mean]' info:) || return 1
+  awk -v mean="$fraction" 'BEGIN { pixels=mean*510*630; exit !(pixels > 95.9 && pixels < 96.1) }'
+}
+
+capture_native_gif_preview() {
+  local window=$1 app=$2 tick frame seen_a=0 seen_b=0
+  [[ "$app" == butler || "$app" == t3 ]] || return 1
+  local prefix="$out/$app-file-gif" file=preview-animation.gif marker="$out/$app-file-gif-unverified"
+  touch "$marker" || return 1
+  capture_media_file "$window" "$file" preview-animation "$prefix" || return 1
+  frame="$prefix-sample.png"
+  for ((tick=0; tick<24; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if ((!seen_a)) && native_gif_frame_has_patch "$frame" '#B4205A' &&
+       { settings_phrase "$frame" '450x33+742+37' "$file" 11 >/dev/null ||
+         settings_phrase "$frame" '515x38+750+34' "$file" 11 >/dev/null; }; then
+      cp -- "$frame" "$prefix-frame-a.png" || return 1
+      seen_a=1
+    fi
+    if ((!seen_b)) && native_gif_frame_has_patch "$frame" '#2876D2' &&
+       { settings_phrase "$frame" '450x33+742+37' "$file" 11 >/dev/null ||
+         settings_phrase "$frame" '515x38+750+34' "$file" 11 >/dev/null; }; then
+      cp -- "$frame" "$prefix-frame-b.png" || return 1
+      seen_b=1
+    fi
+    if ((seen_a && seen_b)); then
+      printf '%s\n' 'The same opened GIF painted both independently detected original-size frames.' >"$prefix-notes.txt" || return 1
+      rm -f -- "$marker"
+      return 0
+    fi
+    sleep 0.12
+  done
+  return 1
+}
+
+compare_native_gif_preview_pair() {
+  local marker="$out/file-gif-pair-unverified"
+  touch "$marker" || return 1
+  [[ ! -e "$out/t3-file-gif-unverified" && ! -e "$out/butler-file-gif-unverified" &&
+     -s "$out/t3-file-gif-notes.txt" && -s "$out/butler-file-gif-notes.txt" ]] || return 1
+  grep -Eq '^[a-f0-9]{64}  preview-animation\.gif$' "$out/t3-file-fixture.sha256" || return 1
+  cmp -s -- "$out/t3-file-fixture.sha256" "$out/butler-file-fixture.sha256" || return 1
+  compare_frames t3-file-gif-frame-a butler-file-gif-frame-a file-gif-frame-a '520x670+746+85' || return 1
+  compare_frames t3-file-gif-frame-b butler-file-gif-frame-b file-gif-frame-b '520x670+746+85' || return 1
+  rm -f -- "$marker"
+}
+
 capture_native_jpeg_webp() {
   local window=$1 prefix="$out/butler-file-media" frame tick seen_a=0 seen_b=0
   local marker="$out/butler-file-media-unverified"
@@ -6915,6 +6977,9 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
     fi
   else
     echo 'Optional paired T3 file preview did not complete; see its unverified marker' >&2
+  fi
+  if ! compare_native_gif_preview_pair; then
+    echo 'Optional paired native GIF preview did not complete; see its unverified marker' >&2
   fi
   touch "$out/file-panel-toggle-pair-unverified"
   if ! verify_reference_file_preview t3-file-panel-toggle "$out/t3-file-panel-toggle-fixture.sha256"; then

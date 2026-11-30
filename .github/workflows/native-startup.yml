@@ -11,6 +11,7 @@ on:
       - 'scripts/diagnose-reference-find.cjs'
       - 'scripts/reference-style-audit.test.cjs'
       - 'scripts/test-native-terminal-drawer.sh'
+      - 'scripts/test-native-gif-preview.sh'
       - 'src/**'
   workflow_dispatch:
 
@@ -47,6 +48,8 @@ jobs:
         run: node --test scripts/reference-style-audit.test.cjs
       - name: Test native terminal drawer capture gates
         run: bash scripts/test-native-terminal-drawer.sh
+      - name: Test native GIF preview capture gates
+        run: bash scripts/test-native-gif-preview.sh
       - name: Verify and extract pinned reference
         run: |
           mkdir -p artifacts/reference

@@ -974,3 +974,8 @@ Added hover hints to the terminal split, new and close controls. They show the c
 
 - Translate the pinned Ghostty renderer's ordinary block, 2px underline/bar, and 1px unfocused outline using Incular's low-level paint widgets. A filled block redraws the underlying glyph in the terminal's background ink; hidden and scrolled-back cursor gates stay in place.
 - Regression tests send actual VT cursor-shape/visibility sequences through the grid and verify the resulting mounted paint sizes, outline and glyph inversion. The app-level shell test also transfers focus between the real terminal and composer, checking filled, outlined, then filled paint. Blink timing, wide/continuation-cell edge cases, nuanced color inversion and native screenshot parity remain open.
+
+### Paired native GIF preview probe
+
+- Added a Linux desktop probe that opens the same GIF through each real app's file picker, requires the correct breadcrumb plus both independently observed 12×8 frame colors, and checks matching workspace manifests before writing separate frame diffs. A missing app, frame, file identity or receipt leaves an explicit unverified flag.
+- Local Bash replay passed both positive frames and rejected a wrong breadcrumb, missing frame, one-pixel hole, off-lane decoy and mismatched or absent GIF receipt. This validates the gate, not live screenshots; native results are pending on the exact commit.
