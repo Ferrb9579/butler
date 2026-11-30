@@ -5,6 +5,70 @@ use std::io::{self, Read, Write};
 
 pub type OutputReader = Box<dyn Read + Send>;
 
+/// A worker-friendly output reader. Its independent wake descriptor
+/// lets the UI request cancellation without joining a blocked reader.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct PollingOutput {
+    master: std::fs::File,
+    wake: std::os::unix::net::UnixStream,
+    stopped: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub struct CancelOutput(std::os::unix::net::UnixStream);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl CancelOutput {
+    pub fn cancel(&self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Read for PollingOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        use rustix::{
+            event::{PollFd, PollFlags, poll},
+            io::Errno,
+        };
+        if buffer.is_empty() || self.stopped {
+            return Ok(0);
+        }
+        loop {
+            let mut sources = [
+                PollFd::new(&self.wake, PollFlags::IN),
+                PollFd::new(&self.master, PollFlags::IN),
+            ];
+            match poll(&mut sources, None) {
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+                Ok(_) => {}
+            }
+            if !sources[0].revents().is_empty() {
+                self.stopped = true;
+                return Ok(0);
+            }
+            let master_events = sources[1].revents();
+            if !master_events.is_empty() {
+                match self.master.read(buffer) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    // Linux reports EIO rather than zero after the last
+                    // slave closes. Preserve a successful pending read.
+                    Err(e)
+                        if cfg!(target_os = "linux")
+                            && master_events.contains(PollFlags::HUP)
+                            && e.raw_os_error() == Some(Errno::IO.raw_os_error()) =>
+                    {
+                        self.stopped = true;
+                        return Ok(0);
+                    }
+                    result => return result,
+                }
+            }
+        }
+    }
+}
+
 pub struct LocalPty {
     // Close the input writer explicitly before dropping the master.
     writer: Option<Box<dyn Write + Send>>,
@@ -16,9 +80,19 @@ impl LocalPty {
     /// The caller supplies an explicit resolved command and working directory;
     /// nothing is read or executed from terminal output.
     pub fn spawn(command: CommandBuilder, size: PtySize) -> io::Result<(Self, OutputReader)> {
+        Self::spawn_with(command, size, |master| {
+            master.try_clone_reader().map_err(pty_error)
+        })
+    }
+
+    fn spawn_with<R>(
+        command: CommandBuilder,
+        size: PtySize,
+        output: impl FnOnce(&dyn MasterPty) -> io::Result<R>,
+    ) -> io::Result<(Self, R)> {
         validate_size(size)?;
         let pair = native_pty_system().openpty(size).map_err(pty_error)?;
-        let reader = pair.master.try_clone_reader().map_err(pty_error)?;
+        let reader = output(pair.master.as_ref())?;
         let writer = pair.master.take_writer().map_err(pty_error)?;
         let child = pair.slave.spawn_command(command).map_err(pty_error)?;
         drop(pair.slave);
@@ -30,6 +104,37 @@ impl LocalPty {
             },
             reader,
         ))
+    }
+
+    /// Starts one master reader and its own cancellation handle. A
+    /// caller must choose this or the blocking reader, not read twice.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn spawn_cancellable(
+        command: CommandBuilder,
+        size: PtySize,
+    ) -> io::Result<(Self, PollingOutput, CancelOutput)> {
+        use std::os::{fd::BorrowedFd, unix::net::UnixStream};
+        let (terminal, (reader, cancel)) = Self::spawn_with(command, size, |master| {
+            let fd = master.as_raw_fd().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Terminal master has no Unix descriptor",
+                )
+            })?;
+            // SAFETY: the master owned by this live immutable borrow keeps
+            // its descriptor open until the duplicate is obtained.
+            let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+            let (receiver, sender) = UnixStream::pair()?;
+            Ok((
+                PollingOutput {
+                    master: std::fs::File::from(owned),
+                    wake: receiver,
+                    stopped: false,
+                },
+                CancelOutput(sender),
+            ))
+        })?;
+        Ok((terminal, reader, cancel))
     }
 
     pub fn send_input(&mut self, input: &[u8]) -> io::Result<()> {
@@ -214,6 +319,46 @@ mod tests {
         }
         assert_eq!(terminal.close().unwrap().exit_code(), 7);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn cancelling_a_blocked_reader_is_independent_of_the_running_child() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.env_clear();
+        command.args(["-c", "printf 'ready\n'; IFS= read -r ignored"]);
+        let (mut terminal, mut reader, cancel) =
+            LocalPty::spawn_cancellable(command, size(24, 80)).unwrap();
+        let (send, receive) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut block = [0; 16];
+            while !bytes.ends_with(b"\n") {
+                let n = reader.read(&mut block).unwrap();
+                assert!(n > 0 && bytes.len() < 128);
+                bytes.extend_from_slice(&block[..n]);
+            }
+            send.send((true, bytes.len())).unwrap();
+            let n = reader.read(&mut block).unwrap();
+            send.send((false, n)).unwrap();
+        });
+        assert!(receive.recv_timeout(Duration::from_secs(3)).unwrap().0);
+        assert_eq!(
+            receive.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        cancel.cancel();
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(3)).unwrap(),
+            (false, 0)
+        );
+        worker.join().unwrap();
+        assert!(
+            terminal.try_wait().unwrap().is_none(),
+            "reader cancel does not kill the shell"
+        );
+        assert!(!terminal.close().unwrap().success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn child_exit_and_final_output_do_not_wait_for_an_inherited_slave() {
