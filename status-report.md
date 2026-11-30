@@ -994,3 +994,8 @@ Added hover hints to the terminal split, new and close controls. They show the c
 ### Incular Git checkpoint
 
 - Retested the exact Incular Git revision `04dac59924a4787f5b3fe5877e7d095b4ebc3e3a`, which includes upstream reorder-edge auto-scroll and ambient retained icon changes. The locked build, 540 tests (six opt-in skips) and both synthetic capture gates passed; native drag and icon parity are not implied.
+
+### Terminal Powerline separators
+
+- Translate the pinned Ghostty renderer's four solid Powerline separators into cell-sized triangle/half-ellipse paths instead of relying on font fallback. Rounded separators keep the one-pixel inward seam in normal paint; a filled cursor redraws the separator in the terminal background without the seam.
+- Mounted test feeds the four actual private-use characters through the terminal and checks path directions and bounds, inward seams, cursor inversion, and the adjacent glyph lane. Native fractional-DPI seam comparison is still open.

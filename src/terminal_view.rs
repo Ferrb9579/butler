@@ -1,7 +1,11 @@
 //! Incular primitive viewport for a terminal cell grid, translated from
 //! the pinned T3Code Ghostty terminal's geometry and theme defaults.
 use incular::prelude::*;
-use incular::widgets::StackFit;
+use incular::{
+    rendering::{Brush, Canvas, FillRule, Path},
+    widgets::{CustomPaint, StackFit},
+};
+use std::sync::Arc;
 
 const PADDING: f32 = 4.0;
 const LIGHT: [u32; 16] = [
@@ -193,6 +197,66 @@ fn positioned(child: impl Into<Widget>, bounds: Rect) -> Widget {
         .into()
 }
 
+#[derive(Clone, Copy)]
+enum Separator {
+    TriangleRight,
+    TriangleLeft,
+    RoundRight,
+    RoundLeft,
+}
+
+impl Separator {
+    fn from_text(text: &str) -> Option<Self> {
+        match text {
+            "\u{e0b0}" => Some(Self::TriangleRight),
+            "\u{e0b2}" => Some(Self::TriangleLeft),
+            "\u{e0b4}" => Some(Self::RoundRight),
+            "\u{e0b6}" => Some(Self::RoundLeft),
+            _ => None,
+        }
+    }
+
+    fn paint(self, size: Size, color: Color, seam: f32) -> Widget {
+        let (w, h) = (size.width, size.height);
+        let mid = h / 2.0;
+        let (base, tip) = match self {
+            Self::TriangleRight | Self::RoundRight => (0.0, w),
+            Self::TriangleLeft | Self::RoundLeft => (w, 0.0),
+        };
+        let rounded = matches!(self, Self::RoundRight | Self::RoundLeft);
+        let mut outline = Path::builder();
+        outline.move_to(Offset::new(base, 0.0));
+        if rounded {
+            // Two quarter-ellipses from the cell edge to the midpoint and back.
+            // Conic controls keep the path proportional at fractional cell sizes.
+            let weight = std::f32::consts::FRAC_1_SQRT_2;
+            outline.conic_to(Offset::new(tip, 0.0), Offset::new(tip, mid), weight);
+            outline.conic_to(Offset::new(tip, h), Offset::new(base, h), weight);
+        } else {
+            outline
+                .line_to(Offset::new(tip, mid))
+                .line_to(Offset::new(base, h));
+        }
+        outline.close();
+        let mut canvas = Canvas::default();
+        canvas.fill_path(
+            Arc::new(outline.build()),
+            Brush::Solid(color),
+            FillRule::NonZero,
+        );
+        if rounded && seam > 0.0 {
+            // Reference normal-pass overlap is inward, not into the next cell.
+            let seam = seam.min(w);
+            let x = if base == 0.0 { 0.0 } else { w - seam };
+            canvas.rect(
+                Rect::from_origin_size(Offset::new(x, 0.0), Size::new(seam, h)),
+                color,
+            );
+        }
+        Widget::from(CustomPaint::new(size, canvas.finish())).exclude_semantics()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CursorShape {
     Outline,
@@ -265,6 +329,24 @@ pub fn viewport(
                 continue;
             }
             let current = ink(cell, theme);
+            if let Some(shape) = Separator::from_text(cell.contents()) {
+                let bounds = geometry.rect(origin_y, row, col, col + 1);
+                layers.push(positioned(
+                    shape.paint(bounds.size, current.foreground, 1.0),
+                    bounds,
+                ));
+                if current.underline {
+                    layers.push(positioned(
+                        paint_cell(current.foreground),
+                        Rect::from_origin_size(
+                            bounds.origin + Offset::new(0.0, bounds.size.height - 2.0),
+                            Size::new(bounds.size.width, 1.0),
+                        ),
+                    ));
+                }
+                col += 1;
+                continue;
+            }
             let from = col;
             let mut text = String::new();
             let mut wide = cell.is_wide();
@@ -274,6 +356,7 @@ pub fn viewport(
                 };
                 if !next.has_contents()
                     || ink(next, theme) != current
+                    || Separator::from_text(next.contents()).is_some()
                     || (col > from && (wide || next.is_wide()))
                 {
                     break;
@@ -346,23 +429,30 @@ pub fn viewport(
                 layers.push(positioned(paint_cell(theme.cursor), cursor));
                 if let Some(cell) = screen.cell(row, col).filter(|cell| cell.has_contents()) {
                     let current = ink(cell, theme);
-                    layers.push(positioned(
-                        Text::new(cell.contents())
-                            .style(font(
-                                geometry.font_size,
-                                theme.background,
-                                current.bold,
-                                current.italic,
-                            ))
-                            .align(if wide {
-                                TextAlign::Center
-                            } else {
-                                TextAlign::Start
-                            })
-                            .max_lines(Some(1))
-                            .overflow(TextOverflow::Clip),
-                        cursor,
-                    ));
+                    if let Some(shape) = Separator::from_text(cell.contents()) {
+                        layers.push(positioned(
+                            shape.paint(cursor.size, theme.background, 0.0),
+                            cursor,
+                        ));
+                    } else {
+                        layers.push(positioned(
+                            Text::new(cell.contents())
+                                .style(font(
+                                    geometry.font_size,
+                                    theme.background,
+                                    current.bold,
+                                    current.italic,
+                                ))
+                                .align(if wide {
+                                    TextAlign::Center
+                                } else {
+                                    TextAlign::Start
+                                })
+                                .max_lines(Some(1))
+                                .overflow(TextOverflow::Clip),
+                            cursor,
+                        ));
+                    }
                     if current.underline {
                         layers.push(positioned(
                             paint_cell(theme.background),
@@ -661,6 +751,69 @@ mod tests {
         assert_eq!(following_x, next_x);
         assert_eq!(continuation_glyph, None);
         assert_eq!(continuation_cursor, (PADDING + 16.0, 16.0));
+    }
+
+    #[test]
+    fn terminal_powerline_separators_paint_cell_edges_and_invert_under_the_block_cursor() {
+        use incular::{rendering::PaintCommand, widgets::internal::WidgetTree};
+        let mut geometry = Geometry::measure(13.0);
+        geometry.cell = Size::new(10.0, 18.0);
+        let theme = Theme::default_for(false);
+        let input = "A\u{e0b0}\u{e0b2}\u{e0b4}\u{e0b6}\x1b[31mZ\x1b[0m\x1b[1;4H\x1b[2 q";
+        let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        grid.push(input.as_bytes());
+        let mut tree = WidgetTree::new();
+        tree.mount(viewport(grid.screen(), geometry, theme, true, true, 85.0))
+            .unwrap();
+        tree.layout(Constraints::tight(Size::new(220.0, 85.0)))
+            .unwrap();
+        let mut transforms = vec![AffineTransform::IDENTITY];
+        let mut paths = Vec::new();
+        let mut seams = Vec::new();
+        let mut following = None;
+        for cmd in tree.paint().commands() {
+            match cmd {
+                PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform))
+                }
+                PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                PaintCommand::FillPath {
+                    path,
+                    brush: Brush::Solid(color),
+                    ..
+                } => {
+                    let bounds = path.tight_bounds().unwrap();
+                    assert_eq!(bounds, Rect::from_origin_size(Offset::ZERO, geometry.cell));
+                    let x = transforms.last().unwrap().transform_point(bounds.origin).x;
+                    let left_corner = path.contains_filled(Offset::new(1.0, 1.0));
+                    let right_corner = path.contains_filled(Offset::new(9.0, 1.0));
+                    paths.push((x, *color, left_corner, right_corner));
+                }
+                PaintCommand::Rect { rect, color }
+                    if *color == theme.foreground && rect.size == Size::new(1.0, 18.0) =>
+                {
+                    seams.push(transforms.last().unwrap().transform_point(rect.origin).x);
+                }
+                PaintCommand::GlyphRun { run, color } if *color == rgb(0xcd3131) => {
+                    following = Some(transforms.last().unwrap().transform_point(run.origin).x);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            paths,
+            [
+                (14.0, theme.foreground, true, false),
+                (24.0, theme.foreground, false, true),
+                (34.0, theme.foreground, true, false),
+                (44.0, theme.foreground, false, true),
+                (34.0, theme.background, true, false),
+            ]
+        );
+        assert_eq!(seams, [34.0, 53.0]);
+        assert_eq!(following, Some(54.0));
     }
 
     #[test]
