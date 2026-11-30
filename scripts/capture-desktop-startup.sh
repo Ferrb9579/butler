@@ -3382,6 +3382,28 @@ capture_inactive_file_copy_path() {
   rm -f -- "$marker"
 }
 
+mixed_add_focus_ink() {
+  # The mixed strip has a wider file tab before Files, so this plus sits
+  # right of the root-only focus crop. Read only its exact reference blue.
+  "${transform[@]}" "$1" -crop '34x26+934+7' +repage -alpha off \
+    -fill black +opaque '#1b4ed8' -fill white -opaque '#1b4ed8' \
+    -colorspace gray -format '%[fx:mean*w*h]' info:
+}
+
+record_mixed_files_add_focus() {
+  local app=$1 base="$out/$1-empty-launcher-files-inactive-context"
+  local marker="$base-add-focus-unverified" prior after dismissed
+  touch "$marker" || return 1
+  [[ -f "$base-notes.txt" && ! -e "$base-unverified" ]] || return 1
+  prior=$(mixed_add_focus_ink "$base-add-menu.png") || return 1
+  after=$(mixed_add_focus_ink "$base-tabs-before.png") || return 1
+  dismissed=$(mixed_add_focus_ink "$base-tabs-after.png") || return 1
+  awk -v a="$prior" -v b="$after" -v c="$dismissed" \
+    'BEGIN { exit !(a <= 10 && b >= 50 && b <= 190 && c <= 10) }' || return 1
+  printf '%s\n' "Keyboard F returned the visible Add focus ring; the later context-menu click cleared it." >"$base-add-focus-notes.txt" || return 1
+  rm -f -- "$marker"
+}
+
 regular_inactive_icon_mask() {
   "${transform[@]}" "$1" -crop '16x16+755+12' +repage -colorspace gray -alpha off -threshold 75% -depth 8 gray:"$2" || return 1
   [[ "$(wc -c < "$2")" -eq 256 ]]
@@ -3475,6 +3497,9 @@ capture_empty_launcher() {
   if ! capture_inactive_file_copy_path "$window" "$app"; then
     printf '%s\n' 'Inactive file Copy path probe remained unverified.' >&2
     xdotool key --clearmodifiers Escape || true
+  fi
+  if ! record_mixed_files_add_focus "$app"; then
+    printf '%s\n' 'Mixed Files Add keyboard focus ring remained unverified.' >&2
   fi
   if ! capture_inactive_file_hover_close "$window" "$app"; then
     printf '%s\n' 'Inactive file hover-close probe remained unverified.' >&2
