@@ -865,3 +865,7 @@ Matched the pinned reference’s six-pixel track, padding, minimum 18-pixel thum
 ### Incular pin: 8971c29
 
 Pinned to Incular Git master commit `8971c2975357146bed6b5c5620851b515a7bf785` as observed before this checkpoint. Formatting, locked build and 521 default tests passed with 6 opt-in skips, including the terminal scrollback interactions.
+
+### Terminal header and history across resize
+
+The native comparison showed a black header and the tab 8 pixels too high. Applied the pinned reference’s RGB 252 header fill and centered the tab at y=20, accounting for the shared Files strip inset. Preserve the current history row on resize without changing live-tail following. The mounted fixture verified the header geometry, actual split-pane PTY resize and history staying on the same output; parser tests cover width/height changes and an evicted oldest row. Formatting, locked build and 523 default tests passed (6 opt-in skips). Recheck paired native captures on this commit before claiming pixel or native-shell parity.

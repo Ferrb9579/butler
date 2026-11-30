@@ -1629,14 +1629,14 @@ impl Files {
         }
     }
 
-    pub fn terminal_title(&self, root: &Path, thread: uuid::Uuid) -> Widget {
+    pub fn terminal_title(&self, root: &Path, thread: uuid::Uuid) -> (Widget, bool) {
         let tabs = self
             .opened
             .get()
             .into_iter()
             .filter(|file| file.key.in_scope(root, Some(thread)))
             .collect::<Vec<_>>();
-        self.file_tabs_strip(root, Some(thread), &tabs, None).0
+        self.file_tabs_strip(root, Some(thread), &tabs, None)
     }
 
     pub(crate) fn mixed_review_title(&self, root: &Path, thread: uuid::Uuid) -> Option<Widget> {

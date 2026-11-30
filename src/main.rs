@@ -10568,6 +10568,23 @@ mod ui_tests {
             panic!("terminal output never appeared: {expected}");
         };
         wait_output(&mut app, "FixtureScroll:80");
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let label = runtime
+                .tree()
+                .semantics()
+                .iter()
+                .find(|(_, node)| node.label.as_deref() == Some("Show Terminal 1"))
+                .map(|(_, node)| node.bounds);
+            send.send(label).unwrap();
+        });
+        app.process_runtime_work();
+        let bounds = receive.try_recv().unwrap().unwrap();
+        assert!(
+            (bounds.origin.y + bounds.size.height / 2.0 - 20.0).abs() <= 1.0,
+            "terminal tab bounds were {bounds:?}"
+        );
+
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.focus("Terminal scrollback").unwrap();
             sim.press(Code::Home).unwrap();
@@ -10611,6 +10628,62 @@ mod ui_tests {
         drag(&mut app, low, high);
         wait_output(&mut app, "FixtureScroll:01");
         drag(&mut app, high, low);
+        wait_output(&mut app, "FixtureScroll:80");
+
+        drag(&mut app, low, high);
+        wait_output(&mut app, "FixtureScroll:01");
+        wait_output(&mut app, "FixtureScroll:35");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Split Terminal Vertically").unwrap();
+            sim.focus("Terminal 2 input").unwrap();
+        });
+        let mut physically_shorter = false;
+        for _ in 0..180 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            app.process_runtime_work();
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let (send, recv) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let has = |label| {
+                    runtime
+                        .tree()
+                        .semantics()
+                        .iter()
+                        .any(|(_, node)| node.label.as_deref() == Some(label))
+                };
+                send.send((
+                    has("FixtureScroll:01"),
+                    has("FixtureScroll:35"),
+                    has("FixtureScroll:80"),
+                ))
+                .unwrap();
+            });
+            app.process_runtime_work();
+            let (first, middle, last) = recv.try_recv().unwrap();
+            if !middle {
+                assert!(
+                    first && !last,
+                    "the view should remain anchored after the real PTY resize"
+                );
+                physically_shorter = true;
+                break;
+            }
+        }
+        assert!(
+            physically_shorter,
+            "the terminal grid actually changed height"
+        );
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Close active terminal").unwrap();
+            sim.click("Confirm").unwrap();
+            sim.focus("Terminal scrollback").unwrap();
+            sim.press(Code::End).unwrap();
+        });
         wait_output(&mut app, "FixtureScroll:80");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.mouse().move_to(Offset::new(920.0, 370.0)).unwrap();

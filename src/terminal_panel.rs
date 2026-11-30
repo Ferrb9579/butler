@@ -863,12 +863,21 @@ impl Panel {
     pub fn widget(
         &self,
         control: &Control,
-        tabs: Widget,
+        tabs: (Widget, bool),
         new_terminal: impl Fn() + 'static,
     ) -> Option<Widget> {
         let group = self.group(&control.scope)?;
         let model = group.tabs.borrow().clone();
         let scope = control.scope.clone();
+        let (tabs, already_inset) = tabs;
+        // The shared Files-root strip already applies this inset. The
+        // reference terminal tab is centered at y=20 regardless of its
+        // neighbors, so apply the same eight pixels exactly once.
+        let tabs = if already_inset {
+            tabs
+        } else {
+            Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tabs).into()
+        };
         let head = Row::new([Widget::from(Expanded::new(tabs)), control.widget()])
             .cross_axis_alignment(CrossAxisAlignment::Center);
         let mut panes = Vec::<Widget>::new();
@@ -970,6 +979,7 @@ impl Panel {
                                 Widget::from(
                                     Container::new()
                                         .height(40.0)
+                                        .color(Color::rgba(252, 252, 252, 255))
                                         .padding(EdgeInsets::symmetric(8.0, 0.0))
                                         .child(head),
                                 ),

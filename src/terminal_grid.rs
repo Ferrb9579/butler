@@ -26,7 +26,20 @@ impl TerminalGrid {
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         let (rows, cols) = validate_size(rows, cols)?;
-        self.parser.screen_mut().set_size(rows, cols);
+        let screen = self.parser.screen_mut();
+        let offset = screen.scrollback();
+        let cursor_before = screen.cursor_position().0;
+        screen.set_size(rows, cols);
+        if offset > 0 {
+            // vt100 pushes live rows into history when shrinking and pulls
+            // them back when growing. The live cursor row moves by exactly
+            // the number shifted, including when history is at capacity.
+            // Offset zero is deliberately left following the live tail.
+            let cursor_after = screen.cursor_position().0;
+            let shifted =
+                isize::try_from(cursor_before).unwrap() - isize::try_from(cursor_after).unwrap();
+            screen.set_scrollback(offset.saturating_add_signed(shifted));
+        }
         Ok(())
     }
 
@@ -145,5 +158,44 @@ mod tests {
         assert_eq!(grid.screen().scrollback_len(), length + 12);
         assert_eq!(grid.screen().scrollback(), 42);
         assert_eq!(grid.screen().contents(), original);
+    }
+    #[test]
+    fn terminal_resize_keeps_a_historical_row_anchored_but_live_stays_live() {
+        let mut grid = TerminalGrid::new(10, 26).unwrap();
+        for row in 1..=90 {
+            grid.push(format!("row {row:02}\r\n").as_bytes());
+        }
+        grid.scrollback(30);
+        let first =
+            |grid: &TerminalGrid| grid.screen().contents().lines().next().unwrap().to_owned();
+        let anchor = first(&grid);
+        grid.resize(6, 30).unwrap();
+        assert_eq!(grid.screen().scrollback(), 34);
+        assert_eq!(first(&grid), anchor);
+        grid.resize(10, 30).unwrap();
+        assert_eq!(grid.screen().scrollback(), 30);
+        assert_eq!(first(&grid), anchor);
+        grid.resize(10, 20).unwrap();
+        assert_eq!(first(&grid), anchor);
+        grid.scrollback(0);
+        grid.resize(5, 20).unwrap();
+        assert_eq!(grid.screen().scrollback(), 0);
+        assert!(grid.screen().contents().contains("row 90"));
+    }
+
+    #[test]
+    fn terminal_resize_clamps_anchor_when_oldest_rows_are_evicted() {
+        let mut grid = TerminalGrid::new(10, 20).unwrap();
+        for row in 1..=1030 {
+            grid.push(format!("row {row:04}\r\n").as_bytes());
+        }
+        assert_eq!(grid.screen().scrollback_len(), SCROLLBACK_ROWS);
+        grid.scrollback(usize::MAX);
+        let first =
+            |grid: &TerminalGrid| grid.screen().contents().lines().next().unwrap().to_owned();
+        let original = first(&grid);
+        grid.resize(6, 20).unwrap();
+        assert_eq!(grid.screen().scrollback(), SCROLLBACK_ROWS);
+        assert_ne!(first(&grid), original);
     }
 }
