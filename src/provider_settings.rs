@@ -210,6 +210,7 @@ impl Names {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
+    General,
     Providers,
     Threads,
     About,
@@ -221,6 +222,7 @@ enum Section {
 impl Section {
     fn title(self) -> &'static str {
         match self {
+            Self::General => "General",
             Self::Providers => "Providers",
             Self::Threads => "Threads",
             Self::About => "About",
@@ -255,15 +257,18 @@ pub struct Navigation {
     license_search: about_settings::LicenseSearch,
     keybindings: keybinding_settings::Keybindings,
     archive: crate::archive_settings::Archive,
+    terminal_close: crate::terminal_close_setting::Preference,
 }
 
 impl Navigation {
     pub fn new(
         archive: crate::archive_settings::Archive,
         local_keys: crate::local_keybindings::LocalKeybindings,
+        terminal_close: crate::terminal_close_setting::Preference,
     ) -> Self {
         Self {
             archive,
+            terminal_close,
             section: Signal::new(Section::Providers),
             expanded: Signal::new(None),
             sidebar_scroll: ScrollController::default(),
@@ -364,6 +369,7 @@ pub fn overlay(
                 .controller(navigation.sidebar_scroll.clone()),
             );
         let body = match section {
+            Section::General => navigation.terminal_close.section(compact),
             Section::Providers => details(
                 &device,
                 &layout,
@@ -517,6 +523,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 rows.push(space(4.0));
             }
             let destination = match *item {
+                "General" => Some(Section::General),
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
                 "About" => Some(Section::About),

@@ -845,3 +845,7 @@ Updated Butler to Git master commit `8649a6adde130d3f5f1119d6d10eed342a6e02d4` a
 ### Terminal close confirmation
 
 The pinned reference uses its shared destructive alert for the close button, terminal tab close, and Terminal: Close chord. Butler reuses the same alert geometry already translated for Archive, defaults to Cancel, and captures the exact member process or complete group. Escape, initial Enter, and Cancel preserve the shell; explicit Confirm stops the selected shell(s) and clears only their history. Focused Mod+W targets a member, while a right-panel surface close targets the group. Mounted real-shell fixtures checked single/multiple copy, cancellation, explicit close, restored geometry/output, and mixed Files fallback. Locked build/format and 518 default tests passed, 6 opt-in skipped. The editable General preference and native terminal-dialog screenshots are still pending.
+
+### General → Terminal close confirmation
+
+Added the pinned reference’s confirmation preference with its default-on switch and reset action, using its exact copy and low-level widgets. The local setting is saved atomically; missing or invalid data keeps confirmation on. With confirmation disabled the same scoped close request completes without a dialog. Mounted real-shell tests toggle, close, reopen the profile, reset, and verify Cancel keeps the reopened shell. Locked build, formatting, and 519 default tests passed, with 6 opt-in skipped. The remainder of General Settings and native comparison of this row are open.

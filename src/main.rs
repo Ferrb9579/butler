@@ -61,6 +61,7 @@ mod shell_keys;
 mod sidebar_search;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tab_drag;
+mod terminal_close_setting;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_panel;
 mod thread_details;
@@ -167,6 +168,7 @@ fn application_with_services(
     );
     let provider_names = provider_settings::Names::new(profile.clone());
     let project_base = thread_settings::ProjectBase::new(profile.clone());
+    let terminal_close = terminal_close_setting::Preference::new(profile.clone());
     let history_store = state.as_ref().map(ThreadStore::new);
     let archive_undo = archive_notice::Undo::default();
     let details_profile = state.clone();
@@ -178,6 +180,7 @@ fn application_with_services(
     let settings_navigation = provider_settings::Navigation::new(
         archive_settings::Archive::new(history_store.clone(), projects.clone()),
         local_keys.clone(),
+        terminal_close.clone(),
     );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
@@ -218,7 +221,7 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let terminals = terminal_panel::Panel::default();
+    let terminals = terminal_panel::Panel::default().with_close_preference(terminal_close);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2070,7 +2073,7 @@ fn application_with_services(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let root = {
             let close = files.clone();
-            terminals.confirmation_overlay(root, move |scope, key| {
+            terminals.confirmation_overlay(cx, root, move |scope, key| {
                 close.close_terminal_surface(scope, key)
             })
         };
@@ -10405,6 +10408,89 @@ mod ui_tests {
             sim.click("Show Terminal 1").unwrap();
             sim.focus("Terminal input").unwrap();
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_close_confirmation_setting_gates_real_shell_closure_and_persists() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        assert!(profile.confirm_terminal_close().unwrap());
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Terminal close preference fixture".into(),
+                reply: "A saved thread.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app =
+            application(Some(state.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let open_terminal = |sim: &Simulation| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.click("Open thread: Terminal close preference fixture")
+                .unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Settings").unwrap();
+            sim.click("General").unwrap();
+            assert!(
+                sim.focus("Reset terminal close confirmation to default")
+                    .is_err()
+            );
+            sim.click("Confirm terminal closing").unwrap();
+            sim.focus("Reset terminal close confirmation to default")
+                .unwrap();
+            sim.click("Back to workspace").unwrap();
+            open_terminal(&sim);
+            sim.click("Close Terminal 1").unwrap();
+            assert!(
+                sim.focus("Confirm").is_err(),
+                "a disabled preference presents no alert"
+            );
+        });
+        assert!(!profile.confirm_terminal_close().unwrap());
+        interact_with_frames(&mut app, viewport, move |sim| {
+            assert!(
+                sim.focus("Show Terminal 1").is_err(),
+                "the shell tab is gone"
+            );
+        });
+        drop(app);
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Settings").unwrap();
+            sim.click("General").unwrap();
+            sim.click("Reset terminal close confirmation to default")
+                .unwrap();
+            sim.click("Back to workspace").unwrap();
+            open_terminal(&sim);
+            sim.click("Close Terminal 1").unwrap();
+            sim.click("Cancel").unwrap();
+            sim.focus("Terminal input").unwrap();
+        });
+        assert!(profile.confirm_terminal_close().unwrap());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

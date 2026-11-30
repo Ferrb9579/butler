@@ -40,6 +40,7 @@ pub(crate) struct Panel {
     active: Signal<BTreeSet<Scope>>,
     sequence: Rc<Cell<u64>>,
     pending_close: Signal<Option<CloseRequest>>,
+    close_preference: crate::terminal_close_setting::Preference,
 }
 
 impl Default for Panel {
@@ -50,6 +51,7 @@ impl Default for Panel {
             active: Signal::new(BTreeSet::new()),
             sequence: Rc::default(),
             pending_close: Signal::new(None),
+            close_preference: crate::terminal_close_setting::Preference::new(None),
         }
     }
 }
@@ -134,6 +136,14 @@ fn tick(session: &Rc<Session>) {
 }
 
 impl Panel {
+    pub fn with_close_preference(
+        mut self,
+        value: crate::terminal_close_setting::Preference,
+    ) -> Self {
+        self.close_preference = value;
+        self
+    }
+
     pub fn open(&self, scope: Scope) -> std::io::Result<()> {
         self.open_after(scope, 0)
     }
@@ -404,7 +414,9 @@ impl Panel {
             CloseTarget::Member { id, .. } => vec![terminal_label(id)],
         };
         let cancel = FocusNode::new();
-        cancel.request_focus();
+        if self.close_preference.requires_confirm() {
+            cancel.request_focus();
+        }
         self.pending_close.update(|slot| {
             *slot = Some(CloseRequest {
                 scope: scope.clone(),
@@ -440,8 +452,12 @@ impl Panel {
         self.request_close(scope, group.key, CloseTarget::Member { id, session })
     }
 
-    fn cancel_close(&self) {
-        if let Some(request) = self.pending_close.get_untracked() {
+    fn cancel_close(&self, action: &FocusNode) {
+        if let Some(request) = self
+            .pending_close
+            .get_untracked()
+            .filter(|req| &req.confirm == action)
+        {
             self.pending_close.update(|slot| *slot = None);
             if self.is_active(&request.scope) {
                 self.activate(&request.scope);
@@ -449,8 +465,12 @@ impl Panel {
         }
     }
 
-    fn complete_close(&self, close_surface: &impl Fn(&Scope, u64)) {
-        let Some(request) = self.pending_close.get_untracked() else {
+    fn complete_close(&self, action: &FocusNode, close_surface: &impl Fn(&Scope, u64)) {
+        let Some(request) = self
+            .pending_close
+            .get_untracked()
+            .filter(|req| &req.confirm == action)
+        else {
             return;
         };
         self.pending_close.update(|slot| *slot = None);
@@ -493,12 +513,25 @@ impl Panel {
 
     pub fn confirmation_overlay(
         &self,
+        cx: &BuildContext,
         underneath: Widget,
         close_surface: impl Fn(&Scope, u64) + 'static,
     ) -> Widget {
         let Some(request) = self.pending_close.get() else {
             return underneath;
         };
+        if !self.close_preference.requires_confirm() {
+            let owner = self.clone();
+            let action = request.confirm;
+            cx.spawn_into(async {}, move |result, _| {
+                if result.is_ok() {
+                    owner.complete_close(&action, &close_surface);
+                }
+            });
+            return underneath;
+        }
+        let cancel_action = request.confirm.clone();
+        let confirm_action = request.confirm.clone();
         let (title, detail) = if let [label] = request.labels.as_slice() {
             (
                 format!("Close terminal \"{label}\"?"),
@@ -524,8 +557,8 @@ impl Panel {
             detail,
             request.cancel,
             request.confirm,
-            Rc::new(move || cancel.cancel_close()),
-            Rc::new(move || confirm.complete_close(&close_surface)),
+            Rc::new(move || cancel.cancel_close(&cancel_action)),
+            Rc::new(move || confirm.complete_close(&confirm_action, &close_surface)),
         )
     }
 

@@ -380,6 +380,28 @@ impl Profile {
         self.write_setting(CLONE_HOST_LAYOUT_FILE, if enabled { b"1" } else { b"0" })
     }
 
+    pub fn confirm_terminal_close(&self) -> io::Result<bool> {
+        let file = match File::open(self.directory.join("confirm-terminal-close")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        let mut value = Vec::new();
+        file.take(2).read_to_end(&mut value)?;
+        match value.as_slice() {
+            b"0" => Ok(false),
+            b"1" => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid terminal confirmation preference.",
+            )),
+        }
+    }
+
+    pub fn save_confirm_terminal_close(&self, enabled: bool) -> io::Result<()> {
+        self.write_setting("confirm-terminal-close", if enabled { b"1" } else { b"0" })
+    }
+
     pub fn sidebar_open(&self) -> io::Result<bool> {
         let file = match File::open(self.directory.join("workspace-sidebar-open")) {
             Ok(file) => file,
