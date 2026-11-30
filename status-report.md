@@ -837,3 +837,7 @@ Native run 46412775427 showed the pinned reference opening Terminal 1 via T but 
 ### Independent terminal groups in the right panel
 
 Translated the pinned reference’s Add → Terminal, focused `Mod+N`, and in-panel New button into new, separately mounted terminal groups in the same right-panel strip. Each group retains its own shell(s), live output, split members, and title. Closing an inactive tab preserves the active session; closing the active tab selects the next visual neighbor, including Files or Diff. The mounted fixture used the menu, shortcut, and toolbar to open independent shells, checked separate output after switching and sibling close, and verified Files wins over another terminal when it is the next tab. Formatting, locked build, and the default suite passed (518 tests, 6 opt-in skips). Destructive-close confirmation, full terminal tab context/reorder behavior, native screenshots, and Windows remain open.
+
+### Incular pin: 8649a6a
+
+Updated Butler to Git master commit `8649a6adde130d3f5f1119d6d10eed342a6e02d4` as observed at this checkpoint. Only the locked Git revision changed. The same complete default suite, locked build and format check passed at this exact dependency revision (518 tests, 6 opt-in skips).
