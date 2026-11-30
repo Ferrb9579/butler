@@ -1,6 +1,6 @@
 //! Bounded terminal cell state. Feed it raw PTY output, not independently
 //! decoded strings: UTF-8 and control sequences can span read boundaries.
-use std::io;
+use std::{io, num::NonZeroU16};
 
 pub const MAX_ROWS: u16 = 240;
 pub const MAX_COLS: u16 = 480;
@@ -12,7 +12,7 @@ pub struct TerminalGrid {
 
 impl TerminalGrid {
     pub fn new(rows: u16, cols: u16) -> io::Result<Self> {
-        validate_size(rows, cols)?;
+        let (rows, cols) = validate_size(rows, cols)?;
         Ok(Self {
             parser: vt100::Parser::new(rows, cols, SCROLLBACK_ROWS),
         })
@@ -25,7 +25,7 @@ impl TerminalGrid {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
-        validate_size(rows, cols)?;
+        let (rows, cols) = validate_size(rows, cols)?;
         self.parser.screen_mut().set_size(rows, cols);
         Ok(())
     }
@@ -41,9 +41,12 @@ impl TerminalGrid {
     }
 }
 
-fn validate_size(rows: u16, cols: u16) -> io::Result<()> {
+fn validate_size(rows: u16, cols: u16) -> io::Result<(NonZeroU16, NonZeroU16)> {
     if (1..=MAX_ROWS).contains(&rows) && (1..=MAX_COLS).contains(&cols) {
-        Ok(())
+        Ok((
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+        ))
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -89,11 +92,17 @@ mod tests {
         assert_eq!(grid.screen().contents(), "normal");
         grid.resize(6, 18).unwrap();
         grid.push(b"\x1b[6;17HXY");
-        assert_eq!(grid.screen().size(), (6, 18));
+        assert_eq!(
+            grid.screen().size(),
+            (NonZeroU16::new(6).unwrap(), NonZeroU16::new(18).unwrap())
+        );
         assert_eq!(grid.screen().cell(5, 17).unwrap().contents(), "Y");
         assert!(grid.resize(0, 1).is_err());
         assert!(grid.resize(6, MAX_COLS + 1).is_err());
-        assert_eq!(grid.screen().size(), (6, 18));
+        assert_eq!(
+            grid.screen().size(),
+            (NonZeroU16::new(6).unwrap(), NonZeroU16::new(18).unwrap())
+        );
     }
 
     #[test]
@@ -106,5 +115,19 @@ mod tests {
         assert_eq!(grid.screen().contents(), "one\ntwo\nthree");
         grid.scrollback(0);
         assert_eq!(grid.screen().contents(), "three\nfour\nfive");
+    }
+    #[test]
+    fn shrinking_height_keeps_the_live_output_and_allows_growth_to_recover_rows() {
+        let mut grid = TerminalGrid::new(5, 12).unwrap();
+        grid.push(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert_eq!(grid.screen().cursor_position(), (4, 4));
+        grid.resize(3, 12).unwrap();
+        assert_eq!(grid.screen().contents(), "three\nfour\nfive");
+        assert_eq!(grid.screen().cursor_position(), (2, 4));
+        grid.scrollback(usize::MAX);
+        assert_eq!(grid.screen().contents(), "one\ntwo\nthree");
+        grid.scrollback(0);
+        grid.resize(5, 12).unwrap();
+        assert_eq!(grid.screen().contents(), "one\ntwo\nthree\nfour\nfive");
     }
 }

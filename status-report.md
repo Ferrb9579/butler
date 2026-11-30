@@ -817,3 +817,5 @@
 - Terminal now shares the regular File/Files/Diff tab strip and can be opened from its Add menu with Terminal or T. Selecting Files or Diff hides the terminal body without restarting its shell, and the same terminal output reappears on selection. Closing the terminal keeps the other tabs. The mounted disposable Git fixture covers Files, Diff, keyboard Add/T, switching and fresh reopen; mixed drag of terminal tabs and native visual comparison remain separate.
 
 - Advanced all 23 Incular Git packages to tested master `7cbc67a66f45eab48d7ee820353cc8bac0e9840c`; no other locked dependencies changed. All 515 default locked tests, locked build and formatting passed. Paired desktop parity remains separate.
+
+- Fixed terminal output being discarded when shrinking the viewport. The regression reproduced the old parser throwing away the last two visible lines; vt100 0.18.1 keeps the active bottom rows, moves earlier ones into bounded scrollback and expands them back. Targeted dependency update and strict nonzero viewport sizes. Independent PTY resize timing and a mounted split/rejoin check are still needed.

@@ -191,6 +191,7 @@ pub fn viewport(
     cursor_on: bool,
 ) -> Widget {
     let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
     let mut layers = Vec::<Widget>::new();
     let paint_cell = |color| Container::new().color(color);
     for row in 0..rows {
