@@ -214,4 +214,83 @@ mod tests {
         }
         assert_eq!(terminal.close().unwrap().exit_code(), 7);
     }
+    #[cfg(unix)]
+    #[test]
+    fn child_exit_and_final_output_do_not_wait_for_an_inherited_slave() {
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+        let root = std::env::temp_dir().join(format!("butler-pty-eof-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        struct Release(std::path::PathBuf);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = std::fs::write(self.0.join("release"), b"");
+            }
+        }
+        let guard = Release(root.clone());
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.env_clear();
+        command.env("PATH", "/usr/bin:/bin");
+        command.cwd(&root);
+        command.args([
+            "-c",
+            r#"
+            trap '' HUP
+            ( i=0; while [ "$i" -lt 300 ] && [ ! -f release ]; do sleep .02; i=$((i + 1)); done ) &
+            printf 'terminal-final-marker\n'
+            exit 23
+        "#,
+        ]);
+        let (mut terminal, mut reader) = LocalPty::spawn(command, size(24, 80)).unwrap();
+        let (markers, marker) = mpsc::channel();
+        let (complete, done) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut marked = false;
+            let mut chunk = [0; 64];
+            while let Ok(n) = reader.read(&mut chunk) {
+                if n == 0 || seen.len() >= 16 * 1024 {
+                    break;
+                }
+                seen.extend_from_slice(&chunk[..n]);
+                if !marked
+                    && seen
+                        .windows(b"terminal-final-marker".len())
+                        .any(|w| w == b"terminal-final-marker")
+                {
+                    marked = true;
+                    let _ = markers.send(());
+                }
+            }
+            let _ = complete.send(());
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = terminal.try_wait().unwrap() {
+                assert_eq!(status.exit_code(), 23);
+                break;
+            }
+            assert!(Instant::now() < deadline, "child exit was not observed");
+            thread::sleep(Duration::from_millis(10));
+        }
+        marker.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            done.recv_timeout(Duration::from_millis(120)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "a live slave holder prevents EOF, not child exit or receipt of the final output"
+        );
+        assert_eq!(terminal.close().unwrap().exit_code(), 23);
+        assert_eq!(
+            done.recv_timeout(Duration::from_millis(120)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "closing an exited session does not join the independently blocked reader"
+        );
+        drop(guard);
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+        reader.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
