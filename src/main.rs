@@ -8355,7 +8355,43 @@ mod ui_tests {
         click(&mut app, file_tab, SECONDARY_POINTER_BUTTON);
         interact_with_frames(&mut app, viewport, |sim| {
             sim.focus("Show file: root-entry.txt").unwrap();
+            sim.click("Copy path").unwrap();
+            assert!(sim.focus("Copy path").is_err());
+            sim.focus("Show files").unwrap();
         });
+        use incular::platform::{TransferFormat, TransferReadRequest};
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let data = runtime
+                .read_clipboard(TransferReadRequest::format(TransferFormat::PlainText))
+                .unwrap();
+            send.send(data.plain_text_value().unwrap().unwrap().to_string())
+                .unwrap();
+        });
+        app.process_runtime_work();
+        assert_eq!(receive.try_recv().unwrap(), "root-entry.txt");
+        click(&mut app, file_tab, SECONDARY_POINTER_BUTTON);
+        interact_with_frames(&mut app, viewport, |sim| {
+            // Actual keyboard selection, not the simulation's semantic
+            // click helper. The fourth enabled entry is Close to the right.
+            sim.press(Code::Home).unwrap();
+            for _ in 0..3 {
+                sim.press(Code::ArrowDown).unwrap();
+            }
+            sim.press(Code::Enter).unwrap();
+            assert!(sim.focus("Show files").is_err());
+            sim.focus("Edit file: root-entry.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.click("Files").unwrap();
+        });
+        let root_tab = position(&mut app, "Show files");
+        click(&mut app, root_tab, SECONDARY_POINTER_BUTTON);
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Copy path").is_err());
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("Close all").is_err());
+        });
+        let file_tab = position(&mut app, "Show file: root-entry.txt");
         click(&mut app, file_tab, TERTIARY_POINTER_BUTTON);
         interact_with_frames(&mut app, viewport, |sim| {
             assert!(sim.focus("Show file: root-entry.txt").is_err());

@@ -3231,6 +3231,59 @@ capture_files_tab_middle_close() {
   rm -f -- "$marker"
 }
 
+root_files_context_rows_visible() {
+  local frame=$1 crop=$2
+  settings_phrase "$frame" "$crop" 'Close others' 11 >/dev/null &&
+  settings_phrase "$frame" "$crop" 'Close to the right' 11 >/dev/null &&
+  settings_phrase "$frame" "$crop" 'Close all' 11 >/dev/null
+}
+
+# Electron Menu.popup is outside the application client. Use the isolated
+# X11 root for menu frames and the client for retained Files/chat checks.
+capture_root_files_context_menu() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-context" tick location px py crop opened=0
+  local prior="$prefix-client-before.png" before="$prefix-before.png"
+  local menu="$prefix-open.png" after="$prefix-dismissed.png" client="$prefix-client-after.png"
+  local marker="$prefix-unverified"
+  touch "$marker" || return 1
+  "${capture[@]}" -window "$window" "$prior" || return 1
+  empty_launcher_files_ready "$prior" && files_split_transcript "$app" "$prior" || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 785 20 || return 1
+  location=$(xdotool getmouselocation --shell) || return 1
+  px=$(awk -F= '$1=="X" {print $2}' <<<"$location")
+  py=$(awk -F= '$1=="Y" {print $2}' <<<"$location")
+  [[ "$px" =~ ^[0-9]+$ && "$py" =~ ^[0-9]+$ ]] && (( px >= 16 && py >= 10 )) || return 1
+  crop="278x205+$((px - 16))+$((py - 10))"
+  "${capture[@]}" -window root "$before" || return 1
+  if settings_phrase "$before" "$crop" 'Close others' 11 >/dev/null ||
+     settings_phrase "$before" "$crop" 'Close all' 11 >/dev/null; then return 1; fi
+  xdotool click 3 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    if "${capture[@]}" -window root "$menu" &&
+       root_files_context_rows_visible "$menu" "$crop" &&
+       ! settings_phrase "$menu" "$crop" 'Copy path' 11 >/dev/null; then
+      opened=1
+      break
+    fi
+    sleep .2
+  done
+  # Dismiss only; never pick a tab command in this probe.
+  xdotool key --clearmodifiers Escape || return 1
+  (( opened )) || return 1
+  for ((tick=0; tick<10; tick++)); do
+    if "${capture[@]}" -window root "$after" &&
+       ! settings_phrase "$after" "$crop" 'Close others' 11 >/dev/null &&
+       ! settings_phrase "$after" "$crop" 'Close all' 11 >/dev/null &&
+       "${capture[@]}" -window "$window" "$client" &&
+       empty_launcher_files_ready "$client" &&
+       files_split_transcript "$app" "$client"; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  printf '%s\n' 'Right-clicked the root Files tab. The close actions appeared without Copy path; Escape left Files and the same chat.' >"$prefix-notes.txt"
+  rm -f -- "$marker"
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3264,6 +3317,10 @@ capture_empty_launcher() {
   fi
   if ! capture_files_search_focus "$window" "$app"; then
     printf '%s\n' 'Root Files search focus probe remained unverified.' >&2
+    xdotool key --clearmodifiers Escape || true
+  fi
+  if ! capture_root_files_context_menu "$window" "$app"; then
+    printf '%s\n' 'Root Files tab context-menu probe remained unverified.' >&2
     xdotool key --clearmodifiers Escape || true
   fi
   # Preserve the verified opening comparison even if a new close test fails.

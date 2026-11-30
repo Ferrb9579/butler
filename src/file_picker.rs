@@ -17,6 +17,15 @@ use std::{
     rc::Rc,
 };
 
+#[derive(Clone, Copy)]
+enum FileTabMenuAction {
+    CopyPath,
+    Close,
+    CloseOthers,
+    CloseRight,
+    CloseAll,
+}
+
 #[derive(Clone, PartialEq)]
 enum Loading<T> {
     Pending,
@@ -1078,7 +1087,7 @@ impl Files {
                         .is_some_and(|trail| trail.as_os_str().is_empty());
                 if root_files_tab {
                     let tab = self.root_files_tab(key, active);
-                    return self.middle_click_file_tab(close_key, tab);
+                    return self.file_tab_menu(close_key, tab, false);
                 }
                 let color = if active { INK } else { MUTED };
                 let graphic = if folder {
@@ -1106,7 +1115,7 @@ impl Files {
                         }),
                 )
                 .on_click(move || select.select_file(key.clone()));
-                self.middle_click_file_tab(close_key, tab.into())
+                self.file_tab_menu(close_key, tab.into(), !folder)
             })
             .collect::<Vec<Widget>>();
         if let Some(thread) = thread {
@@ -1831,14 +1840,214 @@ impl Files {
         .into()
     }
 
-    fn middle_click_file_tab(&self, key: FileKey, tab: Widget) -> Widget {
-        // T3 RightPanelTabs handles the middle-button auxiliary click,
-        // leaving the tab's normal activate/close actions separate.
+    fn run_file_tab_menu(&self, key: &FileKey, action: FileTabMenuAction) {
+        let scoped: Vec<_> = self
+            .opened
+            .get()
+            .into_iter()
+            .filter(|tab| tab.key.in_scope(&key.root, key.thread))
+            .map(|tab| tab.key.clone())
+            .collect();
+        let Some(index) = scoped.iter().position(|tab| tab == key) else {
+            return;
+        };
+        use FileTabMenuAction::*;
+        match action {
+            CopyPath => self
+                .clipboard
+                .write(key.path.to_string_lossy().into_owned()),
+            Close => self.close_file(key),
+            CloseOthers if scoped.len() > 1 => {
+                self.select_file(key.clone());
+                for tab in scoped.iter().filter(|tab| *tab != key) {
+                    self.close_file(tab);
+                }
+            }
+            CloseRight if index + 1 < scoped.len() => {
+                let removed = &scoped[index + 1..];
+                if self
+                    .selected_files
+                    .get()
+                    .iter()
+                    .any(|tab| removed.contains(tab))
+                {
+                    self.select_file(key.clone());
+                }
+                for tab in removed {
+                    self.close_file(tab);
+                }
+            }
+            CloseAll => {
+                for tab in scoped.iter().rev() {
+                    self.close_file(tab);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn file_tab_menu(&self, key: FileKey, tab: Widget, copy_path: bool) -> Widget {
+        // T3 uses a secondary-click menu at the pointer and a separate
+        // middle-button action. All closures target the clicked tab's scope.
+        use FileTabMenuAction::*;
+        let menu = MenuController::new();
+        let open = menu.clone();
+        let dismiss = menu.clone();
         let state = self.clone();
-        GestureDetector::new(tab)
+        let close = self.clone();
+        let close_key = key.clone();
+        let focus = FocusNode::new();
+        let popup_focus = focus.clone();
+        let highlight = Signal::new(None::<usize>);
+        let reset_highlight = highlight.clone();
+        let child = GestureDetector::new(tab)
             .exclude_from_semantics(true)
-            .on_tertiary_tap_up(move |_| state.close_file(&key))
-            .into()
+            .on_tertiary_tap_up(move |_| close.close_file(&close_key))
+            .on_secondary_tap_up(move |event| {
+                reset_highlight.set(None);
+                open.open(Some(event.local_position));
+                focus.request_focus();
+            });
+        RawMenuAnchor::new(menu, move |_, bounds| {
+            let tabs = state.opened.get();
+            let scoped: Vec<_> = tabs
+                .iter()
+                .filter(|tab| tab.key.in_scope(&key.root, key.thread))
+                .collect();
+            let at = scoped.iter().position(|tab| tab.key == key);
+            const WIDTH: f32 = 168.0;
+            let height = if copy_path { 150.0 } else { 122.0 };
+            let point = bounds.position.unwrap_or(Offset::ZERO);
+            let x = (bounds.anchor_rect.origin.x + point.x)
+                .clamp(4.0, (bounds.overlay_size.width - WIDTH - 4.0).max(4.0));
+            let y = (bounds.anchor_rect.origin.y + point.y)
+                .clamp(4.0, (bounds.overlay_size.height - height - 4.0).max(4.0));
+            let mut items = Vec::new();
+            if copy_path {
+                items.push(("Copy path", CopyPath, at.is_some()));
+            }
+            items.extend([
+                ("Close", Close, at.is_some()),
+                (
+                    "Close others",
+                    CloseOthers,
+                    at.is_some() && scoped.len() > 1,
+                ),
+                (
+                    "Close to the right",
+                    CloseRight,
+                    at.is_some_and(|index| index + 1 < scoped.len()),
+                ),
+                ("Close all", CloseAll, at.is_some()),
+            ]);
+            let items = Rc::new(items);
+            let view_items = items.clone();
+            let view_close = dismiss.clone();
+            let view_state = state.clone();
+            let view_target = key.clone();
+            let view_highlight = highlight.clone();
+            let content = Builder::new(move |_| {
+                let highlighted = view_highlight.get();
+                let rows = view_items.iter().copied().enumerate().map(
+                    |(index, (label, action, enabled))| -> Widget {
+                        let dispatch = view_state.clone();
+                        let target = view_target.clone();
+                        let close = view_close.clone();
+                        Button::new(label)
+                            .enabled(enabled)
+                            .style(
+                                ButtonStyle::new()
+                                    .variant(ButtonVariant::Ghost)
+                                    .fixed_size(Size::new(WIDTH - 10.0, 28.0))
+                                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                                    .border_radius(4.0)
+                                    .alignment(Alignment::CENTER_LEFT)
+                                    .background(if enabled && highlighted == Some(index) {
+                                        Color::rgba(244, 244, 245, 255)
+                                    } else {
+                                        Color::TRANSPARENT
+                                    }),
+                            )
+                            .on_click(move || {
+                                close.close();
+                                dispatch.run_file_tab_menu(&target, action);
+                            })
+                            .into()
+                    },
+                );
+                Column::new(rows).into()
+            });
+            let escape = dismiss.clone();
+            let keyboard = highlight.clone();
+            let activate = state.clone();
+            let target = key.clone();
+            let content = Focus::new(content)
+                .node(popup_focus.clone())
+                .include_semantics(false)
+                .on_key_event(move |focus, event| {
+                    if !event.state.is_down()
+                        || event.is_composing
+                        || event.modifiers.ctrl()
+                        || event.modifiers.alt()
+                        || event.modifiers.meta()
+                    {
+                        return KeyEventResult::Ignored;
+                    }
+                    let enabled: Vec<_> = items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, (_, _, enabled))| enabled.then_some(index))
+                        .collect();
+                    let current = keyboard
+                        .get()
+                        .and_then(|index| enabled.iter().position(|i| *i == index));
+                    match event.code {
+                        Code::Escape => escape.close(),
+                        Code::ArrowDown | Code::ArrowUp | Code::Home | Code::End
+                            if !enabled.is_empty() =>
+                        {
+                            let n = enabled.len();
+                            let next = match event.code {
+                                Code::ArrowDown => current.map_or(0, |i| (i + 1) % n),
+                                Code::ArrowUp => current.map_or(n - 1, |i| (i + n - 1) % n),
+                                Code::Home => 0,
+                                _ => n - 1,
+                            };
+                            keyboard.set(Some(enabled[next]));
+                        }
+                        Code::Enter | Code::NumpadEnter | Code::Space
+                            if focus.has_primary_focus() =>
+                        {
+                            if let Some(index) = keyboard.get()
+                                && let Some((_, action, true)) = items.get(index)
+                            {
+                                escape.close();
+                                activate.run_file_tab_menu(&target, *action);
+                            }
+                        }
+                        _ => return KeyEventResult::Ignored,
+                    }
+                    KeyEventResult::Handled
+                });
+            let panel = Container::new()
+                .width(WIDTH)
+                .height(height)
+                .padding(EdgeInsets::all(4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::WHITE)
+                        .border_radius(BorderRadius::circular(8.0))
+                        .border(Border::new(1.0, RULE)),
+                )
+                .child(content);
+            let outside = dismiss.clone();
+            let panel = TapRegion::new(panel)
+                .group_id(bounds.tap_region_group_id.clone())
+                .on_tap_outside(move |_| outside.close());
+            Stack::new([Positioned::new(panel).left(x).top(y).width(WIDTH)]).into()
+        })
+        .child(child)
+        .into()
     }
 
     fn root_files_tab(&self, key: FileKey, active: bool) -> Widget {
@@ -2925,6 +3134,62 @@ mod tests {
         assert_eq!(selected(thread), None);
         assert!(!files.close_selected(&root, thread));
         assert_eq!(selected(other), Some(PathBuf::from("unrelated")));
+    }
+
+    #[test]
+    fn file_tab_menu_closes_only_the_requested_scope_and_keeps_reference_selection() {
+        use FileTabMenuAction::*;
+        let files = Files::new(None, Default::default());
+        let root = PathBuf::from("/example/project");
+        let thread = Some(uuid::Uuid::new_v4());
+        let other = Some(uuid::Uuid::new_v4());
+        let open = |owner, path: &str| {
+            files.open_path(root.clone(), owner, path.into(), None);
+        };
+        let key = |path: &str| FileKey {
+            root: root.clone(),
+            thread,
+            path: path.into(),
+        };
+        let selected = |owner| {
+            files
+                .selected_files
+                .get()
+                .into_iter()
+                .find(|key| key.in_scope(&root, owner))
+                .map(|key| key.path)
+        };
+        let names = |owner| {
+            files
+                .opened
+                .get()
+                .iter()
+                .filter(|tab| tab.key.in_scope(&root, owner))
+                .map(|tab| tab.key.path.clone())
+                .collect::<Vec<_>>()
+        };
+        open(thread, "one");
+        open(thread, "two");
+        open(other, "unrelated");
+        open(thread, "three");
+        files.select_file(key("one"));
+        files.run_file_tab_menu(&key("two"), CloseRight);
+        assert_eq!(names(thread), [PathBuf::from("one"), PathBuf::from("two")]);
+        assert_eq!(selected(thread), Some("one".into()));
+        open(thread, "three");
+        files.run_file_tab_menu(&key("two"), CloseRight);
+        assert_eq!(selected(thread), Some("two".into()));
+        files.run_file_tab_menu(&key("one"), CloseOthers);
+        assert_eq!(names(thread), [PathBuf::from("one")]);
+        assert_eq!(selected(thread), Some("one".into()));
+        open(thread, "four");
+        files.run_file_tab_menu(&key("one"), Close);
+        assert_eq!(names(thread), [PathBuf::from("four")]);
+        files.run_file_tab_menu(&key("four"), CloseAll);
+        assert!(names(thread).is_empty());
+        assert_eq!(selected(thread), None);
+        assert_eq!(names(other), [PathBuf::from("unrelated")]);
+        assert_eq!(selected(other), Some("unrelated".into()));
     }
 
     #[test]
