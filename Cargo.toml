@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-incular = { git = "https://github.com/FabortLabs/incular.git", rev = "8649a6adde130d3f5f1119d6d10eed342a6e02d4", default-features = false, features = ["desktop"] }
+incular = { git = "https://github.com/FabortLabs/incular.git", rev = "fadc718c4f27ccbd12fb2b645da154c7bb8a415c", default-features = false, features = ["desktop"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }

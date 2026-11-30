@@ -849,3 +849,7 @@ The pinned reference uses its shared destructive alert for the close button, ter
 ### General → Terminal close confirmation
 
 Added the pinned reference’s confirmation preference with its default-on switch and reset action, using its exact copy and low-level widgets. The local setting is saved atomically; missing or invalid data keeps confirmation on. With confirmation disabled the same scoped close request completes without a dialog. Mounted real-shell tests toggle, close, reopen the profile, reset, and verify Cancel keeps the reopened shell. Locked build, formatting, and 519 default tests passed, with 6 opt-in skipped. The remainder of General Settings and native comparison of this row are open.
+
+### Incular pin: fadc718
+
+Pinned Butler to the observed Incular Git master commit `fadc718c4f27ccbd12fb2b645da154c7bb8a415c`. The manifest and lockfile only change the Git revision. Formatting, locked build and 519 default tests passed at this exact revision (6 opt-in skipped).
