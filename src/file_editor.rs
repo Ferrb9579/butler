@@ -275,7 +275,8 @@ impl Editor {
             let calculate =
                 |width: f32| gutter_geometry(draft, wrap.then_some((width - CARET_INSET).max(1.0)));
             let initial = calculate(width);
-            let show_scrollbar = viewport.height.is_finite() && initial.height() > viewport.height;
+            let show_scrollbar = viewport.height.is_finite()
+                && code_surface_height(initial.height()) > viewport.height;
             let width = if show_scrollbar {
                 (width - EDITOR_SCROLLBAR).max(1.0)
             } else {
@@ -293,6 +294,7 @@ impl Editor {
             };
             (gutter_width, show_scrollbar, geometry, requested)
         };
+        let content_height = code_surface_height(geometry.height());
         let reveal_range = reveal.and_then(|line| {
             geometry.range(if from_markdown_link {
                 line.clamp(1, geometry.ranges.len())
@@ -306,10 +308,14 @@ impl Editor {
             // Exact visual rows, including wraps, are known before the viewport
             // lays out. T3 centers a link reveal and clamps at both ends.
             let offset = if from_markdown_link {
-                let content_height = geometry.height();
-                centered_reveal_scroll(y, height, viewport.height, content_height)
+                centered_reveal_scroll(
+                    y + EDITOR_BLOCK_PADDING,
+                    height,
+                    viewport.height,
+                    content_height,
+                )
             } else {
-                (y - 40.0).max(0.0)
+                (y + EDITOR_BLOCK_PADDING - 40.0).max(0.0)
             };
             let _ = scroll.clone().with_initial_scroll_offset(offset);
         }
@@ -455,14 +461,30 @@ impl Editor {
         } else {
             contents.into()
         };
-        // The T3 editable code surface is white, independent of the
-        // #fcfcfc rendered Markdown/background alongside it.
-        let code = Container::new()
+        // Pierre paints the actual file surface white, with its 8px
+        // headerless block padding; unused viewport remains the panel fill.
+        let surround = Color::rgba(252, 252, 252, 255);
+        let available_width = (viewport.width
+            - if show_scrollbar {
+                EDITOR_SCROLLBAR
+            } else {
+                0.0
+            })
+        .max(1.0);
+        let mut file = Container::new()
+            .height(content_height)
             .color(Color::WHITE)
-            .child(SingleChildScrollView::new(content).controller(scroll.clone()));
+            .padding(EdgeInsets::symmetric(0.0, EDITOR_BLOCK_PADDING))
+            .child(content);
+        if available_width.is_finite() {
+            file = file.width(available_width);
+        }
+        let code = Container::new()
+            .color(surround)
+            .child(SingleChildScrollView::new(file).controller(scroll.clone()));
         let view: Widget = if show_scrollbar {
             let track = Container::new()
-                .color(Color::rgba(252, 252, 252, 255))
+                .color(surround)
                 .padding(EdgeInsets::only(0.0, 0.0, EDITOR_SCROLLBAR, 0.0))
                 .child(code);
             let mut bar = RawScrollbar::new(scroll);
@@ -561,6 +583,11 @@ impl Editor {
 
 const GUTTER_RULE: f32 = 2.0;
 const EDITOR_SCROLLBAR: f32 = 6.0;
+const EDITOR_BLOCK_PADDING: f32 = 8.0;
+
+fn code_surface_height(lines: f32) -> f32 {
+    lines + 2.0 * EDITOR_BLOCK_PADDING
+}
 const CARET_WIDTH: f32 = 2.0;
 // RenderEditable, like Flutter, reserves the explicit caret width and
 // a 1px following gap before it breaks lines. The gutter must measure

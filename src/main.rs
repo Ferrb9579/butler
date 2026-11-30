@@ -6938,12 +6938,47 @@ mod ui_tests {
             .unwrap()
             .unwrap();
         use incular::rendering::{Brush, PaintCommand};
+        let mut transforms = vec![AffineTransform::IDENTITY];
+        let mut active = None;
+        let mut white = Vec::new();
+        for command in display.commands() {
+            match command {
+                PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                }
+                PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                PaintCommand::RRect {
+                    brush: Brush::Solid(color),
+                    rrect,
+                } => {
+                    let rect = Rect::from_origin_size(
+                        transforms
+                            .last()
+                            .unwrap()
+                            .transform_point(rrect.rect.origin),
+                        rrect.rect.size,
+                    );
+                    if *color == Color::rgba(230, 240, 255, 255) && rect.size.height == 20.0 {
+                        active = Some(rect);
+                    }
+                    if *color == Color::WHITE {
+                        white.push(rect);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let active = active.expect("the focus must paint the reference active-line tint");
         assert!(
-            display.commands().iter().any(|command| matches!(command,
-                PaintCommand::RRect { brush: Brush::Solid(color), rrect }
-                    if *color == Color::rgba(230, 240, 255, 255) && rrect.rect.size.height == 20.0
-            )),
-            "the focus must paint the reference active-line tint"
+            white
+                .iter()
+                .any(|file| (file.origin.x - active.origin.x).abs() < 0.01
+                    && (file.origin.y + 8.0 - active.origin.y).abs() < 0.01
+                    && (file.size.width - active.size.width).abs() < 0.01
+                    && file.size.height == 56.0),
+            "two source lines plus 8px vertical edges must own the white surface, not the whole pane; active={active:?}, white={white:?}"
         );
         interact(&mut app, |sim| sim.type_text("At start: ").unwrap());
         assert!(
