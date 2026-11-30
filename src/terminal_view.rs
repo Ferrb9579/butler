@@ -295,6 +295,11 @@ pub fn viewport(
                             current.bold,
                             current.italic,
                         ))
+                        .align(if wide {
+                            TextAlign::Center
+                        } else {
+                            TextAlign::Start
+                        })
                         .max_lines(Some(1))
                         .overflow(TextOverflow::Clip),
                     bounds,
@@ -349,6 +354,11 @@ pub fn viewport(
                                 current.bold,
                                 current.italic,
                             ))
+                            .align(if wide {
+                                TextAlign::Center
+                            } else {
+                                TextAlign::Start
+                            })
                             .max_lines(Some(1))
                             .overflow(TextOverflow::Clip),
                         cursor,
@@ -571,6 +581,86 @@ mod tests {
             capture(b"\x1b[4 q", true),
             (vec![Size::new(cell_size.width, 2.0)], vec![], false)
         );
+    }
+
+    #[test]
+    fn terminal_wide_glyph_centers_without_shifting_the_next_cell_or_cursor_overlay() {
+        use incular::{
+            rendering::{Brush, PaintCommand},
+            widgets::internal::WidgetTree,
+        };
+        let mut geometry = Geometry::measure(13.0);
+        geometry.cell.width = 16.0; // leave measurable inset regardless of local font fallback
+        let theme = Theme::default_for(false);
+        let size = Size::new(360.0, 85.0);
+        let capture = |position: u16| {
+            let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+            grid.push(format!("界\x1b[31mA\x1b[0m\x1b[1;{position}H\x1b[2 q").as_bytes());
+            let mut tree = WidgetTree::new();
+            tree.mount(viewport(
+                grid.screen(),
+                geometry,
+                theme,
+                true,
+                true,
+                size.height,
+            ))
+            .unwrap();
+            tree.layout(Constraints::tight(size)).unwrap();
+            let mut transforms = vec![AffineTransform::IDENTITY];
+            let (mut wide, mut following, mut inverted, mut cursor) = (None, None, None, None);
+            for command in tree.paint().commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform))
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::GlyphRun { run, color } => {
+                        let x = transforms
+                            .last()
+                            .unwrap()
+                            .transform_point(run.origin + run.glyphs[0].offset)
+                            .x;
+                        if *color == theme.foreground {
+                            wide = Some(x);
+                        }
+                        if *color == rgb(0xcd3131) {
+                            following = Some(x);
+                        }
+                        if *color == theme.background {
+                            inverted = Some(x);
+                        }
+                    }
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } if *color == theme.cursor => {
+                        let x = transforms
+                            .last()
+                            .unwrap()
+                            .transform_point(rrect.rect.origin)
+                            .x;
+                        cursor = Some((x, rrect.rect.size.width));
+                    }
+                    _ => {}
+                }
+            }
+            (wide.unwrap(), following.unwrap(), inverted, cursor.unwrap())
+        };
+        let (wide_x, next_x, inverted_x, leading_cursor) = capture(1);
+        assert!(
+            wide_x > PADDING + 1.0 && wide_x < PADDING + 16.0,
+            "{wide_x}"
+        );
+        assert_eq!(next_x, PADDING + 32.0);
+        assert_eq!(inverted_x, Some(wide_x));
+        assert_eq!(leading_cursor, (PADDING, 32.0));
+        let (_, following_x, continuation_glyph, continuation_cursor) = capture(2);
+        assert_eq!(following_x, next_x);
+        assert_eq!(continuation_glyph, None);
+        assert_eq!(continuation_cursor, (PADDING + 16.0, 16.0));
     }
 
     #[test]

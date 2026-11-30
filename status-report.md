@@ -985,3 +985,8 @@ Added hover hints to the terminal split, new and close controls. They show the c
 
 - Match Ghostty's 500ms blink interval for explicit blinking DECSCUSR block, underline, and bar styles. Ordinary fresh/default cursor stays steady, and inactive focus, hidden cursor, scrollback, zero-size panes and reduced motion suppress blinking. Fresh output and focus changes reset the visible phase. The app re-arms a single deadline only while the pane is mounted.
 - Deterministic frame-clock and real VT-grid tests verify multiple phases, cancellation and blink eligibility; the existing mounted focus test is retained. Independent terminal blink mode, inactive desktop-window focus, other redraw effects and native timing comparison remain unverified.
+
+### Terminal wide-cell placement
+
+- Center full-width glyphs inside their two-column grid bounds in both ordinary and block-cursor inverted paint, following the pinned Ghostty renderer. Neighboring ordinary text still starts at its own column. An explicit cursor on a continuation column paints only that column and does not redraw the preceding glyph.
+- A mounted paint test pushes real CJK text and ANSI positioning, checks glyph positions including the Shaper's glyph offset, and verifies both cursor spans. Chromium/font fallback equivalence, full emoji shaping, and native screenshot checks remain open.
