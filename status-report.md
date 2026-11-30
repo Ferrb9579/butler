@@ -771,3 +771,5 @@
 - The right-panel strip now scrolls while a left/right drag is held in its outer fifth, following the reference pointer-intent gates and scroll limits. The preview uses the newly scrolled position; Escape and release stop the scheduled scroll. A mounted overflowing strip verifies stationary-pointer scrolling, unchanged order on cancellation, committed order on release, and retained selection. Fresh paired native edge input and exact lift animation remain to be checked.
 
 - Advanced all 23 Incular Git packages to tested master `47928690e942ef2e665a1892c9f73e1bbfde5135`. Only the Incular revision changed in the lockfile. All 496 default locked tests, the locked build, and formatting passed. The opt-in IG-023 still shows a focused tooltip reopening after Escape; no workaround. Native desktop checks for this revision remain pending.
+
+- Advanced all 23 Incular Git packages to tested master `f87799ec2d3ba9c76198a9bce5ab352b1f7aee7e`. Only the Incular revision changed in the lockfile. All 496 default locked tests, formatting and the locked build passed. The native desktop comparison is separate.
