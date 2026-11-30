@@ -881,3 +881,7 @@ Added the pinned reference’s terminal paste chords: Command+V on macOS and Ctr
 ### Incular pin: 32b6975
 
 Updated to the observed Incular Git master commit `32b697534a31367794c7809e2a04c0e15beab8e4`, which tightens Overlay lookup and mounted entry ownership. Formatting, the locked build, and 526 default tests passed, with 6 opt-in skips. This checkpoint does not establish native visual parity.
+
+### Terminal navigation keys
+
+Matched the pinned T3Code Ghostty VT binary's legacy named navigation and F1–F12 packets, including normal versus application cursor mode and T3's modified F3 behavior with application keypad mode. The drawer's desktop editing shortcuts take priority over raw encoding (Alt+arrow word movement; on macOS, Command+arrow and Command+Backspace for line actions). A mounted PTY fixture checked the actual Up, Delete, application Home, Ctrl+F3, and Ctrl+Left bytes. Format, locked build and 529 default tests passed (6 opt-in skips). Native keyboard verification, Kitty key reporting, physical keypad/IME coverage, and broader Unicode editing are open. Mouse reporting depends on the widget modifier gap recorded in IG-009; no parallel key tracker was added.

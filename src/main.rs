@@ -63,6 +63,8 @@ mod sidebar_search;
 mod tab_drag;
 mod terminal_close_setting;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod terminal_keys;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_panel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_paste;
@@ -10733,6 +10735,113 @@ mod ui_tests {
             sim.scroll(Offset::new(0.0, -18.0)).unwrap();
         });
         wait_output(&mut app, "FixtureArrow:27-79-65");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_named_keys_route_application_modes_to_the_real_pty() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Terminal named key fixture".into(),
+                reply: "A saved thread.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let primary = if cfg!(target_os = "macos") {
+            Code::MetaLeft
+        } else {
+            Code::ControlLeft
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Terminal named key fixture")
+                .unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.press_key(KeyboardKey::Character("k".into()), Code::KeyK)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        let window = app.primary_window();
+        let wait_output = |app: &mut Application, expected: &'static str| {
+            for _ in 0..180 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+                let (send, recv) = std::sync::mpsc::channel();
+                app.dispatch(move |runtime| {
+                    let nodes = runtime.tree().semantics();
+                    send.send(
+                        nodes
+                            .iter()
+                            .any(|(_, n)| n.label.as_deref() == Some(expected)),
+                    )
+                    .unwrap()
+                });
+                app.process_runtime_work();
+                if recv.try_recv().unwrap() {
+                    return;
+                }
+            }
+            let (send, recv) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                send.send(
+                    runtime
+                        .tree()
+                        .semantics()
+                        .iter()
+                        .filter_map(|(_, n)| n.label.clone())
+                        .filter(|s| s.starts_with("Named"))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+            });
+            app.process_runtime_work();
+            panic!(
+                "terminal output never appeared: {expected}; visible fixture rows: {:?}",
+                recv.try_recv().unwrap()
+            );
+        };
+        wait_output(&mut app, "NamedNormalReady");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal input").unwrap();
+            sim.press(Code::ArrowUp).unwrap();
+            sim.press(Code::Delete).unwrap();
+        });
+        wait_output(&mut app, "NamedApplicationReady");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal input").unwrap();
+            sim.press(Code::Home).unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.press_key(KeyboardKey::Named(NamedKey::F3), Code::F3)
+                .unwrap();
+            sim.press(Code::ArrowLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+        });
+        wait_output(&mut app, "NamedNormal:1b5b411b5b337e");
+        wait_output(&mut app, "NamedApplication:1b4f481b5b313b35521b5b313b3544");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

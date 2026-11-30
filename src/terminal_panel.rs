@@ -579,6 +579,16 @@ impl Panel {
                            printf 'FixtureArrow:%s-%s-%s\n' "$1" "$2" "$3"
                            stty echo icanon
                            ;;
+                        k) stty -echo -icanon -icrnl -ixon min 0 time 10
+                           printf 'NamedNormalReady\n'
+                           set -- $(dd bs=1 count=7 2>/dev/null | od -An -tx1 -v)
+                           printf 'NamedNormal:'; printf '%s' "$@"; printf '\n'
+                           printf '\033[?1h\033=NamedApplicationReady\n'
+                           set -- $(dd bs=1 count=15 2>/dev/null | od -An -tx1 -v)
+                           printf 'NamedApplication:'; printf '%s' "$@"; printf '\n'
+                           printf '\033[?1l\033>'
+                           stty echo icanon icrnl ixon
+                           ;;
                         m) stty -echo -icanon -icrnl -ixon min 1 time 1
                            printf '\033[?2004hFixturePasteBracketed\n'
                            set -- $(dd bs=1 count=16 2>/dev/null | od -An -tx1 -v)
@@ -1179,7 +1189,27 @@ impl Panel {
             if keyboard.history_key(&event) {
                 return KeyEventResult::Handled;
             }
-            let Some(bytes) = encode(&event.key, event.modifiers) else {
+            let encoded = match &event.key {
+                KeyboardKey::Named(key) => {
+                    let grid = keyboard.grid.borrow();
+                    let screen = grid.screen();
+                    crate::terminal_keys::desktop_override(
+                        *key,
+                        event.modifiers,
+                        cfg!(target_os = "macos"),
+                    )
+                    .or_else(|| {
+                        crate::terminal_keys::encode(
+                            *key,
+                            event.modifiers,
+                            screen.application_cursor(),
+                            screen.application_keypad(),
+                        )
+                    })
+                }
+                _ => encode_character(&event.key, event.modifiers),
+            };
+            let Some(bytes) = encoded else {
                 return KeyEventResult::Ignored;
             };
             keyboard.write(&bytes);
@@ -1202,7 +1232,7 @@ fn is_paste_shortcut(event: &KeyboardEvent, mac: bool) -> bool {
     }
 }
 
-fn encode(key: &KeyboardKey, modifiers: Modifiers) -> Option<Vec<u8>> {
+fn encode_character(key: &KeyboardKey, modifiers: Modifiers) -> Option<Vec<u8>> {
     if modifiers.meta() || modifiers.alt() {
         return None;
     }
@@ -1220,20 +1250,6 @@ fn encode(key: &KeyboardKey, modifiers: Modifiers) -> Option<Vec<u8>> {
         KeyboardKey::Character(s) if !s.is_empty() && !s.chars().any(char::is_control) => {
             Some(s.as_bytes().to_vec())
         }
-        KeyboardKey::Named(key) => Some(
-            match key {
-                NamedKey::Enter => b"\r".as_slice(),
-                NamedKey::Tab => b"\t",
-                NamedKey::Backspace => b"\x7f",
-                NamedKey::Escape => b"\x1b",
-                NamedKey::ArrowUp => b"\x1b[A",
-                NamedKey::ArrowDown => b"\x1b[B",
-                NamedKey::ArrowRight => b"\x1b[C",
-                NamedKey::ArrowLeft => b"\x1b[D",
-                _ => return None,
-            }
-            .to_vec(),
-        ),
         _ => None,
     }
 }
