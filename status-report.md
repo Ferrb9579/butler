@@ -917,3 +917,7 @@ Updated to the observed Incular Git master commit `1b3588e927f0c7e9034cf0f90dbd5
 ### Terminal drawer height across restart
 
 The local profile now saves a thread's requested drawer height only after a completed resize. The starting height survives an app restart, remains independent across threads, and resets when the last drawer terminal is closed. The saved value is bounded and atomically written; missing or invalid data leaves the default. A cold mounted test verifies a 380px drawer reopens at that height with a new session, while another thread remains at 280px. No process or shell transcript is persisted by this change. Formatting, locked build and 531 default tests passed (6 opt-in skips).
+
+### Capped drawer restart regression
+
+The mounted restart check now measures separate 380px and 315px saved heights. Opening the first in a shorter desktop window caps its visible extent, but pressing and releasing the resize grip without movement does not overwrite the taller preference. Growing the window recovers 380px, and the second thread retains 315px. The existing last-close reset check remains. Locked build, formatting and 531 default tests passed (6 opt-in skips).

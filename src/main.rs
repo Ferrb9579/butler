@@ -10910,6 +10910,9 @@ mod ui_tests {
                         Some(PRIMARY_POINTER_BUTTON),
                     ),
                 ] {
+                    if from_y == to_y && phase == PointerPhase::Move {
+                        continue;
+                    }
                     let _ = rt.handle_input(InputEvent::PointerWithMetadata {
                         pointer: 1,
                         device: 1,
@@ -10932,7 +10935,7 @@ mod ui_tests {
                 .get(&north),
             Some(&380.0)
         );
-        let check_height = |app: &mut Application, target: f32| {
+        let check_view_height = |app: &mut Application, viewport: Size, target: f32| {
             app.run_window_frame_at(
                 app.primary_window(),
                 Constraints::tight(viewport),
@@ -10953,6 +10956,8 @@ mod ui_tests {
                 "terminal drawer height should be {target}, got {found}"
             );
         };
+        let check_height =
+            |app: &mut Application, target: f32| check_view_height(app, viewport, target);
         check_height(&mut app, 380.0);
         interact_with_frames(&mut app, viewport, move |sim| {
             press_toggle(&sim);
@@ -11037,22 +11042,50 @@ mod ui_tests {
 
         drag_height(&mut app, 522.0, 422.0);
         check_height(&mut app, 380.0);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Drawer south").unwrap();
+            sim.focus("Terminal drawer input").unwrap();
+        });
+        drag_height(&mut app, 522.0, 487.0);
+        check_height(&mut app, 315.0);
+        let profile = Profile::new(&state);
+        let expected = std::collections::BTreeMap::from([(north, 380.0), (south, 315.0)]);
+        assert_eq!(profile.terminal_drawer_heights().unwrap(), expected);
         drop(app);
         let mut reopened = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
-        interact_with_frames(&mut reopened, viewport, move |sim| {
+        let set_size = |app: &mut Application, viewport: Size| {
+            use incular::platform::{PhysicalSize, PlatformEvent, WindowMetrics};
+            app.handle_window_event(WindowEvent::platform(
+                app.primary_window(),
+                PlatformEvent::Metrics(WindowMetrics::new(
+                    PhysicalSize::new(viewport.width as u32, viewport.height as u32),
+                    1.0,
+                )),
+            ));
+        };
+        let short = Size::new(1280.0, 500.0);
+        set_size(&mut reopened, short);
+        interact_with_frames(&mut reopened, short, move |sim| {
             sim.click("Open thread: Drawer north").unwrap();
             assert!(sim.focus("Terminal drawer input").is_err());
             press_toggle(&sim);
             sim.focus("Terminal drawer input").unwrap();
             assert!(sim.focus("FixtureReply:x").is_err());
         });
+        let short_cap = short.height - workspace::HEADER_HEIGHT - saved_composer::MIN_RESERVATION;
+        check_view_height(&mut reopened, short, short_cap);
+        let grip = short.height - short_cap + 2.0;
+        drag_height(&mut reopened, grip, grip);
+        check_view_height(&mut reopened, short, short_cap);
+        assert_eq!(profile.terminal_drawer_heights().unwrap(), expected);
+        set_size(&mut reopened, viewport);
         check_height(&mut reopened, 380.0);
         interact_with_frames(&mut reopened, viewport, move |sim| {
             sim.click("Open thread: Drawer south").unwrap();
             press_toggle(&sim);
             sim.focus("Terminal drawer input").unwrap();
         });
-        check_height(&mut reopened, 280.0);
+        check_height(&mut reopened, 315.0);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
