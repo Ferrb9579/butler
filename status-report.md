@@ -901,3 +901,7 @@ Added the local saved-thread drawer as a separate terminal owner below the trans
 ### Incular pin: dac93ab
 
 Updated to the observed Incular Git master commit `dac93ab5bb18a11f14c41b1b6ff377ebe949459b` (typed action diagnostics, shader capture tests, and worker cleanup checks). The locked build, formatting and all 530 default tests passed, with 6 opt-in skips. No native screenshot parity claim.
+
+### Terminal drawer group navigation
+
+Added the source's Single, Stacked, and Side by side headings, member counts, group activation, active member styling, and a per-member close button that changes its glyph on row hover. Close requests address the exact terminal without selecting it first. The mounted fixture covers opening an independent group, canceling and confirming close of an inactive member, and preserving the active drawer pane and the equally numbered right-panel terminal. The locked build, formatting and 530 default tests passed (6 opt-in skips). Native visual comparison, exact group hover/focus colors and tooltip treatment, and drawer sizing persistence remain open.

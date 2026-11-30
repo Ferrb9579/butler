@@ -175,6 +175,7 @@ struct Session {
     scrollbar_focus: FocusNode,
     scrollbar_highlight: Signal<bool>,
     scrollbar_hover: Signal<bool>,
+    drawer_row_hover: Signal<bool>,
     requested: Cell<PtySize>,
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
@@ -642,6 +643,7 @@ impl Panel {
             scrollbar_focus: FocusNode::new(),
             scrollbar_highlight: Signal::new(false),
             scrollbar_hover: Signal::new(false),
+            drawer_row_hover: Signal::new(false),
             requested: Cell::new(INITIAL),
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
@@ -839,6 +841,21 @@ impl Panel {
             return false;
         };
         self.request_close(scope, group.key, CloseTarget::Member { id, session })
+    }
+
+    fn request_close_drawer_member(&self, scope: &Scope, key: u64, id: String) -> bool {
+        let group = self.sessions.borrow().get(scope).and_then(|workspace| {
+            workspace
+                .groups
+                .iter()
+                .find(|group| group.key == key)
+                .cloned()
+        });
+        let Some(session) = group.and_then(|group| group.sessions.borrow().get(&id).cloned())
+        else {
+            return false;
+        };
+        self.request_close(scope, key, CloseTarget::Member { id, session })
     }
 
     fn cancel_close(&self, action: &FocusNode) {
@@ -1193,6 +1210,9 @@ impl Panel {
                 .map(|group| group.key)
         });
         self.close_tab(scope, key, neighbor);
+        if self.is_active(scope) {
+            self.activate(scope);
+        }
         if !self.has_tab(scope) {
             self.drawer_heights.update(|heights| {
                 heights.remove(scope);
@@ -1321,40 +1341,152 @@ impl Panel {
         if count < 2 {
             return Vec::new();
         }
+        let ink = Color::rgba(24, 24, 27, 255);
+        let muted = Color::rgba(113, 113, 123, 255);
         ws.groups
             .iter()
-            .flat_map(|group| {
+            .map(|group| {
                 let model = group.tabs.borrow().clone();
                 let key = group.key;
-                model
-                    .members()
+                let active_group = ws.selected == key;
+                let members = model.members();
+                let (text, glyph) = match (members.len(), model.direction()) {
+                    (1, _) => ("Single", "square"),
+                    (_, SplitDirection::Vertical) => ("Stacked", "square-split-vertical"),
+                    _ => ("Side by side", "square-split-horizontal"),
+                };
+                let foreground = if active_group { ink } else { muted };
+                let header = Row::new([
+                    crate::settings_icons::icon(glyph, 12.0, foreground),
+                    Expanded::new(
+                        Text::new(text).style(
+                            crate::typography::interface()
+                                .font_size(10.0)
+                                .color(foreground),
+                        ),
+                    )
+                    .into(),
+                    Text::new(members.len().to_string())
+                        .style(crate::typography::interface().font_size(9.0).color(muted))
+                        .into(),
+                ])
+                .spacing(4.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center);
+                let selected_panel = self.clone();
+                let selected_scope = scope.clone();
+                let first = if active_group {
+                    model.active().to_owned()
+                } else {
+                    members[0].clone()
+                };
+                let group_button = Button::with_child(text, header.into())
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .height(22.0)
+                            .background(if active_group {
+                                Color::rgba(248, 248, 249, 255)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .padding(EdgeInsets::symmetric(6.0, 0.0))
+                            .alignment(Alignment::CENTER_LEFT)
+                            .border_radius(4.0),
+                    )
+                    .on_click(move || {
+                        selected_panel.show_tab(&selected_scope, key);
+                        selected_panel.activate_member(&selected_scope, &first);
+                    });
+                let rows = members
                     .iter()
                     .map(|id| {
-                        let id = id.clone();
-                        let selected = ws.selected == key && id == model.active();
-                        let title = terminal_label(&id);
+                        let hover = group
+                            .sessions
+                            .borrow()
+                            .get(id)
+                            .expect("drawer member has a session")
+                            .drawer_row_hover
+                            .clone();
+                        let is_hovered = hover.get();
+                        let hover_on = hover.clone();
+                        let selected = active_group && id == model.active();
+                        let foreground = if selected { ink } else { muted };
+                        let title = terminal_label(id);
                         let panel = self.clone();
-                        let scope = scope.clone();
-                        Button::new(title)
+                        let close_panel = self.clone();
+                        let select_scope = scope.clone();
+                        let close_scope = scope.clone();
+                        let select_id = id.clone();
+                        let close_id = id.clone();
+                        let close = Button::with_child(
+                            format!("Close {title} in drawer"),
+                            crate::settings_icons::icon(
+                                if is_hovered { "x" } else { "square-terminal" },
+                                12.0,
+                                foreground,
+                            ),
+                        )
+                        .style(
+                            ButtonStyle::new()
+                                .variant(ButtonVariant::Ghost)
+                                .padding(EdgeInsets::ZERO)
+                                .fixed_size(Size::new(16.0, 16.0))
+                                .border_radius(4.0),
+                        )
+                        .on_click(move || {
+                            close_panel.request_close_drawer_member(
+                                &close_scope,
+                                key,
+                                close_id.clone(),
+                            );
+                        });
+                        let choose = Button::new(title)
                             .style(
                                 ButtonStyle::new()
                                     .variant(ButtonVariant::Ghost)
-                                    .background(if selected {
+                                    .height(24.0)
+                                    .foreground(foreground)
+                                    .padding(EdgeInsets::ZERO)
+                                    .alignment(Alignment::CENTER_LEFT),
+                            )
+                            .on_click(move || {
+                                panel.show_tab(&select_scope, key);
+                                panel.activate_member(&select_scope, &select_id);
+                            });
+                        let row = Container::new()
+                            .height(24.0)
+                            .padding(EdgeInsets::from_ltrb(6.0, 0.0, 8.0, 0.0))
+                            .decoration(
+                                BoxDecoration::new()
+                                    .border_radius(BorderRadius::circular(6.0))
+                                    .color(if selected {
                                         Color::rgba(244, 244, 245, 255)
                                     } else {
                                         Color::TRANSPARENT
-                                    })
-                                    .fixed_size(Size::new(134.0, 24.0))
-                                    .alignment(Alignment::CENTER_LEFT)
-                                    .padding(EdgeInsets::symmetric(4.0, 0.0)),
+                                    }),
                             )
-                            .on_click(move || {
-                                panel.show_tab(&scope, key);
-                                panel.activate_member(&scope, &id);
+                            .child(
+                                Row::new([Widget::from(close), Expanded::new(choose).into()])
+                                    .spacing(2.0)
+                                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                            );
+                        incular::widgets::MouseRegion::new(row)
+                            .on_enter(move |_| {
+                                hover_on.set(true);
+                            })
+                            .on_exit(move |_| {
+                                hover.set(false);
                             })
                             .into()
                     })
-                    .collect::<Vec<Widget>>()
+                    .collect::<Vec<Widget>>();
+                Padding::new(
+                    EdgeInsets::only(0.0, 0.0, 0.0, 2.0),
+                    Column::new(std::iter::once(Widget::from(group_button)).chain(rows))
+                        .spacing(2.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into()
             })
             .collect()
     }

@@ -502,6 +502,24 @@ fn rendered_icon(name: &str, size: f32, color: Color, extent: f32, stroke_width:
 mod generated;
 
 fn glyph(name: &str) -> Option<&'static Glyph> {
+    if name == "square" {
+        static GLYPH: Glyph = Glyph::new(
+            &[
+                M(5.0, 3.0),
+                L(19.0, 3.0),
+                C(20.104569, 3.0, 21.0, 3.895431, 21.0, 5.0),
+                L(21.0, 19.0),
+                C(21.0, 20.104569, 20.104569, 21.0, 19.0, 21.0),
+                L(5.0, 21.0),
+                C(3.895431, 21.0, 3.0, 20.104569, 3.0, 19.0),
+                L(3.0, 5.0),
+                C(3.0, 3.895431, 3.895431, 3.0, 5.0, 3.0),
+                Z,
+            ],
+            &[],
+        );
+        return Some(&GLYPH);
+    }
     // TerminalSquare from the Lucide 0.564.0 source used by pinned T3.
     // Exact SVG is retained in assets/icons/terminal/.
     if name == "square-terminal" {

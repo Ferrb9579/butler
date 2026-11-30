@@ -10997,6 +10997,23 @@ mod ui_tests {
             assert!(sim.focus("FixtureReply:x").is_err());
         });
         check_height(&mut app, 280.0);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal drawer input").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("n".into()), Code::KeyN)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Terminal 2 drawer input").unwrap();
+            sim.click("Close Terminal 1 in drawer").unwrap();
+            sim.click("Cancel").unwrap();
+            sim.focus("Terminal 2 drawer input").unwrap();
+            sim.click("Close Terminal 1 in drawer").unwrap();
+            sim.click("Confirm").unwrap();
+            sim.focus("Terminal 2 drawer input").unwrap();
+            assert!(sim.focus("Terminal drawer input").is_err());
+            // The equally numbered right-panel process still exists.
+            sim.focus("Terminal input").unwrap();
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
