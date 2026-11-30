@@ -1610,10 +1610,36 @@ impl Files {
         let controller = MenuController::new();
         let close = controller.clone();
         let for_trigger = controller.clone();
+        let trigger_focus = FocusNode::new();
+        let return_to_trigger = trigger_focus.clone();
+        let ring = Signal::new(false);
+        let mark_restored_focus = ring.clone();
+        let mark_trigger_focus = ring.clone();
+        let show_trigger_focus = ring.clone();
         let popup_focus = FocusNode::new();
         let focus_on_open = popup_focus.clone();
+        let menu_by_key = controller.clone();
+        let focus_by_key = popup_focus.clone();
         let state = self.clone();
-        let trigger = Button::with_child("Add panel surface", icon("plus", 14.0, MUTED))
+        let glyph = Builder::new(move |_| {
+            let ink = if show_trigger_focus.get() {
+                Color::rgba(27, 78, 216, 255)
+            } else {
+                Color::TRANSPARENT
+            };
+            Container::new()
+                .width(18.0)
+                .height(18.0)
+                .alignment(Alignment::CENTER)
+                .decoration(
+                    BoxDecoration::new()
+                        .border(Border::new(2.0, ink))
+                        .border_radius(BorderRadius::circular(6.0)),
+                )
+                .child(icon("plus", 14.0, MUTED))
+                .into()
+        });
+        let trigger = Button::with_child("Add panel surface", glyph.into())
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
@@ -1628,6 +1654,31 @@ impl Files {
                     for_trigger.open(None);
                     focus_on_open.request_focus();
                 }
+            });
+        let trigger_focus_observer = trigger_focus.clone();
+        let trigger = Focus::new(trigger)
+            .node(trigger_focus.clone())
+            .include_semantics(false)
+            .skip_traversal(true)
+            .on_focus_change(move |focused| {
+                if !focused || !trigger_focus_observer.has_primary_focus() {
+                    mark_trigger_focus.set(false);
+                }
+            })
+            .on_key_event(move |focus, event| {
+                if !focus.has_primary_focus()
+                    || !event.state.is_down()
+                    || event.is_composing
+                    || event.modifiers.alt()
+                    || event.modifiers.ctrl()
+                    || event.modifiers.meta()
+                    || !matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+                {
+                    return KeyEventResult::Ignored;
+                }
+                menu_by_key.open(None);
+                focus_by_key.request_focus();
+                KeyEventResult::Handled
             });
         RawMenuAnchor::new(controller, move |_, bounds| {
             const WIDTH: f32 = 160.0;
@@ -1678,6 +1729,8 @@ impl Files {
             )
             .on_click(move || choose_by_button());
             let dismiss = close.clone();
+            let trigger = return_to_trigger.clone();
+            let restore_ring = mark_restored_focus.clone();
             let action = Focus::new(action)
                 .node(popup_focus.clone())
                 .include_semantics(false)
@@ -1711,6 +1764,8 @@ impl Files {
                         }
                         KeyboardKey::Named(NamedKey::Escape) => {
                             dismiss.close();
+                            restore_ring.set(true);
+                            trigger.request_focus();
                             KeyEventResult::Handled
                         }
                         _ => KeyEventResult::Ignored,

@@ -3129,6 +3129,41 @@ capture_files_add_menu() {
   rm -f -- "$marker"
 }
 
+files_add_trigger_focus_ink() {
+  "${transform[@]}" "$1" -crop '24x26+811+7' +repage -alpha off     -fill black +opaque '#1b4ed8' -fill white -opaque '#1b4ed8'     -colorspace gray -format '%[fx:mean*w*h]' info:
+}
+
+capture_files_add_return_focus() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-add-menu" tick ink
+  local dismissed="$prefix-dismissed.png" reopened="$prefix-enter-reopened.png"
+  local final="$prefix-after-second-escape.png" marker="$prefix-return-focus-unverified"
+  touch "$marker" || return 1
+  [[ -f "$prefix-notes.txt" && ! -e "$prefix-unverified" ]] || return 1
+  ink=$(files_add_trigger_focus_ink "$dismissed") || return 1
+  awk -v n="$ink" 'BEGIN { exit !(n >= 50 && n <= 190) }' || return 1
+  # No pointer click: Return must reach the newly focused plus itself.
+  xdotool key --clearmodifiers Return || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$reopened" || return 1
+    if files_add_menu_row "$reopened"; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  xdotool key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$final" || return 1
+    ink=$(files_add_trigger_focus_ink "$final") || return 1
+    if awk -v n="$ink" 'BEGIN { exit !(n >= 50 && n <= 190) }' &&
+       ! files_add_menu_row "$final" &&
+       empty_launcher_files_ready "$final" &&
+       files_split_transcript "$app" "$final"; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  printf '%s\n' 'Escape restored visible focus to the plus. Return reopened the menu without a pointer click. Escape left the explorer and chat intact.' >"$prefix-return-focus-notes.txt"
+  rm -f -- "$marker"
+}
+
 files_search_focus_ink() {
   # Read the straight solid border, clear of text, corners, and native caret.
   "${transform[@]}" "$1" -crop '250x8+820+42' +repage -alpha off     -fill black +opaque '#1b4ed8' -fill white -opaque '#1b4ed8'     -colorspace gray -format '%[fx:mean*w*h]' info:
@@ -3187,6 +3222,10 @@ capture_empty_launcher() {
   if ! capture_files_add_menu "$window" "$app"; then
     printf '%s\n' 'Root Files Add surface menu probe remained unverified.' >&2
     # Do not let a partially opened menu leak into the separate hover check.
+    xdotool key --clearmodifiers Escape || true
+  fi
+  if ! capture_files_add_return_focus "$window" "$app"; then
+    printf '%s\n' 'Root Files Add surface return-focus probe remained unverified.' >&2
     xdotool key --clearmodifiers Escape || true
   fi
   if ! capture_files_search_focus "$window" "$app"; then

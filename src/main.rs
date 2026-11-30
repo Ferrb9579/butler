@@ -7968,10 +7968,69 @@ mod ui_tests {
         interact_with_frames(&mut app, viewport, |sim| {
             sim.press(Code::Escape).unwrap();
             assert!(sim.focus("Files").is_err());
-            sim.focus("Show files").unwrap();
             sim.move_mouse_to(Offset::new(690.0, 310.0)).unwrap();
         });
         assert!(add_glass(&mut app).is_empty());
+        let trigger_ring = |app: &mut Application| {
+            let (display, _) = app
+                .run_window_frame_at(
+                    app.primary_window(),
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![Transform::IDENTITY];
+            display.commands().iter().any(|command| match command {
+                PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                    false
+                }
+                PaintCommand::PopTransform => {
+                    transforms.pop();
+                    false
+                }
+                PaintCommand::Border { rrect, border }
+                    if rrect.rect.size == Size::new(18.0, 18.0)
+                        && border.width == 2.0
+                        && border.color == Color::rgba(27, 78, 216, 255) =>
+                {
+                    let origin = transforms
+                        .last()
+                        .unwrap()
+                        .transform_point(rrect.rect.origin);
+                    origin.x >= 811.0 && origin.x <= 823.0 && origin.y == 11.0
+                }
+                _ => false,
+            })
+        };
+        assert!(
+            trigger_ring(&mut app),
+            "Escape restores visible focus to plus"
+        );
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press(Code::Enter).unwrap();
+        });
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 38.0)]);
+        assert!(
+            !trigger_ring(&mut app),
+            "focused popup does not leave the plus ring on"
+        );
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press(Code::Escape).unwrap();
+        });
+        assert!(trigger_ring(&mut app));
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click_at(Offset::new(815.0, 58.0)).unwrap();
+        });
+        assert!(
+            !trigger_ring(&mut app),
+            "clicking search releases plus focus"
+        );
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press(Code::Escape).unwrap();
+        });
+
         let window = app.primary_window();
         let (display, _) = app
             .run_window_frame_at(
