@@ -3540,15 +3540,15 @@ reference_files_first_header() {
 }
 
 reference_tab_drag_frame() {
-  local phase=$1 frame=$2 current previous_file previous_root actual_file actual_root
-  files_split_transcript t3 "$frame" || return 1
+  local phase=$1 frame=$2 app=${3:-t3} current previous_file previous_root actual_file actual_root
+  files_split_transcript "$app" "$frame" || return 1
   case "$phase" in
-    short)
-      mixed_file_tab_header "$frame" >/dev/null &&
-        short_fixture_file_contents_visible "$frame"
-      ;;
-    before|cancelled)
-      mixed_files_explorer_ready "$frame" || return 1
+    short|before|cancelled)
+      if [[ "$phase" == short ]]; then
+        short_fixture_file_contents_visible "$frame" || return 1
+      else
+        mixed_files_explorer_ready "$frame" || return 1
+      fi
       current=$(mixed_file_tab_header "$frame") || return 1
       read -r previous_file previous_root <<<"$drag_initial"
       read -r actual_file actual_root <<<"$current"
@@ -3564,18 +3564,18 @@ reference_tab_drag_frame() {
 }
 
 await_reference_tab_drag_frame() {
-  local window=$1 phase=$2 frame=$3 tick
+  local window=$1 phase=$2 frame=$3 app=${4:-t3} tick
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$frame" || return 1
-    if reference_tab_drag_frame "$phase" "$frame"; then return 0; fi
+    if reference_tab_drag_frame "$phase" "$frame" "$app"; then return 0; fi
     sleep .2
   done
   return 1
 }
 
-capture_reference_mixed_tab_drag() (
-  local window=$1 prefix="$out/t3-empty-launcher-tab-drag" tick drag_initial fx rx
-  local base="$out/t3-empty-launcher-files-inactive-hover"
+capture_mixed_tab_drag() (
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-tab-drag" tick drag_initial fx rx plus addcrop
+  local base="$out/$app-empty-launcher-files-inactive-hover"
   local pressed=0 held_result=unverified
   trap 'if (( pressed )); then xdotool mouseup 1 >/dev/null 2>&1 || true; fi' EXIT
   touch "$prefix-unverified" || return 1
@@ -3583,11 +3583,16 @@ capture_reference_mixed_tab_drag() (
   # Start with the verified remaining root tab and close it before
   # rebuilding the two-tab fixture. Neither app's earlier frames change.
   xdotool mousemove --window "$window" 763 20 click 1 || return 1
-  capture_reference_file_preview "$window" "$prefix-file" || return 1
-  xdotool mousemove --window "$window" 885 20 click 1 || return 1
+  case "$app" in
+    t3) capture_reference_file_preview "$window" "$prefix-file" || return 1; plus=885 ;;
+    butler) capture_native_file_preview "$window" "$prefix-file" || return 1; plus=893 ;;
+    *) return 1 ;;
+  esac
+  addcrop="128x90+$((plus + 14))+40"
+  xdotool mousemove --window "$window" "$plus" 20 click 1 || return 1
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-add-menu.png" || return 1
-    if settings_phrase "$prefix-add-menu.png" '128x90+899+40' 'Files' 11 >/dev/null; then break; fi
+    if settings_phrase "$prefix-add-menu.png" "$addcrop" 'Files' 11 >/dev/null; then break; fi
     sleep .2
   done
   (( tick < 10 )) || return 1
@@ -3595,7 +3600,7 @@ capture_reference_mixed_tab_drag() (
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
     if mixed_files_explorer_ready "$prefix-before.png" &&
-       files_split_transcript t3 "$prefix-before.png" &&
+       files_split_transcript "$app" "$prefix-before.png" &&
        drag_initial=$(mixed_file_tab_header "$prefix-before.png"); then break; fi
     sleep .2
   done
@@ -3610,10 +3615,10 @@ capture_reference_mixed_tab_drag() (
   sleep .15
   xdotool mouseup 1 || return 1
   pressed=0
-  await_reference_tab_drag_frame "$window" short "$prefix-short.png" || return 1
+  await_reference_tab_drag_frame "$window" short "$prefix-short.png" "$app" || return 1
   printf '%s\n' '4 px movement selected the file without changing either tab position.' >"$prefix-short-notes.txt" || return 1
   xdotool mousemove --window "$window" "$rx" 20 click 1 || return 1
-  await_reference_tab_drag_frame "$window" before "$prefix-before-cancel.png" || return 1
+  await_reference_tab_drag_frame "$window" before "$prefix-before-cancel.png" "$app" || return 1
 
   # See a real reorder preview while the pointer is down, then cancel.
   xdotool mousemove --window "$window" "$fx" 20 mousedown 1 || return 1
@@ -3622,19 +3627,19 @@ capture_reference_mixed_tab_drag() (
   xdotool mousemove --window "$window" "$((fx + 12))" 20 || return 1
   sleep .15
   xdotool mousemove --window "$window" "$rx" 20 || return 1
-  await_reference_tab_drag_frame "$window" moving "$prefix-moving.png" || return 1
+  await_reference_tab_drag_frame "$window" moving "$prefix-moving.png" "$app" || return 1
   printf '%s\n' 'Both tabs visibly shifted under a held pointer and the original Files panel stayed selected.' >"$prefix-moving-notes.txt" || return 1
   # Retain an independent result for the held phase instead of abandoning
   # the mouse-up observation when the transform does not reset in time.
   touch "$prefix-held-cancel-unverified" || return 1
   xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
-  if await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled-held.png"; then
+  if await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled-held.png" "$app"; then
     held_result=verified
     rm -f -- "$prefix-held-cancel-unverified" || return 1
   fi
   xdotool mouseup 1 || return 1
   pressed=0
-  await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled.png" || return 1
+  await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled.png" "$app" || return 1
   printf 'Held reset: %s. After release, order and selected Files panel match before drag.\n' "$held_result" >"$prefix-cancelled-notes.txt" || return 1
 
   # Repeat the large motion and release. Files stays selected; the
@@ -3648,14 +3653,14 @@ capture_reference_mixed_tab_drag() (
   sleep .3
   xdotool mouseup 1 || return 1
   pressed=0
-  await_reference_tab_drag_frame "$window" dropped "$prefix-dropped.png" || return 1
+  await_reference_tab_drag_frame "$window" dropped "$prefix-dropped.png" "$app" || return 1
   xdotool mousemove --window "$window" 703 351 || return 1
   # Do not mistake a transient drag transform for a committed tab order.
   sleep .6
-  await_reference_tab_drag_frame "$window" dropped "$prefix-settled.png" || return 1
+  await_reference_tab_drag_frame "$window" dropped "$prefix-settled.png" "$app" || return 1
   printf '%s\n' 'After settling, a normal drop reordered the inactive file without changing the selected Files panel.' >"$prefix-drop-notes.txt" || return 1
   [[ "$held_result" == verified ]] || return 1
-  printf '%s\n' 'T3 reference only: a 4 px title motion still selected the file; Escape cancelled a visible drag while held; a later drop reordered the inactive file without selecting it.' >"$prefix-notes.txt" || return 1
+  printf '%s\n' "$app: a 4 px title motion still selected the file; Escape cancelled a visible drag while held; a later drop reordered the inactive file without selecting it." >"$prefix-notes.txt" || return 1
   rm -f -- "$prefix-unverified"
 )
 
@@ -3715,7 +3720,7 @@ capture_empty_launcher() {
   if ! capture_inactive_file_hover_close "$window" "$app"; then
     printf '%s\n' 'Inactive file hover-close probe remained unverified.' >&2
   fi
-  if [[ "$app" == t3 ]] && ! capture_reference_mixed_tab_drag "$window"; then
+  if [[ "$app" == t3 ]] && ! capture_mixed_tab_drag "$window" t3; then
     printf '%s\n' 'Reference-only mixed tab drag probe remained unverified.' >&2
   fi
 }
@@ -3740,7 +3745,14 @@ capture_native_restored_files() {
   xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-restored.png" || return 1
-    if native_root_files_restored "$prefix-restored.png"; then return 0; fi
+    if native_root_files_restored "$prefix-restored.png"; then
+      # Preserve the cold frame and its independent verification. This
+      # optional probe uses only the already restarted disposable process.
+      if ! capture_mixed_tab_drag "$window" butler; then
+        printf '%s\n' 'Native Butler mixed tab drag remained unverified.' >&2
+      fi
+      return 0
+    fi
     sleep .3
   done
   return 1
@@ -6420,6 +6432,34 @@ compare_frames() {
   printf '%s differing pixels: %s\n' "$stem" "$(cat "$out/$stem-differing-pixels.txt")"
 }
 
+compare_mixed_tab_drag() {
+  local stem=empty-launcher-tab-drag marker="$out/empty-launcher-tab-drag-pair-unverified"
+  local notes="$out/empty-launcher-tab-drag-pair-notes.txt" phase frame a passed=0
+  touch "$marker" || return 1
+  [[ ! -e "$out/butler-right-panel-restart-unverified" &&
+     ! -e "$out/t3-empty-launcher-unverified" &&
+     ! -e "$out/butler-empty-launcher-unverified" ]] || return 1
+  cmp -s -- "$out/t3-empty-launcher-fixture.sha256" "$out/butler-empty-launcher-fixture.sha256" || return 1
+  printf '%s\n' 'Verified gesture phases in both apps (cropped differences are diagnostic, not pixel parity):' >"$notes" || return 1
+  for phase in short moving cancelled drop; do
+    [[ -f "$out/t3-$stem-$phase-notes.txt" && -f "$out/butler-$stem-$phase-notes.txt" ]] || continue
+    frame="$phase"
+    if [[ "$phase" == drop ]]; then frame=settled; fi
+    if compare_frames "t3-$stem-$frame" "butler-$stem-$frame" "$stem-$frame" '540x100+740+0'; then
+      printf '%s\n' "$frame" >>"$notes" || return 1
+      passed=$((passed + 1))
+    fi
+  done
+  (( passed == 4 )) || return 1
+  for a in t3 butler; do
+    [[ ! -e "$out/$a-$stem-unverified" && ! -e "$out/$a-$stem-held-cancel-unverified" &&
+       -f "$out/$a-$stem-notes.txt" ]] || return 1
+  done
+  compare_frames "t3-$stem-cancelled-held" "butler-$stem-cancelled-held" "$stem-cancelled-held" '540x100+740+0' || return 1
+  printf '%s\n' 'cancelled-held' >>"$notes" || return 1
+  rm -f -- "$marker"
+}
+
 compare_breadcrumb_route() {
   local route=$1 manifest=$2 state
   shift 2
@@ -6619,6 +6659,9 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      compare_frames t3-empty-launcher-open butler-empty-launcher-open empty-launcher-open &&
      compare_frames t3-empty-launcher-files butler-empty-launcher-files empty-launcher-files; then
     rm -f -- "$out/empty-launcher-pair-unverified"
+  fi
+  if ! compare_mixed_tab_drag; then
+    echo 'Optional native mixed tab drag pair was incomplete; verified partial phases were kept.' >&2
   fi
   if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
     echo 'Optional breadcrumb menu image comparison failed' >&2
