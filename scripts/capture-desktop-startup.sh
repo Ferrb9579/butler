@@ -3621,6 +3621,9 @@ capture_mixed_tab_drag() (
   xdotool mousemove --window "$window" "$rx" 20 click 1 || return 1
   await_reference_tab_drag_frame "$window" before "$prefix-before-cancel.png" "$app" || return 1
 
+  # Focus the native window before establishing pointer capture. Changing
+  # focus during the held drag can route Escape away from its client.
+  xdotool windowfocus --sync "$window" || return 1
   # See a real reorder preview while the pointer is down, then cancel.
   xdotool mousemove --window "$window" "$fx" 20 mousedown 1 || return 1
   pressed=1
@@ -3633,7 +3636,14 @@ capture_mixed_tab_drag() (
   # Retain an independent result for the held phase instead of abandoning
   # the mouse-up observation when the transform does not reset in time.
   touch "$prefix-held-cancel-unverified" || return 1
-  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  local escape_focus=unmatched
+  if [[ $(xdotool getwindowfocus) == "$window" ]]; then escape_focus=matched; fi
+  printf 'X11 focus before Escape: %s.\n' "$escape_focus" >"$prefix-key-focus.txt" || return 1
+  # Keep the pointer physically down. Use XTEST keydown/up, not a
+  # window-targeted synthetic keyboard event or Playwright key injection.
+  xdotool keydown Escape || return 1
+  sleep .12
+  xdotool keyup Escape || return 1
   if await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled-held.png" "$app"; then
     held_result=verified
     rm -f -- "$prefix-held-cancel-unverified" || return 1

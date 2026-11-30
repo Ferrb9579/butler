@@ -662,6 +662,23 @@ async function main() {
       const processedReviewStyles = new Set();
       let lastTabDragTrace = "";
       let tabDragSamples;
+      let lastNativeEscapeTrace = "";
+      let nativeEscapeSamples;
+      if (tabDragTrace) {
+        try {
+          nativeEscapeSamples = await native.evaluateHandle((window) => {
+            const observed = [];
+            const start = Date.now();
+            window.webContents.on("before-input-event", (_event, input) => {
+              if (observed.length >= 32 || input.key !== "Escape" ||
+                  !["keyUp", "keyDown", "rawKeyDown"].includes(input.type)) return;
+              observed.push({ type: input.type, atMs: Date.now() - start, focused: window.isFocused(),
+                repeated: input.isAutoRepeat === true });
+            });
+            return observed;
+          });
+        } catch {}
+      }
       if (tabDragTrace) {
         try {
           // Retain this handle in the Playwright host rather than attaching
@@ -670,6 +687,18 @@ async function main() {
         } catch {}
       }
       while (!stop.signal.aborted && Date.now() < expires) {
+        if (nativeEscapeSamples) {
+          try {
+            const observed = await nativeEscapeSamples.jsonValue();
+            const serialized = JSON.stringify(observed);
+            if (Array.isArray(observed) && serialized !== lastNativeEscapeTrace) {
+              const target = process.argv[3].replace(/renderer-diagnostic\.json$/, "tab-drag-native-escape.json");
+              fs.writeFileSync(`${target}.tmp`, serialized + "\n", { mode: 0o600 });
+              fs.renameSync(`${target}.tmp`, target);
+              lastNativeEscapeTrace = serialized;
+            }
+          } catch {}
+        }
         if (tabDragSamples) {
           try {
             const observed = await tabDragSamples.jsonValue();
