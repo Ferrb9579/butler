@@ -214,7 +214,7 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let right_persistence = right_panel_layout::Persistence::new(profile.clone());
+    let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone());
@@ -236,6 +236,13 @@ fn application_with_services(
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone())
         .with_mixed_review(diff_panel.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let hydrate_right_panel = {
+        let persistence = right_persistence.clone();
+        let layout = right_layout.clone();
+        let files = files.clone();
+        Rc::new(move |turn: &Conversation| persistence.prepare(turn, &layout, &files))
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_tree_bridge = diff_panel.tree_bridge();
     let local_browse = LocalBrowse::new();
@@ -384,7 +391,7 @@ fn application_with_services(
             });
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(target) = &commit_target {
-                right_persistence.sync(
+                right_persistence.record(
                     right_panel_layout::Scope {
                         root: target.root.clone(),
                         thread: target.thread,
@@ -970,6 +977,8 @@ fn application_with_services(
                     let candidates = message_history_revision.clone();
                     let selected = selected_thread.clone();
                     let error = history_error.clone();
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let hydrate_from_undo = hydrate_right_panel.clone();
                     Rc::new(move || {
                         let Some(store) = store.as_ref() else { return };
                         let scope = active
@@ -993,6 +1002,8 @@ fn application_with_services(
                                 if let Ok(Some(thread)) = store.load_active(entry.receipt.id)
                                     && store.workspace_directory(&thread).is_ok()
                                 {
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    hydrate_from_undo(&thread);
                                     selected.set(Some(thread));
                                 }
                             }
@@ -1021,6 +1032,8 @@ fn application_with_services(
                         false
                     }
                 })));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let hydrate_from_history = hydrate_right_panel.clone();
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -1102,6 +1115,8 @@ fn application_with_services(
                                 {
                                     let _ = store.mark_opened(turn.id);
                                 }
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                hydrate_from_history(&turn);
                                 selected.set(Some(turn));
                             }
                             Err(error) => {
@@ -1117,6 +1132,8 @@ fn application_with_services(
                     },
                     #[cfg(test)]
                     fixture_enabled.get().then(|| {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let hydrate_from_fixture = hydrate_right_panel.clone();
                         fixture.composer(
                             project.map(|p| p.root),
                             selected_thread.get(),
@@ -1136,6 +1153,8 @@ fn application_with_services(
                                 }
                                 message_history_after_send
                                     .set(message_history_after_send.get().wrapping_add(1));
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                hydrate_from_fixture(&turn);
                                 saved.set(Some(turn));
                             },
                         )

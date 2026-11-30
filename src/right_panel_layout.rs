@@ -119,15 +119,37 @@ impl Persistence {
         }
     }
 
-    pub fn sync(&self, scope: Scope, layout: &Layout, files: &crate::file_picker::Files) {
-        let Some((profile, saved)) = &self.store else {
+    pub fn prepare(
+        &self,
+        turn: &butler::threads::Conversation,
+        layout: &Layout,
+        files: &crate::file_picker::Files,
+    ) {
+        let (Some((_, saved)), butler::threads::Workspace::Local(root)) =
+            (&self.store, &turn.workspace)
+        else {
             return;
+        };
+        let scope = Scope {
+            root: root.clone(),
+            thread: turn.id,
         };
         if self.restored.borrow_mut().insert(scope.clone()) {
             let previous = saved.borrow().get(&scope.root, scope.thread).cloned();
             if let Some(panel) = previous {
                 files.restore_panel(&panel, layout);
             }
+        }
+    }
+
+    pub fn record(&self, scope: Scope, layout: &Layout, files: &crate::file_picker::Files) {
+        let Some((profile, saved)) = &self.store else {
+            return;
+        };
+        // The validated selection action must restore before the first
+        // workspace build, which should read and record without changing Signals.
+        if !self.restored.borrow().contains(&scope) {
+            return;
         }
         let panel = files.saved_panel(&scope, layout);
         let mut pending = {
