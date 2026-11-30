@@ -773,3 +773,5 @@
 - Advanced all 23 Incular Git packages to tested master `47928690e942ef2e665a1892c9f73e1bbfde5135`. Only the Incular revision changed in the lockfile. All 496 default locked tests, the locked build, and formatting passed. The opt-in IG-023 still shows a focused tooltip reopening after Escape; no workaround. Native desktop checks for this revision remain pending.
 
 - Advanced all 23 Incular Git packages to tested master `f87799ec2d3ba9c76198a9bce5ab352b1f7aee7e`. Only the Incular revision changed in the lockfile. All 496 default locked tests, formatting and the locked build passed. The native desktop comparison is separate.
+
+- Advanced all 23 Incular Git packages to tested master `a595c7ad04e7aeca832855a40b172756a7ac6f86`; only the Incular revision changed in the lockfile. The 496 default locked tests, formatting, and the locked build passed. Native desktop parity is still separate.
