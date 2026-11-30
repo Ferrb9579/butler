@@ -731,38 +731,31 @@ fn application_with_services(
                                 && close_review.mixed_tab_in(thread, root).is_some()
                             {
                                 close_review.switch_mixed_tab(thread, root, false);
-                            } else {
-                                close_review.close();
+                            } else if let Some(thread) = open_thread {
+                                close_review.close_for(thread, root);
                             }
                         }
                     });
                     let width = (viewport.width * 0.42).clamp(360.0, 560.0);
-                    let mode = registered
-                        .as_ref()
-                        .zip(current.as_ref())
-                        .and_then(|(root, thread)| diff_panel.mixed_tab_in(thread.id, root));
                     let mixed_title = registered
                         .as_ref()
                         .zip(current.as_ref())
                         .and_then(|(root, thread)| files.mixed_review_title(root, thread.id));
-                    (mode != Some(false))
-                        .then(|| {
-                            diff_panel.widget_with_tabs(
-                                cx,
-                                current.as_ref(),
-                                registered.as_deref(),
-                                right_control
-                                    .as_ref()
-                                    .map_or(width, |control| control.width(width)),
-                                registered
-                                    .as_deref()
-                                    .map_or(0, |root| files.workspace_revision(root)),
-                                open_path,
-                                right_control.as_ref(),
-                                mixed_title,
-                            )
-                        })
-                        .flatten()
+                    diff_panel
+                        .widget_with_tabs(
+                            cx,
+                            current.as_ref(),
+                            registered.as_deref(),
+                            right_control
+                                .as_ref()
+                                .map_or(width, |control| control.width(width)),
+                            registered
+                                .as_deref()
+                                .map_or(0, |root| files.workspace_revision(root)),
+                            open_path,
+                            right_control.as_ref(),
+                            mixed_title,
+                        )
                         .or(file_panel)
                 };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8515,6 +8508,16 @@ mod ui_tests {
                 follow_ups: Vec::new(),
             })
             .unwrap();
+        let second_thread = uuid::Uuid::new_v4();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: second_thread,
+                workspace: Workspace::Local(root.clone()),
+                prompt: "Independent review fixture".into(),
+                reply: "Independent saved conversation.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
         let mut app = application_with_services(
             Some(state.clone()),
             Some(tmp.0.clone()),
@@ -8708,6 +8711,33 @@ mod ui_tests {
             // preview happened to be foremost before activating Diff.
             sim.click("Show file: review-note.txt").unwrap();
             sim.click("Show Diff tab").unwrap();
+            sim.click("Diff scope: Changes").unwrap();
+            sim.click("Uncommitted").unwrap();
+
+            sim.click("Open thread: Independent review fixture")
+                .unwrap();
+            assert!(sim.focus("Show Diff tab").is_err());
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            sim.focus("Show files").unwrap();
+            choose_from_add(&sim, &frames, "d", Code::KeyD);
+            sim.focus("Diff scope: Changes").unwrap();
+            sim.focus("Independent saved conversation.").unwrap();
+            assert!(sim.focus("Show file: review-note.txt").is_err());
+
+            // Return through history, not Add Diff: the previous branch
+            // scope and tab slot must already be there.
+            sim.click("Open thread: Mixed review fixture").unwrap();
+            sim.focus("Diff scope: Uncommitted").unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            sim.focus("Saved chat next to the file.").unwrap();
         });
         let (send, receive) = std::sync::mpsc::channel();
         app.dispatch(move |runtime| {
@@ -8771,6 +8801,14 @@ mod ui_tests {
             assert!(sim.focus("Show Diff tab").is_err());
             await_editor(&sim, "Edit file: workspace-note.txt");
             sim.focus("Saved chat next to the file.").unwrap();
+            sim.click("Open thread: Independent review fixture")
+                .unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            sim.focus("Diff scope: Changes").unwrap();
+            sim.focus("Independent saved conversation.").unwrap();
+            sim.click("Open thread: Mixed review fixture").unwrap();
+            assert!(sim.focus("Show Diff tab").is_err());
+            await_editor(&sim, "Edit file: workspace-note.txt");
         });
         assert_eq!(
             fs::read(root.join("review-note.txt")).unwrap(),

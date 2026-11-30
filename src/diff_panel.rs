@@ -709,7 +709,8 @@ impl PatchQueue {
 pub struct Pane {
     profile: Option<Profile>,
     owner: Signal<Option<Owner>>,
-    mixed_tab: Signal<Option<(bool, usize)>>,
+    mixed_tabs: Signal<BTreeMap<crate::right_panel_layout::Scope, (bool, usize)>>,
+    mounted_owner: Rc<RefCell<Option<Owner>>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
@@ -769,7 +770,8 @@ impl Pane {
             ignore_whitespace: Signal::new(false),
             hide_test_files: Signal::new(hide_test_files),
             owner: Signal::new(None),
-            mixed_tab: Signal::new(None),
+            mixed_tabs: Signal::new(BTreeMap::new()),
+            mounted_owner: Default::default(),
             panel_layout: None,
             select_commit: Signal::new(false),
             expanded: Signal::new(BTreeSet::new()),
@@ -1164,15 +1166,29 @@ impl Pane {
     }
 
     pub(crate) fn mixed_tab_position(&self, thread: Uuid, root: &Path) -> Option<(bool, usize)> {
-        self.owner
+        self.mixed_tabs
             .get()
-            .filter(|owner| owner.thread == thread && owner.root == root)
-            .and_then(|_| self.mixed_tab.get())
+            .get(&Self::scope(thread, root))
+            .copied()
+    }
+
+    fn scope(thread: Uuid, root: &Path) -> crate::right_panel_layout::Scope {
+        crate::right_panel_layout::Scope {
+            thread,
+            root: root.to_owned(),
+        }
+    }
+
+    fn set_mixed_tab(&self, thread: Uuid, root: &Path, state: (bool, usize)) {
+        let mut tabs = self.mixed_tabs.get();
+        if tabs.insert(Self::scope(thread, root), state) != Some(state) {
+            self.mixed_tabs.set(tabs);
+        }
     }
 
     pub(crate) fn switch_mixed_tab(&self, thread: Uuid, root: &Path, review: bool) {
         if let Some((_, position)) = self.mixed_tab_position(thread, root) {
-            self.mixed_tab.set(Some((review, position)));
+            self.set_mixed_tab(thread, root, (review, position));
         }
     }
 
@@ -1180,7 +1196,7 @@ impl Pane {
         if let Some((active, position)) = self.mixed_tab_position(thread, root)
             && index < position
         {
-            self.mixed_tab.set(Some((active, position - 1)));
+            self.set_mixed_tab(thread, root, (active, position - 1));
         }
     }
 
@@ -1194,7 +1210,7 @@ impl Pane {
         if let Some((active, position)) = self.mixed_tab_position(thread, root)
             && (index < position || retain_left_slot && index == position)
         {
-            self.mixed_tab.set(Some((active, position + 1)));
+            self.set_mixed_tab(thread, root, (active, position + 1));
         }
     }
 
@@ -1207,71 +1223,89 @@ impl Pane {
             eprintln!("Could not save diff selection: {error}");
         }
         self.selection.set(options);
-        if self.mixed_tab_in(thread, &root).is_some() {
-            self.switch_mixed_tab(thread, &root, true);
+        let existing = self.mixed_tab_position(thread, &root);
+        if existing.is_none() {
+            self.drop_standalone_for(thread, &root);
+            self.reset_transients();
+            self.request.set(self.request.get().wrapping_add(1));
+        }
+        if let Some(layout) = &self.panel_layout {
+            layout.show(&Self::scope(thread, &root));
+        }
+        self.set_mixed_tab(
+            thread,
+            &root,
+            (true, existing.map_or(initial_index, |(_, index)| index)),
+        );
+    }
+
+    fn owns_standalone(&self, thread: Uuid, root: &Path) -> bool {
+        self.owner
+            .get()
+            .is_some_and(|owner| owner.thread == thread && owner.root == root)
+    }
+
+    fn drop_standalone_for(&self, thread: Uuid, root: &Path) -> bool {
+        if self.owns_standalone(thread, root) {
+            self.owner.set(None);
+            true
         } else {
-            self.open(thread, root);
-            self.mixed_tab.set(Some((true, initial_index)));
+            false
         }
     }
 
+    fn owns_visible_diff(&self, thread: Uuid, root: &Path) -> bool {
+        self.mixed_tab_in(thread, root)
+            .unwrap_or_else(|| self.owns_standalone(thread, root))
+    }
+
     pub fn active_in(&self, scope: &crate::right_panel_layout::Scope) -> bool {
-        self.mixed_tab_in(scope.thread, &scope.root) != Some(false)
+        self.owns_visible_diff(scope.thread, &scope.root)
             && !self
                 .panel_layout
                 .as_ref()
                 .is_some_and(|layout| layout.hidden(scope))
-            && self
-                .owner
-                .get()
-                .is_some_and(|owner| owner.thread == scope.thread && owner.root == scope.root)
     }
 
     pub fn open(&self, thread: Uuid, root: PathBuf) {
-        self.mixed_tab.set(None);
         if let Some(layout) = &self.panel_layout {
-            layout.show(&crate::right_panel_layout::Scope {
-                root: root.clone(),
-                thread,
-            });
+            layout.show(&Self::scope(thread, &root));
         }
-        self.find.reset();
-        self.base_menu.close();
-        self.copies.reset();
-        self.file_tree.reset_selection();
-        self.select_commit.set(false);
-        self.expanded.set(BTreeSet::new());
+        if self.mixed_tab_in(thread, &root).is_some() {
+            self.switch_mixed_tab(thread, &root, true);
+            return;
+        }
+        self.reset_transients();
         self.owner.set(Some(Owner { thread, root }));
         self.request.set(self.request.get().wrapping_add(1));
     }
 
-    pub fn close_for(&self, thread: Uuid, root: &std::path::Path) -> bool {
-        if !self
-            .owner
-            .get()
-            .is_some_and(|owner| owner.thread == thread && owner.root == root)
-        {
-            return false;
+    pub fn close_for(&self, thread: Uuid, root: &Path) -> bool {
+        let mut tabs = self.mixed_tabs.get();
+        let removed = tabs.remove(&Self::scope(thread, root)).is_some();
+        if removed {
+            self.mixed_tabs.set(tabs);
         }
-        self.close();
-        true
+        let was_mounted = self
+            .mounted_owner
+            .borrow()
+            .as_ref()
+            .is_some_and(|owner| owner.thread == thread && owner.root == root);
+        let standalone = self.drop_standalone_for(thread, root);
+        if standalone || removed && was_mounted {
+            self.reset_transients();
+        }
+        removed || standalone
     }
 
-    pub fn toggle(&self, thread: Uuid, root: &std::path::Path) {
-        let scope = crate::right_panel_layout::Scope {
-            root: root.to_owned(),
-            thread,
-        };
+    pub fn toggle(&self, thread: Uuid, root: &Path) {
+        let scope = Self::scope(thread, root);
         if self
             .panel_layout
             .as_ref()
             .is_some_and(|layout| layout.hidden(&scope))
-            && self
-                .owner
-                .get()
-                .is_some_and(|owner| owner.thread == thread && owner.root == scope.root)
+            && (self.mixed_tab_in(thread, root).is_some() || self.owns_standalone(thread, root))
         {
-            // Revealing the retained Diff does not rebuild its search or selection.
             if let Some(layout) = &self.panel_layout {
                 layout.show(&scope);
             }
@@ -1280,21 +1314,19 @@ impl Pane {
         }
     }
 
-    pub fn close(&self) {
+    fn reset_transients(&self) {
         self.find.reset();
         self.base_menu.close();
         self.tree_resize.cancel();
         self.copies.reset();
         self.file_tree.reset_selection();
         self.scopes.close();
-        self.owner.set(None);
-        self.mixed_tab.set(None);
         self.select_commit.set(false);
         self.expanded.set(BTreeSet::new());
     }
 
     pub fn find_shortcut(&self, code: Code, shift: bool) -> bool {
-        if self.owner.get().is_none() {
+        if self.mounted_owner.borrow().is_none() {
             return false;
         }
         match (code, shift) {
@@ -1400,13 +1432,15 @@ impl Pane {
         presentation: Option<&crate::right_panel_layout::Control>,
         mixed_title: Option<Widget>,
     ) -> Option<Widget> {
-        let owner = self.owner.get().filter(|owner| {
-            root == Some(owner.root.as_path())
-                && thread.is_some_and(|scope| {
-                    scope.id == owner.thread
-                        && scope.workspace == Workspace::Local(owner.root.clone())
-                })
+        let owner = root.zip(thread).and_then(|(root, thread)| {
+            (thread.workspace == Workspace::Local(root.to_owned())
+                && self.owns_visible_diff(thread.id, root))
+            .then(|| Owner {
+                thread: thread.id,
+                root: root.to_owned(),
+            })
         });
+        self.mounted_owner.replace(owner.clone());
         let options = self.selection.get();
         let request = self.request.get();
         let ignore_whitespace = self.ignore_whitespace.get();
@@ -1536,7 +1570,12 @@ impl Pane {
                     .fixed_size(Size::new(28.0, 28.0))
                     .padding(EdgeInsets::ZERO),
             )
-            .on_click(move || close.close());
+            .on_click({
+                let owner = owner.clone();
+                move || {
+                    close.close_for(owner.thread, &owner.root);
+                }
+            });
         let title = match &meta {
             Load::Ready(diff) if !diff.subject.is_empty() => diff.subject.as_str(),
             _ if matches!(scope, DiffSelection::Commit { .. }) => "Commit",
@@ -1698,7 +1737,7 @@ impl Pane {
                     .overflow(TextOverflow::Ellipsis),
             );
             let choose = Rc::new(move |chosen: Option<String>| {
-                if pane.owner.get().as_ref() != Some(&expected) {
+                if pane.mounted_owner.borrow().as_ref() != Some(&expected) {
                     return;
                 }
                 let mut scope = pane.selection.get();
