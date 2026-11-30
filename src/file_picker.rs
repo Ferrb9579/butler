@@ -139,6 +139,27 @@ struct FileViewport {
 type PaneScope = (PathBuf, Option<uuid::Uuid>);
 
 #[derive(Clone)]
+struct AddPanelLauncher {
+    scope: crate::right_panel_layout::Scope,
+    menu: MenuController,
+    trigger: FocusNode,
+    popup: FocusNode,
+    ring: Signal<bool>,
+}
+
+impl AddPanelLauncher {
+    fn new(scope: crate::right_panel_layout::Scope) -> Self {
+        Self {
+            scope,
+            menu: MenuController::new(),
+            trigger: FocusNode::new(),
+            popup: FocusNode::new(),
+            ring: Signal::new(false),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Files {
     edit: TextEditingController,
     focus: FocusNode,
@@ -155,6 +176,7 @@ pub struct Files {
     opened: Signal<Vec<Rc<OpenedFile>>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     mixed_review: Option<crate::diff_panel::Pane>,
+    add_launcher: Rc<RefCell<Option<AddPanelLauncher>>>,
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, FileViewport>>>,
     image_zoom: Signal<Vec<(FileKey, f32)>>,
@@ -213,6 +235,7 @@ impl Files {
             opened: Signal::new(Vec::new()),
             panel_layout: None,
             mixed_review: None,
+            add_launcher: Default::default(),
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
             image_zoom: Signal::new(Vec::new()),
@@ -1793,19 +1816,36 @@ impl Files {
         )
     }
 
-    // RightPanelTabs exposes the Add surface trigger next to the tab
-    // strip. Files is the first wired action for this file-backed panel.
+    fn launcher_for(&self, root: &Path, thread: uuid::Uuid) -> AddPanelLauncher {
+        let scope = crate::right_panel_layout::Scope {
+            root: root.to_owned(),
+            thread,
+        };
+        let mut stored = self.add_launcher.borrow_mut();
+        if let Some(launcher) = &*stored
+            && launcher.scope == scope
+        {
+            return launcher.clone();
+        }
+        let launcher = AddPanelLauncher::new(scope);
+        *stored = Some(launcher.clone());
+        launcher
+    }
+
+    // Keep one launcher identity through the file and mixed Diff header
+    // rebuilds. Async file/diff loads do not change the same tab scope.
     fn add_panel_surface(&self, root: PathBuf, thread: uuid::Uuid) -> Widget {
-        let controller = MenuController::new();
+        let launcher = self.launcher_for(&root, thread);
+        let controller = launcher.menu;
         let close = controller.clone();
         let for_trigger = controller.clone();
-        let trigger_focus = FocusNode::new();
+        let trigger_focus = launcher.trigger;
         let return_to_trigger = trigger_focus.clone();
-        let ring = Signal::new(false);
+        let ring = launcher.ring;
         let mark_restored_focus = ring.clone();
         let mark_trigger_focus = ring.clone();
         let show_trigger_focus = ring.clone();
-        let popup_focus = FocusNode::new();
+        let popup_focus = launcher.popup;
         let focus_on_open = popup_focus.clone();
         let menu_by_key = controller.clone();
         let focus_by_key = popup_focus.clone();
@@ -3690,6 +3730,24 @@ mod tests {
                 .iter()
                 .any(|tab| tab.key.thread == Some(other))
         );
+    }
+
+    #[test]
+    fn panel_launcher_retains_focus_identity_only_for_the_same_scope() {
+        let files = Files::new(None, Default::default());
+        let root = Path::new("/example/project");
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let initial = files.launcher_for(root, first);
+        let during_reload = files.clone().launcher_for(root, first);
+        assert!(initial.menu == during_reload.menu);
+        assert_eq!(initial.popup, during_reload.popup);
+        assert_eq!(initial.trigger, during_reload.trigger);
+        let different = files.launcher_for(root, second);
+        assert!(initial.menu != different.menu);
+        assert_ne!(initial.popup, different.popup);
+        let returned = files.launcher_for(root, first);
+        assert!(initial.menu != returned.menu);
     }
 
     #[test]

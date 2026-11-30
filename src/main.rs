@@ -2233,9 +2233,24 @@ mod ui_tests {
         size: Size,
         test: impl FnOnce(Simulation) + Send + 'static,
     ) {
+        interact_with_observed_frames(app, size, move |sim, _| test(sim));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interact_with_observed_frames(
+        app: &mut Application,
+        size: Size,
+        test: impl FnOnce(Simulation, std::sync::Arc<std::sync::atomic::AtomicU64>) + Send + 'static,
+    ) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
         let simulation = app.simulation();
         let window = app.primary_window();
-        let worker = thread::spawn(move || test(simulation));
+        let frames = Arc::new(AtomicU64::new(0));
+        let observed = frames.clone();
+        let worker = thread::spawn(move || test(simulation, observed));
         let deadline = std::time::Instant::now() + Duration::from_secs(12);
         while std::time::Instant::now() < deadline {
             let frame = std::time::Instant::now();
@@ -2243,6 +2258,7 @@ mod ui_tests {
             app.process_runtime_work_at(frame);
             app.run_window_frame_at(window, Constraints::tight(size), frame)
                 .unwrap();
+            frames.fetch_add(1, Ordering::Release);
             if worker.is_finished() {
                 worker.join().unwrap();
                 return;
@@ -8531,9 +8547,47 @@ mod ui_tests {
             }),
         )
         .unwrap();
+        // File bytes arrive from the real workspace loader independently
+        // of tab insertion. Await the editor rather than racing pending I/O.
+        fn await_editor(sim: &Simulation, label: &str) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if sim.focus(label).is_ok() {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "file editor never appeared: {label}"
+                );
+                thread::park_timeout(Duration::from_millis(8));
+            }
+        }
+        fn choose_from_add(
+            sim: &Simulation,
+            frames: &std::sync::atomic::AtomicU64,
+            letter: &str,
+            key: Code,
+        ) {
+            use std::sync::atomic::Ordering;
+            sim.click("Add panel surface").unwrap();
+            // The headless fixture can send its key in the same UI wake as
+            // the synthetic click. Observe a completed mount first so the
+            // popup owns keyboard focus; do not focus a row or retry input.
+            let after_click = frames.load(Ordering::Acquire);
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while frames.load(Ordering::Acquire) <= after_click {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Add menu did not get a fixture frame"
+                );
+                thread::park_timeout(Duration::from_millis(2));
+            }
+            sim.press_key(KeyboardKey::Character(letter.into()), key)
+                .unwrap();
+        }
         let viewport = Size::new(1280.0, 800.0);
         let first_profile = profile.clone();
-        interact_with_frames(&mut app, viewport, move |sim| {
+        interact_with_observed_frames(&mut app, viewport, move |sim, frames| {
             sim.click("Open thread: Mixed review fixture").unwrap();
             sim.key_down(Code::ControlLeft).unwrap();
             sim.key_down(Code::AltLeft).unwrap();
@@ -8552,9 +8606,7 @@ mod ui_tests {
                 false
             }));
             sim.focus("Show file: review-note.txt").unwrap();
-            sim.click("Add panel surface").unwrap();
-            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
-                .unwrap();
+            choose_from_add(&sim, &frames, "d", Code::KeyD);
             sim.focus("Show Diff tab").unwrap();
             sim.focus("Show file: review-note.txt").unwrap();
             assert_eq!(
@@ -8566,23 +8618,21 @@ mod ui_tests {
             sim.click("Show file: review-note.txt").unwrap();
             assert!(sim.focus("Close diff").is_err());
             sim.focus("Show Diff tab").unwrap();
-            sim.focus("Edit file: review-note.txt").unwrap();
+            await_editor(&sim, "Edit file: review-note.txt");
             sim.click("Close Diff tab").unwrap();
             assert!(sim.focus("Show Diff tab").is_err());
-            sim.focus("Edit file: review-note.txt").unwrap();
-            sim.click("Add panel surface").unwrap();
-            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
-                .unwrap();
+            await_editor(&sim, "Edit file: review-note.txt");
+            choose_from_add(&sim, &frames, "d", Code::KeyD);
             sim.focus("Show Diff tab").unwrap();
             assert!(sim.focus("Close diff").is_err());
             sim.focus("Close Diff tab").unwrap();
             sim.press(Code::Enter).unwrap();
             assert!(sim.focus("Show Diff tab").is_err());
-            sim.focus("Edit file: review-note.txt").unwrap();
+            await_editor(&sim, "Edit file: review-note.txt");
             sim.focus("Saved chat next to the file.").unwrap();
-            sim.click("Add panel surface").unwrap();
-            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
-                .unwrap();
+            choose_from_add(&sim, &frames, "d", Code::KeyD);
+            sim.focus("Show Diff tab")
+                .expect("third Add/D opens Diff before selecting the file");
             sim.click("Show file: review-note.txt").unwrap();
         });
         use incular::platform::PlatformEvent;
@@ -8621,18 +8671,14 @@ mod ui_tests {
         }
         interact_with_frames(&mut app, viewport, |sim| {
             assert!(sim.focus("Show Diff tab").is_err());
-            sim.focus("Edit file: review-note.txt").unwrap();
+            await_editor(&sim, "Edit file: review-note.txt");
             sim.focus("Saved chat next to the file.").unwrap();
         });
-        interact_with_frames(&mut app, viewport, move |sim| {
-            sim.click("Add panel surface").unwrap();
-            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
-                .unwrap();
+        interact_with_observed_frames(&mut app, viewport, move |sim, frames| {
+            choose_from_add(&sim, &frames, "d", Code::KeyD);
             sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();
-            sim.click("Add panel surface").unwrap();
-            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
-                .unwrap();
+            choose_from_add(&sim, &frames, "f", Code::KeyF);
             assert!((0..100).any(|_| {
                 if sim.click("Open workspace file: workspace-note.txt").is_ok() {
                     return true;
@@ -8640,7 +8686,7 @@ mod ui_tests {
                 thread::park_timeout(Duration::from_millis(8));
                 false
             }));
-            sim.focus("Edit file: workspace-note.txt").unwrap();
+            await_editor(&sim, "Edit file: workspace-note.txt");
             assert_eq!(
                 profile.diff_selections().unwrap().selected(thread),
                 DiffSelection::Uncommitted
@@ -8651,9 +8697,7 @@ mod ui_tests {
                 DiffSelection::Uncommitted
             );
             sim.click("Show file: workspace-note.txt").unwrap();
-            sim.click("Add panel surface").unwrap();
-            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
-                .unwrap();
+            choose_from_add(&sim, &frames, "d", Code::KeyD);
             assert_eq!(
                 profile.diff_selections().unwrap().selected(thread),
                 DiffSelection::Changes {
@@ -8725,7 +8769,7 @@ mod ui_tests {
                 .unwrap();
             sim.key_up(Code::ControlLeft).unwrap();
             assert!(sim.focus("Show Diff tab").is_err());
-            sim.focus("Edit file: workspace-note.txt").unwrap();
+            await_editor(&sim, "Edit file: workspace-note.txt");
             sim.focus("Saved chat next to the file.").unwrap();
         });
         assert_eq!(
