@@ -241,7 +241,8 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone())
-        .with_mixed_review(diff_panel.clone());
+        .with_mixed_review(diff_panel.clone())
+        .with_terminal_panel(terminals.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let hydrate_right_panel = {
         let persistence = right_persistence.clone();
@@ -794,11 +795,21 @@ fn application_with_services(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_file_surface = has_right_surface;
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let file_panel = file_panel.or_else(|| {
-                    right_control
+                let file_panel = {
+                    let show_terminal = |control: &right_panel_layout::Control| {
+                        terminals.slot(&control.scope)?;
+                        let tabs = files.terminal_title(&control.scope.root, control.scope.thread);
+                        terminals.widget(control, tabs)
+                    };
+                    if let Some(control) = right_control
                         .as_ref()
-                        .and_then(|control| terminals.widget(control))
-                });
+                        .filter(|control| terminals.is_active(&control.scope))
+                    {
+                        show_terminal(control).or(file_panel)
+                    } else {
+                        file_panel.or_else(|| right_control.as_ref().and_then(show_terminal))
+                    }
+                };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_right_surface = file_panel.is_some();
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8053,7 +8064,7 @@ mod ui_tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 66.0)]);
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 94.0)]);
         // The popup's action is also exposed where it paints, not at the
         // trigger or in its original pre-overlay local coordinates.
         let (send, receive) = std::sync::mpsc::channel();
@@ -8072,7 +8083,7 @@ mod ui_tests {
         let accessible_rows = receive.try_recv().unwrap();
         assert_eq!(accessible_rows.len(), 1, "{accessible_rows:?}");
         assert!(
-            accessible_rows[0].contains(Offset::new(900.0, 57.0)),
+            accessible_rows[0].contains(Offset::new(900.0, 85.0)),
             "{accessible_rows:?}"
         );
         assert!(!accessible_rows[0].contains(Offset::new(823.0, 20.0)));
@@ -8102,11 +8113,11 @@ mod ui_tests {
         let (disabled, reason) = receive.try_recv().unwrap();
         let disabled = disabled.expect("non-Git Diff row is disabled");
         assert_eq!(reason, Some(disabled));
-        assert!(disabled.contains(Offset::new(900.0, 86.0)));
+        assert!(disabled.contains(Offset::new(900.0, 114.0)));
         interact_with_frames(&mut app, viewport, |sim| {
             sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
                 .unwrap();
-            sim.move_mouse_to(Offset::new(900.0, 86.0)).unwrap();
+            sim.move_mouse_to(Offset::new(900.0, 114.0)).unwrap();
         });
         let started = std::time::Instant::now();
         let window = app.primary_window();
@@ -8130,9 +8141,9 @@ mod ui_tests {
             thread::park_timeout(Duration::from_millis(4));
         }
         interact_with_frames(&mut app, viewport, |sim| {
-            sim.click_at(Offset::new(900.0, 86.0)).unwrap();
+            sim.click_at(Offset::new(900.0, 114.0)).unwrap();
         });
-        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 66.0)]);
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 94.0)]);
         interact_with_frames(&mut app, viewport, |sim| {
             sim.press(Code::Escape).unwrap();
             assert!(sim.focus("Files").is_err());
@@ -8179,7 +8190,7 @@ mod ui_tests {
         interact_with_frames(&mut app, viewport, |sim| {
             sim.press(Code::Enter).unwrap();
         });
-        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 66.0)]);
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 94.0)]);
         assert!(
             !trigger_ring(&mut app),
             "focused popup does not leave the plus ring on"
@@ -9873,6 +9884,19 @@ mod ui_tests {
         let state = tmp.0.join("profile");
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(
+            root.join("terminal-fixture.txt"),
+            "Keep this file unchanged.",
+        )
+        .unwrap();
         let project = LocalProjects::new(&state).open(&root).unwrap();
         Profile::new(&state).complete_onboarding().unwrap();
         for prompt in ["Terminal north", "Terminal south"] {
@@ -9952,6 +9976,38 @@ mod ui_tests {
                 "the session is scoped to its thread"
             );
             sim.click("Open thread: Terminal north").unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            sim.focus("Show files").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "Files deactivates the terminal body"
+            );
+            sim.click("Show Terminal 1").unwrap();
+            sim.focus("FixtureReply:x").unwrap();
+            sim.click("Close Terminal 1").unwrap();
+            sim.focus("Show files").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.focus("Show Diff tab").unwrap();
+            // On existing mixed Files/Diff, Add/T opens a new shell.
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            assert!(
+                sim.focus("FixtureReply:x").is_err(),
+                "closed session must not be reused"
+            );
+            sim.click("Show Diff tab").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "Diff deactivates Terminal"
+            );
+            sim.click("Show Terminal 1").unwrap();
             sim.focus("Terminal input").unwrap();
             sim.click("Close Terminal 1").unwrap();
             assert!(

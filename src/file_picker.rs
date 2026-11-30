@@ -416,6 +416,7 @@ pub struct Files {
     opened: Signal<Vec<Rc<OpenedFile>>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     mixed_review: Option<crate::diff_panel::Pane>,
+    terminals: Option<crate::terminal_panel::Panel>,
     add_launcher: Rc<RefCell<Option<AddPanelLauncher>>>,
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, FileViewport>>>,
@@ -476,6 +477,7 @@ impl Files {
             opened: Signal::new(Vec::new()),
             panel_layout: None,
             mixed_review: None,
+            terminals: None,
             add_launcher: Default::default(),
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
@@ -888,6 +890,11 @@ impl Files {
                 },
             );
         }
+    }
+
+    pub fn with_terminal_panel(mut self, panel: crate::terminal_panel::Panel) -> Self {
+        self.terminals = Some(panel);
+        self
     }
 
     pub fn with_panel_layout(mut self, layout: crate::right_panel_layout::Layout) -> Self {
@@ -1327,6 +1334,9 @@ impl Files {
     }
 
     fn select_file(&self, key: FileKey) {
+        if let Some(thread) = key.thread {
+            self.deactivate_terminal(&key.root, thread);
+        }
         let mut selected = self.selected_files.get();
         if let Some(previous) = selected
             .iter()
@@ -1395,6 +1405,17 @@ impl Files {
                     .mixed_tab_position(thread, &key.root)
                     .map(|(active, pos)| (review, thread, active, pos))
             });
+        if let (Some(panel), Some(thread)) = (&self.terminals, key.thread) {
+            let position =
+                scoped_index + usize::from(diff.is_some_and(|(_, _, _, pos)| pos <= scoped_index));
+            panel.remove_neighbor(
+                &crate::right_panel_layout::Scope {
+                    root: key.root.clone(),
+                    thread,
+                },
+                position,
+            );
+        }
         let scoped_len = tabs
             .iter()
             .filter(|tab| tab.key.in_scope(&key.root, key.thread))
@@ -1488,6 +1509,16 @@ impl Files {
         if !review.close_for(thread, root) {
             return false;
         }
+        let active = if let Some(panel) = &self.terminals {
+            let scope = crate::right_panel_layout::Scope {
+                root: root.to_owned(),
+                thread,
+            };
+            panel.remove_neighbor(&scope, position);
+            active && !panel.is_active(&scope)
+        } else {
+            active
+        };
         if active && let Some(next) = tabs.get(position).or_else(|| tabs.last()) {
             self.select_file(next.key.clone());
         }
@@ -1495,6 +1526,7 @@ impl Files {
     }
 
     fn open_mixed_diff(&self, root: PathBuf, thread: uuid::Uuid) {
+        self.deactivate_terminal(&root, thread);
         if let Some(review) = &self.mixed_review {
             let count = self
                 .opened
@@ -1504,6 +1536,25 @@ impl Files {
                 .count();
             review.open_from_file_tabs(thread, root, count);
         }
+    }
+
+    fn deactivate_terminal(&self, root: &Path, thread: uuid::Uuid) {
+        if let Some(terminals) = &self.terminals {
+            terminals.deactivate(&crate::right_panel_layout::Scope {
+                root: root.to_owned(),
+                thread,
+            });
+        }
+    }
+
+    pub fn terminal_title(&self, root: &Path, thread: uuid::Uuid) -> Widget {
+        let tabs = self
+            .opened
+            .get()
+            .into_iter()
+            .filter(|file| file.key.in_scope(root, Some(thread)))
+            .collect::<Vec<_>>();
+        self.file_tabs_strip(root, Some(thread), &tabs, None).0
     }
 
     pub(crate) fn mixed_review_title(&self, root: &Path, thread: uuid::Uuid) -> Option<Widget> {
@@ -1699,6 +1750,13 @@ impl Files {
                 let close = self.clone();
                 let close_path = path.clone();
                 let tab_focus = self.clone();
+                let active = active
+                    && !self.terminals.as_ref().is_some_and(|panel| {
+                        panel.is_active(&crate::right_panel_layout::Scope {
+                            root: root.to_owned(),
+                            thread,
+                        })
+                    });
                 let tab = Self::panel_surface_tab(
                     active,
                     (
@@ -1710,6 +1768,7 @@ impl Files {
                     icon("file-diff", 12.0, if active { INK } else { MUTED }),
                     move || {
                         tab_focus.leave_add_trigger(&path, Some(thread));
+                        tab_focus.deactivate_terminal(&path, thread);
                         review.switch_mixed_tab(thread, &path, true);
                     },
                     move || {
@@ -1736,6 +1795,33 @@ impl Files {
                     child
                 };
                 tab_buttons.insert(index, child);
+            }
+            if let Some(panel) = &self.terminals {
+                let scope = crate::right_panel_layout::Scope {
+                    root: root.to_owned(),
+                    thread,
+                };
+                if let Some(slot) = panel.slot(&scope) {
+                    let focused = panel.is_active(&scope);
+                    let activate = panel.clone();
+                    let close = panel.clone();
+                    let select_scope = scope.clone();
+                    let tab = Self::panel_surface_tab(
+                        focused,
+                        (
+                            "Terminal 1".into(),
+                            "Show Terminal 1".into(),
+                            "Close Terminal 1".into(),
+                            "Terminal 1 tab".into(),
+                        ),
+                        icon("square-terminal", 12.0, if focused { INK } else { MUTED }),
+                        move || {
+                            activate.activate(&select_scope);
+                        },
+                        move || close.close(&scope),
+                    );
+                    tab_buttons.insert(slot.min(tab_buttons.len()), tab);
+                }
             }
             tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
         }
@@ -2438,11 +2524,11 @@ impl Files {
             });
         RawMenuAnchor::new(controller, move |_, bounds| {
             const WIDTH: f32 = 160.0;
-            let height = if show_disabled_diff || open_diff.is_some() {
+            let height = (if show_disabled_diff || open_diff.is_some() {
                 66.0
             } else {
                 38.0
-            };
+            }) + if state.terminals.is_some() { 28.0 } else { 0.0 };
             let x = bounds
                 .anchor_rect
                 .origin
@@ -2499,8 +2585,40 @@ impl Files {
                         .alignment(Alignment::CENTER_LEFT),
                 )
             };
+            let choose_terminal = state.terminals.as_ref().map(|panel| {
+                let panel = panel.clone();
+                let close = close.clone();
+                let state = state.clone();
+                let scope = crate::right_panel_layout::Scope {
+                    root: root.clone(),
+                    thread,
+                };
+                Rc::new(move || {
+                    let count = state
+                        .opened
+                        .get()
+                        .iter()
+                        .filter(|tab| tab.key.in_scope(&scope.root, Some(thread)))
+                        .count()
+                        + usize::from(state.mixed_review.as_ref().is_some_and(|review| {
+                            review.mixed_tab_position(thread, &scope.root).is_some()
+                        }));
+                    if panel.open_after(scope.clone(), count).is_ok() {
+                        close.close();
+                    }
+                }) as Rc<dyn Fn()>
+            });
+            let mut rows: Vec<Widget> = Vec::new();
+            if let Some(run) = &choose_terminal {
+                let run = run.clone();
+                rows.push(
+                    row("Terminal", "T", "square-terminal")
+                        .on_click(move || run())
+                        .into(),
+                );
+            }
             let action = row("Files", "F", "files").on_click(move || choose_by_button());
-            let mut rows = vec![action.into()];
+            rows.push(action.into());
             if show_disabled_diff {
                 let disabled = row("Diff", "D", "file-diff").enabled(false);
                 rows.push(crate::right_panel_layout::unavailable_tooltip(
@@ -2538,6 +2656,17 @@ impl Files {
                             choose();
                             restore_ring.set(true);
                             trigger.request_focus();
+                            KeyEventResult::Handled
+                        }
+                        KeyboardKey::Character(key)
+                            if choose_terminal.is_some()
+                                && crate::right_panel_layout::launcher_letter(
+                                    key,
+                                    event.code,
+                                    event.modifiers,
+                                ) == Some('t') =>
+                        {
+                            choose_terminal.as_ref().unwrap()();
                             KeyEventResult::Handled
                         }
                         KeyboardKey::Character(key)
@@ -2840,6 +2969,7 @@ impl Files {
                         }
                         TabMenuTarget::Diff { root, thread } => {
                             self.leave_add_trigger(root, Some(*thread));
+                            self.deactivate_terminal(root, *thread);
                             if let Some(review) = &self.mixed_review {
                                 review.switch_mixed_tab(*thread, root, true);
                             }

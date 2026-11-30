@@ -1,7 +1,4 @@
-use crate::{
-    right_panel_layout::{Control, Scope},
-    ui::{Button, ButtonStyle, ButtonVariant},
-};
+use crate::right_panel_layout::{Control, Scope};
 use butler::{
     terminal_grid::TerminalGrid,
     terminal_view::{self, Geometry, Theme},
@@ -16,7 +13,7 @@ use incular::{
 use portable_pty::{CommandBuilder, PtySize};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -33,6 +30,7 @@ const POLL: Duration = Duration::from_millis(32);
 pub(crate) struct Panel {
     sessions: Rc<RefCell<BTreeMap<Scope, Rc<Session>>>>,
     changed: Signal<u64>,
+    active: Signal<BTreeSet<Scope>>,
 }
 
 impl Default for Panel {
@@ -40,12 +38,14 @@ impl Default for Panel {
         Self {
             sessions: Rc::new(RefCell::new(BTreeMap::new())),
             changed: Signal::new(0),
+            active: Signal::new(BTreeSet::new()),
         }
     }
 }
 
 struct Session {
     worker: TerminalWorker,
+    slot: Cell<usize>,
     grid: RefCell<TerminalGrid>,
     focus: FocusNode,
     changed: Signal<u64>,
@@ -88,6 +88,10 @@ fn tick(session: &Rc<Session>) {
 
 impl Panel {
     pub fn open(&self, scope: Scope) -> std::io::Result<()> {
+        self.open_after(scope, 0)
+    }
+
+    pub fn open_after(&self, scope: Scope, slot: usize) -> std::io::Result<()> {
         let root = scope.root.canonicalize()?;
         if root != scope.root || !root.is_dir() {
             return Err(std::io::Error::new(
@@ -106,17 +110,17 @@ impl Panel {
         };
         command.cwd(root);
         command.env("TERM", "xterm-256color");
-        self.start(scope, command)
+        self.start(scope, slot, command)
     }
 
-    fn start(&self, scope: Scope, command: CommandBuilder) -> std::io::Result<()> {
-        if let Some(existing) = self.sessions.borrow().get(&scope) {
-            existing.focus.request_focus();
+    fn start(&self, scope: Scope, slot: usize, command: CommandBuilder) -> std::io::Result<()> {
+        if self.activate(&scope) {
             return Ok(());
         }
         let worker = TerminalWorker::start(command, INITIAL)?;
         let session = Rc::new(Session {
             worker,
+            slot: Cell::new(slot),
             grid: RefCell::new(TerminalGrid::new(INITIAL.rows, INITIAL.cols)?),
             focus: FocusNode::new(),
             changed: Signal::new(0),
@@ -128,12 +132,55 @@ impl Panel {
         });
         session.focus.request_focus();
         tick(&session);
-        self.sessions.borrow_mut().insert(scope, session);
+        self.sessions.borrow_mut().insert(scope.clone(), session);
+        self.activate(&scope);
         self.changed.set(self.changed.get().wrapping_add(1));
         Ok(())
     }
 
-    fn close(&self, scope: &Scope) {
+    pub fn activate(&self, scope: &Scope) -> bool {
+        let Some(session) = self.sessions.borrow().get(scope).cloned() else {
+            return false;
+        };
+        let mut active = self.active.get();
+        if active.insert(scope.clone()) {
+            self.active.set(active);
+        }
+        session.focus.request_focus();
+        true
+    }
+
+    pub fn is_active(&self, scope: &Scope) -> bool {
+        self.active.get().contains(scope)
+    }
+
+    pub fn deactivate(&self, scope: &Scope) {
+        let mut active = self.active.get();
+        if active.remove(scope) {
+            self.active.set(active);
+        }
+    }
+
+    pub fn slot(&self, scope: &Scope) -> Option<usize> {
+        let _ = self.changed.get();
+        self.sessions
+            .borrow()
+            .get(scope)
+            .map(|session| session.slot.get())
+    }
+
+    pub fn remove_neighbor(&self, scope: &Scope, position: usize) {
+        if let Some(session) = self.sessions.borrow().get(scope) {
+            let slot = session.slot.get();
+            if position < slot {
+                session.slot.set(slot - 1);
+                self.changed.set(self.changed.get().wrapping_add(1));
+            }
+        }
+    }
+
+    pub fn close(&self, scope: &Scope) {
+        self.deactivate(scope);
         if let Some(session) = self.sessions.borrow_mut().remove(scope) {
             session.worker.close();
             session.deadline.borrow_mut().take();
@@ -141,64 +188,11 @@ impl Panel {
         }
     }
 
-    pub fn widget(&self, control: &Control) -> Option<Widget> {
+    pub fn widget(&self, control: &Control, tabs: Widget) -> Option<Widget> {
         let _ = self.changed.get();
         let session = self.sessions.borrow().get(&control.scope)?.clone();
-        let owner = self.clone();
-        let scope = control.scope.clone();
-        let hovered = Signal::new(false);
-        let icon_hover = hovered.clone();
-        let close_icon: Widget = Builder::new(move |_| {
-            let name = if icon_hover.get() {
-                "x"
-            } else {
-                "square-terminal"
-            };
-            crate::settings_icons::icon(name, 12.0, Color::rgba(24, 24, 27, 255))
-        })
-        .into();
-        let tab: Widget = Row::new([
-            Button::with_child("Close Terminal 1", close_icon)
-                .on_click(move || owner.close(&scope))
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .padding(EdgeInsets::ZERO)
-                        .fixed_size(Size::new(16.0, 16.0)),
-                )
-                .into(),
-            Widget::from(
-                Text::new("Terminal 1").style(crate::typography::interface().font_size(12.0)),
-            ),
-        ])
-        .spacing(2.0)
-        .main_axis_size(MainAxisSize::Min)
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .into();
-        let mouse = hovered.clone();
-        let tab = incular::widgets::MouseRegion::new(
-            Container::new()
-                .height(24.0)
-                .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
-                .decoration(
-                    BoxDecoration::new()
-                        .color(Color::rgba(244, 244, 245, 255))
-                        .border_radius(BorderRadius::circular(6.0)),
-                )
-                .child(tab),
-        )
-        .on_enter(move |_| {
-            mouse.set(true);
-        })
-        .on_exit(move |_| {
-            hovered.set(false);
-        });
-        let head = Row::new([
-            tab.into(),
-            Widget::from(Expanded::new(SizedBox::new())),
-            control.widget(),
-        ])
-        .cross_axis_alignment(CrossAxisAlignment::Center);
+        let head = Row::new([Widget::from(Expanded::new(tabs)), control.widget()])
+            .cross_axis_alignment(CrossAxisAlignment::Center);
         let keyboard = session.clone();
         let focus = session.focus.clone();
         let body = LayoutBuilder::new(move |_, constraints| {
