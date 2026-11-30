@@ -877,3 +877,7 @@ Updated the Git dependency and lockfile to Incular master `d34d1f6d512f4e8709d47
 ### Terminal clipboard paste
 
 Added the pinned reference’s terminal paste chords: Command+V on macOS and Ctrl+Shift+V or Shift+Insert on Linux. The focused pane reads plain text from its window clipboard only after the shortcut; withdrawing focus or replacing the gesture discards an outstanding reply. Matched the exact shipped Ghostty byte encoding for LF, CRLF, UTF-8 and control bytes, using bracketed paste only when the child requests it. A paste is queued atomically with a 64 KiB encoded limit; no prefix reaches the PTY after size or queue rejection. A mounted in-memory clipboard and real PTY check both wire formats and the visible output. A second PTY test checks that an oversize paste is rejected and an 8 KiB paste finishes before subsequent input. Formatting, locked build and 526 default tests passed (6 opt-in skips). Native clipboard, context menu paste, text selection/copy, and paste beyond Butler's size limit are still open.
+
+### Incular pin: 32b6975
+
+Updated to the observed Incular Git master commit `32b697534a31367794c7809e2a04c0e15beab8e4`, which tightens Overlay lookup and mounted entry ownership. Formatting, the locked build, and 526 default tests passed, with 6 opt-in skips. This checkpoint does not establish native visual parity.
