@@ -701,13 +701,15 @@ impl Files {
             };
         }
         let control = layout.control(scope.clone(), 1.0, false);
+        let launcher_open = surfaces.is_empty() && !control.hidden() && control.empty_open();
         SavedRightPanel {
             root: scope.root.clone(),
             thread: scope.thread,
             surfaces,
             active,
             hidden: control.hidden(),
-            maximized: active.is_some() && control.maximized(),
+            maximized: (active.is_some() || launcher_open) && control.maximized(),
+            launcher_open,
         }
     }
 
@@ -821,7 +823,12 @@ impl Files {
             );
         }
         self.opened.set(opened);
-        layout.restore(&scope, panel.hidden, panel.maximized && active.is_some());
+        layout.restore(
+            &scope,
+            panel.hidden,
+            panel.maximized && (active.is_some() || panel.launcher_open),
+            panel.launcher_open,
+        );
     }
 
     /// Open the registered workspace root as a folder surface, not as a file

@@ -110,6 +110,8 @@ pub struct SavedRightPanel {
     pub active: Option<usize>,
     pub hidden: bool,
     pub maximized: bool,
+    #[serde(default)]
+    pub launcher_open: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -130,7 +132,8 @@ impl SavedRightPanel {
             || self
                 .active
                 .is_some_and(|active| active >= self.surfaces.len())
-            || self.maximized && (self.hidden || self.active.is_none())
+            || self.launcher_open && (self.hidden || !self.surfaces.is_empty())
+            || self.maximized && (self.hidden || self.active.is_none() && !self.launcher_open)
         {
             return false;
         }
@@ -177,7 +180,7 @@ impl SavedRightPanels {
             ));
         }
         let previous = self.get(&panel.root, panel.thread);
-        let empty = panel.surfaces.is_empty() && !panel.hidden;
+        let empty = panel.surfaces.is_empty() && !panel.hidden && !panel.launcher_open;
         if previous == Some(&panel) || previous.is_none() && empty {
             return Ok(false);
         }
@@ -1037,6 +1040,7 @@ mod tests {
             active: Some(1),
             hidden: false,
             maximized: true,
+            launcher_open: false,
         };
         let other = SavedRightPanel {
             root: project.clone(),
@@ -1045,6 +1049,7 @@ mod tests {
             active: None,
             hidden: true,
             maximized: false,
+            launcher_open: false,
         };
         let mut state = profile.saved_right_panels().unwrap();
         assert!(state.set(first.clone()).unwrap());
@@ -1055,6 +1060,17 @@ mod tests {
         assert_eq!(reopened.get(&project, a), Some(&first));
         assert_eq!(reopened.get(&project, b), Some(&other));
         assert!(reopened.get(&project.join("another"), a).is_none());
+        // Profiles written before empty-launcher persistence stay readable.
+        let mut old = serde_json::to_value(&state).unwrap();
+        for row in old["panels"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("launcher_open");
+        }
+        fs::write(
+            root.0.join(RIGHT_PANELS_FILE),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(profile.saved_right_panels().unwrap(), state);
     }
 
     #[test]
@@ -1068,6 +1084,7 @@ mod tests {
             active: Some(0),
             hidden: false,
             maximized: false,
+            launcher_open: false,
         };
         let mut state = profile.saved_right_panels().unwrap();
         state.set(panel.clone()).unwrap();

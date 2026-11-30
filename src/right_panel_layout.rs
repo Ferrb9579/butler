@@ -134,7 +134,9 @@ impl Persistence {
             let state = saved.borrow();
             match state.get(&scope.root, scope.thread) {
                 Some(previous) if previous == &panel => return,
-                None if panel.surfaces.is_empty() && !panel.hidden => return,
+                None if panel.surfaces.is_empty() && !panel.hidden && !panel.launcher_open => {
+                    return;
+                }
                 _ => state.clone(),
             }
         };
@@ -220,11 +222,18 @@ impl Layout {
         }
     }
 
-    pub(crate) fn restore(&self, scope: &Scope, hidden: bool, maximized: bool) {
+    pub(crate) fn restore(
+        &self,
+        scope: &Scope,
+        hidden: bool,
+        maximized: bool,
+        launcher_open: bool,
+    ) {
         if hidden {
             self.hide(scope);
         } else {
             self.show(scope);
+            self.set_empty_open(scope, launcher_open);
             if maximized {
                 let mut state = self.maximized.get();
                 if state.insert(scope.clone()) {

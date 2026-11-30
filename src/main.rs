@@ -8968,6 +8968,75 @@ mod ui_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn cold_saved_thread_remembers_an_open_empty_surface_launcher() {
+        let temp = Fixture::new();
+        let state = temp.0.join("profile");
+        let root = temp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        let opened = uuid::Uuid::new_v4();
+        for (id, label) in [
+            (opened, "Open launcher"),
+            (uuid::Uuid::new_v4(), "Closed sibling"),
+        ] {
+            ThreadStore::new(&state)
+                .save(&Conversation {
+                    id,
+                    workspace: Workspace::Local(project.root.clone()),
+                    prompt: label.into(),
+                    reply: format!("{label} saved conversation."),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+        }
+        let viewport = Size::new(1280.0, 800.0);
+        let spawn =
+            || application(Some(state.clone()), Some(temp.0.clone()), "Fixture".into()).unwrap();
+        let toggle = |sim: &Simulation| {
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+        };
+        let mut first = spawn();
+        interact_with_frames(&mut first, viewport, move |sim| {
+            sim.click("Open thread: Open launcher").unwrap();
+            assert!(sim.focus("Open a surface").is_err());
+            toggle(&sim);
+            sim.focus("Open a surface").unwrap();
+            sim.click("Open thread: Closed sibling").unwrap();
+            assert!(sim.focus("Open a surface").is_err());
+        });
+        let saved = profile.saved_right_panels().unwrap();
+        let saved = saved.get(&project.root, opened).unwrap();
+        assert!(saved.launcher_open && saved.surfaces.is_empty() && saved.active.is_none());
+        drop(first);
+
+        let mut second = spawn();
+        interact_with_frames(&mut second, viewport, move |sim| {
+            sim.click("Open thread: Closed sibling").unwrap();
+            assert!(sim.focus("Open a surface").is_err());
+            sim.click("Open thread: Open launcher").unwrap();
+            sim.focus("Open a surface").unwrap();
+            assert!(sim.focus("Show files").is_err());
+            toggle(&sim);
+            assert!(sim.focus("Open a surface").is_err());
+        });
+        drop(second);
+
+        let mut third = spawn();
+        interact_with_frames(&mut third, viewport, |sim| {
+            sim.click("Open thread: Open launcher").unwrap();
+            assert!(sim.focus("Open a surface").is_err());
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn regular_file_add_target_stays_inside_native_copy_path_fixture() {
         let tmp = Fixture::new();
         let state = tmp.0.join("profile");
