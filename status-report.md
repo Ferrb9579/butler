@@ -789,3 +789,5 @@
 - The native tab-cancel check now focuses the window before pressing the mouse and sends an OS Escape keydown/up without refocusing while the button is held. It records whether the X11 focus matched and, separately, whether Electron saw the native event before renderer dispatch. The previous verified T3 trace recorded no renderer Escape and did show a settled reordered DOM on release. The screenshot gates are unchanged. Both collector replays pass; live cancellation still needs verification.
 
 - Advanced all 23 Incular Git packages to tested master `2b63060e8fdf69230f7c4aaf6ac9d40d9fbeb525`; no other locked dependencies changed. All 496 default locked tests, the locked build and formatting passed. The native desktop result is separate.
+
+- Started the right-panel terminal implementation from the pinned T3 source. The Rust model preserves a stable tab identity, T3 terminal labels and numbering, the four-session split limit, whole-group orientation, selected split and close fallbacks. Tests cover distinct host IDs and reject foreign/duplicate actions. No shell launch, terminal renderer, right-panel UI, platform comparison or end-to-end terminal claim yet.
