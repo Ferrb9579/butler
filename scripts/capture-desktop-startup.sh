@@ -37,7 +37,7 @@ capture_one() (
   mkdir -p -m 700 "$runtime"/{config,cache,data,state,run}
   if [[ "$name" == t3-thread-find || "$name" == t3-compact-details || "$name" == t3-branch-details ||
         "$name" == t3-markdown-find || "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ||
-        "$name" == t3-empty-launcher || "$name" == t3-terminal-panel || "$name" == t3-archive-panel ]]; then
+        "$name" == t3-empty-launcher || "$name" == t3-terminal-panel || "$name" == t3-terminal-drawer || "$name" == t3-archive-panel ]]; then
     # The upstream release smoke launches the pinned executable directly and
     # opens the thread by its DOM row. Use that known-good navigation only
     # for this optional fixture, then keep the actual Electron window alive
@@ -124,7 +124,7 @@ capture_one() (
     await_thread_draft "$window" "$out/$name-startup.png" 'Launch Check'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find || "$name" == t3-file-preview || "$name" == *-file-panel-toggle ||
-          "$name" == *-empty-launcher || "$name" == *-terminal-panel ||
+          "$name" == *-empty-launcher || "$name" == *-terminal-panel || "$name" == *-terminal-drawer ||
           "$name" == butler-right-panel-restart ]]; then
     local thread_title='Release launch check'
     local thread_app=${name%%-*}
@@ -257,6 +257,8 @@ capture_one() (
     capture_empty_launcher "$window" t3
   elif [[ "$name" == t3-terminal-panel ]]; then
     capture_terminal_panel "$window" t3
+  elif [[ "$name" == t3-terminal-drawer ]]; then
+    capture_terminal_drawer "$window" t3
   elif [[ "$name" == t3-file-panel-toggle ]]; then
     capture_reference_file_preview "$window" "$out/$name-file" || return 1
     capture_file_panel_toggle "$window" t3
@@ -281,7 +283,7 @@ capture_one() (
   elif [[ "$name" == butler-right-panel-restart ]]; then
     capture_native_restored_files "$window" "$runtime" "$pid" || return 1
   elif [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ||
-          "$name" == butler-terminal-panel ]]; then
+          "$name" == butler-terminal-panel || "$name" == butler-terminal-drawer ]]; then
     local row
     row=$(settings_phrase "$out/$name-startup.png" "$(thread_find_row_crop butler)" 'Does the release open' 11) || return 1
     local x y
@@ -301,6 +303,10 @@ capture_one() (
     fi
     if [[ "$name" == butler-terminal-panel ]]; then
       capture_terminal_panel "$window" butler
+      return
+    fi
+    if [[ "$name" == butler-terminal-drawer ]]; then
+      capture_terminal_drawer "$window" butler
       return
     fi
     capture_native_file_preview "$window" "$out/$name-opened" || return 1
@@ -2919,6 +2925,7 @@ seed_preview_workspace() {
   # Both callers own a disposable root created by this capture runtime.
   [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == "$tmp/butler-file-panel-toggle/project" ||
      "$root" == "$tmp/butler-empty-launcher/project" || "$root" == "$tmp/butler-terminal-panel/project" ||
+     "$root" == "$tmp/butler-terminal-drawer/project" ||
      "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   [[ ! -e "$root/src" && ! -L "$root/src" ]] || return 1
   mkdir -p -m 700 "$root/src/examples" || return 1
@@ -2996,7 +3003,7 @@ verify_reference_file_preview() (
   local marker="$out/$name-unverified" runtime="$tmp/$name" known_root='/tmp/t3-launch-check-workspace'
   local source="${CAPTURE_THREAD_FIND_DB:-}" code before after
   [[ "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ||
-     "$name" == t3-empty-launcher || "$name" == t3-terminal-panel ]] || return 1
+     "$name" == t3-empty-launcher || "$name" == t3-terminal-panel || "$name" == t3-terminal-drawer ]] || return 1
   touch "$marker" || return 1
   [[ -f "$source" && ! -e "$known_root" && ! -L "$known_root" ]] || return 1
   mkdir -p -m 700 "$runtime/t3-code/userdata" "$runtime/home" || return 1
@@ -3740,6 +3747,81 @@ capture_terminal_panel() {
     sleep .25
   done
   return 1
+}
+
+drawer_sidebar_phrase() {
+  settings_phrase "$1" '158x300+1122+409' "$2" 11 gray 350%
+}
+
+drawer_terminal_labels() {
+  local frame=$1 first second x y x2 y2
+  first=$(drawer_sidebar_phrase "$frame" 'Terminal 1') || return 1
+  second=$(drawer_sidebar_phrase "$frame" 'Terminal 2') || return 1
+  drawer_sidebar_phrase "$frame" 'Stacked' >/dev/null || return 1
+  read -r x y <<<"$first"
+  read -r x2 y2 <<<"$second"
+  [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ && "$x2" =~ ^[0-9]+$ && "$y2" =~ ^[0-9]+$ ]] || return 1
+  (( y2 - y >= 18 && y2 - y <= 36 && x2 - x >= -20 && x2 - x <= 20 )) || return 1
+  printf '%s\n' "$y"
+}
+
+drawer_terminal_labels_absent() {
+  ! drawer_sidebar_phrase "$1" 'Terminal 1' >/dev/null &&
+    ! drawer_sidebar_phrase "$1" 'Terminal 2' >/dev/null
+}
+
+capture_terminal_drawer() {
+  local window=$1 app=$2 prefix="$out/$2-terminal-drawer" initial resized reopened tick
+  touch "$prefix-content-unverified" || return 1
+  "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
+  thread_find_transcript "$app" "$prefix-before.png" || return 1
+  drawer_terminal_labels_absent "$prefix-before.png" || return 1
+
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+j || return 1
+  sleep .5
+  [[ $(xdotool getwindowfocus) == "$window" ]] || return 1
+  xdotool mousemove --window "$window" 620 640 click 1 key --clearmodifiers ctrl+shift+d || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-split.png" || return 1
+    if initial=$(drawer_terminal_labels "$prefix-split.png"); then break; fi
+    sleep .25
+  done
+  (( tick < 16 && initial >= 530 && initial <= 640 )) || return 1
+
+  # Initial height is 280px on this new 800px fixture. Drag the top grip
+  # upward 80px, then compare OCR coordinates rather than colors.
+  xdotool mousemove --window "$window" 650 522 mousedown 1 || return 1
+  sleep .15
+  if ! xdotool mousemove --window "$window" 650 442; then xdotool mouseup 1; return 1; fi
+  sleep .15
+  xdotool mouseup 1 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-resized.png" || return 1
+    if resized=$(drawer_terminal_labels "$prefix-resized.png") &&
+       (( initial - resized >= 72 && initial - resized <= 88 )); then break; fi
+    sleep .25
+  done
+  (( tick < 12 )) || return 1
+
+  xdotool key --clearmodifiers ctrl+j || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-hidden.png" || return 1
+    if drawer_terminal_labels_absent "$prefix-hidden.png" &&
+       thread_find_transcript "$app" "$prefix-hidden.png"; then break; fi
+    sleep .25
+  done
+  (( tick < 12 )) || return 1
+  xdotool key --clearmodifiers ctrl+j || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-reopened.png" || return 1
+    if reopened=$(drawer_terminal_labels "$prefix-reopened.png") &&
+       (( reopened - resized >= -4 && reopened - resized <= 4 )); then break; fi
+    sleep .25
+  done
+  (( tick < 12 )) || return 1
+  printf 'Verified two terminal rows, native drag (%spx), hide, and re-open at the resized position. No shell commands typed.\n' \
+    "$((initial - resized))" >"$prefix-notes.txt" || return 1
+  rm -f -- "$prefix-content-unverified"
 }
 
 capture_empty_launcher() {
@@ -5153,7 +5235,7 @@ capture_native_file_resize() {
 verify_native_saved_file_fixture() {
   local name=${1:-butler-file-panel-toggle} runtime root before after
   [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ||
-     "$name" == butler-terminal-panel ]] || return 1
+     "$name" == butler-terminal-panel || "$name" == butler-terminal-drawer ]] || return 1
   runtime=$(realpath -m "$tmp/$name") || return 1
   root="$runtime/project"
   touch "$out/$name-unverified" || return 1
@@ -5162,7 +5244,7 @@ verify_native_saved_file_fixture() {
   before=$(preview_workspace_manifest "$root" include) || return 1
   printf '%s
 ' "$before" > "$out/$name-fixture.sha256" || return 1
-  if [[ "$name" == butler-terminal-panel ]]; then
+  if [[ "$name" == butler-terminal-panel || "$name" == butler-terminal-drawer ]]; then
     mkdir -p -m 700 "$runtime/home" || return 1
     HOME="$runtime/home" SHELL=/bin/sh GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" \
       capture_one "$name" "$butler" || return 1
@@ -6762,6 +6844,24 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
      compare_frames t3-terminal-panel-ready butler-terminal-panel-ready terminal-panel-ready &&
      compare_frames t3-terminal-panel-output butler-terminal-panel-output terminal-panel-output; then
     rm -f -- "$out/terminal-panel-pair-unverified"
+  fi
+  if [[ ${CAPTURE_NATIVE_TERMINAL_DRAWER:-0} == 1 ]]; then
+    touch "$out/terminal-drawer-pair-unverified"
+    if ! verify_native_saved_file_fixture butler-terminal-drawer; then
+      echo 'Optional native Butler terminal drawer did not verify' >&2
+    fi
+    if ! verify_reference_file_preview t3-terminal-drawer "$out/t3-terminal-drawer-fixture.sha256"; then
+      echo 'Optional native T3 terminal drawer did not verify' >&2
+    fi
+    if [[ ! -e "$out/t3-terminal-drawer-unverified" && ! -e "$out/butler-terminal-drawer-unverified" &&
+          ! -e "$out/t3-terminal-drawer-content-unverified" && ! -e "$out/butler-terminal-drawer-content-unverified" &&
+          -s "$out/t3-terminal-drawer-notes.txt" && -s "$out/butler-terminal-drawer-notes.txt" ]] &&
+       cmp -s -- "$out/t3-terminal-drawer-fixture.sha256" "$out/butler-terminal-drawer-fixture.sha256" &&
+       compare_frames t3-terminal-drawer-split butler-terminal-drawer-split terminal-drawer-split &&
+       compare_frames t3-terminal-drawer-resized butler-terminal-drawer-resized terminal-drawer-resized &&
+       compare_frames t3-terminal-drawer-reopened butler-terminal-drawer-reopened terminal-drawer-reopened; then
+      rm -f -- "$out/terminal-drawer-pair-unverified"
+    fi
   fi
   if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
     echo 'Optional breadcrumb menu image comparison failed' >&2

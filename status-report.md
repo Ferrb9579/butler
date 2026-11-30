@@ -905,3 +905,7 @@ Updated to the observed Incular Git master commit `dac93ab5bb18a11f14c41b1b6ff37
 ### Terminal drawer group navigation
 
 Added the source's Single, Stacked, and Side by side headings, member counts, group activation, active member styling, and a per-member close button that changes its glyph on row hover. Close requests address the exact terminal without selecting it first. The mounted fixture covers opening an independent group, canceling and confirming close of an inactive member, and preserving the active drawer pane and the equally numbered right-panel terminal. The locked build, formatting and 530 default tests passed (6 opt-in skips). Native visual comparison, exact group hover/focus colors and tooltip treatment, and drawer sizing persistence remain open.
+
+### Native bottom drawer comparison fixture
+
+Added independent saved-thread captures of the bottom drawer for both pinned native apps. The fixture requires both numbered members and the Stacked header, verifies an approximately 80px pointer resize, then checks hide and reopen at that height. It compares matching fixture manifests and captures separate split, resized and reopened states. The strict right-panel command probe remains unchanged. Shell syntax, workflow parsing and a replay (seven negative cases plus the success path) passed. The replay is not native capture evidence; paired Linux results are pending.

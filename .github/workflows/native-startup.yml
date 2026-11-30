@@ -10,6 +10,7 @@ on:
       - 'scripts/capture-desktop-startup.sh'
       - 'scripts/diagnose-reference-find.cjs'
       - 'scripts/reference-style-audit.test.cjs'
+      - 'scripts/test-native-terminal-drawer.sh'
       - 'src/**'
   workflow_dispatch:
 
@@ -25,7 +26,7 @@ concurrency:
 jobs:
   capture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,6 +45,8 @@ jobs:
           cargo +1.100.0 test --locked
       - name: Test bounded reference style audit
         run: node --test scripts/reference-style-audit.test.cjs
+      - name: Test native terminal drawer capture gates
+        run: bash scripts/test-native-terminal-drawer.sh
       - name: Verify and extract pinned reference
         run: |
           mkdir -p artifacts/reference
@@ -87,6 +90,7 @@ jobs:
           CAPTURE_COMPACT_DETAILS: '1'
           CAPTURE_BRANCH_DETAILS: '1'
           CAPTURE_ASSISTANT_MARKDOWN: '1'
+          CAPTURE_NATIVE_TERMINAL_DRAWER: '1'
           CAPTURE_THREAD_FIND_DB: artifacts/reference/statev2.sqlite
         run: |
           mkdir -p artifacts/ui-native
