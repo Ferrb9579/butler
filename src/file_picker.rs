@@ -9,7 +9,7 @@ use crate::{
 use butler::project_file_views::{self, ContentOptions, ContentResults, Index};
 use incular::{
     prelude::*,
-    widgets::{BackdropFilter, internal::ActionSurface},
+    widgets::{BackdropFilter, MenuController, RawMenuAnchor, internal::ActionSurface},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1051,7 +1051,7 @@ impl Files {
                     .padding(EdgeInsets::ZERO),
             )
             .on_click(move || state.close_file(&close_key));
-        let tab_buttons = tabs
+        let mut tab_buttons = tabs
             .iter()
             .map(|file| {
                 let key = file.key.clone();
@@ -1107,6 +1107,9 @@ impl Files {
                 .into()
             })
             .collect::<Vec<Widget>>();
+        if let Some(thread) = thread {
+            tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
+        }
         let has_root_files_tab = tabs.iter().any(|tab| {
             tab.key.path.as_os_str().is_empty()
                 && tab
@@ -1599,6 +1602,129 @@ impl Files {
                 .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch))
                 .into(),
         )
+    }
+
+    // RightPanelTabs exposes the Add surface trigger next to the tab
+    // strip. Files is the first wired action for this file-backed panel.
+    fn add_panel_surface(&self, root: PathBuf, thread: uuid::Uuid) -> Widget {
+        let controller = MenuController::new();
+        let close = controller.clone();
+        let for_trigger = controller.clone();
+        let popup_focus = FocusNode::new();
+        let focus_on_open = popup_focus.clone();
+        let state = self.clone();
+        let trigger = Button::with_child("Add panel surface", icon("plus", 14.0, MUTED))
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(24.0, 24.0))
+                    .border_radius(6.0)
+                    .padding(EdgeInsets::ZERO),
+            )
+            .on_click(move || {
+                if for_trigger.is_open() {
+                    for_trigger.close();
+                } else {
+                    for_trigger.open(None);
+                    focus_on_open.request_focus();
+                }
+            });
+        RawMenuAnchor::new(controller, move |_, bounds| {
+            const WIDTH: f32 = 160.0;
+            const HEIGHT: f32 = 38.0;
+            let x = bounds
+                .anchor_rect
+                .origin
+                .x
+                .clamp(4.0, (bounds.overlay_size.width - WIDTH - 4.0).max(4.0));
+            let y = (bounds.anchor_rect.origin.y + bounds.anchor_rect.size.height + 6.0)
+                .min((bounds.overlay_size.height - HEIGHT - 4.0).max(4.0));
+            let open = state.clone();
+            let root = root.clone();
+            let action_close = close.clone();
+            let choose = Rc::new(move || {
+                action_close.close();
+                open.open_root_folder(root.clone(), thread);
+            });
+            let choose_by_button = choose.clone();
+            let action = Button::with_child(
+                "Files",
+                Row::new([
+                    icon("files", 14.0, MUTED),
+                    Expanded::new(preview_label("Files", 13.0, INK)).into(),
+                    preview_label("F", 12.0, MUTED),
+                ])
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(150.0, 28.0))
+                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .border_radius(4.0)
+                    .alignment(Alignment::CENTER_LEFT),
+            )
+            .on_click(move || choose_by_button());
+            let dismiss = close.clone();
+            let action = Focus::new(action)
+                .node(popup_focus.clone())
+                .include_semantics(false)
+                .on_key_event(move |focus, event| {
+                    if !event.state.is_down()
+                        || event.is_composing
+                        || event.modifiers.ctrl()
+                        || event.modifiers.meta()
+                        || event.modifiers.alt()
+                    {
+                        return KeyEventResult::Ignored;
+                    }
+                    match &event.key {
+                        KeyboardKey::Character(key)
+                            if crate::right_panel_layout::launcher_letter(
+                                key,
+                                event.code,
+                                event.modifiers,
+                            ) == Some('f') =>
+                        {
+                            choose();
+                            KeyEventResult::Handled
+                        }
+                        _ if matches!(
+                            event.code,
+                            Code::Enter | Code::NumpadEnter | Code::Space
+                        ) && focus.has_primary_focus() =>
+                        {
+                            choose();
+                            KeyEventResult::Handled
+                        }
+                        KeyboardKey::Named(NamedKey::Escape) => {
+                            dismiss.close();
+                            KeyEventResult::Handled
+                        }
+                        _ => KeyEventResult::Ignored,
+                    }
+                });
+            let panel = Container::new()
+                .width(WIDTH)
+                .height(HEIGHT)
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::rgba(255, 255, 255, 255))
+                        .border(Border::new(1.0, RULE))
+                        .border_radius(BorderRadius::circular(8.0)),
+                )
+                .padding(EdgeInsets::all(4.0))
+                .child(action);
+            let outside = close.clone();
+            let panel = TapRegion::new(panel)
+                .group_id(bounds.tap_region_group_id.clone())
+                .on_tap_outside(move |_| outside.close());
+            Stack::new([Positioned::new(panel).left(x).top(y).width(WIDTH)]).into()
+        })
+        .child(trigger)
+        .into()
     }
 
     fn root_files_tab(&self, key: FileKey, active: bool) -> Widget {

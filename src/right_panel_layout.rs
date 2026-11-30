@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 // T3's surfaceShortcutKey.ts preserves Latin layouts. Only strings consisting
 // of non-Latin letters or marks fall back to their physical letter key.
-fn launcher_letter(logical: &str, physical: Code, modifiers: Modifiers) -> Option<char> {
+pub(crate) fn launcher_letter(logical: &str, physical: Code, modifiers: Modifiers) -> Option<char> {
     if modifiers.contains(Modifiers::ALT_GRAPH)
         && !(logical.len() == 1 && logical.as_bytes()[0].is_ascii_alphanumeric())
     {

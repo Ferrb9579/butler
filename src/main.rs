@@ -8028,6 +8028,26 @@ mod ui_tests {
             }));
             sim.focus("Show file: root-entry.txt").unwrap();
             assert!(sim.focus("Show files").is_err());
+            sim.click("Add panel surface").unwrap();
+            sim.click("Files").unwrap();
+            sim.focus("Show files").unwrap();
+            sim.focus("Show file: root-entry.txt").unwrap();
+            assert!(sim.focus("Files").is_err());
+            // Close only the inactive root, leaving the regular file selected.
+            sim.click("Show file: root-entry.txt").unwrap();
+            sim.click("Close Files").unwrap();
+            assert!(sim.focus("Show files").is_err());
+            sim.focus("Show file: root-entry.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.focus("Files").unwrap();
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("Files").is_err());
+            assert!(sim.focus("Show files").is_err());
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            sim.focus("Show files").unwrap();
+            sim.focus("Show file: root-entry.txt").unwrap();
         });
         assert_eq!(
             fs::read(root.join("root-entry.txt")).unwrap(),
