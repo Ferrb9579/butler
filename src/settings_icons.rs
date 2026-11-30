@@ -502,6 +502,38 @@ fn rendered_icon(name: &str, size: f32, color: Color, extent: f32, stroke_width:
 mod generated;
 
 fn glyph(name: &str) -> Option<&'static Glyph> {
+    // TerminalSquare from the Lucide 0.564.0 source used by pinned T3.
+    // Exact SVG is retained in assets/icons/terminal/.
+    if name == "square-terminal" {
+        static GLYPH: Glyph = Glyph::new(
+            &[
+                M(7.000000, 11.000000),
+                L(9.000000, 9.000000),
+                L(7.000000, 7.000000),
+                M(11.000000, 13.000000),
+                L(15.000000, 13.000000),
+                M(5.000000, 3.000000),
+                L(19.000000, 3.000000),
+                C(
+                    20.104569, 3.000000, 21.000000, 3.895431, 21.000000, 5.000000,
+                ),
+                L(21.000000, 19.000000),
+                C(
+                    21.000000, 20.104569, 20.104569, 21.000000, 19.000000, 21.000000,
+                ),
+                L(5.000000, 21.000000),
+                C(
+                    3.895431, 21.000000, 3.000000, 20.104569, 3.000000, 19.000000,
+                ),
+                L(3.000000, 5.000000),
+                C(3.000000, 3.895431, 3.895431, 3.000000, 5.000000, 3.000000),
+                Z,
+            ],
+            &[],
+        );
+        return Some(&GLYPH);
+    }
+
     let slug = match name {
         "palette-link" => "link",
         "palette-folder-git" => "folder-git-2",

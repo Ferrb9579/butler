@@ -61,6 +61,8 @@ mod shell_keys;
 mod sidebar_search;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tab_drag;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod terminal_panel;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
@@ -215,6 +217,8 @@ fn application_with_services(
     let root_palette = root_palette::RootPalette::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let terminals = terminal_panel::Panel::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -788,7 +792,17 @@ fn application_with_services(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_right_surface = file_panel.is_some();
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if has_right_surface {
+                let has_file_surface = has_right_surface;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel = file_panel.or_else(|| {
+                    right_control
+                        .as_ref()
+                        .and_then(|control| terminals.widget(control))
+                });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let has_right_surface = file_panel.is_some();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if has_file_surface {
                     files.measure_drag_strip(cx);
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -840,6 +854,23 @@ fn application_with_services(
                             files.open_root_folder(file_scope.root.clone(), file_scope.thread);
                         }
                     });
+                    let terminal_check = current.clone();
+                    let terminal_scope = scope.clone();
+                    let terminal_layout = right_layout.clone();
+                    let terminal_pane = terminals.clone();
+                    let terminal_error = picker_error.clone();
+                    let open_terminal: Rc<dyn Fn()> = Rc::new(move || {
+                        if terminal_check() {
+                            match terminal_pane.open(terminal_scope.clone()) {
+                                Ok(()) => terminal_layout.show(&terminal_scope),
+                                Err(_) => {
+                                    terminal_error.set(Some(
+                                        "Could not open a terminal for this project.".into(),
+                                    ));
+                                }
+                            }
+                        }
+                    });
                     let diff_panel = diff_panel.clone();
                     let git_available = std::fs::symlink_metadata(scope.root.join(".git"))
                         .is_ok_and(|entry| entry.is_dir() || entry.is_file());
@@ -848,7 +879,12 @@ fn application_with_services(
                             diff_panel.open(scope.thread, scope.root.clone());
                         }
                     });
-                    Some(control.launcher(540.0, open_files, git_available.then_some(open_diff)))
+                    Some(control.launcher(
+                        540.0,
+                        open_files,
+                        git_available.then_some(open_diff),
+                        open_terminal,
+                    ))
                 });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = right_control.filter(|_| file_panel.is_some());
@@ -9828,6 +9864,101 @@ mod ui_tests {
             stationary, entered,
             "stationary pointer leaves the root Files tab hovered"
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_launcher_t_opens_real_scoped_shell_and_routes_input_and_close() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        for prompt in ["Terminal north", "Terminal south"] {
+            ThreadStore::new(&state)
+                .save(&Conversation {
+                    id: uuid::Uuid::new_v4(),
+                    workspace: Workspace::Local(project.root.clone()),
+                    prompt: prompt.into(),
+                    reply: "A saved thread.".into(),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+        }
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        interact_with_frames(&mut app, viewport, |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            let toggle = || {
+                sim.key_down(primary).unwrap();
+                sim.key_down(Code::AltLeft).unwrap();
+                sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                    .unwrap();
+                sim.key_up(Code::AltLeft).unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            sim.click("Open thread: Terminal north").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "nothing launches on opening a thread"
+            );
+            toggle();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.press_key(KeyboardKey::Character("x".into()), Code::KeyX)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        let window = app.primary_window();
+        let mut visible = false;
+        for _ in 0..80 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            app.process_runtime_work();
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let (send, recv) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                send.send(
+                    runtime
+                        .tree()
+                        .semantics()
+                        .iter()
+                        .any(|(_, n)| n.label.as_deref() == Some("FixtureReply:x")),
+                )
+                .unwrap();
+            });
+            app.process_runtime_work();
+            if recv.try_recv().unwrap() {
+                visible = true;
+                break;
+            }
+        }
+        assert!(visible, "PTY reply should reach the mounted cell grid");
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Open thread: Terminal south").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "the session is scoped to its thread"
+            );
+            sim.click("Open thread: Terminal north").unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.click("Close Terminal 1").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "Close removes the scoped surface"
+            );
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -19,6 +19,7 @@ pub(crate) fn launcher_letter(logical: &str, physical: Code, modifiers: Modifier
     let logical = logical.to_lowercase();
     match logical.as_str() {
         "f" => return Some('f'),
+        "t" => return Some('t'),
         "d" => return Some('d'),
         _ => {}
     }
@@ -36,6 +37,7 @@ pub(crate) fn launcher_letter(logical: &str, physical: Code, modifiers: Modifier
     }
     match physical {
         Code::KeyF => Some('f'),
+        Code::KeyT => Some('t'),
         Code::KeyD => Some('d'),
         _ => None,
     }
@@ -339,10 +341,11 @@ impl Control {
         normal_width: f32,
         files: Rc<dyn Fn()>,
         diff: Option<Rc<dyn Fn()>>,
+        terminal: Rc<dyn Fn()>,
     ) -> Widget {
         let node = self.layout.launcher_focus.clone();
         let keys = self.clone();
-        let count = if diff.is_some() { 2 } else { 1 };
+        let count = if diff.is_some() { 3 } else { 2 };
         let highlight = self
             .layout
             .launcher_highlight
@@ -402,9 +405,17 @@ impl Control {
         let body: Widget = Column::new([
             heading.into(),
             SizedBox::new().height(12.0).into(),
-            row("Files", "F", "files", Some(files.clone()), 0),
+            row(
+                "Terminal",
+                "T",
+                "square-terminal",
+                Some(terminal.clone()),
+                0,
+            ),
             SizedBox::new().height(2.0).into(),
-            row("Diff", "D", "file-diff", diff.clone(), 1),
+            row("Files", "F", "files", Some(files.clone()), 1),
+            SizedBox::new().height(2.0).into(),
+            row("Diff", "D", "file-diff", diff.clone(), 2),
         ])
         .main_axis_size(MainAxisSize::Min)
         .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -432,13 +443,15 @@ impl Control {
                     KeyboardKey::Character(key) => {
                         match launcher_letter(key, event.code, event.modifiers) {
                             Some('f') => Some(&files),
+                            Some('t') => Some(&terminal),
                             Some('d') => diff.as_ref(),
                             _ => None,
                         }
                     }
                     KeyboardKey::Named(NamedKey::Enter) if focus.has_primary_focus() => {
                         match current {
-                            Some(0) => Some(&files),
+                            Some(0) => Some(&terminal),
+                            Some(1) => Some(&files),
                             Some(_) => diff.as_ref(),
                             None => None,
                         }
