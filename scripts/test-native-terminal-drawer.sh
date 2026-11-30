@@ -72,3 +72,27 @@ for case in valid wrong-transcript wrong-window bad-drag lost-second wrong-orien
  fi
 done
 echo 'Native drawer gates passed synthetic replay; no native claim.'
+
+# The Bash probe stays independent from the drawer gesture result.
+source <(awk '/^seed_terminal_drawer_bash\(\)/{take=1} /^verify_reference_file_preview\(\)/{take=0} take' \
+  "$(dirname -- "${BASH_SOURCE[0]}")/capture-desktop-startup.sh")
+seed_terminal_drawer_bash "$capture_dir/home-a" "$capture_dir/a.receipt"
+seed_terminal_drawer_bash "$capture_dir/home-b" "$capture_dir/b.receipt"
+cmp -- "$capture_dir/a.receipt" "$capture_dir/b.receipt"
+[[ $(stat -c '%a' "$capture_dir/home-a/.bashrc") == 600 ]]
+if seed_terminal_drawer_bash "$capture_dir/home-a" "$capture_dir/must-not-write"; then exit 1; fi
+[[ ! -e "$capture_dir/must-not-write" ]]
+settings_phrase() {
+  [[ $3 == 'Bash Fixture' && $4 == 7 && $6 == 400% ]] || return 1
+  case "$2" in
+    215x34+250+522) [[ $case != second-only ]] ;;
+    215x34+250+659) [[ $case != first-only ]] ;;
+    *) return 1 ;;
+  esac
+}
+case=two
+drawer_prompt_pair_in_frame screenshot 520
+for case in first-only second-only; do
+  if drawer_prompt_pair_in_frame screenshot 520; then exit 1; fi
+done
+echo 'Matched Bash fixture receipts and independent two-pane prompt gate passed synthetic replay.'

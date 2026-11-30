@@ -2998,6 +2998,20 @@ preview_workspace_manifest() (
   if [[ "$editable" == include ]]; then sha256sum -- src/editor-check.txt || return 1; fi
 )
 
+# Independent paired Bash marker. Do not change the right-panel Space
+# fixture, and do not use marker OCR to decide drawer gesture parity.
+seed_terminal_drawer_bash() {
+  local home=$1 manifest=$2 shell_hash rc_hash
+  [[ -x /bin/bash ]] || return 1
+  mkdir -p -m 700 "$home" || return 1
+  [[ ! -e "$home/.bashrc" && ! -L "$home/.bashrc" ]] || return 1
+  (umask 077; printf '%s\n' "PS1='Bash Fixture> '" >"$home/.bashrc") || return 1
+  shell_hash=$(sha256sum -- /bin/bash) || return 1
+  rc_hash=$(sha256sum -- "$home/.bashrc") || return 1
+  printf 'shell=/bin/bash\nshell_sha256=%s\nbashrc_sha256=%s\n' \
+    "${shell_hash%% *}" "${rc_hash%% *}" >"$manifest"
+}
+
 verify_reference_file_preview() (
   local name=${1:-t3-file-preview} fixture=${2:-"$out/t3-file-fixture.sha256"}
   local marker="$out/$name-unverified" runtime="$tmp/$name" known_root='/tmp/t3-launch-check-workspace'
@@ -3016,8 +3030,18 @@ verify_reference_file_preview() (
   before=$(preview_workspace_manifest "$known_root" include) || return 1
   printf '%s\n' "$before" >"$fixture" || return 1
   set +e
-  HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false     T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0     CAPTURE_PROFILE="$name" capture_one "$name" "$t3/t3code"
-  code=$?
+  if [[ "$name" == t3-terminal-drawer ]]; then
+    seed_terminal_drawer_bash "$runtime/home" "$out/$name-bash.fixture" || return 1
+    HOME="$runtime/home" SHELL=/bin/bash T3CODE_TERMINAL_SHELL=/bin/bash BASH_ENV= ENV= \
+      T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false T3CODE_DISABLE_AUTO_UPDATE=true \
+      GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$t3/t3code"
+    code=$?
+  else
+    HOME="$runtime/home" T3CODE_HOME="$runtime/t3-code" T3CODE_TELEMETRY_ENABLED=false \
+      T3CODE_DISABLE_AUTO_UPDATE=true GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 \
+      CAPTURE_PROFILE="$name" capture_one "$name" "$t3/t3code"
+    code=$?
+  fi
   set -e
   after=$(preview_workspace_manifest "$known_root" include) || return 1
   (( code == 0 )) && [[ "$before" == "$after" ]] || return 1
@@ -3814,6 +3838,29 @@ drawer_divider_absent() {
   (( rc == 1 ))
 }
 
+drawer_prompt_pair_in_frame() {
+  local frame=$1 divider=$2 second
+  second=$((divider + (800 - divider) / 2))
+  settings_phrase "$frame" "215x34+250+$((divider + 2))" 'Bash Fixture' 7 gray 400% >/dev/null &&
+    settings_phrase "$frame" "215x34+250+$((second - 1))" 'Bash Fixture' 7 gray 400% >/dev/null
+}
+
+capture_drawer_bash_prompts() {
+  local window=$1 prefix=$2 divider=$3 i
+  touch "$prefix-bash-prompts-unverified" || return 1
+  for ((i=0; i<5; i++)); do
+    "${capture[@]}" -window "$window" "$prefix-bash-prompts.png" || return 1
+    if drawer_prompt_pair_in_frame "$prefix-bash-prompts.png" "$divider"; then
+      printf '%s\n' 'Observed the isolated Bash startup marker in both panes without typing.' \
+        >"$prefix-bash-prompts-notes.txt" || return 1
+      rm -f -- "$prefix-bash-prompts-unverified"
+      return
+    fi
+    sleep .25
+  done
+  return 1
+}
+
 capture_terminal_drawer() {
   local window=$1 app=$2 prefix="$out/$2-terminal-drawer" initial resized reopened tick
   local divider resized_divider reopened_divider expected_resize
@@ -3837,6 +3884,10 @@ capture_terminal_drawer() {
   done
   (( tick < 16 && initial >= 530 && initial <= 640 )) || return 1
   printf 'Split: first row y=%s divider y=%s.\n' "$initial" "$divider" >>"$gate" || return 1
+  if [[ -s "$prefix-bash.fixture" ]]; then
+    capture_drawer_bash_prompts "$window" "$prefix" "$divider" ||
+      printf '%s\n' 'Matched Bash marker not established; geometry remains independent.' >>"$gate"
+  fi
 
   # Both native fixtures paint the divider two pixels above the grip point.
   # Use the actual position rather than trusting a fixed screen coordinate.
@@ -5308,7 +5359,11 @@ verify_native_saved_file_fixture() {
   before=$(preview_workspace_manifest "$root" include) || return 1
   printf '%s
 ' "$before" > "$out/$name-fixture.sha256" || return 1
-  if [[ "$name" == butler-terminal-panel || "$name" == butler-terminal-drawer ]]; then
+  if [[ "$name" == butler-terminal-drawer ]]; then
+    seed_terminal_drawer_bash "$runtime/home" "$out/$name-bash.fixture" || return 1
+    HOME="$runtime/home" SHELL=/bin/bash BASH_ENV= ENV= GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 \
+      CAPTURE_PROFILE="$name" capture_one "$name" "$butler" || return 1
+  elif [[ "$name" == butler-terminal-panel ]]; then
     mkdir -p -m 700 "$runtime/home" || return 1
     HOME="$runtime/home" SHELL=/bin/sh GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" \
       capture_one "$name" "$butler" || return 1
@@ -6911,6 +6966,7 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   fi
   if [[ ${CAPTURE_NATIVE_TERMINAL_DRAWER:-0} == 1 ]]; then
     touch "$out/terminal-drawer-pair-unverified"
+    touch "$out/terminal-drawer-bash-pair-unverified"
     if ! verify_native_saved_file_fixture butler-terminal-drawer; then
       echo 'Optional native Butler terminal drawer did not verify' >&2
     fi
@@ -6925,6 +6981,14 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
        compare_frames t3-terminal-drawer-resized butler-terminal-drawer-resized terminal-drawer-resized &&
        compare_frames t3-terminal-drawer-reopened butler-terminal-drawer-reopened terminal-drawer-reopened; then
       rm -f -- "$out/terminal-drawer-pair-unverified"
+    fi
+    if [[ ! -e "$out/terminal-drawer-pair-unverified" &&
+          ! -e "$out/t3-terminal-drawer-bash-prompts-unverified" &&
+          ! -e "$out/butler-terminal-drawer-bash-prompts-unverified" &&
+          -s "$out/t3-terminal-drawer-bash-prompts-notes.txt" &&
+          -s "$out/butler-terminal-drawer-bash-prompts-notes.txt" ]] &&
+       cmp -s -- "$out/t3-terminal-drawer-bash.fixture" "$out/butler-terminal-drawer-bash.fixture"; then
+      rm -f -- "$out/terminal-drawer-bash-pair-unverified"
     fi
   fi
   if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
