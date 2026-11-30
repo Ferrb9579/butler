@@ -10288,8 +10288,8 @@ mod ui_tests {
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
         let viewport = Size::new(1280.0, 800.0);
         let window = app.primary_window();
-        let output = |app: &mut Application, prefix: &'static str| {
-            for _ in 0..180 {
+        let output = |app: &mut Application, prefix: &'static str, stage: &'static str| {
+            for _ in 0..400 {
                 std::thread::sleep(std::time::Duration::from_millis(8));
                 app.process_runtime_work();
                 app.run_window_frame_at(
@@ -10312,7 +10312,7 @@ mod ui_tests {
                     return;
                 }
             }
-            panic!("Missing output in active terminal: {prefix}");
+            panic!("Missing output in active terminal ({stage}): {prefix}");
         };
         let primary = if cfg!(target_os = "macos") {
             Code::MetaLeft
@@ -10331,14 +10331,14 @@ mod ui_tests {
             sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
                 .unwrap();
         });
-        output(&mut app, "FixtureReady");
+        output(&mut app, "FixtureReady", "launch");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.focus("Terminal input").unwrap();
             sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
                 .unwrap();
             sim.press(Code::Enter).unwrap();
         });
-        output(&mut app, "FixtureReply:a");
+        output(&mut app, "FixtureReply:a", "first shell input");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Add panel surface").unwrap();
             sim.click("Terminal").unwrap();
@@ -10351,7 +10351,7 @@ mod ui_tests {
                 .unwrap();
             sim.press(Code::Enter).unwrap();
         });
-        output(&mut app, "FixtureReply:b");
+        output(&mut app, "FixtureReply:b", "second shell input");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.focus("Terminal 2 input").unwrap();
             sim.key_down(primary).unwrap();
@@ -10363,7 +10363,7 @@ mod ui_tests {
                 .unwrap();
             sim.press(Code::Enter).unwrap();
         });
-        output(&mut app, "FixtureReply:c");
+        output(&mut app, "FixtureReply:c", "third shell input");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("New Terminal").unwrap();
             sim.focus("Terminal 4 input").unwrap();
@@ -10371,7 +10371,7 @@ mod ui_tests {
             sim.click("Confirm").unwrap();
             sim.focus("Terminal 3 input").unwrap();
         });
-        output(&mut app, "FixtureReply:c");
+        output(&mut app, "FixtureReply:c", "after fourth shell close");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Close Terminal 2").unwrap();
             sim.click("Confirm").unwrap();
@@ -10380,13 +10380,17 @@ mod ui_tests {
             sim.click("Show Terminal 1").unwrap();
             sim.focus("Terminal input").unwrap();
         });
-        output(&mut app, "FixtureReply:a");
+        output(&mut app, "FixtureReply:a", "after returning to first shell");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Close Terminal 1").unwrap();
             sim.click("Confirm").unwrap();
             sim.focus("Terminal 3 input").unwrap();
         });
-        output(&mut app, "FixtureReply:c");
+        output(
+            &mut app,
+            "FixtureReply:c",
+            "after closing active first shell",
+        );
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Add panel surface").unwrap();
             sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
@@ -10491,6 +10495,119 @@ mod ui_tests {
             sim.focus("Terminal input").unwrap();
         });
         assert!(profile.confirm_terminal_close().unwrap());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_scrollback_routes_wheel_and_history_keys_to_the_mounted_grid() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Terminal history fixture".into(),
+                reply: "A saved thread.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let primary = if cfg!(target_os = "macos") {
+            Code::MetaLeft
+        } else {
+            Code::ControlLeft
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Terminal history fixture").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.press_key(KeyboardKey::Character("s".into()), Code::KeyS)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        let window = app.primary_window();
+        let wait_output = |app: &mut Application, expected: &'static str| {
+            for _ in 0..180 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+                let (send, recv) = std::sync::mpsc::channel();
+                app.dispatch(move |runtime| {
+                    send.send(
+                        runtime
+                            .tree()
+                            .semantics()
+                            .iter()
+                            .any(|(_, n)| n.label.as_deref() == Some(expected)),
+                    )
+                    .unwrap()
+                });
+                app.process_runtime_work();
+                if recv.try_recv().unwrap() {
+                    return;
+                }
+            }
+            panic!("terminal output never appeared: {expected}");
+        };
+        wait_output(&mut app, "FixtureScroll:80");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.mouse().move_to(Offset::new(920.0, 370.0)).unwrap();
+            sim.scroll(Offset::new(0.0, -2500.0)).unwrap();
+            sim.focus("FixtureScroll:01").unwrap();
+            assert!(sim.focus("FixtureScroll:80").is_err());
+            sim.focus("Terminal input").unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press(Code::PageDown).unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.focus("FixtureScroll:80").unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press(Code::Home).unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("FixtureScroll:01").unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press(Code::End).unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("FixtureScroll:80").unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press(Code::PageUp).unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.focus("FixtureScroll:01").unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.press_key(KeyboardKey::Character("z".into()), Code::KeyZ)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        wait_output(&mut app, "FixtureAlternate");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.mouse().move_to(Offset::new(920.0, 370.0)).unwrap();
+            sim.scroll(Offset::new(0.0, -18.0)).unwrap();
+        });
+        wait_output(&mut app, "FixtureArrow:27-79-65");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

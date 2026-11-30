@@ -853,3 +853,7 @@ Added the pinned reference’s confirmation preference with its default-on switc
 ### Incular pin: fadc718
 
 Pinned Butler to the observed Incular Git master commit `fadc718c4f27ccbd12fb2b645da154c7bb8a415c`. The manifest and lockfile only change the Git revision. Formatting, locked build and 519 default tests passed at this exact revision (6 opt-in skipped).
+
+### Terminal scrollback input
+
+Translated the reference Ghostty wheel accumulation, Shift+PageUp/PageDown and platform-primary+Shift+Home/End to the focused terminal pane. Normal history scroll stays local to that pane. On non-mouse-tracking alternate screens, wheel steps are sent as the appropriate regular or application-cursor arrow sequence. A mounted shell printed 80 lines to verify historical and live output, then switched to the alternate screen and checked the exact wheel bytes reaching the shell. Formatting, locked build and 520 default tests passed (6 opt-in skipped). Visible/dragged scrollbar, mouse reporting modes, clipboard, history-capacity parity, and native screenshots remain open.

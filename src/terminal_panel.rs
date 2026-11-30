@@ -91,11 +91,100 @@ struct Session {
     focus: FocusNode,
     changed: Signal<u64>,
     target: Cell<PtySize>,
+    cell_height: Cell<f32>,
+    wheel_remainder: Cell<f32>,
     requested: Cell<PtySize>,
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
     input_backpressure: Signal<bool>,
     deadline: RefCell<Option<FrameDeadlineHandle>>,
+}
+
+impl Session {
+    fn write(&self, bytes: &[u8]) {
+        let sent = self.worker.send(bytes);
+        self.input_backpressure.set(matches!(
+            sent,
+            Err(butler::terminal_worker::RejectedInput::Full)
+        ));
+    }
+
+    fn scroll_to(&self, offset: usize) {
+        let mut grid = self.grid.borrow_mut();
+        let previous = grid.screen().scrollback();
+        grid.scrollback(offset);
+        if grid.screen().scrollback() != previous {
+            self.changed.set(self.changed.get().wrapping_add(1));
+        }
+    }
+
+    fn scroll_rows(&self, rows: i32) {
+        let previous = self.grid.borrow().screen().scrollback();
+        self.scroll_to(previous.saturating_add_signed(-(rows as isize)));
+    }
+
+    fn wheel(&self, dy: f32) {
+        if dy == 0.0 || !dy.is_finite() {
+            return;
+        }
+        let whole = self.wheel_remainder.get() + dy / self.cell_height.get();
+        let rows = whole.trunc();
+        self.wheel_remainder.set(whole - rows);
+        let rows = (rows as i32).clamp(-10_000, 10_000);
+        if rows == 0 {
+            return;
+        }
+        let (tracking, alternate, application) = {
+            let grid = self.grid.borrow();
+            let term = grid.screen();
+            (
+                term.mouse_protocol_mode() != vt100::MouseProtocolMode::None,
+                term.alternate_screen(),
+                term.application_cursor(),
+            )
+        };
+        if tracking {
+            // Mouse reporting is a separate protocol path, never scroll
+            // local history while a full-screen client owns the mouse.
+            return;
+        }
+        if alternate {
+            let sequence = match (rows < 0, application) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            self.write(&sequence.repeat(rows.unsigned_abs().min(256) as usize));
+        } else {
+            self.scroll_rows(rows);
+        }
+    }
+
+    fn history_key(&self, event: &KeyboardEvent) -> bool {
+        let modifiers = event.modifiers;
+        if !modifiers.shift() || modifiers.alt() || self.grid.borrow().screen().alternate_screen() {
+            return false;
+        }
+        let primary = if cfg!(target_os = "macos") {
+            modifiers.meta() && !modifiers.ctrl()
+        } else {
+            modifiers.ctrl() && !modifiers.meta()
+        };
+        let height = i32::from(self.grid.borrow().screen().size().0.get());
+        match event.key {
+            KeyboardKey::Named(NamedKey::PageUp) if !modifiers.ctrl() && !modifiers.meta() => {
+                self.scroll_rows(-height)
+            }
+            KeyboardKey::Named(NamedKey::PageDown) if !modifiers.ctrl() && !modifiers.meta() => {
+                self.scroll_rows(height)
+            }
+            KeyboardKey::Named(NamedKey::Home) if primary => self.scroll_to(usize::MAX),
+            KeyboardKey::Named(NamedKey::End) if primary => self.scroll_to(0),
+            _ => return false,
+        }
+        true
+    }
 }
 
 fn tick(session: &Rc<Session>) {
@@ -240,6 +329,13 @@ impl Panel {
                 while IFS= read -r line; do
                     case "$line" in
                         p) n=1; while [ "$n" -le 33 ]; do printf 'FixtureLine:%02d\n' "$n"; n=$((n + 1)); done ;;
+                        s) n=1; while [ "$n" -le 80 ]; do printf 'FixtureScroll:%02d\n' "$n"; n=$((n + 1)); done ;;
+                        z) stty -echo -icanon min 1 time 1
+                           printf '\033[?1049h\033[?1hFixtureAlternate\n'
+                           set -- $(dd bs=1 count=3 2>/dev/null | od -An -tu1)
+                           printf 'FixtureArrow:%s-%s-%s\n' "$1" "$2" "$3"
+                           stty echo icanon
+                           ;;
                         q|h|j|r|u|v) set -- $(stty size); printf 'FixtureSize%s:%sx%s\n' "$line" "$1" "$2" ;;
                         *) printf 'FixtureReply:%s\n' "$line" ;;
                     esac
@@ -255,6 +351,8 @@ impl Panel {
             focus: FocusNode::new(),
             changed: Signal::new(0),
             target: Cell::new(INITIAL),
+            cell_height: Cell::new(18.0),
+            wheel_remainder: Cell::new(0.0),
             requested: Cell::new(INITIAL),
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
@@ -720,10 +818,12 @@ impl Panel {
 
     fn viewport(&self, scope: &Scope, id: &str, session: Rc<Session>) -> Widget {
         let keyboard = session.clone();
+        let wheel = session.clone();
         let focus = session.focus.clone();
         let body = LayoutBuilder::new(move |_, constraints| {
             let _ = session.changed.get();
             let geometry = Geometry::measure(13.0);
+            session.cell_height.set(geometry.cell.height);
             let (rows, cols) = geometry.grid_size(constraints.biggest());
             session.target.set(PtySize {
                 rows,
@@ -767,6 +867,9 @@ impl Panel {
         let body = incular::widgets::GestureDetector::new(body)
             .behavior(incular::widgets::HitTestBehavior::Opaque)
             .on_tap(move || focus_action());
+        let body = incular::widgets::Listener::new(body)
+            .behavior(incular::widgets::HitTestBehavior::Opaque)
+            .on_pointer_signal(move |event| wheel.wheel(event.local_scroll_delta.y));
         let body = Focus::new(
             incular::widgets::Semantics::new(body)
                 .label(if id == "term-1" {
@@ -783,14 +886,13 @@ impl Panel {
             if !event.state.is_down() || event.is_composing || !focus.has_primary_focus() {
                 return KeyEventResult::Ignored;
             }
+            if keyboard.history_key(&event) {
+                return KeyEventResult::Handled;
+            }
             let Some(bytes) = encode(&event.key, event.modifiers) else {
                 return KeyEventResult::Ignored;
             };
-            let sent = keyboard.worker.send(&bytes);
-            keyboard.input_backpressure.set(matches!(
-                sent,
-                Err(butler::terminal_worker::RejectedInput::Full)
-            ));
+            keyboard.write(&bytes);
             KeyEventResult::Handled
         });
         body.into()
