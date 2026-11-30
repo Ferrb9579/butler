@@ -3576,7 +3576,7 @@ await_reference_tab_drag_frame() {
 capture_reference_mixed_tab_drag() (
   local window=$1 prefix="$out/t3-empty-launcher-tab-drag" tick drag_initial fx rx
   local base="$out/t3-empty-launcher-files-inactive-hover"
-  local pressed=0
+  local pressed=0 held_result=unverified
   trap 'if (( pressed )); then xdotool mouseup 1 >/dev/null 2>&1 || true; fi' EXIT
   touch "$prefix-unverified" || return 1
   [[ -e "$base-notes.txt" && ! -e "$base-unverified" ]] || return 1
@@ -3611,6 +3611,7 @@ capture_reference_mixed_tab_drag() (
   xdotool mouseup 1 || return 1
   pressed=0
   await_reference_tab_drag_frame "$window" short "$prefix-short.png" || return 1
+  printf '%s\n' '4 px movement selected the file without changing either tab position.' >"$prefix-short-notes.txt" || return 1
   xdotool mousemove --window "$window" "$rx" 20 click 1 || return 1
   await_reference_tab_drag_frame "$window" before "$prefix-before-cancel.png" || return 1
 
@@ -3622,11 +3623,19 @@ capture_reference_mixed_tab_drag() (
   sleep .15
   xdotool mousemove --window "$window" "$rx" 20 || return 1
   await_reference_tab_drag_frame "$window" moving "$prefix-moving.png" || return 1
-  xdotool key --clearmodifiers Escape || return 1
-  await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled-held.png" || return 1
+  printf '%s\n' 'Both tabs visibly shifted under a held pointer and the original Files panel stayed selected.' >"$prefix-moving-notes.txt" || return 1
+  # Retain an independent result for the held phase instead of abandoning
+  # the mouse-up observation when the transform does not reset in time.
+  touch "$prefix-held-cancel-unverified" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers Escape || return 1
+  if await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled-held.png"; then
+    held_result=verified
+    rm -f -- "$prefix-held-cancel-unverified" || return 1
+  fi
   xdotool mouseup 1 || return 1
   pressed=0
   await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled.png" || return 1
+  printf 'Held reset: %s. After release, order and selected Files panel match before drag.\n' "$held_result" >"$prefix-cancelled-notes.txt" || return 1
 
   # Repeat the large motion and release. Files stays selected; the
   # inactive file moves without opening or closing either tab.
@@ -3644,6 +3653,8 @@ capture_reference_mixed_tab_drag() (
   # Do not mistake a transient drag transform for a committed tab order.
   sleep .6
   await_reference_tab_drag_frame "$window" dropped "$prefix-settled.png" || return 1
+  printf '%s\n' 'After settling, a normal drop reordered the inactive file without changing the selected Files panel.' >"$prefix-drop-notes.txt" || return 1
+  [[ "$held_result" == verified ]] || return 1
   printf '%s\n' 'T3 reference only: a 4 px title motion still selected the file; Escape cancelled a visible drag while held; a later drop reordered the inactive file without selecting it.' >"$prefix-notes.txt" || return 1
   rm -f -- "$prefix-unverified"
 )
