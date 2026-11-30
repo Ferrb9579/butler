@@ -2454,30 +2454,67 @@ mod ui_tests {
         size: Size,
         test: impl FnOnce(Simulation, std::sync::Arc<std::sync::atomic::AtomicU64>) + Send + 'static,
     ) {
+        interact_with_frame_phases(app, size, &["single scenario"], move |sim, frames, _| {
+            test(sim, frames);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interact_with_frame_phases(
+        app: &mut Application,
+        size: Size,
+        names: &[&str],
+        test: impl FnOnce(
+            Simulation,
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+            std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        ) + Send
+        + 'static,
+    ) {
         use std::sync::{
             Arc,
-            atomic::{AtomicU64, Ordering},
+            atomic::{AtomicU64, AtomicUsize, Ordering},
         };
+        const IDLE_BUDGET: Duration = Duration::from_secs(12);
         let simulation = app.simulation();
         let window = app.primary_window();
         let frames = Arc::new(AtomicU64::new(0));
-        let observed = frames.clone();
-        let worker = thread::spawn(move || test(simulation, observed));
-        let deadline = std::time::Instant::now() + Duration::from_secs(12);
-        while std::time::Instant::now() < deadline {
+        let phase = Arc::new(AtomicUsize::new(0));
+        let worker_frames = frames.clone();
+        let worker_phase = phase.clone();
+        let worker = thread::spawn(move || test(simulation, worker_frames, worker_phase));
+        let started = std::time::Instant::now();
+        let total_deadline = started + IDLE_BUDGET * names.len() as u32;
+        let mut idle_deadline = started + IDLE_BUDGET;
+        let mut current = 0;
+        loop {
             let frame = std::time::Instant::now();
+            let entered = phase.load(Ordering::Acquire);
+            assert!(
+                entered >= current && entered < names.len(),
+                "invalid test phase"
+            );
+            if entered != current {
+                current = entered;
+                idle_deadline = frame + IDLE_BUDGET;
+            }
+            if worker.is_finished() {
+                worker.join().unwrap();
+                return;
+            }
+            assert!(
+                frame < idle_deadline && frame < total_deadline,
+                "simulation did not finish while pumping desktop frames (phase: {}; {} frames)",
+                names[current],
+                frames.load(Ordering::Relaxed),
+            );
             app.process_simulation_requests();
             app.process_runtime_work_at(frame);
             app.run_window_frame_at(window, Constraints::tight(size), frame)
                 .unwrap();
             frames.fetch_add(1, Ordering::Release);
-            if worker.is_finished() {
-                worker.join().unwrap();
-                return;
-            }
             thread::park_timeout(Duration::from_millis(4));
         }
-        panic!("simulation did not finish while pumping desktop frames");
     }
 
     struct Fixture(PathBuf);
@@ -5227,7 +5264,9 @@ mod ui_tests {
         app.dispatch(move |runtime| send.send(runtime.dispatcher()).unwrap());
         app.process_runtime_work();
         let dispatcher = receive.try_recv().unwrap();
-        interact_with_frames(&mut app, Size::new(1280.0, 800.0), move |sim| {
+        type PhaseMarker = std::sync::Arc<std::sync::atomic::AtomicUsize>;
+        let scenario = move |sim: Simulation, _, phase: PhaseMarker| {
+            let enter_phase = |step| phase.store(step, std::sync::atomic::Ordering::Release);
             sim.click("Open thread: Several diff rows").unwrap();
             let wait_for = |label: &str| {
                 assert!(
@@ -5360,6 +5399,7 @@ mod ui_tests {
                 }),
                 "the breakdown must disappear when leaving Details"
             );
+            enter_phase(1);
             wait_for("Git action options");
             sim.click("Git action options").unwrap();
             wait_for("Review local commit");
@@ -5401,6 +5441,7 @@ mod ui_tests {
                 }
                 closed
             }));
+            enter_phase(2);
             sim.click("Changes").unwrap();
             sim.click("Diff scope: Changes").unwrap();
             sim.click("Uncommitted").unwrap();
@@ -5514,6 +5555,7 @@ mod ui_tests {
             sim.click("Enable diff line wrapping").unwrap();
             wait_for("Disable diff line wrapping");
             assert_eq!(present(exact), [true, true]);
+            enter_phase(3);
             wait_for("Open spaced.txt");
             sim.click("Hide whitespace changes").unwrap();
             wait_for("Show whitespace changes");
@@ -5562,6 +5604,7 @@ mod ui_tests {
             wait_for("Disable diff line wrapping");
             sim.click("Collapse all files").unwrap();
             wait_for("Expand all files");
+            enter_phase(4);
             sim.click("Show file tree").unwrap();
             wait_for("Reveal bravo.txt in diff");
             assert!(saved.diff_file_tree_open().unwrap());
@@ -5632,7 +5675,19 @@ mod ui_tests {
             wait_for("Show file tree");
             assert!(sim.focus("Reveal bravo.txt in diff").is_err());
             assert!(!saved.diff_file_tree_open().unwrap());
-        });
+        };
+        interact_with_frame_phases(
+            &mut app,
+            Size::new(1280.0, 800.0),
+            &[
+                "Details hover and counts",
+                "Commit dialog",
+                "Uncommitted search and bulk expand",
+                "Whitespace, context and wrapping",
+                "File-tree reveal and resize",
+            ],
+            scenario,
+        );
         assert_eq!(fs::read(folder.join(".git/index")).unwrap(), index);
         assert_eq!(
             fs::read(folder.join("spaced.txt")).unwrap(),
@@ -10861,11 +10916,14 @@ mod ui_tests {
             sim.scroll(Offset::new(0.0, -2500.0)).unwrap();
             sim.focus("FixtureScroll:01").unwrap();
             assert!(sim.focus("FixtureScroll:80").is_err());
+            assert!(sim.focus("FixtureScroll:55").is_err());
             sim.focus("Terminal input").unwrap();
             sim.key_down(Code::ShiftLeft).unwrap();
             sim.press(Code::PageDown).unwrap();
             sim.key_up(Code::ShiftLeft).unwrap();
-            sim.focus("FixtureScroll:80").unwrap();
+            // A one-page transition reaches this interior sentinel without
+            // requiring the last row to fit at either PTY resize boundary.
+            sim.focus("FixtureScroll:55").unwrap();
             sim.focus("Terminal input").unwrap();
             sim.key_down(primary).unwrap();
             sim.key_down(Code::ShiftLeft).unwrap();
@@ -10880,11 +10938,12 @@ mod ui_tests {
             sim.key_up(Code::ShiftLeft).unwrap();
             sim.key_up(primary).unwrap();
             sim.focus("FixtureScroll:80").unwrap();
+            assert!(sim.focus("FixtureScroll:30").is_err());
             sim.focus("Terminal input").unwrap();
             sim.key_down(Code::ShiftLeft).unwrap();
             sim.press(Code::PageUp).unwrap();
             sim.key_up(Code::ShiftLeft).unwrap();
-            sim.focus("FixtureScroll:01").unwrap();
+            sim.focus("FixtureScroll:30").unwrap();
             sim.focus("Terminal input").unwrap();
             sim.press_key(KeyboardKey::Character("z".into()), Code::KeyZ)
                 .unwrap();

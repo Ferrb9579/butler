@@ -60,6 +60,18 @@ compare_frames() {
 }
 compare_native_gif_preview_pair
 [[ ! -e "$out/file-gif-pair-unverified" ]]
+# Identical stale first-frame copies could otherwise compare cleanly for
+# phase B despite loss of both real second captures.
+for app in t3 butler; do
+  cp -- "$scratch/a.png" "$out/$app-file-gif-frame-b.png"
+done
+if compare_native_gif_preview_pair; then exit 1; fi
+[[ -e "$out/file-gif-pair-unverified" ]]
+for app in t3 butler; do
+  cp -- "$scratch/b.png" "$out/$app-file-gif-frame-b.png"
+done
+compare_native_gif_preview_pair
+[[ ! -e "$out/file-gif-pair-unverified" ]]
 printf '%064d  preview-animation.gif\n' 2 >"$out/butler-file-fixture.sha256"
 if compare_native_gif_preview_pair; then exit 1; fi
 [[ -e "$out/file-gif-pair-unverified" ]]

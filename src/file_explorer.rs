@@ -829,20 +829,25 @@ mod tree_label_tests {
             glyphs
         };
         let style = tree_label_style();
-        let narrow = fit_tree_label(name, 190.0, |s| tree_label_width(s, &style));
+        // Measure the test lane against its actual font. Different
+        // desktop runners can choose different fallback faces.
+        let (_, tail) = tree_label_split(name);
+        let narrow_width = tree_label_width(&format!("Wide…{tail}"), &style).ceil() + 1.0;
+        let narrow = fit_tree_label(name, narrow_width, |s| tree_label_width(s, &style));
         assert!(
             narrow.starts_with("Wide") && narrow.contains('…'),
             "{narrow}"
         );
         assert!(narrow.ends_with("folder suffix"), "{narrow}");
+        assert!(tree_label_width(&narrow, &style) <= narrow_width);
         let expected = |s: &str| mount(Text::new(s).style(style.clone()).max_lines(Some(1)).into());
         let mut tree = mount(tree_label(name.into()));
-        let tiny = snapshot(&mut expected(&narrow), 190.0);
-        assert_eq!(snapshot(&mut tree, 190.0), tiny);
+        let tiny = snapshot(&mut expected(&narrow), narrow_width);
+        assert_eq!(snapshot(&mut tree, narrow_width), tiny);
         assert_eq!(
             snapshot(&mut tree, 480.0),
             snapshot(&mut expected(name), 480.0)
         );
-        assert_eq!(snapshot(&mut tree, 190.0), tiny);
+        assert_eq!(snapshot(&mut tree, narrow_width), tiny);
     }
 }

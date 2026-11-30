@@ -43,7 +43,12 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           cargo +1.100.0 build --locked
-          cargo +1.100.0 test --locked
+      - name: Test Butler with locked dependencies
+        id: locked_tests
+        # A test failure is still reported below. Capture independent native
+        # evidence from a successful build instead of losing all screenshots.
+        continue-on-error: true
+        run: cargo +1.100.0 test --locked
       - name: Test bounded reference style audit
         run: node --test scripts/reference-style-audit.test.cjs
       - name: Test native terminal drawer capture gates
@@ -95,10 +100,12 @@ jobs:
           CAPTURE_ASSISTANT_MARKDOWN: '1'
           CAPTURE_NATIVE_TERMINAL_DRAWER: '1'
           CAPTURE_THREAD_FIND_DB: artifacts/reference/statev2.sqlite
+          LOCKED_TEST_OUTCOME: ${{ steps.locked_tests.outcome }}
         run: |
           mkdir -p artifacts/ui-native
           printf 'T3 Code v0.1.11 (59651c1761f6c63e9b6056839067066968e6a406)\nButler %s\n' \
             "$GITHUB_SHA" > artifacts/ui-native/provenance.txt
+          printf '%s\n' "$LOCKED_TEST_OUTCOME" > artifacts/ui-native/locked-tests-outcome.txt
           xvfb-run -a -s '-screen 0 1440x900x24 -dpi 96 -noreset -nolisten tcp' \
             scripts/capture-desktop-startup.sh artifacts/reference/squashfs-root \
             target/debug/butler artifacts/ui-native
@@ -110,3 +117,8 @@ jobs:
           path: artifacts/ui-native/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Enforce locked test result after artifact upload
+        if: ${{ !cancelled() && steps.locked_tests.outcome == 'failure' }}
+        run: |
+          echo '::error::The locked Butler test suite failed. Any uploaded screenshots are independent diagnostic evidence, not a green CI run.'
+          exit 1

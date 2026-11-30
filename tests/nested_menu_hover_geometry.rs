@@ -141,7 +141,6 @@ fn subsequent_frame_puts_the_nested_action_at_its_intended_anchor() {
 }
 
 #[test]
-#[ignore = "IG-020: opt in to the nested hover scheduling regression"]
 fn nested_hover_reaches_its_anchor_using_only_requested_frames() {
     let (runtime, _) = hover_fixture();
     assert_eq!(

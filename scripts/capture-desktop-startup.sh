@@ -5260,6 +5260,13 @@ compare_native_gif_preview_pair() {
      -s "$out/t3-file-gif-notes.txt" && -s "$out/butler-file-gif-notes.txt" ]] || return 1
   grep -Eq '^[a-f0-9]{64}  preview-animation\.gif$' "$out/t3-file-fixture.sha256" || return 1
   cmp -s -- "$out/t3-file-fixture.sha256" "$out/butler-file-fixture.sha256" || return 1
+  # A receipt can outlive the image it described. Recheck all four saved
+  # captures before comparing anything or marking the pair verified.
+  local app
+  for app in t3 butler; do
+    native_gif_frame_has_patch "$out/$app-file-gif-frame-a.png" '#B4205A' || return 1
+    native_gif_frame_has_patch "$out/$app-file-gif-frame-b.png" '#2876D2' || return 1
+  done
   compare_frames t3-file-gif-frame-a butler-file-gif-frame-a file-gif-frame-a '520x670+746+85' || return 1
   compare_frames t3-file-gif-frame-b butler-file-gif-frame-b file-gif-frame-b '520x670+746+85' || return 1
   rm -f -- "$marker"
