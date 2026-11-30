@@ -46,11 +46,9 @@ struct DrawerDrag {
     height: f32,
 }
 
-fn drawer_height(height: f32, viewport: f32) -> f32 {
+fn drawer_height(height: f32, viewport: f32, composer_height: f32) -> f32 {
     let window_cap = (viewport * 0.75).floor().max(DRAWER_MIN);
-    let chat_cap =
-        (viewport - crate::workspace::HEADER_HEIGHT - crate::saved_composer::MIN_RESERVATION)
-            .max(0.0);
+    let chat_cap = (viewport - crate::workspace::HEADER_HEIGHT - composer_height).max(0.0);
     height.round().max(DRAWER_MIN).min(window_cap).min(chat_cap)
 }
 
@@ -1253,7 +1251,12 @@ impl Panel {
         }
     }
 
-    pub fn drawer_widget(&self, scope: &Scope, viewport_height: f32) -> Option<Widget> {
+    pub fn drawer_widget(
+        &self,
+        scope: &Scope,
+        viewport_height: f32,
+        composer_height: f32,
+    ) -> Option<Widget> {
         if !self.is_active(scope) {
             return None;
         }
@@ -1272,6 +1275,7 @@ impl Panel {
         let height = drawer_height(
             preview.map_or(requested, |drag| drag.height),
             viewport_height,
+            composer_height,
         );
         let body: Widget = Column::new([
             Widget::from(
@@ -1283,7 +1287,7 @@ impl Panel {
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into();
-        let grip = self.drawer_grip(scope.clone(), height, viewport_height);
+        let grip = self.drawer_grip(scope.clone(), height, viewport_height, composer_height);
         Some(
             Semantics::new(
                 SizedBox::new().height(height).child(
@@ -1304,7 +1308,13 @@ impl Panel {
         )
     }
 
-    fn drawer_grip(&self, scope: Scope, height: f32, max_viewport: f32) -> Widget {
+    fn drawer_grip(
+        &self,
+        scope: Scope,
+        height: f32,
+        max_viewport: f32,
+        composer_height: f32,
+    ) -> Widget {
         let start = self.drawer_drag.clone();
         let move_state = self.drawer_drag.clone();
         let stop = self.drawer_drag.clone();
@@ -1317,8 +1327,9 @@ impl Panel {
                 return;
             };
             stop.set(None);
-            if drag.height > 0.0 && drag.height != drag.start_height {
-                owner.remember_drawer_height(drag.scope.thread, Some(drag.height));
+            let current = drawer_height(drag.height, max_viewport, composer_height);
+            if current > 0.0 && drag.height != drag.start_height && current != drag.start_height {
+                owner.remember_drawer_height(drag.scope.thread, Some(current));
             }
         });
         let canceled = end.clone();
@@ -1346,6 +1357,7 @@ impl Panel {
                 let next = drawer_height(
                     drag.start_height + (drag.start_y - event.position.y),
                     max_viewport,
+                    composer_height,
                 );
                 if next != drag.height {
                     drag.height = next;

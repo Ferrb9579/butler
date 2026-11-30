@@ -925,3 +925,7 @@ The mounted restart check now measures separate 380px and 315px saved heights. O
 ### Incular pin: ee2f904
 
 Updated to the observed Incular Git master commit `ee2f904d2745a235647716619443cdb83d7f0c8a`, including retained render/root-composition tests and detached platform view scheduling. The locked build, formatting, all 531 default tests, and the drawer capture gate replay passed (6 opt-in Rust skips).
+
+### Drawer fit with the multiline composer
+
+The visible bottom drawer now uses the mounted composer height plus its bottom inset, rather than the one-line estimate, when applying the reference chat-column cap. An initial retained widget measurement handles restored multiline drafts, and height-change notifications update the cap as the composer grows or shrinks. Measurements are scoped to the currently visible drawer and leave unrelated transcript screens alone. The mounted fixture opens a short window, expands and cold-restarts with a multiline draft, verifies the compose controls stay above the drawer, then clears the draft to regain space without changing saved heights. Formatting, locked build, 531 default tests and the capture gate replay passed (6 opt-in Rust skips). Native visual comparison is tracked separately.

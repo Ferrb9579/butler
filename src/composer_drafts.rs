@@ -2,6 +2,13 @@
 //! debounce edits by 300ms, and flush the last committed edits on clean shutdown.
 
 use incular::prelude::{FocusNode, TextEditingController};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use incular::{
+    prelude::{BuildContext, Signal, Widget},
+    widgets::{GlobalKey, SizeChangedLayoutNotifier},
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::cell::Cell;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, btree_map::Entry},
@@ -29,14 +36,99 @@ struct Inner {
     store: Option<Store>,
     editors: RefCell<BTreeMap<Uuid, (TextEditingController, FocusNode)>>,
     writer: RefCell<Option<Writer>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    composer_geometry: RefCell<BTreeMap<Uuid, ComposerGeometry>>,
 }
 
 #[derive(Clone)]
 pub struct Editor {
     pub controller: TextEditingController,
     pub focus: FocusNode,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub geometry: ComposerGeometry,
     thread: Uuid,
     owner: Weak<Inner>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone)]
+pub struct ComposerGeometry {
+    key: GlobalKey,
+    height: Signal<Option<f32>>,
+    in_flight: Rc<Cell<bool>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ComposerGeometry {
+    fn new() -> Self {
+        Self {
+            key: GlobalKey::new(),
+            height: Signal::new(None),
+            in_flight: Rc::new(Cell::new(false)),
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+            .get()
+            .unwrap_or(crate::saved_composer::MIN_RESERVATION)
+    }
+
+    pub fn invalidate(&self) {
+        self.height.set(None);
+    }
+
+    pub fn observe(&self, dock: Widget) -> Widget {
+        let height = self.height.clone();
+        Widget::from(SizeChangedLayoutNotifier::new(
+            move |size| {
+                if size.height.is_finite() && size.height > 0.0 {
+                    height.set(Some(size.height + crate::saved_composer::BOTTOM_INSET));
+                }
+            },
+            dock,
+        ))
+        .with_key(self.key)
+    }
+
+    // SizeChangedLayoutNotifier intentionally skips the first layout. Sample
+    // the same retained composer key once after its initial layout, including
+    // a multiline draft that was restored before its window opened.
+    pub fn request_initial(&self, cx: &BuildContext) {
+        if self.height.get_untracked().is_some() || self.in_flight.replace(true) {
+            return;
+        }
+        let (send, recv) = async_channel::bounded(1);
+        let key = self.key;
+        cx.dispatch(move |runtime| {
+            let owner = runtime.dispatcher();
+            incular::animation::add_post_frame_callback(move |_| {
+                owner.dispatch(move |runtime| {
+                    let height = runtime
+                        .tree()
+                        .element_with_key(&key.into())
+                        .and_then(|id| runtime.tree().element_bounds(id))
+                        .map(|bounds| bounds.size.height + crate::saved_composer::BOTTOM_INSET)
+                        .filter(|h| h.is_finite() && *h > 0.0);
+                    let _ = send.try_send(height);
+                });
+            });
+            runtime.request_frame();
+        });
+        let measured = self.height.clone();
+        let busy = self.in_flight.clone();
+        cx.spawn_into(
+            async move { recv.recv().await.ok().flatten() },
+            move |result, _| {
+                busy.set(false);
+                if measured.get_untracked().is_none()
+                    && let Ok(Some(height)) = result
+                {
+                    measured.set(Some(height));
+                }
+            },
+        );
+    }
 }
 
 impl Drafts {
@@ -45,6 +137,8 @@ impl Drafts {
             store: profile.map(Store),
             editors: RefCell::new(BTreeMap::new()),
             writer: RefCell::new(None),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            composer_geometry: RefCell::new(BTreeMap::new()),
         }))
     }
 
@@ -67,6 +161,14 @@ impl Drafts {
         Editor {
             controller,
             focus,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            geometry: self
+                .0
+                .composer_geometry
+                .borrow_mut()
+                .entry(thread)
+                .or_insert_with(ComposerGeometry::new)
+                .clone(),
             thread,
             owner: Rc::downgrade(&self.0),
         }

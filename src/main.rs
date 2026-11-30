@@ -238,6 +238,8 @@ fn application_with_services(
         .with_clipboard(terminal_clipboard.clone())
         .with_drawer_profile(profile.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let measured_drawer_thread = Cell::new(None);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
@@ -1180,8 +1182,24 @@ fn application_with_services(
                             action
                         }),
                     );
-                    drawer_scope
-                        .and_then(|scope| drawer_terminals.drawer_widget(&scope, viewport.height))
+                    let visible_scope =
+                        drawer_scope.filter(|scope| drawer_terminals.is_active(scope));
+                    let previous = measured_drawer_thread
+                        .replace(visible_scope.as_ref().map(|scope| scope.thread));
+                    visible_scope.and_then(|scope| {
+                        if let Some(editor) = &saved_input {
+                            if previous != Some(scope.thread) {
+                                editor.geometry.invalidate();
+                            }
+                            editor.geometry.request_initial(cx);
+                        }
+                        let composer_height = saved_input
+                            .as_ref()
+                            .map_or(saved_composer::MIN_RESERVATION, |editor| {
+                                editor.geometry.height()
+                            });
+                        drawer_terminals.drawer_widget(&scope, viewport.height, composer_height)
+                    })
                 };
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let terminal_drawer = None;
@@ -10935,7 +10953,7 @@ mod ui_tests {
                 .get(&north),
             Some(&380.0)
         );
-        let check_view_height = |app: &mut Application, viewport: Size, target: f32| {
+        let drawer_height_now = |app: &mut Application, viewport: Size| {
             app.run_window_frame_at(
                 app.primary_window(),
                 Constraints::tight(viewport),
@@ -10950,7 +10968,10 @@ mod ui_tests {
                 send.send(drawer.unwrap().size.height).unwrap();
             });
             app.process_runtime_work();
-            let found = recv.try_recv().unwrap();
+            recv.try_recv().unwrap()
+        };
+        let check_view_height = |app: &mut Application, viewport: Size, target: f32| {
+            let found = drawer_height_now(app, viewport);
             assert!(
                 (found - target).abs() < 1.0,
                 "terminal drawer height should be {target}, got {found}"
@@ -11052,7 +11073,8 @@ mod ui_tests {
         let expected = std::collections::BTreeMap::from([(north, 380.0), (south, 315.0)]);
         assert_eq!(profile.terminal_drawer_heights().unwrap(), expected);
         drop(app);
-        let mut reopened = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let mut reopened =
+            application(Some(state.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
         let set_size = |app: &mut Application, viewport: Size| {
             use incular::platform::{PhysicalSize, PlatformEvent, WindowMetrics};
             app.handle_window_event(WindowEvent::platform(
@@ -11072,8 +11094,11 @@ mod ui_tests {
             sim.focus("Terminal drawer input").unwrap();
             assert!(sim.focus("FixtureReply:x").is_err());
         });
-        let short_cap = short.height - workspace::HEADER_HEIGHT - saved_composer::MIN_RESERVATION;
-        check_view_height(&mut reopened, short, short_cap);
+        let short_cap = drawer_height_now(&mut reopened, short);
+        assert!(
+            (300.0..350.0).contains(&short_cap),
+            "short-window drawer cap: {short_cap}"
+        );
         let grip = short.height - short_cap + 2.0;
         drag_height(&mut reopened, grip, grip);
         check_view_height(&mut reopened, short, short_cap);
@@ -11086,6 +11111,66 @@ mod ui_tests {
             sim.focus("Terminal drawer input").unwrap();
         });
         check_height(&mut reopened, 315.0);
+        set_size(&mut reopened, short);
+        interact_with_frames(&mut reopened, short, move |sim| {
+            sim.click("Open thread: Drawer north").unwrap();
+            sim.focus("Message Drawer north").unwrap();
+            for (index, line) in [
+                "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index != 0 {
+                    sim.press(Code::Enter).unwrap();
+                }
+                sim.type_text(line).unwrap();
+            }
+        });
+        let tall_composer_cap = drawer_height_now(&mut reopened, short);
+        assert!(
+            short_cap - tall_composer_cap >= 90.0,
+            "drawer didn't make room for the multiline editor: {short_cap} → {tall_composer_cap}"
+        );
+        assert_eq!(profile.terminal_drawer_heights().unwrap(), expected);
+        drop(reopened);
+        let mut reopened = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        set_size(&mut reopened, short);
+        interact_with_frames(&mut reopened, short, move |sim| {
+            sim.click("Open thread: Drawer north").unwrap();
+            press_toggle(&sim);
+            sim.focus("Terminal drawer input").unwrap();
+        });
+        check_view_height(&mut reopened, short, tall_composer_cap);
+        let (send, receive) = std::sync::mpsc::channel();
+        reopened.dispatch(move |runtime| {
+            let nodes = runtime.tree().semantics();
+            let rect = |label| {
+                nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.label.as_deref() == Some(label)).then_some(node.bounds)
+                    })
+                    .unwrap()
+            };
+            send.send((rect("Send message"), rect("Terminal drawer")))
+                .unwrap();
+        });
+        reopened.process_runtime_work();
+        let (send, drawer) = receive.try_recv().unwrap();
+        assert!(
+            send.origin.y + send.size.height <= drawer.origin.y,
+            "compose controls must not overlap the drawer: {send:?}, {drawer:?}"
+        );
+        interact_with_frames(&mut reopened, short, move |sim| {
+            sim.focus("Message Drawer north").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.press(Code::Backspace).unwrap();
+        });
+        check_view_height(&mut reopened, short, short_cap);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
