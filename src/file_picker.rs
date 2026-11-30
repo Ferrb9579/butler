@@ -1806,13 +1806,14 @@ impl Files {
                     let activate = panel.clone();
                     let close = panel.clone();
                     let select_scope = scope.clone();
+                    let caption = panel.caption(&scope).expect("terminal group exists");
                     let tab = Self::panel_surface_tab(
                         focused,
                         (
-                            "Terminal 1".into(),
-                            "Show Terminal 1".into(),
-                            "Close Terminal 1".into(),
-                            "Terminal 1 tab".into(),
+                            caption.clone(),
+                            format!("Show {caption}"),
+                            format!("Close {caption}"),
+                            format!("{caption} tab"),
                         ),
                         icon("square-terminal", 12.0, if focused { INK } else { MUTED }),
                         move || {

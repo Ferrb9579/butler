@@ -47,6 +47,7 @@ struct Shared {
     closing: AtomicBool,
     reader_done: AtomicBool,
     status: Mutex<SessionStatus>,
+    applied_size: Mutex<PtySize>,
     cancel: Mutex<Option<CancelOutput>>,
 }
 
@@ -67,6 +68,7 @@ impl TerminalWorker {
             closing: AtomicBool::new(false),
             reader_done: AtomicBool::new(false),
             status: Mutex::new(SessionStatus::Starting),
+            applied_size: Mutex::new(size),
             cancel: Mutex::new(None),
         });
         let controller = shared.clone();
@@ -100,6 +102,11 @@ impl TerminalWorker {
             .lock()
             .expect("terminal status lock")
             .clone()
+    }
+
+    /// Most recent dimensions acknowledged by the kernel, not queued UI input.
+    pub fn applied_size(&self) -> PtySize {
+        *self.shared.applied_size.lock().expect("terminal size lock")
     }
 
     pub fn send(&self, bytes: &[u8]) -> Result<(), RejectedInput> {
@@ -191,6 +198,7 @@ fn work(
         return Ok(());
     }
     let (mut terminal, mut reader, cancel) = LocalPty::spawn_cancellable(command, size)?;
+    *shared.applied_size.lock().expect("terminal size lock") = terminal.size()?;
     *shared.cancel.lock().expect("terminal cancel lock") = Some(cancel);
     let bytes = output.clone();
     let read_state = shared.clone();
@@ -255,7 +263,11 @@ fn work(
                 match command {
                     Input::Data(data) if !data.is_empty() => pending = Some((data, 0)),
                     Input::Data(_) => {}
-                    Input::Resize(size) => terminal.resize(size)?,
+                    Input::Resize(size) => {
+                        terminal.resize(size)?;
+                        *shared.applied_size.lock().expect("terminal size lock") =
+                            terminal.size()?;
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -319,6 +331,7 @@ mod tests {
         });
         let contents = grid.screen().contents();
         assert!(contents.contains("31 92\n"), "{contents}");
+        assert_eq!(worker.applied_size(), size(31, 92));
         assert!(contents.contains("seen:fixture-input"), "{contents}");
         let row = contents
             .lines()

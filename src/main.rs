@@ -10019,6 +10019,135 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
+    fn terminal_split_keeps_the_existing_shell_output_and_resizes_both_kernel_views() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Split terminal fixture".into(),
+                reply: "A saved thread.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let window = app.primary_window();
+        let output = |app: &mut Application, prefix: &'static str| -> String {
+            for _ in 0..120 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+                let (send, recv) = std::sync::mpsc::channel();
+                app.dispatch(move |runtime| {
+                    let hit = runtime.tree().semantics().iter().find_map(|(_, n)| {
+                        n.label.as_ref().filter(|s| s.starts_with(prefix)).cloned()
+                    });
+                    send.send(hit).unwrap();
+                });
+                app.process_runtime_work();
+                if let Some(hit) = recv.try_recv().unwrap() {
+                    return hit;
+                }
+            }
+            panic!("Terminal output never appeared: {prefix}");
+        };
+        let send = |sim: &Simulation, label, key: &'static str, code| {
+            sim.focus(label).unwrap();
+            sim.press_key(KeyboardKey::Character(key.into()), code)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        };
+        let dims = |line: String| -> (u16, u16) {
+            let (_, dimensions) = line.split_once(':').unwrap();
+            let (r, c) = dimensions.split_once('x').unwrap();
+            (r.parse().unwrap(), c.parse().unwrap())
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.click("Open thread: Split terminal fixture").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+        });
+        output(&mut app, "FixtureReady");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            send(&sim, "Terminal input", "q", Code::KeyQ);
+        });
+        let unsplit = dims(output(&mut app, "FixtureSizeq:"));
+        interact_with_frames(&mut app, viewport, move |sim| {
+            send(&sim, "Terminal input", "p", Code::KeyP);
+        });
+        output(&mut app, "FixtureLine:33");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Split Terminal Vertically").unwrap();
+            sim.focus("Terminal 2 input").unwrap();
+            sim.focus("Show Terminal 2").unwrap();
+        });
+        output(&mut app, "FixtureLine:33");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            send(&sim, "Terminal input", "h", Code::KeyH);
+            send(&sim, "Terminal 2 input", "j", Code::KeyJ);
+        });
+        let first = dims(output(&mut app, "FixtureSizeh:"));
+        let second = dims(output(&mut app, "FixtureSizej:"));
+        assert!(
+            first.0 < unsplit.0 && second.0 < unsplit.0,
+            "{first:?}, {second:?}, {unsplit:?}"
+        );
+        assert!(first.0.abs_diff(second.0) <= 1);
+        assert_eq!((first.1, second.1), (unsplit.1, unsplit.1));
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal 2 input").unwrap();
+            sim.click("Close active terminal").unwrap();
+            assert!(sim.focus("Terminal 2 input").is_err());
+            sim.focus("Terminal input").unwrap();
+        });
+        output(&mut app, "FixtureLine:33");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            send(&sim, "Terminal input", "r", Code::KeyR);
+        });
+        assert_eq!(dims(output(&mut app, "FixtureSizer:")), unsplit);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Split Terminal Horizontally").unwrap();
+            sim.focus("Terminal 2 input").unwrap();
+        });
+        interact_with_frames(&mut app, viewport, move |sim| {
+            send(&sim, "Terminal input", "u", Code::KeyU);
+            send(&sim, "Terminal 2 input", "v", Code::KeyV);
+        });
+        let left = dims(output(&mut app, "FixtureSizeu:"));
+        let right = dims(output(&mut app, "FixtureSizev:"));
+        assert_eq!((left.0, right.0), (unsplit.0, unsplit.0));
+        assert!(
+            left.1 < unsplit.1 && right.1 < unsplit.1,
+            "{left:?}, {right:?}, {unsplit:?}"
+        );
+        assert!(left.1.abs_diff(right.1) <= 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn empty_right_panel_launcher_routes_only_available_actions() {
         for git in [false, true] {
             let tmp = Fixture::new();

@@ -1,6 +1,13 @@
-use crate::right_panel_layout::{Control, Scope};
+use crate::{
+    right_panel_layout::{Control, Scope},
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
 use butler::{
     terminal_grid::TerminalGrid,
+    terminal_surface::{
+        CloseMember, MAX_TERMINALS_PER_GROUP, SplitDirection, TerminalSurface, next_terminal_id,
+        terminal_label,
+    },
     terminal_view::{self, Geometry, Theme},
     terminal_worker::{SessionStatus, TerminalWorker},
 };
@@ -28,7 +35,7 @@ const POLL: Duration = Duration::from_millis(32);
 
 #[derive(Clone)]
 pub(crate) struct Panel {
-    sessions: Rc<RefCell<BTreeMap<Scope, Rc<Session>>>>,
+    sessions: Rc<RefCell<BTreeMap<Scope, Rc<Group>>>>,
     changed: Signal<u64>,
     active: Signal<BTreeSet<Scope>>,
 }
@@ -43,13 +50,19 @@ impl Default for Panel {
     }
 }
 
+struct Group {
+    slot: Cell<usize>,
+    tabs: RefCell<TerminalSurface>,
+    sessions: RefCell<BTreeMap<String, Rc<Session>>>,
+}
+
 struct Session {
     worker: TerminalWorker,
-    slot: Cell<usize>,
     grid: RefCell<TerminalGrid>,
     focus: FocusNode,
     changed: Signal<u64>,
     target: Cell<PtySize>,
+    requested: Cell<PtySize>,
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
     input_backpressure: Signal<bool>,
@@ -65,12 +78,19 @@ fn tick(session: &Rc<Session>) {
     *session.deadline.borrow_mut() = Some(schedule_frame_deadline(now + POLL, move |_| {
         let Some(s) = weak.upgrade() else { return };
         s.deadline.borrow_mut().take();
-        let size = s.target.get();
-        if size != s.resized.get() && s.worker.resize(size).is_ok() {
-            if s.grid.borrow_mut().resize(size.rows, size.cols).is_ok() {
-                s.resized.set(size);
-                s.changed.set(s.changed.get().wrapping_add(1));
-            }
+        let target = s.target.get();
+        if target != s.requested.get() && s.worker.resize(target).is_ok() {
+            s.requested.set(target);
+        }
+        let applied = s.worker.applied_size();
+        if applied != s.resized.get()
+            && s.grid
+                .borrow_mut()
+                .resize(applied.rows, applied.cols)
+                .is_ok()
+        {
+            s.resized.set(applied);
+            s.changed.set(s.changed.get().wrapping_add(1));
         }
         let bytes = s.worker.drain(&mut s.grid.borrow_mut(), 16);
         let status = s.worker.status();
@@ -92,6 +112,32 @@ impl Panel {
     }
 
     pub fn open_after(&self, scope: Scope, slot: usize) -> std::io::Result<()> {
+        if self.activate(&scope) {
+            return Ok(());
+        }
+        let id = next_terminal_id(&[], None);
+        let session = Self::spawn(&scope)?;
+        let group = Rc::new(Group {
+            slot: Cell::new(slot),
+            tabs: RefCell::new(TerminalSurface::new(id.clone())),
+            sessions: RefCell::new(BTreeMap::from([(id, session)])),
+        });
+        self.sessions.borrow_mut().insert(scope.clone(), group);
+        self.activate(&scope);
+        self.refresh();
+        Ok(())
+    }
+
+    fn group(&self, scope: &Scope) -> Option<Rc<Group>> {
+        let _ = self.changed.get();
+        self.sessions.borrow().get(scope).cloned()
+    }
+
+    fn refresh(&self) {
+        self.changed.set(self.changed.get().wrapping_add(1));
+    }
+
+    fn spawn(scope: &Scope) -> std::io::Result<Rc<Session>> {
         let root = scope.root.canonicalize()?;
         if root != scope.root || !root.is_dir() {
             return Err(std::io::Error::new(
@@ -105,48 +151,92 @@ impl Panel {
         let mut command = {
             let mut command = CommandBuilder::new("/bin/sh");
             command.env_clear();
-            command.args(["-c", r#"printf 'FixtureReady\n'; IFS= read -r line; printf 'FixtureReply:%s\n' "$line"; IFS= read -r unused"#]);
+            command.env("PATH", "/usr/bin:/bin");
+            command.args(["-c", r#"
+                printf 'FixtureReady\n'
+                while IFS= read -r line; do
+                    case "$line" in
+                        p) n=1; while [ "$n" -le 33 ]; do printf 'FixtureLine:%02d\n' "$n"; n=$((n + 1)); done ;;
+                        q|h|j|r|u|v) set -- $(stty size); printf 'FixtureSize%s:%sx%s\n' "$line" "$1" "$2" ;;
+                        *) printf 'FixtureReply:%s\n' "$line" ;;
+                    esac
+                done"#]);
             command
         };
         command.cwd(root);
         command.env("TERM", "xterm-256color");
-        self.start(scope, slot, command)
-    }
-
-    fn start(&self, scope: Scope, slot: usize, command: CommandBuilder) -> std::io::Result<()> {
-        if self.activate(&scope) {
-            return Ok(());
-        }
         let worker = TerminalWorker::start(command, INITIAL)?;
         let session = Rc::new(Session {
             worker,
-            slot: Cell::new(slot),
             grid: RefCell::new(TerminalGrid::new(INITIAL.rows, INITIAL.cols)?),
             focus: FocusNode::new(),
             changed: Signal::new(0),
             target: Cell::new(INITIAL),
+            requested: Cell::new(INITIAL),
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
             input_backpressure: Signal::new(false),
             deadline: RefCell::new(None),
         });
-        session.focus.request_focus();
         tick(&session);
-        self.sessions.borrow_mut().insert(scope.clone(), session);
-        self.activate(&scope);
-        self.changed.set(self.changed.get().wrapping_add(1));
-        Ok(())
+        Ok(session)
+    }
+
+    fn split(&self, scope: &Scope, direction: SplitDirection) {
+        let Some(group) = self.group(scope) else {
+            return;
+        };
+        let id = {
+            let tabs = group.tabs.borrow();
+            if tabs.members().len() >= MAX_TERMINALS_PER_GROUP {
+                return;
+            }
+            let members = tabs
+                .members()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            next_terminal_id(&members, None)
+        };
+        let Ok(new) = Self::spawn(scope) else { return };
+        if !group.tabs.borrow_mut().split(id.clone(), direction) {
+            return;
+        }
+        group.sessions.borrow_mut().insert(id, new);
+        self.activate(scope);
+        self.refresh();
+    }
+
+    fn activate_member(&self, scope: &Scope, id: &str) {
+        let Some(group) = self.group(scope) else {
+            return;
+        };
+        if group.tabs.borrow().active() != id {
+            if !group.tabs.borrow_mut().activate(id) {
+                return;
+            }
+            self.refresh();
+        }
+        self.activate(scope);
+    }
+
+    pub fn caption(&self, scope: &Scope) -> Option<String> {
+        let group = self.group(scope)?;
+        let title = group.tabs.borrow().title(None);
+        Some(title)
     }
 
     pub fn activate(&self, scope: &Scope) -> bool {
-        let Some(session) = self.sessions.borrow().get(scope).cloned() else {
+        let Some(group) = self.group(scope) else {
             return false;
         };
         let mut active = self.active.get();
         if active.insert(scope.clone()) {
             self.active.set(active);
         }
-        session.focus.request_focus();
+        if let Some(session) = group.sessions.borrow().get(group.tabs.borrow().active()) {
+            session.focus.request_focus();
+        }
         true
     }
 
@@ -179,20 +269,154 @@ impl Panel {
         }
     }
 
+    fn stop_session(session: &Session) {
+        session.worker.close();
+        session.deadline.borrow_mut().take();
+    }
+
+    fn close_selected(&self, scope: &Scope) {
+        let Some(group) = self.group(scope) else {
+            return;
+        };
+        let id = group.tabs.borrow().active().to_owned();
+        let closed = group.tabs.borrow_mut().close(&id);
+        match closed {
+            CloseMember::Unknown => {}
+            CloseMember::RemoveSurface => self.close(scope),
+            CloseMember::Remaining => {
+                if let Some(session) = group.sessions.borrow_mut().remove(&id) {
+                    Self::stop_session(&session);
+                }
+                self.activate(scope);
+                self.refresh();
+            }
+        }
+    }
+
     pub fn close(&self, scope: &Scope) {
         self.deactivate(scope);
-        if let Some(session) = self.sessions.borrow_mut().remove(scope) {
-            session.worker.close();
-            session.deadline.borrow_mut().take();
-            self.changed.set(self.changed.get().wrapping_add(1));
+        if let Some(group) = self.sessions.borrow_mut().remove(scope) {
+            for session in group.sessions.borrow().values() {
+                Self::stop_session(session);
+            }
+            self.refresh();
         }
     }
 
     pub fn widget(&self, control: &Control, tabs: Widget) -> Option<Widget> {
-        let _ = self.changed.get();
-        let session = self.sessions.borrow().get(&control.scope)?.clone();
+        let group = self.group(&control.scope)?;
+        let model = group.tabs.borrow().clone();
+        let scope = control.scope.clone();
         let head = Row::new([Widget::from(Expanded::new(tabs)), control.widget()])
             .cross_axis_alignment(CrossAxisAlignment::Center);
+        let mut panes = Vec::<Widget>::new();
+        for (index, id) in model.members().iter().enumerate() {
+            let session = group.sessions.borrow().get(id)?.clone();
+            let pane = self.viewport(&scope, id, session);
+            if index != 0 {
+                let line = Container::new().color(Color::rgba(228, 228, 231, 255));
+                panes.push(if model.direction() == SplitDirection::Vertical {
+                    line.height(1.0).into()
+                } else {
+                    line.width(1.0).into()
+                });
+            }
+            panes.push(Expanded::new(pane).into());
+        }
+        let panes: Widget = match model.direction() {
+            SplitDirection::Horizontal => Row::new(panes)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into(),
+            SplitDirection::Vertical => Column::new(panes)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into(),
+        };
+        let full = model.members().len() >= MAX_TERMINALS_PER_GROUP;
+        let split_button = |name, icon, direction| {
+            let panel = self.clone();
+            let scope = scope.clone();
+            Button::with_child(
+                name,
+                crate::settings_icons::icon(icon, 13.0, Color::rgba(24, 24, 27, 230)),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .padding(EdgeInsets::ZERO)
+                    .fixed_size(Size::new(22.0, 22.0)),
+            )
+            .enabled(!full)
+            .on_click(move || panel.split(&scope, direction))
+        };
+        let close_panel = self.clone();
+        let close_scope = scope.clone();
+        let tools = Row::new([
+            Widget::from(split_button(
+                "Split Terminal Horizontally",
+                "square-split-horizontal",
+                SplitDirection::Horizontal,
+            )),
+            split_button(
+                "Split Terminal Vertically",
+                "square-split-vertical",
+                SplitDirection::Vertical,
+            )
+            .into(),
+            Button::with_child(
+                "Close active terminal",
+                crate::settings_icons::icon("trash-2", 13.0, Color::rgba(24, 24, 27, 230)),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .padding(EdgeInsets::ZERO)
+                    .fixed_size(Size::new(22.0, 22.0)),
+            )
+            .on_click(move || close_panel.close_selected(&close_scope))
+            .into(),
+        ])
+        .main_axis_size(MainAxisSize::Min);
+        let toolbar = Container::new()
+            .padding(EdgeInsets::all(1.0))
+            .decoration(
+                BoxDecoration::new()
+                    .color(Color::rgba(252, 252, 252, 255))
+                    .border(Border::new(1.0, Color::rgba(228, 228, 231, 204)))
+                    .border_radius(BorderRadius::circular(6.0)),
+            )
+            .child(tools);
+        let body: Widget = Stack::new([panes, Positioned::new(toolbar).right(8.0).top(8.0).into()])
+            .fit(incular::widgets::StackFit::Expand)
+            .into();
+        Some(
+            SizedBox::new()
+                .width(control.width(540.0))
+                .child(
+                    Row::new([
+                        Container::new()
+                            .width(1.0)
+                            .color(Color::rgba(228, 228, 231, 255))
+                            .into(),
+                        Widget::from(Expanded::new(
+                            Column::new([
+                                Widget::from(
+                                    Container::new()
+                                        .height(40.0)
+                                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                                        .child(head),
+                                ),
+                                Widget::from(Expanded::new(body)),
+                            ])
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                        )),
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into(),
+        )
+    }
+
+    fn viewport(&self, scope: &Scope, id: &str, session: Rc<Session>) -> Widget {
         let keyboard = session.clone();
         let focus = session.focus.clone();
         let body = LayoutBuilder::new(move |_, constraints| {
@@ -233,16 +457,23 @@ impl Panel {
                 view
             }
         });
-        let text_focus = focus.clone();
-        let pointer_focus = focus.clone();
+        let owner = self.clone();
+        let scope = scope.clone();
+        let term = id.to_owned();
+        let focus_action = Rc::new(move || owner.activate_member(&scope, &term));
+        let text_focus = focus_action.clone();
         let body = incular::widgets::GestureDetector::new(body)
             .behavior(incular::widgets::HitTestBehavior::Opaque)
-            .on_tap(move || pointer_focus.request_focus());
+            .on_tap(move || focus_action());
         let body = Focus::new(
             incular::widgets::Semantics::new(body)
-                .label("Terminal input")
+                .label(if id == "term-1" {
+                    "Terminal input".to_owned()
+                } else {
+                    format!("{} input", terminal_label(id))
+                })
                 .focusable(true)
-                .on_focus(move || text_focus.request_focus()),
+                .on_focus(move || text_focus()),
         )
         .node(focus)
         .include_semantics(false)
@@ -260,32 +491,7 @@ impl Panel {
             ));
             KeyEventResult::Handled
         });
-        Some(
-            SizedBox::new()
-                .width(control.width(540.0))
-                .child(
-                    Row::new([
-                        Container::new()
-                            .width(1.0)
-                            .color(Color::rgba(228, 228, 231, 255))
-                            .into(),
-                        Widget::from(Expanded::new(
-                            Column::new([
-                                Widget::from(
-                                    Container::new()
-                                        .height(40.0)
-                                        .padding(EdgeInsets::symmetric(8.0, 0.0))
-                                        .child(head),
-                                ),
-                                Widget::from(Expanded::new(body)),
-                            ])
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                        )),
-                    ])
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                )
-                .into(),
-        )
+        body.into()
     }
 }
 
