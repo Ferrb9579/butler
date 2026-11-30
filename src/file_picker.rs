@@ -26,7 +26,7 @@ enum FileTabMenuAction {
     CloseAll,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum TabMenuTarget {
     File { key: FileKey, copy_path: bool },
     Diff { root: PathBuf, thread: uuid::Uuid },
@@ -2439,6 +2439,9 @@ impl Files {
         let state = self.clone();
         let close = self.clone();
         let close_target = target.clone();
+        // The hit region belongs to this surface, not its position.
+        // A neighbor sliding under the pointer receives its own Enter.
+        let identity = format!("right-panel:{target:?}");
         let copy_path = matches!(
             &target,
             TabMenuTarget::File {
@@ -2458,7 +2461,7 @@ impl Files {
                 open.open(Some(event.local_position));
                 focus.request_focus();
             });
-        RawMenuAnchor::new(menu, move |_, bounds| {
+        let menu: Widget = RawMenuAnchor::new(menu, move |_, bounds| {
             let position = state.tab_menu_position(&target);
             const WIDTH: f32 = 168.0;
             let height = if copy_path { 150.0 } else { 122.0 };
@@ -2592,7 +2595,8 @@ impl Files {
             Stack::new([Positioned::new(panel).left(x).top(y).width(WIDTH)]).into()
         })
         .child(child)
-        .into()
+        .into();
+        menu.with_key(identity.as_str())
     }
 
     fn file_surface_tab(

@@ -9130,6 +9130,76 @@ mod ui_tests {
             sim.press(Code::Escape).unwrap();
             assert!(sim.focus("Files").is_err());
         });
+        use incular::core::Transform;
+        let window = app.primary_window();
+        let close_glyph = |app: &mut Application| {
+            let (display, _) = app
+                .run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![Transform::IDENTITY];
+            let mut icons = Vec::new();
+            for command in display.commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::StrokePath { path, .. } => {
+                        if let Some(bounds) = path.bounds() {
+                            let center = transforms.last().unwrap().transform_point(
+                                bounds.origin
+                                    + Offset::new(
+                                        bounds.size.width * 0.5,
+                                        bounds.size.height * 0.5,
+                                    ),
+                            );
+                            if (755.0..771.0).contains(&center.x)
+                                && (12.0..28.0).contains(&center.y)
+                            {
+                                icons.push(path.bez_path().clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                icons.len(),
+                1,
+                "only the root tab icon occupies its close slot"
+            );
+            icons.pop().unwrap()
+        };
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(763.0, 20.0)).unwrap();
+            // Match native xdotool movement then a primary click of the inactive file's close slot.
+            sim.click_at(Offset::new(763.0, 20.0)).unwrap();
+            assert!(sim.focus("Show file: src/project-note.txt").is_err());
+        });
+        let stationary = close_glyph(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(700.0, 350.0)).unwrap();
+        });
+        let normal = close_glyph(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(785.0, 20.0)).unwrap();
+        });
+        let entered = close_glyph(&mut app);
+        assert_ne!(
+            normal, entered,
+            "local controls must distinguish Files and X"
+        );
+        assert_eq!(
+            stationary, entered,
+            "stationary pointer leaves the root Files tab hovered"
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
