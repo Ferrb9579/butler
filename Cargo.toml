@@ -19,6 +19,7 @@ regex = "1.12"
 notify = "=8.2.2"
 async-channel = "2.5"
 tokio = { version = "1", features = ["time"] }
+portable-pty = "=0.9.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 icu_collator = { version = "2.4", default-features = false, features = ["compiled_data"] }

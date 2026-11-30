@@ -791,3 +791,5 @@
 - Advanced all 23 Incular Git packages to tested master `2b63060e8fdf69230f7c4aaf6ac9d40d9fbeb525`; no other locked dependencies changed. All 496 default locked tests, the locked build and formatting passed. The native desktop result is separate.
 
 - Started the right-panel terminal implementation from the pinned T3 source. The Rust model preserves a stable tab identity, T3 terminal labels and numbering, the four-session split limit, whole-group orientation, selected split and close fallbacks. Tests cover distinct host IDs and reject foreign/duplicate actions. No shell launch, terminal renderer, right-panel UI, platform comparison or end-to-end terminal claim yet.
+
+- Added a worker-side native pseudo-terminal transport using portable-pty 0.9.0. It passes input and raw output to the owned child, resizes the real terminal, exposes exit status, and reaps that child on close. Disposable Linux tests verify physical input, exact cwd, kernel-reported geometry and normal exit, plus closure of a child waiting for input. This does not yet show or launch a terminal from Butler: the controller/UI, ANSI grid, input/focus and platform screenshots are separate.

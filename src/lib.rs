@@ -23,6 +23,7 @@ pub mod landing;
 pub mod large_scroll;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod large_text;
+pub mod local_pty;
 pub mod managed_projects;
 pub mod onboarding;
 pub mod profile;
