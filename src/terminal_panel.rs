@@ -182,7 +182,7 @@ impl Panel {
         Ok(session)
     }
 
-    fn split(&self, scope: &Scope, direction: SplitDirection) {
+    pub fn split(&self, scope: &Scope, direction: SplitDirection) {
         let Some(group) = self.group(scope) else {
             return;
         };
@@ -238,6 +238,22 @@ impl Panel {
             session.focus.request_focus();
         }
         true
+    }
+
+    pub fn has_focus(&self, scope: &Scope) -> bool {
+        if !self.active.get_untracked().contains(scope) {
+            return false;
+        }
+        let group = self.sessions.borrow().get(scope).cloned();
+        group.is_some_and(|group| {
+            let id = group.tabs.borrow().active().to_owned();
+            let focused = group
+                .sessions
+                .borrow()
+                .get(&id)
+                .is_some_and(|pane| pane.focus.has_primary_focus());
+            focused
+        })
     }
 
     pub fn is_active(&self, scope: &Scope) -> bool {

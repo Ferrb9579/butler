@@ -900,6 +900,11 @@ fn application_with_services(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = right_control.filter(|_| file_panel.is_some());
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                shell_keys.set_terminal_scope(
+                    terminals.clone(),
+                    right_control.as_ref().map(|c| c.scope.clone()),
+                );
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_maximized = right_control
                     .as_ref()
                     .is_some_and(|control| control.maximized());
@@ -10020,12 +10025,25 @@ mod ui_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_split_keeps_the_existing_shell_output_and_resizes_both_kernel_views() {
+        probe_terminal_split_shortcuts(false);
+        probe_terminal_split_shortcuts(true);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn probe_terminal_split_shortcuts(custom: bool) {
         let tmp = Fixture::new();
         let state = tmp.0.join("profile");
         let root = tmp.0.join("project");
         fs::create_dir_all(&root).unwrap();
         let project = LocalProjects::new(&state).open(&root).unwrap();
         Profile::new(&state).complete_onboarding().unwrap();
+        if custom {
+            fs::write(
+                state.join("keybindings.json"),
+                r#"[{"command":"terminal.splitVertical","key":"mod+e","when":"terminalFocus"}]"#,
+            )
+            .unwrap();
+        }
         ThreadStore::new(&state)
             .save(&Conversation {
                 id: uuid::Uuid::new_v4(),
@@ -10060,7 +10078,23 @@ mod ui_tests {
                     return hit;
                 }
             }
-            panic!("Terminal output never appeared: {prefix}");
+            let (send, recv) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let labels: Vec<_> = runtime
+                    .tree()
+                    .semantics()
+                    .iter()
+                    .filter_map(|(_, n)| n.label.as_ref())
+                    .filter(|s| s.starts_with("Fixture") || s.contains("Terminal"))
+                    .cloned()
+                    .collect();
+                send.send(labels).unwrap();
+            });
+            app.process_runtime_work();
+            panic!(
+                "Terminal output never appeared: {prefix}; current fixture labels {:?}",
+                recv.try_recv().unwrap()
+            );
         };
         let send = |sim: &Simulation, label, key: &'static str, code| {
             sim.focus(label).unwrap();
@@ -10100,7 +10134,23 @@ mod ui_tests {
         });
         output(&mut app, "FixtureLine:33");
         interact_with_frames(&mut app, viewport, move |sim| {
-            sim.click("Split Terminal Vertically").unwrap();
+            sim.focus("Terminal input").unwrap();
+            let mod_key = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(mod_key).unwrap();
+            if custom {
+                sim.press_key(KeyboardKey::Character("e".into()), Code::KeyE)
+                    .unwrap();
+            } else {
+                sim.key_down(Code::ShiftLeft).unwrap();
+                sim.press_key(KeyboardKey::Character("D".into()), Code::KeyD)
+                    .unwrap();
+                sim.key_up(Code::ShiftLeft).unwrap();
+            }
+            sim.key_up(mod_key).unwrap();
             sim.focus("Terminal 2 input").unwrap();
             sim.focus("Show Terminal 2").unwrap();
         });
@@ -10129,7 +10179,16 @@ mod ui_tests {
         });
         assert_eq!(dims(output(&mut app, "FixtureSizer:")), unsplit);
         interact_with_frames(&mut app, viewport, move |sim| {
-            sim.click("Split Terminal Horizontally").unwrap();
+            sim.focus("Terminal input").unwrap();
+            let mod_key = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(mod_key).unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.key_up(mod_key).unwrap();
             sim.focus("Terminal 2 input").unwrap();
         });
         interact_with_frames(&mut app, viewport, move |sim| {

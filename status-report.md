@@ -825,3 +825,7 @@
 ### Incular pin: fde2019
 
 Pinned Incular to Git commit `fde20191d0eb37980b69aabf64fd6c1dfaacba66` and regenerated the lockfile for its new internal animation dependency. The exact locked build, formatting, and default suite passed (517 tests, 6 opt-in skipped).
+
+### Terminal split shortcut routing
+
+T3Code’s right-panel terminal uses `Mod+D` and `Mod+Shift+D` for the two split directions. Butler resolves those commands, including saved remaps, only for the focused right-panel terminal. Incular’s early focus-key route consumes the chord before the PTY; desktop hardware observers alone do not consume focused input. This prevents the Linux `Ctrl+D` EOF from reaching the original shell. Mounted fixtures used the two defaults and a saved vertical-split remap, then checked that both shells still accepted input and reported their real sizes. The locked default suite passed (517 tests, 6 opt-in skips), as did formatting and build. Terminal New and destructive close confirmation, native capture, and Windows verification remain open.

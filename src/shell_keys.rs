@@ -31,6 +31,25 @@ struct Actions {
     right_panel_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    terminal_scope: Option<(
+        crate::terminal_panel::Panel,
+        crate::right_panel_layout::Scope,
+    )>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn focused_terminal(
+    actions: &RefCell<Actions>,
+) -> Option<(
+    crate::terminal_panel::Panel,
+    crate::right_panel_layout::Scope,
+)> {
+    actions
+        .borrow()
+        .terminal_scope
+        .clone()
+        .filter(|(panel, scope)| panel.has_focus(scope))
 }
 
 /// Only the presently implemented app commands can claim a chord. The
@@ -53,6 +72,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         // The T3 catalog exposes this command without a default binding.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "rightPanel.toggleMaximized" => Some(Code::F12),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "terminal.split" | "terminal.splitVertical" => Some(Code::KeyD),
         _ => None,
     }
 }
@@ -69,6 +90,8 @@ pub struct ShellKeys {
     actions: Rc<RefCell<Actions>>,
     installed: Rc<Cell<bool>>,
     subscription: Rc<RefCell<Option<incular::core::HardwareKeySubscription>>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    terminal_subscription: Rc<RefCell<Option<FocusKeySubscription>>>,
     local_keys: LocalKeybindings,
 }
 
@@ -78,6 +101,8 @@ impl ShellKeys {
             actions: Rc::default(),
             installed: Rc::default(),
             subscription: Rc::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            terminal_subscription: Rc::default(),
             local_keys,
         }
     }
@@ -89,6 +114,9 @@ impl ShellKeys {
         let actions = self.actions.clone();
         let slot = self.subscription.clone();
         let local_keys = self.local_keys.clone();
+        let allowed = Rc::new(allowed);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let terminal_slot = self.terminal_subscription.clone();
         cx.spawn_into(async {}, move |result, runtime| {
             if result.is_err() {
                 return;
@@ -96,6 +124,71 @@ impl ShellKeys {
             let held_archive_undo = Cell::new(None);
             let defaults = shell_default_bindings();
             let bindings = RefCell::new(None::<(Rc<Vec<Rule>>, Rc<Vec<Rule>>)>);
+            let resolved_bindings = Rc::new(move || {
+                let custom = local_keys.custom_untracked();
+                let mut bindings = bindings.borrow_mut();
+                if let Some((cached, resolved)) = bindings.as_ref()
+                    && Rc::ptr_eq(cached, &custom)
+                {
+                    return Rc::clone(resolved);
+                }
+                let supported: Vec<_> = custom
+                    .iter()
+                    .filter(|rule| shell_route_code(&rule.command).is_some())
+                    .cloned()
+                    .collect();
+                let resolved = Rc::new(merge(&defaults, &supported));
+                *bindings = Some((custom, Rc::clone(&resolved)));
+                resolved
+            });
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let actions = actions.clone();
+                let resolved_bindings = resolved_bindings.clone();
+                let allowed = allowed.clone();
+                // Hardware observers still notify the focused subtree. Handle
+                // terminal commands in Flutter's early focus dispatch instead
+                // so the matched chord cannot become PTY input.
+                let terminal_listener = runtime.add_early_focus_key_handler(move |event| {
+                    let m = event.modifiers;
+                    let primary = if cfg!(target_os = "macos") {
+                        m.meta() && !m.ctrl()
+                    } else {
+                        m.ctrl() && !m.meta()
+                    };
+                    if (event.code == Code::Comma && primary && !m.shift() && !m.alt())
+                        || (event.code == Code::Escape
+                            && !m.ctrl()
+                            && !m.meta()
+                            && !m.shift()
+                            && !m.alt())
+                    {
+                        return KeyEventResult::Ignored;
+                    }
+                    let Some((panel, scope)) = focused_terminal(&actions) else {
+                        return KeyEventResult::Ignored;
+                    };
+                    let rules = resolved_bindings();
+                    let command =
+                        resolve_native(&rules, event, cfg!(target_os = "macos"), &|condition| {
+                            matches!(condition, "isDesktop" | "terminalFocus")
+                        });
+                    use butler::terminal_surface::SplitDirection;
+                    let direction = match command {
+                        Some("terminal.split") => SplitDirection::Horizontal,
+                        Some("terminal.splitVertical") => SplitDirection::Vertical,
+                        _ => return KeyEventResult::Ignored,
+                    };
+                    if !allowed(Code::KeyD) {
+                        return KeyEventResult::Ignored;
+                    }
+                    if !event.repeat {
+                        panel.split(&scope, direction);
+                    }
+                    KeyEventResult::Handled
+                });
+                *terminal_slot.borrow_mut() = Some(terminal_listener);
+            }
             let listener = runtime.add_hardware_key_handler(move |event| {
                 let modifiers = event.modifiers;
                 let primary = if cfg!(target_os = "macos") {
@@ -119,35 +212,24 @@ impl ShellKeys {
                 if event.is_composing {
                     return false;
                 }
-                let resolved = if plain_escape || settings_accelerator {
-                    None
-                } else {
-                    let custom = local_keys.custom_untracked();
-                    let mut bindings = bindings.borrow_mut();
-                    if let Some((cached, resolved)) = bindings.as_ref()
-                        && Rc::ptr_eq(cached, &custom)
-                    {
-                        Some(Rc::clone(resolved))
-                    } else {
-                        let supported: Vec<_> = custom
-                            .iter()
-                            .filter(|rule| shell_route_code(&rule.command).is_some())
-                            .cloned()
-                            .collect();
-                        let resolved = Rc::new(merge(&defaults, &supported));
-                        *bindings = Some((custom, Rc::clone(&resolved)));
-                        Some(resolved)
-                    }
-                };
+                let resolved =
+                    (!plain_escape && !settings_accelerator).then(|| resolved_bindings());
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let terminal_focus = focused_terminal(&actions).is_some();
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let terminal_focus = false;
                 let command = resolved.as_ref().and_then(|rules| {
                     resolve_native(rules, event, cfg!(target_os = "macos"), &|condition| {
-                        condition == "isDesktop"
+                        condition == "isDesktop" || condition == "terminalFocus" && terminal_focus
                     })
                 });
                 // The legacy gate is a window/page guard, not a binding.
                 // Remapping a command preserves its existing route policy.
                 if !allowed(command.and_then(shell_route_code).unwrap_or(event.code)) {
                     return false;
+                }
+                if matches!(command, Some("terminal.split" | "terminal.splitVertical")) {
+                    return false; // The early focus listener owns these commands.
                 }
                 if event.repeat {
                     return Some(event.code) == held_archive_undo.get();
@@ -253,6 +335,15 @@ impl ShellKeys {
             });
             *slot.borrow_mut() = Some(listener);
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_terminal_scope(
+        &self,
+        panel: crate::terminal_panel::Panel,
+        scope: Option<crate::right_panel_layout::Scope>,
+    ) {
+        self.actions.borrow_mut().terminal_scope = scope.map(|scope| (panel, scope));
     }
 
     pub fn set_sidebar(&self, action: impl Fn() + 'static) {
