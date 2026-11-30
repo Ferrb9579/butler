@@ -35,9 +35,10 @@ const POLL: Duration = Duration::from_millis(32);
 
 #[derive(Clone)]
 pub(crate) struct Panel {
-    sessions: Rc<RefCell<BTreeMap<Scope, Rc<Group>>>>,
+    sessions: Rc<RefCell<BTreeMap<Scope, Workspace>>>,
     changed: Signal<u64>,
     active: Signal<BTreeSet<Scope>>,
+    sequence: Rc<Cell<u64>>,
 }
 
 impl Default for Panel {
@@ -46,11 +47,19 @@ impl Default for Panel {
             sessions: Rc::new(RefCell::new(BTreeMap::new())),
             changed: Signal::new(0),
             active: Signal::new(BTreeSet::new()),
+            sequence: Rc::default(),
         }
     }
 }
 
+#[derive(Default)]
+struct Workspace {
+    groups: Vec<Rc<Group>>,
+    selected: u64,
+}
+
 struct Group {
+    key: u64,
     slot: Cell<usize>,
     tabs: RefCell<TerminalSurface>,
     sessions: RefCell<BTreeMap<String, Rc<Session>>>,
@@ -112,25 +121,71 @@ impl Panel {
     }
 
     pub fn open_after(&self, scope: Scope, slot: usize) -> std::io::Result<()> {
-        if self.activate(&scope) {
-            return Ok(());
-        }
-        let id = next_terminal_id(&[], None);
+        let id = self.next_member_id(&scope);
         let session = Self::spawn(&scope)?;
+        let key = self
+            .sequence
+            .get()
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("Terminal surface IDs exhausted"))?;
+        self.sequence.set(key);
         let group = Rc::new(Group {
+            key,
             slot: Cell::new(slot),
             tabs: RefCell::new(TerminalSurface::new(id.clone())),
             sessions: RefCell::new(BTreeMap::from([(id, session)])),
         });
-        self.sessions.borrow_mut().insert(scope.clone(), group);
+        {
+            let mut workspaces = self.sessions.borrow_mut();
+            let workspace = workspaces.entry(scope.clone()).or_default();
+            workspace.groups.push(group);
+            workspace.selected = key;
+        }
         self.activate(&scope);
         self.refresh();
         Ok(())
     }
 
+    fn next_member_id(&self, scope: &Scope) -> String {
+        let workspaces = self.sessions.borrow();
+        let ids: Vec<String> = workspaces
+            .get(scope)
+            .into_iter()
+            .flat_map(|workspace| &workspace.groups)
+            .flat_map(|group| group.tabs.borrow().members().to_vec())
+            .collect();
+        next_terminal_id(&ids.iter().map(String::as_str).collect::<Vec<_>>(), None)
+    }
+
+    fn group_untracked(&self, scope: &Scope) -> Option<Rc<Group>> {
+        let workspaces = self.sessions.borrow();
+        let workspace = workspaces.get(scope)?;
+        workspace
+            .groups
+            .iter()
+            .find(|group| group.key == workspace.selected)
+            .cloned()
+    }
+
     fn group(&self, scope: &Scope) -> Option<Rc<Group>> {
         let _ = self.changed.get();
-        self.sessions.borrow().get(scope).cloned()
+        self.group_untracked(scope)
+    }
+
+    fn select_group(&self, scope: &Scope, key: u64) -> bool {
+        {
+            let mut workspaces = self.sessions.borrow_mut();
+            let Some(workspace) = workspaces.get_mut(scope) else {
+                return false;
+            };
+            if !workspace.groups.iter().any(|group| group.key == key) {
+                return false;
+            }
+            workspace.selected = key;
+        }
+        self.activate(scope);
+        self.refresh();
+        true
     }
 
     fn refresh(&self) {
@@ -186,18 +241,10 @@ impl Panel {
         let Some(group) = self.group(scope) else {
             return;
         };
-        let id = {
-            let tabs = group.tabs.borrow();
-            if tabs.members().len() >= MAX_TERMINALS_PER_GROUP {
-                return;
-            }
-            let members = tabs
-                .members()
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            next_terminal_id(&members, None)
-        };
+        if group.tabs.borrow().members().len() >= MAX_TERMINALS_PER_GROUP {
+            return;
+        }
+        let id = self.next_member_id(scope);
         let Ok(new) = Self::spawn(scope) else { return };
         if !group.tabs.borrow_mut().split(id.clone(), direction) {
             return;
@@ -220,10 +267,29 @@ impl Panel {
         self.activate(scope);
     }
 
-    pub fn caption(&self, scope: &Scope) -> Option<String> {
-        let group = self.group(scope)?;
-        let title = group.tabs.borrow().title(None);
-        Some(title)
+    pub fn tabs(&self, scope: &Scope) -> Vec<(u64, usize, String, bool)> {
+        let _ = self.changed.get();
+        let active = self.is_active(scope);
+        let workspaces = self.sessions.borrow();
+        let Some(workspace) = workspaces.get(scope) else {
+            return Vec::new();
+        };
+        workspace
+            .groups
+            .iter()
+            .map(|group| {
+                (
+                    group.key,
+                    group.slot.get(),
+                    group.tabs.borrow().title(None),
+                    active && workspace.selected == group.key,
+                )
+            })
+            .collect()
+    }
+
+    pub fn show_tab(&self, scope: &Scope, key: u64) {
+        self.select_group(scope, key);
     }
 
     pub fn activate(&self, scope: &Scope) -> bool {
@@ -244,7 +310,7 @@ impl Panel {
         if !self.active.get_untracked().contains(scope) {
             return false;
         }
-        let group = self.sessions.borrow().get(scope).cloned();
+        let group = self.group_untracked(scope);
         group.is_some_and(|group| {
             let id = group.tabs.borrow().active().to_owned();
             let focused = group
@@ -267,21 +333,25 @@ impl Panel {
         }
     }
 
-    pub fn slot(&self, scope: &Scope) -> Option<usize> {
-        let _ = self.changed.get();
-        self.sessions
-            .borrow()
-            .get(scope)
-            .map(|session| session.slot.get())
+    pub fn has_tab(&self, scope: &Scope) -> bool {
+        self.group(scope).is_some()
     }
 
     pub fn remove_neighbor(&self, scope: &Scope, position: usize) {
-        if let Some(session) = self.sessions.borrow().get(scope) {
-            let slot = session.slot.get();
+        let workspaces = self.sessions.borrow();
+        let Some(workspace) = workspaces.get(scope) else {
+            return;
+        };
+        let mut changed = false;
+        for group in &workspace.groups {
+            let slot = group.slot.get();
             if position < slot {
-                session.slot.set(slot - 1);
-                self.changed.set(self.changed.get().wrapping_add(1));
+                group.slot.set(slot - 1);
+                changed = true;
             }
+        }
+        if changed {
+            self.refresh();
         }
     }
 
@@ -290,7 +360,7 @@ impl Panel {
         session.deadline.borrow_mut().take();
     }
 
-    fn close_selected(&self, scope: &Scope) {
+    fn close_selected(&self, scope: &Scope, close_surface: &impl Fn(u64)) {
         let Some(group) = self.group(scope) else {
             return;
         };
@@ -298,7 +368,7 @@ impl Panel {
         let closed = group.tabs.borrow_mut().close(&id);
         match closed {
             CloseMember::Unknown => {}
-            CloseMember::RemoveSurface => self.close(scope),
+            CloseMember::RemoveSurface => close_surface(group.key),
             CloseMember::Remaining => {
                 if let Some(session) = group.sessions.borrow_mut().remove(&id) {
                     Self::stop_session(&session);
@@ -309,17 +379,45 @@ impl Panel {
         }
     }
 
-    pub fn close(&self, scope: &Scope) {
-        self.deactivate(scope);
-        if let Some(group) = self.sessions.borrow_mut().remove(scope) {
-            for session in group.sessions.borrow().values() {
-                Self::stop_session(session);
+    pub fn close_tab(&self, scope: &Scope, key: u64, next_active: Option<u64>) {
+        let (group, selected) = {
+            let mut workspaces = self.sessions.borrow_mut();
+            let Some(workspace) = workspaces.get_mut(scope) else {
+                return;
+            };
+            let Some(index) = workspace.groups.iter().position(|group| group.key == key) else {
+                return;
+            };
+            let group = workspace.groups.remove(index);
+            let selected = workspace.selected == key;
+            if workspace.groups.is_empty() {
+                workspaces.remove(scope);
+            } else if selected {
+                // Keep an internal selection for future activation even
+                // when the winning visible neighbor is a file or Diff.
+                workspace.selected = workspace.groups[index.min(workspace.groups.len() - 1)].key;
             }
-            self.refresh();
+            (group, selected)
+        };
+        for session in group.sessions.borrow().values() {
+            Self::stop_session(session);
         }
+        if selected
+            && self.is_active(scope)
+            && !next_active.is_some_and(|key| self.select_group(scope, key))
+        {
+            self.deactivate(scope);
+        }
+        self.refresh();
     }
 
-    pub fn widget(&self, control: &Control, tabs: Widget) -> Option<Widget> {
+    pub fn widget(
+        &self,
+        control: &Control,
+        tabs: Widget,
+        new_terminal: impl Fn() + 'static,
+        close_surface: impl Fn(u64) + 'static,
+    ) -> Option<Widget> {
         let group = self.group(&control.scope)?;
         let model = group.tabs.borrow().clone();
         let scope = control.scope.clone();
@@ -348,21 +446,30 @@ impl Panel {
                 .into(),
         };
         let full = model.members().len() >= MAX_TERMINALS_PER_GROUP;
-        let split_button = |name, icon, direction| {
-            let panel = self.clone();
-            let scope = scope.clone();
+        let button = |name, glyph| {
             Button::with_child(
                 name,
-                crate::settings_icons::icon(icon, 13.0, Color::rgba(24, 24, 27, 230)),
+                crate::settings_icons::icon(glyph, 13.0, Color::rgba(24, 24, 27, 230)),
             )
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
                     .padding(EdgeInsets::ZERO)
-                    .fixed_size(Size::new(22.0, 22.0)),
+                    .fixed_size(Size::new(21.0, 21.0)),
             )
-            .enabled(!full)
-            .on_click(move || panel.split(&scope, direction))
+        };
+        let divider = || {
+            Container::new()
+                .width(1.0)
+                .height(16.0)
+                .color(Color::rgba(228, 228, 231, 204))
+        };
+        let split_button = |name, glyph, direction| {
+            let panel = self.clone();
+            let scope = scope.clone();
+            button(name, glyph)
+                .enabled(!full)
+                .on_click(move || panel.split(&scope, direction))
         };
         let close_panel = self.clone();
         let close_scope = scope.clone();
@@ -372,28 +479,23 @@ impl Panel {
                 "square-split-horizontal",
                 SplitDirection::Horizontal,
             )),
+            divider().into(),
             split_button(
                 "Split Terminal Vertically",
                 "square-split-vertical",
                 SplitDirection::Vertical,
             )
             .into(),
-            Button::with_child(
-                "Close active terminal",
-                crate::settings_icons::icon("trash-2", 13.0, Color::rgba(24, 24, 27, 230)),
-            )
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Ghost)
-                    .padding(EdgeInsets::ZERO)
-                    .fixed_size(Size::new(22.0, 22.0)),
-            )
-            .on_click(move || close_panel.close_selected(&close_scope))
-            .into(),
+            divider().into(),
+            button("New Terminal", "plus").on_click(new_terminal).into(),
+            divider().into(),
+            button("Close active terminal", "trash-2")
+                .on_click(move || close_panel.close_selected(&close_scope, &close_surface))
+                .into(),
         ])
+        .cross_axis_alignment(CrossAxisAlignment::Center)
         .main_axis_size(MainAxisSize::Min);
         let toolbar = Container::new()
-            .padding(EdgeInsets::all(1.0))
             .decoration(
                 BoxDecoration::new()
                     .color(Color::rgba(252, 252, 252, 255))

@@ -797,9 +797,22 @@ fn application_with_services(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = {
                     let show_terminal = |control: &right_panel_layout::Control| {
-                        terminals.slot(&control.scope)?;
+                        if !terminals.has_tab(&control.scope) {
+                            return None;
+                        }
                         let tabs = files.terminal_title(&control.scope.root, control.scope.thread);
-                        terminals.widget(control, tabs)
+                        let open = files.clone();
+                        let open_scope = control.scope.clone();
+                        let close = files.clone();
+                        let close_scope = control.scope.clone();
+                        terminals.widget(
+                            control,
+                            tabs,
+                            move || {
+                                open.open_terminal_surface(open_scope.clone());
+                            },
+                            move |key| close.close_terminal_surface(&close_scope, key),
+                        )
                     };
                     if let Some(control) = right_control
                         .as_ref()
@@ -903,6 +916,10 @@ fn application_with_services(
                 shell_keys.set_terminal_scope(
                     terminals.clone(),
                     right_control.as_ref().map(|c| c.scope.clone()),
+                    {
+                        let files = files.clone();
+                        Rc::new(move |scope| files.open_terminal_surface(scope))
+                    },
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_maximized = right_control
@@ -10203,6 +10220,145 @@ mod ui_tests {
             "{left:?}, {right:?}, {unsplit:?}"
         );
         assert!(left.1.abs_diff(right.1) <= 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_new_menu_and_shortcut_keep_independent_groups_in_one_right_panel() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Terminal groups fixture".into(),
+                reply: "A saved thread.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let window = app.primary_window();
+        let output = |app: &mut Application, prefix: &'static str| {
+            for _ in 0..180 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                app.process_runtime_work();
+                app.run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap();
+                let (send, recv) = std::sync::mpsc::channel();
+                app.dispatch(move |runtime| {
+                    let present = runtime
+                        .tree()
+                        .semantics()
+                        .iter()
+                        .any(|(_, n)| n.label.as_ref().is_some_and(|s| s.starts_with(prefix)));
+                    send.send(present).unwrap();
+                });
+                app.process_runtime_work();
+                if recv.try_recv().unwrap() {
+                    return;
+                }
+            }
+            panic!("Missing output in active terminal: {prefix}");
+        };
+        let primary = if cfg!(target_os = "macos") {
+            Code::MetaLeft
+        } else {
+            Code::ControlLeft
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Terminal groups fixture").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+        });
+        output(&mut app, "FixtureReady");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal input").unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        output(&mut app, "FixtureReply:a");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Add panel surface").unwrap();
+            sim.click("Terminal").unwrap();
+            sim.focus("Terminal 2 input").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "the first group is retained but not shown"
+            );
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        output(&mut app, "FixtureReply:b");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal 2 input").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("n".into()), Code::KeyN)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Terminal 3 input").unwrap();
+            sim.press_key(KeyboardKey::Character("c".into()), Code::KeyC)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        output(&mut app, "FixtureReply:c");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("New Terminal").unwrap();
+            sim.focus("Terminal 4 input").unwrap();
+            sim.click("Close Terminal 4").unwrap();
+            sim.focus("Terminal 3 input").unwrap();
+        });
+        output(&mut app, "FixtureReply:c");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Close Terminal 2").unwrap();
+            assert!(sim.focus("Show Terminal 2").is_err());
+            sim.focus("Terminal 3 input").unwrap();
+            sim.click("Show Terminal 1").unwrap();
+            sim.focus("Terminal input").unwrap();
+        });
+        output(&mut app, "FixtureReply:a");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Close Terminal 1").unwrap();
+            sim.focus("Terminal 3 input").unwrap();
+        });
+        output(&mut app, "FixtureReply:c");
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            sim.focus("Search project files").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.click("Show Terminal 3").unwrap();
+            sim.focus("Terminal 3 input").unwrap();
+            sim.click("Close active terminal").unwrap();
+            assert!(
+                sim.focus("Terminal input").is_err(),
+                "Files is the immediate next tab, not the other terminal"
+            );
+            sim.focus("Search project files").unwrap();
+            sim.click("Show Terminal 1").unwrap();
+            sim.focus("Terminal input").unwrap();
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -9,6 +9,14 @@ use std::{
 
 type Action = Rc<dyn Fn()>;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone)]
+struct TerminalScope {
+    panel: crate::terminal_panel::Panel,
+    scope: crate::right_panel_layout::Scope,
+    new_tab: Rc<dyn Fn(crate::right_panel_layout::Scope) -> bool>,
+}
+
 #[derive(Default)]
 struct Actions {
     sidebar: Option<Action>,
@@ -32,24 +40,16 @@ struct Actions {
     right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    terminal_scope: Option<(
-        crate::terminal_panel::Panel,
-        crate::right_panel_layout::Scope,
-    )>,
+    terminal_scope: Option<TerminalScope>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn focused_terminal(
-    actions: &RefCell<Actions>,
-) -> Option<(
-    crate::terminal_panel::Panel,
-    crate::right_panel_layout::Scope,
-)> {
+fn focused_terminal(actions: &RefCell<Actions>) -> Option<TerminalScope> {
     actions
         .borrow()
         .terminal_scope
         .clone()
-        .filter(|(panel, scope)| panel.has_focus(scope))
+        .filter(|term| term.panel.has_focus(&term.scope))
 }
 
 /// Only the presently implemented app commands can claim a chord. The
@@ -74,6 +74,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "rightPanel.toggleMaximized" => Some(Code::F12),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.split" | "terminal.splitVertical" => Some(Code::KeyD),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "terminal.new" => Some(Code::KeyN),
         _ => None,
     }
 }
@@ -165,7 +167,7 @@ impl ShellKeys {
                     {
                         return KeyEventResult::Ignored;
                     }
-                    let Some((panel, scope)) = focused_terminal(&actions) else {
+                    let Some(term) = focused_terminal(&actions) else {
                         return KeyEventResult::Ignored;
                     };
                     let rules = resolved_bindings();
@@ -174,16 +176,25 @@ impl ShellKeys {
                             matches!(condition, "isDesktop" | "terminalFocus")
                         });
                     use butler::terminal_surface::SplitDirection;
-                    let direction = match command {
-                        Some("terminal.split") => SplitDirection::Horizontal,
-                        Some("terminal.splitVertical") => SplitDirection::Vertical,
+                    let run = match command {
+                        Some("terminal.split") if allowed(Code::KeyD) => {
+                            Some(SplitDirection::Horizontal)
+                        }
+                        Some("terminal.splitVertical") if allowed(Code::KeyD) => {
+                            Some(SplitDirection::Vertical)
+                        }
+                        Some("terminal.new") if allowed(Code::KeyN) => {
+                            if !event.repeat {
+                                (term.new_tab)(term.scope);
+                            }
+                            return KeyEventResult::Handled;
+                        }
                         _ => return KeyEventResult::Ignored,
                     };
-                    if !allowed(Code::KeyD) {
-                        return KeyEventResult::Ignored;
-                    }
-                    if !event.repeat {
-                        panel.split(&scope, direction);
+                    if let Some(direction) = run
+                        && !event.repeat
+                    {
+                        term.panel.split(&term.scope, direction);
                     }
                     KeyEventResult::Handled
                 });
@@ -228,7 +239,10 @@ impl ShellKeys {
                 if !allowed(command.and_then(shell_route_code).unwrap_or(event.code)) {
                     return false;
                 }
-                if matches!(command, Some("terminal.split" | "terminal.splitVertical")) {
+                if matches!(
+                    command,
+                    Some("terminal.split" | "terminal.splitVertical" | "terminal.new")
+                ) {
                     return false; // The early focus listener owns these commands.
                 }
                 if event.repeat {
@@ -342,8 +356,13 @@ impl ShellKeys {
         &self,
         panel: crate::terminal_panel::Panel,
         scope: Option<crate::right_panel_layout::Scope>,
+        new_tab: Rc<dyn Fn(crate::right_panel_layout::Scope) -> bool>,
     ) {
-        self.actions.borrow_mut().terminal_scope = scope.map(|scope| (panel, scope));
+        self.actions.borrow_mut().terminal_scope = scope.map(|scope| TerminalScope {
+            panel,
+            scope,
+            new_tab,
+        });
     }
 
     pub fn set_sidebar(&self, action: impl Fn() + 'static) {

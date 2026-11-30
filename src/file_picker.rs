@@ -1547,6 +1547,88 @@ impl Files {
         }
     }
 
+    pub fn open_terminal_surface(&self, scope: crate::right_panel_layout::Scope) -> bool {
+        let Some(panel) = &self.terminals else {
+            return false;
+        };
+        let count = self
+            .opened
+            .get()
+            .iter()
+            .filter(|tab| tab.key.in_scope(&scope.root, Some(scope.thread)))
+            .count()
+            + usize::from(self.mixed_review.as_ref().is_some_and(|review| {
+                review
+                    .mixed_tab_position(scope.thread, &scope.root)
+                    .is_some()
+            }));
+        if panel.open_after(scope.clone(), count).is_err() {
+            return false;
+        }
+        if let Some(layout) = &self.panel_layout {
+            layout.show(&scope);
+        }
+        true
+    }
+
+    pub fn close_terminal_surface(&self, scope: &crate::right_panel_layout::Scope, key: u64) {
+        enum Neighbor {
+            File(FileKey),
+            Diff,
+            Terminal(u64),
+        }
+        let Some(panel) = &self.terminals else { return };
+        let mut entries = panel.tabs(scope);
+        if !entries
+            .iter()
+            .any(|(id, _, _, active)| *id == key && *active)
+        {
+            panel.close_tab(scope, key, None);
+            return;
+        }
+        let mut order: Vec<_> = self
+            .opened
+            .get()
+            .iter()
+            .filter(|tab| tab.key.in_scope(&scope.root, Some(scope.thread)))
+            .map(|tab| Neighbor::File(tab.key.clone()))
+            .collect();
+        if let Some((_, slot)) = self
+            .mixed_review
+            .as_ref()
+            .and_then(|review| review.mixed_tab_position(scope.thread, &scope.root))
+        {
+            order.insert(slot.min(order.len()), Neighbor::Diff);
+        }
+        entries.sort_by_key(|(_, slot, _, _)| *slot);
+        for (offset, (id, slot, _, _)) in entries.into_iter().enumerate() {
+            order.insert((slot + offset).min(order.len()), Neighbor::Terminal(id));
+        }
+        let Some(index) = order
+            .iter()
+            .position(|tab| matches!(tab, Neighbor::Terminal(id) if *id == key))
+        else {
+            return;
+        };
+        order.remove(index);
+        let next_index = index.min(order.len().saturating_sub(1));
+        let next = order.into_iter().nth(next_index);
+        let next_terminal = match next.as_ref() {
+            Some(Neighbor::Terminal(id)) => Some(*id),
+            _ => None,
+        };
+        panel.close_tab(scope, key, next_terminal);
+        match next {
+            Some(Neighbor::File(key)) => self.select_file(key),
+            Some(Neighbor::Diff) => {
+                if let Some(review) = &self.mixed_review {
+                    review.switch_mixed_tab(scope.thread, &scope.root, true);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn terminal_title(&self, root: &Path, thread: uuid::Uuid) -> Widget {
         let tabs = self
             .opened
@@ -1801,12 +1883,14 @@ impl Files {
                     root: root.to_owned(),
                     thread,
                 };
-                if let Some(slot) = panel.slot(&scope) {
-                    let focused = panel.is_active(&scope);
+                let mut terminal_tabs = panel.tabs(&scope);
+                terminal_tabs.sort_by_key(|(_, slot, _, _)| *slot);
+                for (offset, (key, slot, caption, focused)) in terminal_tabs.into_iter().enumerate()
+                {
                     let activate = panel.clone();
-                    let close = panel.clone();
+                    let close = self.clone();
                     let select_scope = scope.clone();
-                    let caption = panel.caption(&scope).expect("terminal group exists");
+                    let close_scope = scope.clone();
                     let tab = Self::panel_surface_tab(
                         focused,
                         (
@@ -1817,11 +1901,11 @@ impl Files {
                         ),
                         icon("square-terminal", 12.0, if focused { INK } else { MUTED }),
                         move || {
-                            activate.activate(&select_scope);
+                            activate.show_tab(&select_scope, key);
                         },
-                        move || close.close(&scope),
+                        move || close.close_terminal_surface(&close_scope, key),
                     );
-                    tab_buttons.insert(slot.min(tab_buttons.len()), tab);
+                    tab_buttons.insert((slot + offset).min(tab_buttons.len()), tab);
                 }
             }
             tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
@@ -2586,8 +2670,7 @@ impl Files {
                         .alignment(Alignment::CENTER_LEFT),
                 )
             };
-            let choose_terminal = state.terminals.as_ref().map(|panel| {
-                let panel = panel.clone();
+            let choose_terminal = state.terminals.as_ref().map(|_| {
                 let close = close.clone();
                 let state = state.clone();
                 let scope = crate::right_panel_layout::Scope {
@@ -2595,16 +2678,7 @@ impl Files {
                     thread,
                 };
                 Rc::new(move || {
-                    let count = state
-                        .opened
-                        .get()
-                        .iter()
-                        .filter(|tab| tab.key.in_scope(&scope.root, Some(thread)))
-                        .count()
-                        + usize::from(state.mixed_review.as_ref().is_some_and(|review| {
-                            review.mixed_tab_position(thread, &scope.root).is_some()
-                        }));
-                    if panel.open_after(scope.clone(), count).is_ok() {
+                    if state.open_terminal_surface(scope.clone()) {
                         close.close();
                     }
                 }) as Rc<dyn Fn()>
