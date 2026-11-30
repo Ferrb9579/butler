@@ -2016,6 +2016,8 @@ impl Files {
                             ) == Some('f') =>
                         {
                             choose();
+                            restore_ring.set(true);
+                            trigger.request_focus();
                             KeyEventResult::Handled
                         }
                         KeyboardKey::Character(key)
@@ -2035,6 +2037,8 @@ impl Files {
                         ) && focus.has_primary_focus() =>
                         {
                             choose();
+                            restore_ring.set(true);
+                            trigger.request_focus();
                             KeyEventResult::Handled
                         }
                         KeyboardKey::Named(NamedKey::Escape) => {

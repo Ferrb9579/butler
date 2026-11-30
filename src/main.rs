@@ -8874,7 +8874,46 @@ mod ui_tests {
         assert!(bounds.contains(Offset::new(893.0, 20.0)), "{bounds:?}");
         interact_with_frames(&mut app, viewport, |sim| {
             sim.click_at(Offset::new(893.0, 20.0)).unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let visible = |label| {
+                runtime
+                    .tree()
+                    .semantics()
+                    .iter()
+                    .any(|(_, node)| node.label.as_deref() == Some(label))
+            };
+            send.send((
+                visible("Show files"),
+                visible("Show file: src/project-note.txt"),
+                visible("Files"),
+            ))
+            .unwrap();
+        });
+        app.process_runtime_work();
+        assert_eq!(receive.try_recv().unwrap(), (true, true, false));
+        let (display, _) = app
+            .run_window_frame_at(
+                app.primary_window(),
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        use incular::rendering::PaintCommand;
+        assert!(display.commands().iter().any(|command| matches!(
+            command, PaintCommand::Border { rrect, border } if rrect.rect.size == Size::new(18.0, 18.0)
+                && border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
+        )), "using F to add Files gives the plus its keyboard ring");
+        interact_with_frames(&mut app, viewport, |sim| {
+            // No extra click or focus dispatch should be needed to reopen.
+            sim.press(Code::Enter).unwrap();
             sim.focus("Files").unwrap();
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("Files").is_err());
         });
     }
 
