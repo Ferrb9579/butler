@@ -979,3 +979,4 @@ Added hover hints to the terminal split, new and close controls. They show the c
 
 - Added a Linux desktop probe that opens the same GIF through each real app's file picker, requires the correct breadcrumb plus both independently observed 12×8 frame colors, and checks matching workspace manifests before writing separate frame diffs. A missing app, frame, file identity or receipt leaves an explicit unverified flag.
 - Local Bash replay passed both positive frames and rejected a wrong breadcrumb, missing frame, one-pixel hole, off-lane decoy and mismatched or absent GIF receipt. This validates the gate, not live screenshots; native results are pending on the exact commit.
+- Updated to exact Incular Git revision `7fa725a5c7d8ff2810651688c3d46add59fad4e6`. It includes upstream keyed reorder retention and accessibility work. Butler's locked build, 537 default tests, and both synthetic desktop capture replays passed; the build does not establish new T3Code drag parity.
