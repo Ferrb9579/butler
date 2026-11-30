@@ -841,3 +841,7 @@ Translated the pinned reference’s Add → Terminal, focused `Mod+N`, and in-pa
 ### Incular pin: 8649a6a
 
 Updated Butler to Git master commit `8649a6adde130d3f5f1119d6d10eed342a6e02d4` as observed at this checkpoint. Only the locked Git revision changed. The same complete default suite, locked build and format check passed at this exact dependency revision (518 tests, 6 opt-in skips).
+
+### Terminal close confirmation
+
+The pinned reference uses its shared destructive alert for the close button, terminal tab close, and Terminal: Close chord. Butler reuses the same alert geometry already translated for Archive, defaults to Cancel, and captures the exact member process or complete group. Escape, initial Enter, and Cancel preserve the shell; explicit Confirm stops the selected shell(s) and clears only their history. Focused Mod+W targets a member, while a right-panel surface close targets the group. Mounted real-shell fixtures checked single/multiple copy, cancellation, explicit close, restored geometry/output, and mixed Files fallback. Locked build/format and 518 default tests passed, 6 opt-in skipped. The editable General preference and native terminal-dialog screenshots are still pending.

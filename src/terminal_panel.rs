@@ -39,6 +39,7 @@ pub(crate) struct Panel {
     changed: Signal<u64>,
     active: Signal<BTreeSet<Scope>>,
     sequence: Rc<Cell<u64>>,
+    pending_close: Signal<Option<CloseRequest>>,
 }
 
 impl Default for Panel {
@@ -48,6 +49,7 @@ impl Default for Panel {
             changed: Signal::new(0),
             active: Signal::new(BTreeSet::new()),
             sequence: Rc::default(),
+            pending_close: Signal::new(None),
         }
     }
 }
@@ -63,6 +65,22 @@ struct Group {
     slot: Cell<usize>,
     tabs: RefCell<TerminalSurface>,
     sessions: RefCell<BTreeMap<String, Rc<Session>>>,
+}
+
+#[derive(Clone)]
+enum CloseTarget {
+    Tab,
+    Member { id: String, session: Rc<Session> },
+}
+
+#[derive(Clone)]
+struct CloseRequest {
+    scope: Scope,
+    key: u64,
+    target: CloseTarget,
+    labels: Vec<String>,
+    cancel: FocusNode,
+    confirm: FocusNode,
 }
 
 struct Session {
@@ -360,23 +378,155 @@ impl Panel {
         session.deadline.borrow_mut().take();
     }
 
-    fn close_selected(&self, scope: &Scope, close_surface: &impl Fn(u64)) {
-        let Some(group) = self.group(scope) else {
-            return;
+    pub fn close_is_pending(&self) -> bool {
+        self.pending_close.get_untracked().is_some()
+    }
+
+    fn request_close(&self, scope: &Scope, key: u64, target: CloseTarget) -> bool {
+        if self.close_is_pending() {
+            return true;
+        }
+        let workspaces = self.sessions.borrow();
+        let Some(group) = workspaces
+            .get(scope)
+            .and_then(|workspace| workspace.groups.iter().find(|group| group.key == key))
+        else {
+            return false;
+        };
+        let labels = match &target {
+            CloseTarget::Tab => group
+                .tabs
+                .borrow()
+                .members()
+                .iter()
+                .map(|id| terminal_label(id))
+                .collect(),
+            CloseTarget::Member { id, .. } => vec![terminal_label(id)],
+        };
+        let cancel = FocusNode::new();
+        cancel.request_focus();
+        self.pending_close.update(|slot| {
+            *slot = Some(CloseRequest {
+                scope: scope.clone(),
+                key,
+                target,
+                labels,
+                cancel,
+                confirm: FocusNode::new(),
+            })
+        });
+        true
+    }
+
+    pub fn request_close_tab(&self, scope: &Scope, key: u64) -> bool {
+        self.request_close(scope, key, CloseTarget::Tab)
+    }
+
+    pub fn request_close_active_tab(&self, scope: &Scope) -> bool {
+        self.is_active(scope)
+            && self
+                .group_untracked(scope)
+                .is_some_and(|group| self.request_close_tab(scope, group.key))
+    }
+
+    pub fn request_close_member(&self, scope: &Scope) -> bool {
+        let Some(group) = self.group_untracked(scope) else {
+            return false;
         };
         let id = group.tabs.borrow().active().to_owned();
+        let Some(session) = group.sessions.borrow().get(&id).cloned() else {
+            return false;
+        };
+        self.request_close(scope, group.key, CloseTarget::Member { id, session })
+    }
+
+    fn cancel_close(&self) {
+        if let Some(request) = self.pending_close.get_untracked() {
+            self.pending_close.update(|slot| *slot = None);
+            if self.is_active(&request.scope) {
+                self.activate(&request.scope);
+            }
+        }
+    }
+
+    fn complete_close(&self, close_surface: &impl Fn(&Scope, u64)) {
+        let Some(request) = self.pending_close.get_untracked() else {
+            return;
+        };
+        self.pending_close.update(|slot| *slot = None);
+        let CloseRequest {
+            scope, key, target, ..
+        } = request;
+        let CloseTarget::Member { id, session } = target else {
+            close_surface(&scope, key);
+            return;
+        };
+        let group = self.sessions.borrow().get(&scope).and_then(|workspace| {
+            workspace
+                .groups
+                .iter()
+                .find(|group| group.key == key)
+                .cloned()
+        });
+        let Some(group) = group else { return };
+        if !group
+            .sessions
+            .borrow()
+            .get(&id)
+            .is_some_and(|actual| Rc::ptr_eq(actual, &session))
+        {
+            return;
+        }
         let closed = group.tabs.borrow_mut().close(&id);
         match closed {
             CloseMember::Unknown => {}
-            CloseMember::RemoveSurface => close_surface(group.key),
+            CloseMember::RemoveSurface => close_surface(&scope, key),
             CloseMember::Remaining => {
                 if let Some(session) = group.sessions.borrow_mut().remove(&id) {
                     Self::stop_session(&session);
                 }
-                self.activate(scope);
+                self.activate(&scope);
                 self.refresh();
             }
         }
+    }
+
+    pub fn confirmation_overlay(
+        &self,
+        underneath: Widget,
+        close_surface: impl Fn(&Scope, u64) + 'static,
+    ) -> Widget {
+        let Some(request) = self.pending_close.get() else {
+            return underneath;
+        };
+        let (title, detail) = if let [label] = request.labels.as_slice() {
+            (
+                format!("Close terminal \"{label}\"?"),
+                "This stops the running process and clears its history.".into(),
+            )
+        } else {
+            let labels = request
+                .labels
+                .iter()
+                .map(|label| format!("\"{label}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                format!("Close {} terminals?", request.labels.len()),
+                format!("This stops their running processes and clears their histories: {labels}."),
+            )
+        };
+        let cancel = self.clone();
+        let confirm = self.clone();
+        crate::archive_settings::destructive_confirmation_overlay(
+            underneath,
+            title,
+            detail,
+            request.cancel,
+            request.confirm,
+            Rc::new(move || cancel.cancel_close()),
+            Rc::new(move || confirm.complete_close(&close_surface)),
+        )
     }
 
     pub fn close_tab(&self, scope: &Scope, key: u64, next_active: Option<u64>) {
@@ -416,7 +566,6 @@ impl Panel {
         control: &Control,
         tabs: Widget,
         new_terminal: impl Fn() + 'static,
-        close_surface: impl Fn(u64) + 'static,
     ) -> Option<Widget> {
         let group = self.group(&control.scope)?;
         let model = group.tabs.borrow().clone();
@@ -490,7 +639,9 @@ impl Panel {
             button("New Terminal", "plus").on_click(new_terminal).into(),
             divider().into(),
             button("Close active terminal", "trash-2")
-                .on_click(move || close_panel.close_selected(&close_scope, &close_surface))
+                .on_click(move || {
+                    close_panel.request_close_member(&close_scope);
+                })
                 .into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)

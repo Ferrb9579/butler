@@ -319,8 +319,12 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_modal_dismiss({
         let session = commit_session.clone();
+        let terminals = terminals.clone();
         move || {
-            if session.is_open() {
+            if terminals.close_is_pending() {
+                // The shared alert consumes Escape in the focus route.
+                true
+            } else if session.is_open() {
                 session.close();
                 true
             } else {
@@ -344,10 +348,12 @@ fn application_with_services(
         let command_busy = project_busy.clone();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_commit = commit_session.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let command_terminals = terminals.clone();
         local_keys.install(cx);
         shell_keys.install(cx, move |code| {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if command_commit.is_open() {
+            if command_commit.is_open() || command_terminals.close_is_pending() {
                 return code == Code::Escape;
             }
             let picker = command_picker.get();
@@ -803,16 +809,9 @@ fn application_with_services(
                         let tabs = files.terminal_title(&control.scope.root, control.scope.thread);
                         let open = files.clone();
                         let open_scope = control.scope.clone();
-                        let close = files.clone();
-                        let close_scope = control.scope.clone();
-                        terminals.widget(
-                            control,
-                            tabs,
-                            move || {
-                                open.open_terminal_surface(open_scope.clone());
-                            },
-                            move |key| close.close_terminal_surface(&close_scope, key),
-                        )
+                        terminals.widget(control, tabs, move || {
+                            open.open_terminal_surface(open_scope.clone());
+                        })
                     };
                     if let Some(control) = right_control
                         .as_ref()
@@ -961,6 +960,7 @@ fn application_with_services(
                     let review = diff_panel.clone();
                     let file_views = files.clone();
                     let layout = right_layout.clone();
+                    let close_terminal = terminals.clone();
                     let close: Rc<dyn Fn() -> bool> = Rc::new(move || {
                         if !active
                             .get()
@@ -983,6 +983,12 @@ fn application_with_services(
                         if let Some(turn) = selection
                             && turn.workspace == Workspace::Local(expected_root.clone())
                         {
+                            if close_terminal.request_close_active_tab(&right_panel_layout::Scope {
+                                root: expected_root.clone(),
+                                thread: turn.id,
+                            }) {
+                                return true;
+                            }
                             match review.mixed_tab_in(turn.id, &expected_root) {
                                 Some(true) => {
                                     return file_views.close_mixed_diff(&expected_root, turn.id);
@@ -2060,6 +2066,13 @@ fn application_with_services(
             } else {
                 desktop
             }
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let root = {
+            let close = files.clone();
+            terminals.confirmation_overlay(root, move |scope, key| {
+                close.close_terminal_surface(scope, key)
+            })
         };
         Directionality::new(TextDirection::Ltr, root).into()
     })?;
@@ -10010,6 +10023,7 @@ mod ui_tests {
             sim.click("Show Terminal 1").unwrap();
             sim.focus("FixtureReply:x").unwrap();
             sim.click("Close Terminal 1").unwrap();
+            sim.click("Confirm").unwrap();
             sim.focus("Show files").unwrap();
             sim.click("Add panel surface").unwrap();
             sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
@@ -10032,6 +10046,7 @@ mod ui_tests {
             sim.click("Show Terminal 1").unwrap();
             sim.focus("Terminal input").unwrap();
             sim.click("Close Terminal 1").unwrap();
+            sim.click("Confirm").unwrap();
             assert!(
                 sim.focus("Terminal input").is_err(),
                 "Close removes the scoped surface"
@@ -10186,7 +10201,24 @@ mod ui_tests {
         assert_eq!((first.1, second.1), (unsplit.1, unsplit.1));
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.focus("Terminal 2 input").unwrap();
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("w".into()), Code::KeyW)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Close terminal \"Terminal 2\"?").unwrap();
+            sim.press(Code::Escape).unwrap();
+            sim.focus("Terminal 2 input").unwrap();
             sim.click("Close active terminal").unwrap();
+            // The destructive button is not the initial focus target.
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Terminal 2 input").unwrap();
+            sim.click("Close active terminal").unwrap();
+            sim.click("Confirm").unwrap();
             assert!(sim.focus("Terminal 2 input").is_err());
             sim.focus("Terminal input").unwrap();
         });
@@ -10220,6 +10252,16 @@ mod ui_tests {
             "{left:?}, {right:?}, {unsplit:?}"
         );
         assert!(left.1.abs_diff(right.1) <= 1);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Close Terminal 2").unwrap();
+            sim.focus("Close 2 terminals?").unwrap();
+            sim.click("Cancel").unwrap();
+            sim.focus("Terminal 2 input").unwrap();
+            sim.click("Close Terminal 2").unwrap();
+            sim.click("Confirm").unwrap();
+            assert!(sim.focus("Terminal 2 input").is_err());
+            assert!(sim.focus("Terminal input").is_err());
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -10323,11 +10365,13 @@ mod ui_tests {
             sim.click("New Terminal").unwrap();
             sim.focus("Terminal 4 input").unwrap();
             sim.click("Close Terminal 4").unwrap();
+            sim.click("Confirm").unwrap();
             sim.focus("Terminal 3 input").unwrap();
         });
         output(&mut app, "FixtureReply:c");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Close Terminal 2").unwrap();
+            sim.click("Confirm").unwrap();
             assert!(sim.focus("Show Terminal 2").is_err());
             sim.focus("Terminal 3 input").unwrap();
             sim.click("Show Terminal 1").unwrap();
@@ -10336,6 +10380,7 @@ mod ui_tests {
         output(&mut app, "FixtureReply:a");
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Close Terminal 1").unwrap();
+            sim.click("Confirm").unwrap();
             sim.focus("Terminal 3 input").unwrap();
         });
         output(&mut app, "FixtureReply:c");
@@ -10351,6 +10396,7 @@ mod ui_tests {
             sim.click("Show Terminal 3").unwrap();
             sim.focus("Terminal 3 input").unwrap();
             sim.click("Close active terminal").unwrap();
+            sim.click("Confirm").unwrap();
             assert!(
                 sim.focus("Terminal input").is_err(),
                 "Files is the immediate next tab, not the other terminal"

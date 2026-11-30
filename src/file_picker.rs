@@ -1888,7 +1888,7 @@ impl Files {
                 for (offset, (key, slot, caption, focused)) in terminal_tabs.into_iter().enumerate()
                 {
                     let activate = panel.clone();
-                    let close = self.clone();
+                    let close = panel.clone();
                     let select_scope = scope.clone();
                     let close_scope = scope.clone();
                     let tab = Self::panel_surface_tab(
@@ -1903,7 +1903,9 @@ impl Files {
                         move || {
                             activate.show_tab(&select_scope, key);
                         },
-                        move || close.close_terminal_surface(&close_scope, key),
+                        move || {
+                            close.request_close_tab(&close_scope, key);
+                        },
                     );
                     tab_buttons.insert((slot + offset).min(tab_buttons.len()), tab);
                 }

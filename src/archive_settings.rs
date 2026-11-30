@@ -475,291 +475,18 @@ impl Archive {
         let Some(row) = self.pending_delete.get() else {
             return underneath;
         };
-        let source = self.clone();
+        let title = format!("Delete thread \"{}\"?", row.thread.summary.title);
         let dismiss = self.clone();
-        let cancel_focus = self.cancel_focus.get();
-        let confirm_focus = self.confirm_focus.get();
-        let cancel_ring = Signal::new(false);
-        let confirm_ring = Signal::new(false);
-        let dialog = LayoutBuilder::new(move |_, viewport| {
-            let narrow = viewport.max_width() < 640.0;
-            let width = if narrow {
-                viewport.max_width()
-            } else {
-                (viewport.max_width() - 32.0).clamp(0.0, 512.0)
-            };
-            let radius = if narrow { 0.0 } else { 16.0 };
-            let button_size = if narrow { 16.0 } else { 14.0 };
-            let button_line = if narrow { 24.0 } else { 20.0 };
-            let button_height = if narrow { 36.0 } else { 32.0 };
-            let heading_alignment = if narrow {
-                TextAlign::Center
-            } else {
-                TextAlign::Start
-            };
-            let copy = format!("Delete thread \"{}\"?", row.thread.summary.title);
-            let description = "This permanently clears conversation history for this thread.";
-            let cancel_action = source.clone();
-            let safe_key = source.clone();
-            let confirm_action = source.clone();
-            let confirm_by_key = source.clone();
-            let confirmed = row.clone();
-            let confirmed_by_key = row.clone();
-            let cancel = Button::with_child(
-                "Cancel",
-                text("Cancel", button_size, button_line, FontWeight::W500, INK),
-            )
-            .style(
-                ButtonStyle::new()
-                    .height(button_height)
-                    .padding(EdgeInsets::symmetric(11.0, 0.0)),
-            )
-            .on_click(move || cancel_action.cancel_delete());
-            // The reference gives initial focus to Cancel.
-            let cancel_ring_state = cancel_ring.clone();
-            let cancel = Focus::new(confirmation_focus_ring(
-                cancel,
-                cancel_ring.clone(),
-                "cancel",
-            ))
-            .node(cancel_focus.clone())
-            .on_focus_change(move |focused| {
-                if cancel_ring_state.set(focused) {
-                    archive_focus_probe("focus", "cancel", focused);
-                }
-            })
-            .autofocus(true)
-            .descendants_are_focusable(false)
-            .include_semantics(false)
-            .on_key_event(move |node, event| {
-                use incular::gestures::KeyEventResult;
-                if node.has_primary_focus()
-                    && event.state.is_down()
-                    && !event.is_composing
-                    && !event.repeat
-                    && event.modifiers.is_empty()
-                    && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
-                {
-                    safe_key.cancel_delete();
-                    KeyEventResult::Handled
-                } else {
-                    KeyEventResult::Ignored
-                }
-            });
-            let confirm = Button::with_child(
-                "Confirm",
-                text(
-                    "Confirm",
-                    button_size,
-                    button_line,
-                    FontWeight::W500,
-                    Color::WHITE,
-                ),
-            )
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Destructive)
-                    // Light mode --destructive maps to Tailwind red-500.
-                    .background(DESTRUCTIVE)
-                    .height(button_height)
-                    .padding(EdgeInsets::symmetric(11.0, 0.0)),
-            )
-            .on_click(move || confirm_action.confirm_delete(&confirmed));
-            let confirm_ring_state = confirm_ring.clone();
-            let confirm = Focus::new(confirmation_focus_ring(
-                confirm,
-                confirm_ring.clone(),
-                "confirm",
-            ))
-            .node(confirm_focus.clone())
-            .on_focus_change(move |focused| {
-                if confirm_ring_state.set(focused) {
-                    archive_focus_probe("focus", "confirm", focused);
-                }
-            })
-            .descendants_are_focusable(false)
-            .include_semantics(false)
-            .on_key_event(move |node, event| {
-                use incular::gestures::KeyEventResult;
-                if node.has_primary_focus()
-                    && event.state.is_down()
-                    && !event.is_composing
-                    && !event.repeat
-                    && event.modifiers.is_empty()
-                    && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
-                {
-                    confirm_by_key.confirm_delete(&confirmed_by_key);
-                    KeyEventResult::Handled
-                } else {
-                    KeyEventResult::Ignored
-                }
-            });
-            let buttons: Widget = if narrow {
-                Stack::new([
-                    Positioned::new(cancel)
-                        .left(0.0)
-                        .right(0.0)
-                        .bottom(0.0)
-                        .height(button_height),
-                    Positioned::new(confirm)
-                        .left(0.0)
-                        .right(0.0)
-                        .top(0.0)
-                        .height(button_height),
-                ])
-                .into()
-            } else {
-                Row::new([
-                    Spacer::new().into(),
-                    Widget::from(cancel),
-                    Widget::from(confirm),
-                ])
-                .spacing(8.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .into()
-            };
-            let footer_body = Container::new()
-                .height(if narrow { 112.0 } else { 64.0 })
-                .padding(EdgeInsets::symmetric(24.0, 16.0))
-                .child(buttons);
-            let footer = Container::new()
-                .color(Color::rgba(250, 250, 250, 184))
-                .child(
-                    Column::new([
-                        // AlertDialogFooter uses the full light --border, not
-                        // the lower-contrast Archive group divider.
-                        Widget::from(SizedBox::new().height(1.0).child(
-                            ColoredBox::empty(Color::rgba(228, 228, 231, 255)).is_anti_alias(false),
-                        )),
-                        Widget::from(footer_body),
-                    ])
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .main_axis_size(MainAxisSize::Min),
-                );
-            let header = Container::new()
-                .padding(EdgeInsets::from_ltrb(
-                    24.0,
-                    24.0,
-                    24.0,
-                    if narrow { 16.0 } else { 24.0 },
-                ))
-                .child(
-                    Column::new([
-                        styled_text(&copy, 20.0, 27.5, FontWeight::W600, INK)
-                            .align(heading_alignment),
-                        styled_text(description, 14.0, 20.0, FontWeight::W400, MUTED)
-                            .align(heading_alignment),
-                    ])
-                    .spacing(8.0)
-                    .main_axis_size(MainAxisSize::Min)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                );
-            // CSS dialog-glass fills its entire border box, including the
-            // translucent pixels under the edge. The insets are inside the fill.
-            let border_insets = if narrow {
-                EdgeInsets::from_ltrb(0.0, 1.0, 0.0, 0.0)
-            } else {
-                EdgeInsets::all(1.0)
-            };
-            let glass = BackdropFilter::image_filter(
-                ImageFilter::compose(
-                    ImageFilter::color(ColorFilter::saturation(1.14)),
-                    ImageFilter::blur(12.0, 12.0),
-                ),
-                Container::new()
-                    .color(Color::rgba(252, 252, 252, 204))
-                    .padding(border_insets)
-                    .child(
-                        Column::new([Widget::from(header), Widget::from(footer)])
-                            .main_axis_size(MainAxisSize::Min)
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                    ),
-            )
-            .expect("supported reference dialog effects");
-            let edge = BorderSide::solid(Color::rgba(24, 24, 27, 26), 1.0);
-            let border = if narrow {
-                // DIALOG_MOBILE_SHEET_CLASS drops the lateral and bottom borders.
-                Border::only(edge, BorderSide::NONE, BorderSide::NONE, BorderSide::NONE)
-            } else {
-                Border::all(edge)
-            };
-            let content = Container::new().width(width).child(
-                DecoratedBox::new(ClipRRect::new(radius, glass))
-                    .position(DecorationPosition::Foreground)
-                    .decoration(
-                        BoxDecoration::new()
-                            .border_radius(BorderRadius::circular(radius))
-                            .border(border),
-                    ),
-            );
-            let surface: Widget = if narrow {
-                content.into()
-            } else {
-                let shadow = Container::new().decoration(
-                    BoxDecoration::new()
-                        .border_radius(BorderRadius::circular(radius))
-                        .box_shadow([BoxShadow::new(
-                            Color::rgba(0, 0, 0, 166),
-                            Offset::new(0.0, 24.0),
-                            css_shadow_blur_radius(64.0),
-                            -24.0,
-                        )]),
-                );
-                let shadow = ClipPath::new(Path::builder().build(), shadow)
-                    .custom_clipper(crate::ui::OutsideDialog);
-                Stack::new([
-                    Widget::from(Positioned::fill(IgnorePointer::new(shadow))),
-                    Widget::from(content),
-                ])
-                .clip_behavior(incular::config::Clip::None)
-                .into()
-            };
-            let focus =
-                FocusScope::new(GestureDetector::new(surface).behavior(HitTestBehavior::Opaque))
-                    .widget_order()
-                    .include_semantics(false);
-            let labelled = incular::widgets::Semantics::new(focus)
-                .container(true)
-                .explicit_child_nodes(true)
-                .role(SemanticRole::AlertDialog)
-                .label(copy)
-                .hint(description);
-            let scrim =
-                GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 153)))
-                    .behavior(HitTestBehavior::Opaque);
-            Stack::new([
-                Widget::from(
-                    Focus::new(underneath.clone())
-                        .can_request_focus(false)
-                        .descendants_are_focusable(false)
-                        .include_semantics(false),
-                ),
-                Widget::from(BackdropFilter::blur(4.0, scrim)),
-                BlockSemantics::new(
-                    Container::new()
-                        .alignment(if narrow {
-                            Alignment::BOTTOM_CENTER
-                        } else {
-                            Alignment::CENTER
-                        })
-                        .child(labelled),
-                )
-                .into(),
-            ])
-            .fit(StackFit::Expand)
-            .into()
-        });
-        KeyboardListener::new(dialog)
-            .include_semantics(false)
-            .on_key(move |event| {
-                if event.state.is_down() && event.code == Code::Escape && !event.is_composing {
-                    dismiss.cancel_delete();
-                    true
-                } else {
-                    false
-                }
-            })
-            .into()
+        let confirm = self.clone();
+        destructive_confirmation_overlay(
+            underneath,
+            title,
+            "This permanently clears conversation history for this thread.".into(),
+            self.cancel_focus.get(),
+            self.confirm_focus.get(),
+            Rc::new(move || dismiss.cancel_delete()),
+            Rc::new(move || confirm.confirm_delete(&row)),
+        )
     }
 
     fn loaded(&self) -> (Snapshot, Option<String>, bool) {
@@ -1064,6 +791,293 @@ struct ScopeOption {
     secondary: Option<String>,
     search_key: String,
     icon: Option<Widget>,
+}
+
+pub(crate) fn destructive_confirmation_overlay(
+    underneath: Widget,
+    copy: String,
+    description: String,
+    cancel_focus: FocusNode,
+    confirm_focus: FocusNode,
+    cancel: Rc<dyn Fn()>,
+    confirm: Rc<dyn Fn()>,
+) -> Widget {
+    let cancel_ring = Signal::new(false);
+    let confirm_ring = Signal::new(false);
+    let dismiss = cancel.clone();
+    let dialog = LayoutBuilder::new(move |_, viewport| {
+        let narrow = viewport.max_width() < 640.0;
+        let width = if narrow {
+            viewport.max_width()
+        } else {
+            (viewport.max_width() - 32.0).clamp(0.0, 512.0)
+        };
+        let radius = if narrow { 0.0 } else { 16.0 };
+        let button_size = if narrow { 16.0 } else { 14.0 };
+        let button_line = if narrow { 24.0 } else { 20.0 };
+        let button_height = if narrow { 36.0 } else { 32.0 };
+        let heading_alignment = if narrow {
+            TextAlign::Center
+        } else {
+            TextAlign::Start
+        };
+        let cancel_action = cancel.clone();
+        let safe_key = cancel.clone();
+        let confirm_action = confirm.clone();
+        let confirm_by_key = confirm.clone();
+        let cancel = Button::with_child(
+            "Cancel",
+            text("Cancel", button_size, button_line, FontWeight::W500, INK),
+        )
+        .style(
+            ButtonStyle::new()
+                .height(button_height)
+                .padding(EdgeInsets::symmetric(11.0, 0.0)),
+        )
+        .on_click(move || cancel_action());
+        // The reference gives initial focus to Cancel.
+        let cancel_ring_state = cancel_ring.clone();
+        let cancel = Focus::new(confirmation_focus_ring(
+            cancel,
+            cancel_ring.clone(),
+            "cancel",
+        ))
+        .node(cancel_focus.clone())
+        .on_focus_change(move |focused| {
+            if cancel_ring_state.set(focused) {
+                archive_focus_probe("focus", "cancel", focused);
+            }
+        })
+        .autofocus(true)
+        .descendants_are_focusable(false)
+        .include_semantics(false)
+        .on_key_event(move |node, event| {
+            use incular::gestures::KeyEventResult;
+            if node.has_primary_focus()
+                && event.state.is_down()
+                && !event.is_composing
+                && !event.repeat
+                && event.modifiers.is_empty()
+                && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+            {
+                safe_key();
+                KeyEventResult::Handled
+            } else {
+                KeyEventResult::Ignored
+            }
+        });
+        let confirm = Button::with_child(
+            "Confirm",
+            text(
+                "Confirm",
+                button_size,
+                button_line,
+                FontWeight::W500,
+                Color::WHITE,
+            ),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Destructive)
+                // Light mode --destructive maps to Tailwind red-500.
+                .background(DESTRUCTIVE)
+                .height(button_height)
+                .padding(EdgeInsets::symmetric(11.0, 0.0)),
+        )
+        .on_click(move || confirm_action());
+        let confirm_ring_state = confirm_ring.clone();
+        let confirm = Focus::new(confirmation_focus_ring(
+            confirm,
+            confirm_ring.clone(),
+            "confirm",
+        ))
+        .node(confirm_focus.clone())
+        .on_focus_change(move |focused| {
+            if confirm_ring_state.set(focused) {
+                archive_focus_probe("focus", "confirm", focused);
+            }
+        })
+        .descendants_are_focusable(false)
+        .include_semantics(false)
+        .on_key_event(move |node, event| {
+            use incular::gestures::KeyEventResult;
+            if node.has_primary_focus()
+                && event.state.is_down()
+                && !event.is_composing
+                && !event.repeat
+                && event.modifiers.is_empty()
+                && matches!(event.code, Code::Enter | Code::NumpadEnter | Code::Space)
+            {
+                confirm_by_key();
+                KeyEventResult::Handled
+            } else {
+                KeyEventResult::Ignored
+            }
+        });
+        let buttons: Widget = if narrow {
+            Stack::new([
+                Positioned::new(cancel)
+                    .left(0.0)
+                    .right(0.0)
+                    .bottom(0.0)
+                    .height(button_height),
+                Positioned::new(confirm)
+                    .left(0.0)
+                    .right(0.0)
+                    .top(0.0)
+                    .height(button_height),
+            ])
+            .into()
+        } else {
+            Row::new([
+                Spacer::new().into(),
+                Widget::from(cancel),
+                Widget::from(confirm),
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into()
+        };
+        let footer_body = Container::new()
+            .height(if narrow { 112.0 } else { 64.0 })
+            .padding(EdgeInsets::symmetric(24.0, 16.0))
+            .child(buttons);
+        let footer = Container::new()
+            .color(Color::rgba(250, 250, 250, 184))
+            .child(
+                Column::new([
+                    // AlertDialogFooter uses the full light --border, not
+                    // the lower-contrast Archive group divider.
+                    Widget::from(SizedBox::new().height(1.0).child(
+                        ColoredBox::empty(Color::rgba(228, 228, 231, 255)).is_anti_alias(false),
+                    )),
+                    Widget::from(footer_body),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .main_axis_size(MainAxisSize::Min),
+            );
+        let header = Container::new()
+            .padding(EdgeInsets::from_ltrb(
+                24.0,
+                24.0,
+                24.0,
+                if narrow { 16.0 } else { 24.0 },
+            ))
+            .child(
+                Column::new([
+                    styled_text(&copy, 20.0, 27.5, FontWeight::W600, INK).align(heading_alignment),
+                    styled_text(&description, 14.0, 20.0, FontWeight::W400, MUTED)
+                        .align(heading_alignment),
+                ])
+                .spacing(8.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            );
+        // CSS dialog-glass fills its entire border box, including the
+        // translucent pixels under the edge. The insets are inside the fill.
+        let border_insets = if narrow {
+            EdgeInsets::from_ltrb(0.0, 1.0, 0.0, 0.0)
+        } else {
+            EdgeInsets::all(1.0)
+        };
+        let glass = BackdropFilter::image_filter(
+            ImageFilter::compose(
+                ImageFilter::color(ColorFilter::saturation(1.14)),
+                ImageFilter::blur(12.0, 12.0),
+            ),
+            Container::new()
+                .color(Color::rgba(252, 252, 252, 204))
+                .padding(border_insets)
+                .child(
+                    Column::new([Widget::from(header), Widget::from(footer)])
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                ),
+        )
+        .expect("supported reference dialog effects");
+        let edge = BorderSide::solid(Color::rgba(24, 24, 27, 26), 1.0);
+        let border = if narrow {
+            // DIALOG_MOBILE_SHEET_CLASS drops the lateral and bottom borders.
+            Border::only(edge, BorderSide::NONE, BorderSide::NONE, BorderSide::NONE)
+        } else {
+            Border::all(edge)
+        };
+        let content = Container::new().width(width).child(
+            DecoratedBox::new(ClipRRect::new(radius, glass))
+                .position(DecorationPosition::Foreground)
+                .decoration(
+                    BoxDecoration::new()
+                        .border_radius(BorderRadius::circular(radius))
+                        .border(border),
+                ),
+        );
+        let surface: Widget = if narrow {
+            content.into()
+        } else {
+            let shadow = Container::new().decoration(
+                BoxDecoration::new()
+                    .border_radius(BorderRadius::circular(radius))
+                    .box_shadow([BoxShadow::new(
+                        Color::rgba(0, 0, 0, 166),
+                        Offset::new(0.0, 24.0),
+                        css_shadow_blur_radius(64.0),
+                        -24.0,
+                    )]),
+            );
+            let shadow = ClipPath::new(Path::builder().build(), shadow)
+                .custom_clipper(crate::ui::OutsideDialog);
+            Stack::new([
+                Widget::from(Positioned::fill(IgnorePointer::new(shadow))),
+                Widget::from(content),
+            ])
+            .clip_behavior(incular::config::Clip::None)
+            .into()
+        };
+        let focus =
+            FocusScope::new(GestureDetector::new(surface).behavior(HitTestBehavior::Opaque))
+                .widget_order()
+                .include_semantics(false);
+        let labelled = incular::widgets::Semantics::new(focus)
+            .container(true)
+            .explicit_child_nodes(true)
+            .role(SemanticRole::AlertDialog)
+            .label(copy.clone())
+            .hint(description.clone());
+        let scrim = GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 153)))
+            .behavior(HitTestBehavior::Opaque);
+        Stack::new([
+            Widget::from(
+                Focus::new(underneath.clone())
+                    .can_request_focus(false)
+                    .descendants_are_focusable(false)
+                    .include_semantics(false),
+            ),
+            Widget::from(BackdropFilter::blur(4.0, scrim)),
+            BlockSemantics::new(
+                Container::new()
+                    .alignment(if narrow {
+                        Alignment::BOTTOM_CENTER
+                    } else {
+                        Alignment::CENTER
+                    })
+                    .child(labelled),
+            )
+            .into(),
+        ])
+        .fit(StackFit::Expand)
+        .into()
+    });
+    KeyboardListener::new(dialog)
+        .include_semantics(false)
+        .on_key(move |event| {
+            if event.state.is_down() && event.code == Code::Escape && !event.is_composing {
+                dismiss();
+                true
+            } else {
+                false
+            }
+        })
+        .into()
 }
 
 fn archive_focus_probe(event: &str, action: &str, value: bool) {

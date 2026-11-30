@@ -76,6 +76,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "terminal.split" | "terminal.splitVertical" => Some(Code::KeyD),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.new" => Some(Code::KeyN),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "terminal.close" => Some(Code::KeyW),
         _ => None,
     }
 }
@@ -189,6 +191,12 @@ impl ShellKeys {
                             }
                             return KeyEventResult::Handled;
                         }
+                        Some("terminal.close") if allowed(Code::KeyW) => {
+                            if !event.repeat {
+                                term.panel.request_close_member(&term.scope);
+                            }
+                            return KeyEventResult::Handled;
+                        }
                         _ => return KeyEventResult::Ignored,
                     };
                     if let Some(direction) = run
@@ -241,7 +249,12 @@ impl ShellKeys {
                 }
                 if matches!(
                     command,
-                    Some("terminal.split" | "terminal.splitVertical" | "terminal.new")
+                    Some(
+                        "terminal.split"
+                            | "terminal.splitVertical"
+                            | "terminal.new"
+                            | "terminal.close"
+                    )
                 ) {
                     return false; // The early focus listener owns these commands.
                 }
