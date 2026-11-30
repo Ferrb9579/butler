@@ -107,11 +107,23 @@ impl Geometry {
         )
     }
 
-    fn rect(self, row: u16, from: u16, to: u16) -> Rect {
+    fn origin_y(self, screen: &vt100::Screen, viewport_height: f32) -> f32 {
+        if !viewport_height.is_finite() || screen.alternate_screen() || screen.scrollback_len() == 0
+        {
+            return PADDING;
+        }
+        let rows = f32::from(screen.size().0.get());
+        let slack = viewport_height - 2.0 * PADDING - rows * self.cell.height;
+        // The acknowledged PTY viewport can briefly lag behind the layout.
+        // Until then keep overflow clipped; do not move the row origin up.
+        PADDING + slack.max(0.0)
+    }
+
+    fn rect(self, origin_y: f32, row: u16, from: u16, to: u16) -> Rect {
         Rect::from_origin_size(
             Offset::new(
                 PADDING + f32::from(from) * self.cell.width,
-                PADDING + f32::from(row) * self.cell.height,
+                origin_y + f32::from(row) * self.cell.height,
             ),
             Size::new(f32::from(to - from) * self.cell.width, self.cell.height),
         )
@@ -189,7 +201,9 @@ pub fn viewport(
     geometry: Geometry,
     theme: Theme,
     cursor_on: bool,
+    viewport_height: f32,
 ) -> Widget {
+    let origin_y = geometry.origin_y(screen, viewport_height);
     let (rows, cols) = screen.size();
     let (rows, cols) = (rows.get(), cols.get());
     let mut layers = Vec::<Widget>::new();
@@ -213,7 +227,7 @@ pub fn viewport(
             if current != theme.background {
                 layers.push(positioned(
                     paint_cell(current),
-                    geometry.rect(row, from, col),
+                    geometry.rect(origin_y, row, from, col),
                 ));
             }
         }
@@ -247,7 +261,7 @@ pub fn viewport(
                     break;
                 }
             }
-            let bounds = geometry.rect(row, from, col);
+            let bounds = geometry.rect(origin_y, row, from, col);
             if !text.trim().is_empty() {
                 layers.push(positioned(
                     Text::new(text)
@@ -275,7 +289,12 @@ pub fn viewport(
         let (row, col) = screen.cursor_position();
         let col = col.min(cols.saturating_sub(1));
         let wide = screen.cell(row, col).is_some_and(vt100::Cell::is_wide);
-        let cursor = geometry.rect(row, col, (col + if wide { 2 } else { 1 }).min(cols));
+        let cursor = geometry.rect(
+            origin_y,
+            row,
+            col,
+            (col + if wide { 2 } else { 1 }).min(cols),
+        );
         layers.push(positioned(
             Container::new()
                 .decoration(BoxDecoration::new().border(Border::new(1.0, theme.cursor))),
@@ -326,7 +345,96 @@ mod tests {
         assert!(geometry.cell.width >= 6.0 && geometry.cell.width <= 10.0);
         let viewport = Size::new(8.01 + 20.0 * geometry.cell.width, 80.0);
         assert_eq!(geometry.grid_size(viewport), (4, 20));
-        assert_eq!(geometry.rect(0, 0, 1).origin, Offset::new(4.0, 4.0));
+        assert_eq!(
+            geometry.rect(PADDING, 0, 0, 1).origin,
+            Offset::new(4.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn terminal_padding_anchors_only_a_primary_grid_with_history() {
+        let geometry = Geometry::measure(13.0);
+        let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let full = 2.0 * PADDING + 4.0 * geometry.cell.height;
+        let view_height = full + 5.0;
+        grid.push(b"one\r\ntwo\r\nthree\r\nfour");
+        assert_eq!(geometry.origin_y(grid.screen(), view_height), 4.0);
+        grid.push(b"\r\nfive");
+        assert_eq!(grid.screen().scrollback(), 0);
+        assert_eq!(geometry.origin_y(grid.screen(), view_height), 9.0);
+        assert_eq!(geometry.rect(9.0, 0, 0, 1).origin, Offset::new(4.0, 9.0));
+        assert_eq!(geometry.origin_y(grid.screen(), full - 1.0), 4.0);
+        grid.scrollback(1);
+        assert_eq!(geometry.origin_y(grid.screen(), view_height), 9.0);
+        grid.push(b"\x1b[?1049h");
+        assert_eq!(geometry.origin_y(grid.screen(), view_height), 4.0);
+        grid.push(b"\x1b[?1049l");
+        assert_eq!(geometry.origin_y(grid.screen(), view_height), 9.0);
+    }
+
+    #[test]
+    fn retained_history_moves_painted_background_text_and_cursor_together() {
+        use incular::{
+            rendering::{Brush, PaintCommand},
+            widgets::internal::WidgetTree,
+        };
+        let geometry = Geometry::measure(13.0);
+        let theme = Theme::default_for(false);
+        let size = Size::new(220.0, 85.0);
+        let mut fresh = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let mut with_history = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        fresh.push(b"\x1b[31;44mX\x1b[0m");
+        with_history.push(b"old\r\n\r\n\r\n\r\n\x1b[H\x1b[31;44mX\x1b[0m");
+
+        let positions = |grid: &crate::terminal_grid::TerminalGrid| {
+            let mut tree = WidgetTree::new();
+            tree.mount(viewport(grid.screen(), geometry, theme, true, size.height))
+                .unwrap();
+            tree.layout(Constraints::tight(size)).unwrap();
+            let mut transforms = vec![AffineTransform::IDENTITY];
+            let (mut background, mut text, mut cursor) = (None, None, None);
+            for command in tree.paint().commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } if *color == rgb(0x0451a5) => {
+                        background = Some(
+                            transforms
+                                .last()
+                                .unwrap()
+                                .transform_point(rrect.rect.origin)
+                                .y,
+                        );
+                    }
+                    PaintCommand::GlyphRun { run, color } if *color == rgb(0xcd3131) => {
+                        text = Some(transforms.last().unwrap().transform_point(run.origin).y);
+                    }
+                    PaintCommand::Border { rrect, border } if border.color == theme.cursor => {
+                        cursor = Some(
+                            transforms
+                                .last()
+                                .unwrap()
+                                .transform_point(rrect.rect.origin)
+                                .y,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            [background.unwrap(), text.unwrap(), cursor.unwrap()]
+        };
+        let before = positions(&fresh);
+        let after = positions(&with_history);
+        for (a, b) in before.into_iter().zip(after) {
+            assert!((b - a - 5.0).abs() < 0.01, "{a} -> {b}");
+        }
     }
 
     #[test]
@@ -340,7 +448,7 @@ mod tests {
         let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
         grid.push(b"\x1b[31;44;4mAB\x1b[0mC");
         let mut tree = WidgetTree::new();
-        tree.mount(viewport(grid.screen(), geometry, theme, true))
+        tree.mount(viewport(grid.screen(), geometry, theme, true, 90.0))
             .unwrap();
         tree.layout(Constraints::tight(Size::new(220.0, 90.0)))
             .unwrap();

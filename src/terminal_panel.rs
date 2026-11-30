@@ -1633,6 +1633,7 @@ impl Panel {
                 geometry,
                 Theme::default_for(false),
                 true,
+                constraints.max_height(),
             );
             let status = session.last_status.borrow();
             let notice = match &*status {
