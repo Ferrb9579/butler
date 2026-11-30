@@ -8678,7 +8678,7 @@ mod ui_tests {
                     .semantics()
                     .iter()
                     .find_map(|(_, node)| {
-                        (node.label.as_deref() == Some(label)).then_some(node.bounds.origin.x)
+                        (node.label.as_deref() == Some(label)).then_some(node.bounds)
                     })
                     .unwrap()
             });
@@ -8686,8 +8686,40 @@ mod ui_tests {
         });
         app.process_runtime_work();
         let [first, diff, last] = receive.try_recv().unwrap();
-        assert!(first < diff && diff < last, "{first}, {diff}, {last}");
+        assert!(first.origin.x < diff.origin.x && diff.origin.x < last.origin.x);
+        let position = Offset::new(
+            diff.origin.x + diff.size.width * 0.5,
+            diff.origin.y + diff.size.height * 0.5,
+        );
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 1,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Down {
+                        SECONDARY_POINTER_BUTTON
+                    } else {
+                        0
+                    },
+                    button: Some(SECONDARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position,
+                }),
+            ));
+        }
         interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Close others").unwrap();
+            sim.focus("Close to the right").unwrap();
+            sim.focus("Close all").unwrap();
+            assert!(sim.focus("Copy path").is_err());
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("Close all").is_err());
+            sim.focus("Show file: review-note.txt").unwrap();
+            sim.focus("Show file: workspace-note.txt").unwrap();
+            sim.focus("Show Diff tab").unwrap();
             sim.key_down(Code::ControlLeft).unwrap();
             sim.press_key(KeyboardKey::Character("w".into()), Code::KeyW)
                 .unwrap();

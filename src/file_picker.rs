@@ -26,6 +26,12 @@ enum FileTabMenuAction {
     CloseAll,
 }
 
+#[derive(Clone)]
+enum TabMenuTarget {
+    File { key: FileKey, copy_path: bool },
+    Diff { root: PathBuf, thread: uuid::Uuid },
+}
+
 #[derive(Clone, PartialEq)]
 enum Loading<T> {
     Pending,
@@ -1206,7 +1212,13 @@ impl Files {
                 };
                 let labels = (name.into_owned(), semantic, close, container);
                 let tab = self.file_surface_tab(key, active, labels, graphic);
-                self.file_tab_menu(close_key, tab, !folder)
+                self.tab_menu(
+                    TabMenuTarget::File {
+                        key: close_key,
+                        copy_path: !folder,
+                    },
+                    tab,
+                )
             })
             .collect::<Vec<Widget>>();
         if let Some(thread) = thread {
@@ -1217,8 +1229,6 @@ impl Files {
                 let path = root.to_owned();
                 let close = self.clone();
                 let close_path = path.clone();
-                let middle_close = close.clone();
-                let middle_path = close_path.clone();
                 let tab = Self::panel_surface_tab(
                     active,
                     (
@@ -1235,12 +1245,13 @@ impl Files {
                 );
                 tab_buttons.insert(
                     index.min(tab_buttons.len()),
-                    GestureDetector::new(tab)
-                        .exclude_from_semantics(true)
-                        .on_tertiary_tap_up(move |_| {
-                            middle_close.close_mixed_diff(&middle_path, thread);
-                        })
-                        .into(),
+                    self.tab_menu(
+                        TabMenuTarget::Diff {
+                            root: root.to_owned(),
+                            thread,
+                        },
+                        tab,
+                    ),
                 );
             }
             tab_buttons.push(self.add_panel_surface(root.to_owned(), thread));
@@ -2111,7 +2122,91 @@ impl Files {
         }
     }
 
-    fn file_tab_menu(&self, key: FileKey, tab: Widget, copy_path: bool) -> Widget {
+    fn tab_menu_position(&self, target: &TabMenuTarget) -> Option<(usize, usize)> {
+        let (root, thread) = match target {
+            TabMenuTarget::File { key, .. } => (key.root.as_path(), key.thread),
+            TabMenuTarget::Diff { root, thread } => (root.as_path(), Some(*thread)),
+        };
+        let files = self.opened.get();
+        let scope: Vec<_> = files
+            .iter()
+            .filter(|tab| tab.key.in_scope(root, thread))
+            .collect();
+        let diff = self
+            .mixed_review
+            .as_ref()
+            .zip(thread)
+            .and_then(|(review, thread)| review.mixed_tab_position(thread, root));
+        let total = scope.len() + usize::from(diff.is_some());
+        let index = match target {
+            TabMenuTarget::File { key, .. } => {
+                let index = scope.iter().position(|tab| tab.key == *key)?;
+                index + usize::from(diff.is_some_and(|(_, pos)| pos <= index))
+            }
+            TabMenuTarget::Diff { .. } => diff?.1,
+        };
+        Some((index, total))
+    }
+
+    fn run_tab_menu(&self, target: &TabMenuTarget, action: FileTabMenuAction) {
+        let (root, thread) = match target {
+            TabMenuTarget::File { key, .. } => {
+                self.run_file_tab_menu(key, action);
+                return;
+            }
+            TabMenuTarget::Diff { root, thread } => (root, *thread),
+        };
+        let Some(review) = &self.mixed_review else {
+            return;
+        };
+        let Some((active, position)) = review.mixed_tab_position(thread, root) else {
+            return;
+        };
+        let tabs: Vec<_> = self
+            .opened
+            .get()
+            .into_iter()
+            .filter(|tab| tab.key.in_scope(root, Some(thread)))
+            .map(|tab| tab.key.clone())
+            .collect();
+        use FileTabMenuAction::*;
+        match action {
+            CopyPath => {}
+            Close => {
+                self.close_mixed_diff(root, thread);
+            }
+            CloseOthers if !tabs.is_empty() => {
+                review.switch_mixed_tab(thread, root, true);
+                for key in &tabs {
+                    self.close_file(key);
+                }
+            }
+            CloseRight if position < tabs.len() => {
+                let removed = &tabs[position..];
+                if !active
+                    && self
+                        .selected_files
+                        .get()
+                        .iter()
+                        .any(|key| removed.contains(key))
+                {
+                    review.switch_mixed_tab(thread, root, true);
+                }
+                for key in removed {
+                    self.close_file(key);
+                }
+            }
+            CloseAll => {
+                review.close_for(thread, root);
+                for key in tabs.iter().rev() {
+                    self.close_file(key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tab_menu(&self, target: TabMenuTarget, tab: Widget) -> Widget {
         // T3 uses a secondary-click menu at the pointer and a separate
         // middle-button action. All closures target the clicked tab's scope.
         use FileTabMenuAction::*;
@@ -2120,31 +2215,28 @@ impl Files {
         let dismiss = menu.clone();
         let state = self.clone();
         let close = self.clone();
-        let close_key = key.clone();
+        let close_target = target.clone();
+        let copy_path = matches!(
+            &target,
+            TabMenuTarget::File {
+                copy_path: true,
+                ..
+            }
+        );
         let focus = FocusNode::new();
         let popup_focus = focus.clone();
         let highlight = Signal::new(None::<usize>);
         let reset_highlight = highlight.clone();
         let child = GestureDetector::new(tab)
             .exclude_from_semantics(true)
-            .on_tertiary_tap_up(move |_| close.close_file(&close_key))
+            .on_tertiary_tap_up(move |_| close.run_tab_menu(&close_target, Close))
             .on_secondary_tap_up(move |event| {
                 reset_highlight.set(None);
                 open.open(Some(event.local_position));
                 focus.request_focus();
             });
         RawMenuAnchor::new(menu, move |_, bounds| {
-            let tabs = state.opened.get();
-            let scoped: Vec<_> = tabs
-                .iter()
-                .filter(|tab| tab.key.in_scope(&key.root, key.thread))
-                .collect();
-            let at = scoped.iter().position(|tab| tab.key == key);
-            let mixed_review = state
-                .mixed_review
-                .as_ref()
-                .zip(key.thread)
-                .and_then(|(review, thread)| review.mixed_tab_position(thread, &key.root));
+            let position = state.tab_menu_position(&target);
             const WIDTH: f32 = 168.0;
             let height = if copy_path { 150.0 } else { 122.0 };
             let point = bounds.position.unwrap_or(Offset::ZERO);
@@ -2154,29 +2246,27 @@ impl Files {
                 .clamp(4.0, (bounds.overlay_size.height - height - 4.0).max(4.0));
             let mut items = Vec::new();
             if copy_path {
-                items.push(("Copy path", CopyPath, at.is_some()));
+                items.push(("Copy path", CopyPath, position.is_some()));
             }
             items.extend([
-                ("Close", Close, at.is_some()),
+                ("Close", Close, position.is_some()),
                 (
                     "Close others",
                     CloseOthers,
-                    at.is_some() && (scoped.len() > 1 || mixed_review.is_some()),
+                    position.is_some_and(|(_, total)| total > 1),
                 ),
                 (
                     "Close to the right",
                     CloseRight,
-                    at.is_some_and(|index| {
-                        index + 1 < scoped.len() || mixed_review.is_some_and(|(_, pos)| pos > index)
-                    }),
+                    position.is_some_and(|(index, total)| index + 1 < total),
                 ),
-                ("Close all", CloseAll, at.is_some()),
+                ("Close all", CloseAll, position.is_some()),
             ]);
             let items = Rc::new(items);
             let view_items = items.clone();
             let view_close = dismiss.clone();
             let view_state = state.clone();
-            let view_target = key.clone();
+            let view_target = target.clone();
             let view_highlight = highlight.clone();
             let content = Builder::new(move |_| {
                 let highlighted = view_highlight.get();
@@ -2202,7 +2292,7 @@ impl Files {
                             )
                             .on_click(move || {
                                 close.close();
-                                dispatch.run_file_tab_menu(&target, action);
+                                dispatch.run_tab_menu(&target, action);
                             })
                             .into()
                     },
@@ -2212,7 +2302,7 @@ impl Files {
             let escape = dismiss.clone();
             let keyboard = highlight.clone();
             let activate = state.clone();
-            let target = key.clone();
+            let target = target.clone();
             let content = Focus::new(content)
                 .node(popup_focus.clone())
                 .include_semantics(false)
@@ -2254,7 +2344,7 @@ impl Files {
                                 && let Some((_, action, true)) = items.get(index)
                             {
                                 escape.close();
-                                activate.run_file_tab_menu(&target, *action);
+                                activate.run_tab_menu(&target, *action);
                             }
                         }
                         _ => return KeyEventResult::Ignored,
@@ -3529,6 +3619,77 @@ mod tests {
         assert_eq!(review.mixed_tab_position(thread, &root), Some((true, 0)));
         assert!(files.close_mixed_diff(&root, thread));
         assert!(files.selected_files.get().contains(&key("b")));
+    }
+
+    #[test]
+    fn diff_context_uses_the_clicked_slot_and_never_affects_another_thread() {
+        use FileTabMenuAction::*;
+        let clip = crate::thread_details::ClipboardWriter::default();
+        let review = crate::diff_panel::Pane::new(None, clip.clone());
+        let files = Files::new(None, clip).with_mixed_review(review.clone());
+        let root = PathBuf::from("/example/project");
+        let thread = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let target = TabMenuTarget::Diff {
+            root: root.clone(),
+            thread,
+        };
+        let key = |name: &str| FileKey {
+            root: root.clone(),
+            thread: Some(thread),
+            path: name.into(),
+        };
+        let open = |name: &str| files.open_path(root.clone(), Some(thread), name.into(), None);
+        let tabs = || {
+            files
+                .opened
+                .get()
+                .iter()
+                .filter(|tab| tab.key.thread == Some(thread))
+                .map(|tab| tab.key.path.clone())
+                .collect::<Vec<_>>()
+        };
+        files.open_path(root.clone(), Some(other), "unrelated".into(), None);
+
+        open("a");
+        files.open_mixed_diff(root.clone(), thread);
+        open("b");
+        assert_eq!(files.tab_menu_position(&target), Some((1, 3)));
+        assert_eq!(
+            files.tab_menu_position(&TabMenuTarget::File {
+                key: key("b"),
+                copy_path: true
+            }),
+            Some((2, 3))
+        );
+        files.select_file(key("a"));
+        files.run_tab_menu(&target, CloseRight);
+        assert_eq!(tabs(), [PathBuf::from("a")]);
+        assert_eq!(files.tab_menu_position(&target), Some((1, 2)));
+        assert_eq!(review.mixed_tab_in(thread, &root), Some(false));
+        assert!(files.selected_files.get().contains(&key("a")));
+
+        open("b");
+        files.run_tab_menu(&target, CloseRight);
+        assert_eq!(review.mixed_tab_in(thread, &root), Some(true));
+        assert_eq!(tabs(), [PathBuf::from("a")]);
+
+        open("c");
+        files.run_tab_menu(&target, CloseOthers);
+        assert_eq!(review.mixed_tab_in(thread, &root), Some(true));
+        assert!(tabs().is_empty());
+        assert_eq!(files.tab_menu_position(&target), Some((0, 1)));
+        open("d");
+        files.run_tab_menu(&target, CloseAll);
+        assert!(tabs().is_empty());
+        assert_eq!(files.tab_menu_position(&target), None);
+        assert!(
+            files
+                .opened
+                .get()
+                .iter()
+                .any(|tab| tab.key.thread == Some(other))
+        );
     }
 
     #[test]
