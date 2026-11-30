@@ -8,6 +8,8 @@ use incular::{
 };
 
 pub const BOTTOM_INSET: f32 = 20.0;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub const MIN_RESERVATION: f32 = 2.0 + 24.0 + 2.0 * 22.75 + 32.0 + BOTTOM_INSET;
 const PLACEHOLDER: &str = "Enable a provider in Settings to send a message";
 const INK: Color = Color::rgba(24, 24, 27, 255);
 const MUTED: Color = Color::rgba(113, 113, 123, 255);

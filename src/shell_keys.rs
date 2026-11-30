@@ -41,15 +41,21 @@ struct Actions {
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     terminal_scope: Option<TerminalScope>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    drawer_scope: Option<TerminalScope>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    drawer_toggle: Option<Rc<dyn Fn() -> bool>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn focused_terminal(actions: &RefCell<Actions>) -> Option<TerminalScope> {
+    let actions = actions.borrow();
     actions
-        .borrow()
         .terminal_scope
-        .clone()
-        .filter(|term| term.panel.has_focus(&term.scope))
+        .iter()
+        .chain(actions.drawer_scope.iter())
+        .find(|term| term.panel.has_focus(&term.scope))
+        .cloned()
 }
 
 /// Only the presently implemented app commands can claim a chord. The
@@ -76,6 +82,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "terminal.split" | "terminal.splitVertical" => Some(Code::KeyD),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.new" => Some(Code::KeyN),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "terminal.toggle" => Some(Code::KeyJ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.close" => Some(Code::KeyW),
         _ => None,
@@ -169,14 +177,33 @@ impl ShellKeys {
                     {
                         return KeyEventResult::Ignored;
                     }
-                    let Some(term) = focused_terminal(&actions) else {
+                    if event.is_composing || !event.state.is_down() {
                         return KeyEventResult::Ignored;
-                    };
+                    }
+                    let focused = focused_terminal(&actions);
+                    let drawer = actions.borrow().drawer_scope.clone();
                     let rules = resolved_bindings();
                     let command =
                         resolve_native(&rules, event, cfg!(target_os = "macos"), &|condition| {
-                            matches!(condition, "isDesktop" | "terminalFocus")
+                            condition == "isDesktop"
+                                || condition == "terminalFocus" && focused.is_some()
+                                || condition == "terminalOpen"
+                                    && drawer
+                                        .as_ref()
+                                        .is_some_and(|term| term.panel.is_active(&term.scope))
                         });
+                    if command == Some("terminal.toggle") && allowed(Code::KeyJ) {
+                        let toggle = actions.borrow().drawer_toggle.clone();
+                        if let Some(toggle) = toggle {
+                            if !event.repeat && !toggle() {
+                                return KeyEventResult::Ignored;
+                            }
+                            return KeyEventResult::Handled;
+                        }
+                    }
+                    let Some(term) = focused else {
+                        return KeyEventResult::Ignored;
+                    };
                     use butler::terminal_surface::SplitDirection;
                     let run = match command {
                         Some("terminal.split") if allowed(Code::KeyD) => {
@@ -254,6 +281,7 @@ impl ShellKeys {
                             | "terminal.splitVertical"
                             | "terminal.new"
                             | "terminal.close"
+                            | "terminal.toggle"
                     )
                 ) {
                     return false; // The early focus listener owns these commands.
@@ -376,6 +404,25 @@ impl ShellKeys {
             scope,
             new_tab,
         });
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn set_drawer_scope(
+        &self,
+        owner: crate::terminal_panel::Panel,
+        scope: Option<crate::right_panel_layout::Scope>,
+        toggle: Option<Rc<dyn Fn() -> bool>>,
+    ) {
+        let mut actions = self.actions.borrow_mut();
+        actions.drawer_scope = scope.map(|scope| {
+            let panel = owner.clone();
+            TerminalScope {
+                panel: owner,
+                scope,
+                new_tab: Rc::new(move |scope| panel.open(scope).is_ok()),
+            }
+        });
+        actions.drawer_toggle = toggle;
     }
 
     pub fn set_sidebar(&self, action: impl Fn() + 'static) {

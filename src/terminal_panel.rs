@@ -34,6 +34,25 @@ const INITIAL: PtySize = PtySize {
     pixel_height: 0,
 };
 const POLL: Duration = Duration::from_millis(32);
+const DRAWER_HEIGHT: f32 = 280.0;
+const DRAWER_MIN: f32 = 180.0;
+
+#[derive(Clone, PartialEq)]
+struct DrawerDrag {
+    scope: Scope,
+    pointer: u64,
+    start_y: f32,
+    start_height: f32,
+    height: f32,
+}
+
+fn drawer_height(height: f32, viewport: f32) -> f32 {
+    let window_cap = (viewport * 0.75).floor().max(DRAWER_MIN);
+    let chat_cap =
+        (viewport - crate::workspace::HEADER_HEIGHT - crate::saved_composer::MIN_RESERVATION)
+            .max(0.0);
+    height.round().max(DRAWER_MIN).min(window_cap).min(chat_cap)
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct ClipboardBridge(Arc<OnceLock<UiDispatcher>>);
@@ -95,6 +114,8 @@ pub(crate) struct Panel {
     pending_close: Signal<Option<CloseRequest>>,
     close_preference: crate::terminal_close_setting::Preference,
     clipboard: ClipboardBridge,
+    drawer_heights: Signal<BTreeMap<Scope, f32>>,
+    drawer_drag: Signal<Option<DrawerDrag>>,
 }
 
 impl Default for Panel {
@@ -107,6 +128,8 @@ impl Default for Panel {
             pending_close: Signal::new(None),
             close_preference: crate::terminal_close_setting::Preference::new(None),
             clipboard: ClipboardBridge::default(),
+            drawer_heights: Signal::new(BTreeMap::new()),
+            drawer_drag: Signal::new(None),
         }
     }
 }
@@ -966,9 +989,8 @@ impl Panel {
         tabs: (Widget, bool),
         new_terminal: impl Fn() + 'static,
     ) -> Option<Widget> {
-        let group = self.group(&control.scope)?;
-        let model = group.tabs.borrow().clone();
-        let scope = control.scope.clone();
+        let body = self.group_body(&control.scope, false, new_terminal)?;
+
         let (tabs, already_inset) = tabs;
         // The shared Files-root strip already applies this inset. The
         // reference terminal tab is centered at y=20 regardless of its
@@ -980,10 +1002,48 @@ impl Panel {
         };
         let head = Row::new([Widget::from(Expanded::new(tabs)), control.widget()])
             .cross_axis_alignment(CrossAxisAlignment::Center);
+        Some(
+            SizedBox::new()
+                .width(control.width(540.0))
+                .child(
+                    Row::new([
+                        Container::new()
+                            .width(1.0)
+                            .color(Color::rgba(228, 228, 231, 255))
+                            .into(),
+                        Widget::from(Expanded::new(
+                            Column::new([
+                                Widget::from(
+                                    Container::new()
+                                        .height(40.0)
+                                        .color(Color::rgba(252, 252, 252, 255))
+                                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                                        .child(head),
+                                ),
+                                Widget::from(Expanded::new(body)),
+                            ])
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                        )),
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into(),
+        )
+    }
+
+    fn group_body(
+        &self,
+        scope: &Scope,
+        drawer: bool,
+        new_terminal: impl Fn() + 'static,
+    ) -> Option<Widget> {
+        let group = self.group(scope)?;
+        let model = group.tabs.borrow().clone();
+        let scope = scope.clone();
         let mut panes = Vec::<Widget>::new();
         for (index, id) in model.members().iter().enumerate() {
             let session = group.sessions.borrow().get(id)?.clone();
-            let pane = self.viewport(&scope, id, session);
+            let pane = self.viewport(&scope, id, session, drawer);
             if index != 0 {
                 let line = Container::new().color(Color::rgba(228, 228, 231, 255));
                 panes.push(if model.direction() == SplitDirection::Vertical {
@@ -1062,39 +1122,244 @@ impl Panel {
                     .border_radius(BorderRadius::circular(6.0)),
             )
             .child(tools);
-        let body: Widget = Stack::new([panes, Positioned::new(toolbar).right(8.0).top(8.0).into()])
-            .fit(incular::widgets::StackFit::Expand)
-            .into();
-        Some(
-            SizedBox::new()
-                .width(control.width(540.0))
-                .child(
-                    Row::new([
-                        Container::new()
-                            .width(1.0)
-                            .color(Color::rgba(228, 228, 231, 255))
+        if drawer {
+            let groups = self.drawer_members(&scope);
+            if !groups.is_empty() {
+                let sidebar = Container::new()
+                    .width(144.0)
+                    .decoration(
+                        BoxDecoration::new()
+                            .color(Color::rgba(250, 250, 250, 255))
+                            .border(Border::new(1.0, Color::rgba(228, 228, 231, 179))),
+                    )
+                    .child(
+                        Column::new([
+                            Widget::from(
+                                Container::new()
+                                    .height(22.0)
+                                    .alignment(Alignment::CENTER_RIGHT)
+                                    .child(toolbar),
+                            ),
+                            Expanded::new(SingleChildScrollView::new(
+                                Column::new(groups)
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                            ))
                             .into(),
-                        Widget::from(Expanded::new(
-                            Column::new([
-                                Widget::from(
-                                    Container::new()
-                                        .height(40.0)
-                                        .color(Color::rgba(252, 252, 252, 255))
-                                        .padding(EdgeInsets::symmetric(8.0, 0.0))
-                                        .child(head),
-                                ),
-                                Widget::from(Expanded::new(body)),
-                            ])
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                        )),
-                    ])
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                )
+                        ])
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    );
+                return Some(
+                    Row::new([Widget::from(Expanded::new(panes)), sidebar.into()])
+                        .spacing(6.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                        .into(),
+                );
+            }
+        }
+        Some(
+            Stack::new([panes, Positioned::new(toolbar).right(8.0).top(8.0).into()])
+                .fit(incular::widgets::StackFit::Expand)
                 .into(),
         )
     }
 
-    fn viewport(&self, scope: &Scope, id: &str, session: Rc<Session>) -> Widget {
+    pub fn toggle_drawer(&self, scope: &Scope) -> std::io::Result<()> {
+        if self.is_active(scope) {
+            if self
+                .drawer_drag
+                .get_untracked()
+                .is_some_and(|drag| drag.scope == *scope)
+            {
+                self.drawer_drag.set(None);
+            }
+            self.deactivate(scope);
+        } else if !self.activate(scope) {
+            self.open(scope.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn close_drawer_group(&self, scope: &Scope, key: u64) {
+        let neighbor = self.sessions.borrow().get(scope).and_then(|workspace| {
+            let index = workspace.groups.iter().position(|group| group.key == key)?;
+            workspace
+                .groups
+                .get(index + 1)
+                .or_else(|| {
+                    index
+                        .checked_sub(1)
+                        .and_then(|prev| workspace.groups.get(prev))
+                })
+                .map(|group| group.key)
+        });
+        self.close_tab(scope, key, neighbor);
+        if !self.has_tab(scope) {
+            self.drawer_heights.update(|heights| {
+                heights.remove(scope);
+            });
+        }
+    }
+
+    pub fn drawer_widget(&self, scope: &Scope, viewport_height: f32) -> Option<Widget> {
+        if !self.is_active(scope) {
+            return None;
+        }
+        let owner = self.clone();
+        let new_scope = scope.clone();
+        let body = self.group_body(scope, true, move || {
+            let _ = owner.open(new_scope.clone());
+        })?;
+        let requested = self
+            .drawer_heights
+            .get()
+            .get(scope)
+            .copied()
+            .unwrap_or(DRAWER_HEIGHT);
+        let preview = self.drawer_drag.get().filter(|drag| drag.scope == *scope);
+        let height = drawer_height(
+            preview.map_or(requested, |drag| drag.height),
+            viewport_height,
+        );
+        let body: Widget = Column::new([
+            Widget::from(
+                Container::new()
+                    .height(1.0)
+                    .color(Color::rgba(228, 228, 231, 204)),
+            ),
+            Expanded::new(body).into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into();
+        let grip = self.drawer_grip(scope.clone(), height, viewport_height);
+        Some(
+            Semantics::new(
+                SizedBox::new().height(height).child(
+                    Stack::new([
+                        body,
+                        Positioned::new(grip)
+                            .top(0.0)
+                            .left(0.0)
+                            .right(0.0)
+                            .height(6.0)
+                            .into(),
+                    ])
+                    .fit(incular::widgets::StackFit::Expand),
+                ),
+            )
+            .label("Terminal drawer")
+            .into(),
+        )
+    }
+
+    fn drawer_grip(&self, scope: Scope, height: f32, max_viewport: f32) -> Widget {
+        let start = self.drawer_drag.clone();
+        let move_state = self.drawer_drag.clone();
+        let stop = self.drawer_drag.clone();
+        let saved = self.drawer_heights.clone();
+        let end = Rc::new(move |event: incular::gestures::RawPointerEvent| {
+            let Some(drag) = stop
+                .get_untracked()
+                .filter(|drag| drag.pointer == event.pointer)
+            else {
+                return;
+            };
+            stop.set(None);
+            if drag.height != drag.start_height {
+                saved.update(|heights| {
+                    heights.insert(drag.scope, drag.height);
+                });
+            }
+        });
+        let canceled = end.clone();
+        let grip = incular::widgets::Listener::new(SizedBox::new())
+            .behavior(incular::widgets::HitTestBehavior::Opaque)
+            .on_pointer_down(move |event| {
+                if event.button != Some(incular::core::PRIMARY_POINTER_BUTTON) {
+                    return;
+                }
+                start.set(Some(DrawerDrag {
+                    scope: scope.clone(),
+                    pointer: event.pointer,
+                    start_y: event.position.y,
+                    start_height: height,
+                    height,
+                }));
+            })
+            .on_pointer_move(move |event| {
+                let Some(mut drag) = move_state
+                    .get_untracked()
+                    .filter(|drag| drag.pointer == event.pointer)
+                else {
+                    return;
+                };
+                let next = drawer_height(
+                    drag.start_height + (drag.start_y - event.position.y),
+                    max_viewport,
+                );
+                if next != drag.height {
+                    drag.height = next;
+                    move_state.set(Some(drag));
+                }
+            })
+            .on_pointer_up(move |event| end(event))
+            .on_pointer_cancel(move |event| canceled(event));
+        incular::widgets::MouseRegion::new(grip)
+            .cursor(incular::widgets::MouseCursor::ResizeVertical)
+            .into()
+    }
+
+    fn drawer_members(&self, scope: &Scope) -> Vec<Widget> {
+        let workspaces = self.sessions.borrow();
+        let Some(ws) = workspaces.get(scope) else {
+            return Vec::new();
+        };
+        let count = ws
+            .groups
+            .iter()
+            .map(|group| group.tabs.borrow().members().len())
+            .sum::<usize>();
+        if count < 2 {
+            return Vec::new();
+        }
+        ws.groups
+            .iter()
+            .flat_map(|group| {
+                let model = group.tabs.borrow().clone();
+                let key = group.key;
+                model
+                    .members()
+                    .iter()
+                    .map(|id| {
+                        let id = id.clone();
+                        let selected = ws.selected == key && id == model.active();
+                        let title = terminal_label(&id);
+                        let panel = self.clone();
+                        let scope = scope.clone();
+                        Button::new(title)
+                            .style(
+                                ButtonStyle::new()
+                                    .variant(ButtonVariant::Ghost)
+                                    .background(if selected {
+                                        Color::rgba(244, 244, 245, 255)
+                                    } else {
+                                        Color::TRANSPARENT
+                                    })
+                                    .fixed_size(Size::new(134.0, 24.0))
+                                    .alignment(Alignment::CENTER_LEFT)
+                                    .padding(EdgeInsets::symmetric(4.0, 0.0)),
+                            )
+                            .on_click(move || {
+                                panel.show_tab(&scope, key);
+                                panel.activate_member(&scope, &id);
+                            })
+                            .into()
+                    })
+                    .collect::<Vec<Widget>>()
+            })
+            .collect()
+    }
+
+    fn viewport(&self, scope: &Scope, id: &str, session: Rc<Session>, drawer: bool) -> Widget {
         let keyboard = session.clone();
         let wheel = session.clone();
         let paste_scope = session.paste_read.clone();
@@ -1163,10 +1428,11 @@ impl Panel {
             .on_pointer_signal(move |event| wheel.wheel(event.local_scroll_delta.y));
         let body = Focus::new(
             incular::widgets::Semantics::new(body)
-                .label(if id == "term-1" {
-                    "Terminal input".to_owned()
-                } else {
-                    format!("{} input", terminal_label(id))
+                .label(match (drawer, id) {
+                    (false, "term-1") => "Terminal input".to_owned(),
+                    (true, "term-1") => "Terminal drawer input".to_owned(),
+                    (false, _) => format!("{} input", terminal_label(id)),
+                    (true, _) => format!("{} drawer input", terminal_label(id)),
                 })
                 .focusable(true)
                 .on_focus(move || text_focus()),

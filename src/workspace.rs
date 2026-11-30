@@ -100,6 +100,7 @@ pub fn draft(
     title_editor: crate::thread_title::Editor,
     details: Option<crate::thread_details::LocalDetails>,
     file_panel: Option<Widget>,
+    terminal_drawer: Option<Widget>,
     right_maximized: bool,
     saved_input: Option<crate::composer_drafts::Editor>,
     rename: impl Fn(uuid::Uuid, &str) + 'static,
@@ -368,137 +369,142 @@ pub fn draft(
     let chat: Widget = Container::new()
         .color(PAGE)
         .child(
-            Column::new(vec![
-                header,
-                Expanded::new(LayoutBuilder::new(move |_, constraints| {
-                    let width = constraints.max_width();
-                    let height = constraints.max_height();
-                    let margin = if width >= 720.0 { 48.0 } else { 16.0 };
-                    let composer_width = (width - 2.0 * margin).clamp(1.0, 652.0);
-                    if let Some(turn) = selected.as_ref() {
-                        let details_layout = details
-                            .as_ref()
-                            .filter(|detail| {
-                                detail.presentation.mode == crate::thread_details::Mode::Inline
-                            })
-                            .and_then(|detail| {
-                                crate::thread_details::inline_layout(
-                                    width, height, margin, find_open,
-                                )
-                                .map(|placement| (detail, placement))
-                            });
-                        let (left, composer_width) =
-                            if let Some((detail, placement)) = details_layout {
-                                let right = if detail.inline_open {
-                                    placement.lane_right
+            Column::new(
+                vec![
+                    header,
+                    Expanded::new(LayoutBuilder::new(move |_, constraints| {
+                        let width = constraints.max_width();
+                        let height = constraints.max_height();
+                        let margin = if width >= 720.0 { 48.0 } else { 16.0 };
+                        let composer_width = (width - 2.0 * margin).clamp(1.0, 652.0);
+                        if let Some(turn) = selected.as_ref() {
+                            let details_layout = details
+                                .as_ref()
+                                .filter(|detail| {
+                                    detail.presentation.mode == crate::thread_details::Mode::Inline
+                                })
+                                .and_then(|detail| {
+                                    crate::thread_details::inline_layout(
+                                        width, height, margin, find_open,
+                                    )
+                                    .map(|placement| (detail, placement))
+                                });
+                            let (left, composer_width) =
+                                if let Some((detail, placement)) = details_layout {
+                                    let right = if detail.inline_open {
+                                        placement.lane_right
+                                    } else {
+                                        width - margin
+                                    };
+                                    let lane_width = (right - margin).clamp(1.0, 736.0);
+                                    let left = ((width - lane_width) / 2.0)
+                                        .min(right - lane_width)
+                                        .max(margin);
+                                    (left, lane_width)
                                 } else {
-                                    width - margin
+                                    (margin, composer_width)
                                 };
-                                let lane_width = (right - margin).clamp(1.0, 736.0);
-                                let left = ((width - lane_width) / 2.0)
-                                    .min(right - lane_width)
-                                    .max(margin);
-                                (left, lane_width)
+                            let find_width = (width - 24.0).clamp(1.0, 280.0);
+                            let top = if jump.is_some()
+                                && left + composer_width > width - 12.0 - find_width
+                            {
+                                52.0_f32.min(height)
                             } else {
-                                (margin, composer_width)
+                                0.0
                             };
-                        let find_width = (width - 24.0).clamp(1.0, 280.0);
-                        let top = if jump.is_some()
-                            && left + composer_width > width - 12.0 - find_width
-                        {
-                            52.0_f32.min(height)
-                        } else {
-                            0.0
-                        };
-                        // Fix the lane's actual width rather than nesting a
-                        // width request inside the tight full-pane Stack child.
-                        let body = transcript(
-                            turn,
-                            jump.as_ref(),
-                            composer_width,
-                            #[cfg(test)]
-                            offline.clone(),
-                        );
-                        let body = if let Some(detail) = &details {
-                            detail.visibility.content(body)
-                        } else {
-                            body
-                        };
-                        let dock = saved_input.as_ref().zip(saved_title.as_ref());
-                        #[cfg(test)]
-                        let dock = dock.filter(|_| offline.is_none());
-                        let body = if let Some((input, title)) = dock {
-                            let input = input.clone();
-                            Column::new([
-                                Expanded::new(body).into(),
-                                crate::saved_composer::view(
-                                    title,
-                                    input.controller.clone(),
-                                    Some(input.focus.clone()),
-                                    move |text| input.changed(text),
-                                ),
-                                space(crate::saved_composer::BOTTOM_INSET),
-                            ])
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .into()
-                        } else {
-                            body
-                        };
-                        let mut layers = vec![
-                            Positioned::new(body)
-                                .left(left)
-                                .top(top)
-                                .bottom(0.0)
-                                .width(composer_width),
-                        ];
-                        if let Some((detail, placement)) =
-                            details_layout.filter(|(detail, _)| detail.inline_open)
-                        {
-                            layers.push(
-                                Positioned::new(detail.card())
-                                    .top(placement.top)
-                                    .right(placement.right)
-                                    .width(placement.width),
-                            );
-                        }
-                        if let Some(jump) = &jump {
-                            let bar = find_bar(
+                            // Fix the lane's actual width rather than nesting a
+                            // width request inside the tight full-pane Stack child.
+                            let body = transcript(
                                 turn,
-                                jump,
-                                jump_state.clone(),
-                                find_input.clone(),
-                                find_width,
+                                jump.as_ref(),
+                                composer_width,
+                                #[cfg(test)]
+                                offline.clone(),
                             );
-                            let bar = match &details {
-                                Some(detail) => detail.popover_region(bar),
-                                None => bar,
+                            let body = if let Some(detail) = &details {
+                                detail.visibility.content(body)
+                            } else {
+                                body
                             };
-                            layers.push(Positioned::new(bar).top(12.0).right(12.0));
+                            let dock = saved_input.as_ref().zip(saved_title.as_ref());
+                            #[cfg(test)]
+                            let dock = dock.filter(|_| offline.is_none());
+                            let body = if let Some((input, title)) = dock {
+                                let input = input.clone();
+                                Column::new([
+                                    Expanded::new(body).into(),
+                                    crate::saved_composer::view(
+                                        title,
+                                        input.controller.clone(),
+                                        Some(input.focus.clone()),
+                                        move |text| input.changed(text),
+                                    ),
+                                    space(crate::saved_composer::BOTTOM_INSET),
+                                ])
+                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                .into()
+                            } else {
+                                body
+                            };
+                            let mut layers = vec![
+                                Positioned::new(body)
+                                    .left(left)
+                                    .top(top)
+                                    .bottom(0.0)
+                                    .width(composer_width),
+                            ];
+                            if let Some((detail, placement)) =
+                                details_layout.filter(|(detail, _)| detail.inline_open)
+                            {
+                                layers.push(
+                                    Positioned::new(detail.card())
+                                        .top(placement.top)
+                                        .right(placement.right)
+                                        .width(placement.width),
+                                );
+                            }
+                            if let Some(jump) = &jump {
+                                let bar = find_bar(
+                                    turn,
+                                    jump,
+                                    jump_state.clone(),
+                                    find_input.clone(),
+                                    find_width,
+                                );
+                                let bar = match &details {
+                                    Some(detail) => detail.popover_region(bar),
+                                    None => bar,
+                                };
+                                layers.push(Positioned::new(bar).top(12.0).right(12.0));
+                            }
+                            return Stack::new(layers).into();
                         }
-                        return Stack::new(layers).into();
-                    }
-                    let top = (height * 0.28).max(28.0);
-                    Container::new()
-                        .padding(EdgeInsets::symmetric(margin, 0.0))
-                        .child(
-                            Column::new(vec![
-                                space(top),
-                                Container::new()
-                                    .width(composer_width)
-                                    .child(composer(
-                                        &title,
-                                        open_settings.clone(),
-                                        #[cfg(test)]
-                                        offline.clone(),
-                                    ))
-                                    .into(),
-                            ])
-                            .cross_axis_alignment(CrossAxisAlignment::Start),
-                        )
-                        .into()
-                }))
-                .into(),
-            ])
+                        let top = (height * 0.28).max(28.0);
+                        Container::new()
+                            .padding(EdgeInsets::symmetric(margin, 0.0))
+                            .child(
+                                Column::new(vec![
+                                    space(top),
+                                    Container::new()
+                                        .width(composer_width)
+                                        .child(composer(
+                                            &title,
+                                            open_settings.clone(),
+                                            #[cfg(test)]
+                                            offline.clone(),
+                                        ))
+                                        .into(),
+                                ])
+                                .cross_axis_alignment(CrossAxisAlignment::Start),
+                            )
+                            .into()
+                    }))
+                    .into(),
+                ]
+                .into_iter()
+                .chain(terminal_drawer)
+                .collect::<Vec<_>>(),
+            )
             .cross_axis_alignment(CrossAxisAlignment::Stretch),
         )
         .into();

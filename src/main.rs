@@ -227,8 +227,14 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let terminal_clipboard = terminal_panel::ClipboardBridge::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let terminals_close_preference = terminal_close.clone();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let terminals = terminal_panel::Panel::default()
         .with_close_preference(terminal_close)
+        .with_clipboard(terminal_clipboard.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let drawer_terminals = terminal_panel::Panel::default()
+        .with_close_preference(terminals_close_preference.clone())
         .with_clipboard(terminal_clipboard.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
@@ -361,10 +367,17 @@ fn application_with_services(
         let command_commit = commit_session.clone();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_terminals = terminals.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let command_drawer = drawer_terminals.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        shell_keys.set_drawer_scope(drawer_terminals.clone(), None, None);
         local_keys.install(cx);
         shell_keys.install(cx, move |code| {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if command_commit.is_open() || command_terminals.close_is_pending() {
+            if command_commit.is_open()
+                || command_terminals.close_is_pending()
+                || command_drawer.close_is_pending()
+            {
                 return code == Code::Escape;
             }
             let picker = command_picker.get();
@@ -1131,6 +1144,46 @@ fn application_with_services(
                 })));
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let hydrate_from_history = hydrate_right_panel.clone();
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let terminal_drawer = {
+                    let drawer_scope =
+                        current
+                            .as_ref()
+                            .zip(project.as_ref())
+                            .and_then(|(turn, project)| {
+                                (turn.workspace == Workspace::Local(project.root.clone())).then(
+                                    || right_panel_layout::Scope {
+                                        root: project.root.clone(),
+                                        thread: turn.id,
+                                    },
+                                )
+                            });
+                    shell_keys.set_drawer_scope(
+                        drawer_terminals.clone(),
+                        drawer_scope.clone(),
+                        drawer_scope.as_ref().map(|scope| {
+                            let drawer = drawer_terminals.clone();
+                            let scope = scope.clone();
+                            let selected = selected_thread.clone();
+                            let project = active_project.clone();
+                            let action: Rc<dyn Fn() -> bool> = Rc::new(move || {
+                                if !selected.get().is_some_and(|turn| {
+                                    turn.id == scope.thread
+                                        && turn.workspace == Workspace::Local(scope.root.clone())
+                                }) || !project.get().is_some_and(|p| p.root == scope.root)
+                                {
+                                    return false;
+                                }
+                                drawer.toggle_drawer(&scope).is_ok()
+                            });
+                            action
+                        }),
+                    );
+                    drawer_scope
+                        .and_then(|scope| drawer_terminals.drawer_widget(&scope, viewport.height))
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let terminal_drawer = None;
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -1144,6 +1197,7 @@ fn application_with_services(
                     thread_title_editor.clone(),
                     details,
                     file_panel,
+                    terminal_drawer,
                     right_maximized,
                     saved_input,
                     move |id, title| {
@@ -2083,6 +2137,13 @@ fn application_with_services(
             let close = files.clone();
             terminals.confirmation_overlay(cx, root, move |scope, key| {
                 close.close_terminal_surface(scope, key)
+            })
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let root = {
+            let close = drawer_terminals.clone();
+            drawer_terminals.confirmation_overlay(cx, root, move |scope, key| {
+                close.close_drawer_group(scope, key);
             })
         };
         Directionality::new(TextDirection::Ltr, root).into()
@@ -10735,6 +10796,207 @@ mod ui_tests {
             sim.scroll(Offset::new(0.0, -18.0)).unwrap();
         });
         wait_output(&mut app, "FixtureArrow:27-79-65");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn bottom_terminal_drawer_keeps_its_own_shell_across_hiding_and_thread_switches() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        for name in ["Drawer north", "Drawer south"] {
+            ThreadStore::new(&state)
+                .save(&Conversation {
+                    id: uuid::Uuid::new_v4(),
+                    workspace: Workspace::Local(project.root.clone()),
+                    prompt: name.into(),
+                    reply: "A saved thread.".into(),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+        }
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let primary = if cfg!(target_os = "macos") {
+            Code::MetaLeft
+        } else {
+            Code::ControlLeft
+        };
+        let press_toggle = move |sim: &Simulation| {
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("j".into()), Code::KeyJ)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+        };
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Open thread: Drawer north").unwrap();
+            assert!(sim.focus("Terminal drawer input").is_err());
+            press_toggle(&sim);
+            sim.focus("Terminal drawer input").unwrap();
+            assert!(sim.focus("Terminal input").is_err());
+            sim.press_key(KeyboardKey::Character("x".into()), Code::KeyX)
+                .unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+        let window = app.primary_window();
+        let mut verified = false;
+        for _ in 0..180 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            app.process_runtime_work();
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let (send, recv) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let nodes = runtime.tree().semantics();
+                let drawer = nodes.iter().find_map(|(_, node)| {
+                    (node.label.as_deref() == Some("Terminal drawer")).then_some(node.bounds)
+                });
+                send.send((
+                    drawer,
+                    nodes
+                        .iter()
+                        .any(|(_, node)| node.label.as_deref() == Some("FixtureReply:x")),
+                ))
+                .unwrap();
+            });
+            app.process_runtime_work();
+            let (drawer, has_reply) = recv.try_recv().unwrap();
+            if has_reply {
+                let drawer = drawer.unwrap();
+                assert!((drawer.size.height - 280.0).abs() < 1.0, "{drawer:?}");
+                assert!(
+                    (drawer.origin.y + drawer.size.height - 800.0).abs() < 1.0,
+                    "{drawer:?}"
+                );
+                verified = true;
+                break;
+            }
+        }
+        assert!(verified, "drawer shell did not return the fixture reply");
+        app.dispatch(|rt| {
+            use incular::core::{
+                InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+                PointerSampleMetadata,
+            };
+            for (phase, position, buttons, button) in [
+                (
+                    PointerPhase::Down,
+                    Offset::new(500.0, 522.0),
+                    PRIMARY_POINTER_BUTTON,
+                    Some(PRIMARY_POINTER_BUTTON),
+                ),
+                (
+                    PointerPhase::Move,
+                    Offset::new(500.0, 422.0),
+                    PRIMARY_POINTER_BUTTON,
+                    None,
+                ),
+                (
+                    PointerPhase::Up,
+                    Offset::new(500.0, 422.0),
+                    0,
+                    Some(PRIMARY_POINTER_BUTTON),
+                ),
+            ] {
+                let _ = rt.handle_input(InputEvent::PointerWithMetadata {
+                    pointer: 1,
+                    device: 1,
+                    kind: PointerDeviceKind::Mouse,
+                    position,
+                    phase,
+                    buttons,
+                    button,
+                    sample: PointerSampleMetadata::default(),
+                });
+            }
+        });
+        app.process_runtime_work();
+        let check_height = |app: &mut Application, target: f32| {
+            app.run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+            let (send, recv) = std::sync::mpsc::channel();
+            app.dispatch(move |runtime| {
+                let drawer = runtime.tree().semantics().iter().find_map(|(_, node)| {
+                    (node.label.as_deref() == Some("Terminal drawer")).then_some(node.bounds)
+                });
+                send.send(drawer.unwrap().size.height).unwrap();
+            });
+            app.process_runtime_work();
+            let found = recv.try_recv().unwrap();
+            assert!(
+                (found - target).abs() < 1.0,
+                "terminal drawer height should be {target}, got {found}"
+            );
+        };
+        check_height(&mut app, 380.0);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            press_toggle(&sim);
+            assert!(sim.focus("Terminal drawer input").is_err());
+            press_toggle(&sim);
+            sim.focus("FixtureReply:x").unwrap();
+            sim.click("Open thread: Drawer south").unwrap();
+            assert!(sim.focus("Terminal drawer input").is_err());
+            press_toggle(&sim);
+            sim.focus("Terminal drawer input").unwrap();
+            assert!(sim.focus("FixtureReply:x").is_err());
+            sim.click("Open thread: Drawer north").unwrap();
+            sim.focus("FixtureReply:x").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("t".into()), Code::KeyT)
+                .unwrap();
+            sim.focus("Terminal input").unwrap();
+            sim.focus("FixtureReply:x").unwrap();
+        });
+        check_height(&mut app, 380.0);
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal drawer input").unwrap();
+            sim.key_down(primary).unwrap();
+            sim.key_down(Code::ShiftLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.key_up(Code::ShiftLeft).unwrap();
+            sim.key_up(primary).unwrap();
+            sim.focus("Terminal 2 drawer input").unwrap();
+            assert!(sim.focus("Terminal 2 input").is_err());
+            let close = |sim: &Simulation| {
+                sim.key_down(primary).unwrap();
+                sim.press_key(KeyboardKey::Character("w".into()), Code::KeyW)
+                    .unwrap();
+                sim.key_up(primary).unwrap();
+            };
+            close(&sim);
+            sim.click("Cancel").unwrap();
+            sim.focus("Terminal 2 drawer input").unwrap();
+            close(&sim);
+            sim.click("Confirm").unwrap();
+            assert!(sim.focus("Terminal 2 drawer input").is_err());
+            sim.focus("Terminal drawer input").unwrap();
+            close(&sim);
+            sim.click("Confirm").unwrap();
+            assert!(sim.focus("Terminal drawer input").is_err());
+            sim.focus("Terminal input").unwrap();
+            press_toggle(&sim);
+            sim.focus("Terminal drawer input").unwrap();
+            assert!(sim.focus("FixtureReply:x").is_err());
+        });
+        check_height(&mut app, 280.0);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

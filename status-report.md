@@ -893,3 +893,7 @@ The [Linux capture](https://github.com/Ferrb9579/butler/actions/runs/46432945316
 ### Incular pin: 9b6fbd6
 
 Updated to the observed Incular Git master commit `9b6fbd60494175774f016ab137b75eaa18bb4e17`, including mounted shortcut priority and diagnostics. Formatting, the locked build and 529 default tests passed (6 opt-in skips). The native Space adapter remains unchanged.
+
+### Bottom terminal drawer
+
+Added the local saved-thread drawer as a separate terminal owner below the transcript. Platform Mod+J opens or hides it without shutting down its shell, and returning to a thread restores that thread's drawer state and in-memory height. The default is 280 pixels and a six-pixel top grip resizes it within the reference window cap and the local composer's minimum allowance. When both surfaces are open, focused terminal shortcuts affect their own owner. A mounted PTY fixture verifies independent right-panel and drawer sessions, real output surviving hide and thread switches, a 280→380 pixel drag, split routing, cancel/confirm, and last-close reset. Formatting, locked build and 530 default tests passed (6 opt-in skips). Exact multi-group sidebar styling, the measured expanded composer height, height persistence across app restarts, remote/draft scopes, touch resize, and paired native drawer captures remain open.
