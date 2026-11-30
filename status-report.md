@@ -885,3 +885,11 @@ Updated to the observed Incular Git master commit `32b697534a31367794c7809e2a04c
 ### Terminal navigation keys
 
 Matched the pinned T3Code Ghostty VT binary's legacy named navigation and F1–F12 packets, including normal versus application cursor mode and T3's modified F3 behavior with application keypad mode. The drawer's desktop editing shortcuts take priority over raw encoding (Alt+arrow word movement; on macOS, Command+arrow and Command+Backspace for line actions). A mounted PTY fixture checked the actual Up, Delete, application Home, Ctrl+F3, and Ctrl+Left bytes. Format, locked build and 529 default tests passed (6 opt-in skips). Native keyboard verification, Kitty key reporting, physical keypad/IME coverage, and broader Unicode editing are open. Mouse reporting depends on the widget modifier gap recorded in IG-009; no parallel key tracker was added.
+
+### Native terminal input diagnosis
+
+The [Linux capture](https://github.com/Ferrb9579/butler/actions/runs/46432945316) passed launcher, header, saved-transcript, and canvas-focus checks on both apps. T3Code printed the expected independent shell reply. Butler's echo showed that the Space after `printf` disappeared, so the shell correctly rejected the changed command. Traced the platform key mapping to IG-024. The paired fixture remains unverified; no app-side Space workaround or relaxed screenshot gate.
+
+### Incular pin: 9b6fbd6
+
+Updated to the observed Incular Git master commit `9b6fbd60494175774f016ab137b75eaa18bb4e17`, including mounted shortcut priority and diagnostics. Formatting, the locked build and 529 default tests passed (6 opt-in skips). The native Space adapter remains unchanged.
