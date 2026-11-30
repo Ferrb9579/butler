@@ -7677,6 +7677,113 @@ mod ui_tests {
         );
         assert_eq!(painted[0].0.x, 740.0);
         assert_eq!(painted[0].1, Color::rgba(252, 252, 252, 255));
+
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            const REASON: &str = "Available for Git repositories.";
+            let semantics = runtime.tree().semantics();
+            let mut pending = semantics.roots().to_vec();
+            let mut disabled_row = None;
+            let mut reason = None;
+            while let Some(id) = pending.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                if node.role == SemanticRole::Button && node.label.as_deref() == Some("Diff") {
+                    assert!(!node.state.enabled);
+                    disabled_row = Some(node.bounds);
+                }
+                if node.state.tooltip.as_deref() == Some(REASON) {
+                    reason = Some(node.bounds);
+                }
+                pending.extend(node.children.iter().copied());
+            }
+            send.send((disabled_row, reason)).unwrap();
+        });
+        app.process_runtime_work();
+        let (disabled_row, reason) = receive.try_recv().unwrap();
+        let row = disabled_row.expect("disabled Diff remains available to assistive technology");
+        assert_eq!(
+            reason,
+            Some(row),
+            "the explanation is attached to the Diff row"
+        );
+        let viewport = Size::new(1280.0, 800.0);
+        let started = std::time::Instant::now();
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.move_mouse_to(Offset::new(
+                row.origin.x + row.size.width * 0.5,
+                row.origin.y + row.size.height * 0.5,
+            ))
+            .unwrap();
+        });
+        let tooltip = loop {
+            let now = std::time::Instant::now();
+            app.process_runtime_work_at(now);
+            app.run_window_frame_at(window, Constraints::tight(viewport), now)
+                .unwrap();
+            if let Some(surface) = app
+                .transient_surfaces(window)
+                .into_iter()
+                .find(|surface| surface.role == incular::widgets::TransientRole::Tooltip)
+            {
+                break surface;
+            }
+            assert!(
+                now.duration_since(started) < Duration::from_secs(2),
+                "pointer hover did not present the disabled Diff explanation"
+            );
+            thread::park_timeout(Duration::from_millis(4));
+        };
+        assert_eq!(tooltip.anchor_rect, row);
+        // The transient snapshot covers the overlay. Inspect the actual
+        // painted popup, rather than treating that viewport as its bounds.
+        let (display, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now() + Duration::from_millis(180),
+            )
+            .unwrap()
+            .unwrap();
+        let mut transforms = vec![Transform::IDENTITY];
+        let mut popup = None;
+        for command in display.commands() {
+            match command {
+                PaintCommand::PushTransform { transform } => {
+                    transforms.push(transforms.last().unwrap().then(*transform));
+                }
+                PaintCommand::PopTransform => {
+                    transforms.pop();
+                }
+                PaintCommand::RRect {
+                    rrect,
+                    brush: Brush::Solid(color),
+                } if *color == Color::rgba(255, 255, 255, 255)
+                    && rrect.radii.top_left == 6.0
+                    && rrect.rect.size.height >= 17.0
+                    && rrect.rect.size.height <= 29.0
+                    && rrect.rect.size.width > 100.0 =>
+                {
+                    let origin = transforms
+                        .last()
+                        .unwrap()
+                        .transform_point(rrect.rect.origin);
+                    if origin.x > row.origin.x && origin.x < row.origin.x + row.size.width {
+                        popup = Some((origin, rrect.rect.size));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (origin, size) = popup.expect("the hover hint painted a white rounded popup");
+        assert!(
+            // The native display list can snap a half-pixel paint edge.
+            (origin.y + size.height - (row.origin.y - 4.0)).abs() <= 0.5,
+            "paint popup origin {origin:?} size {size:?}; row {row:?}"
+        );
+        assert!((origin.x + size.width * 0.5 - (row.origin.x + row.size.width * 0.5)).abs() < 0.2);
+
         interact(&mut app, toggle);
         assert!(
             fills(&mut app).is_empty(),

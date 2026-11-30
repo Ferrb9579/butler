@@ -242,14 +242,55 @@ impl Control {
             if enabled {
                 button.into()
             } else {
-                // T3's non-Git Diff row remains visible with a reason tooltip.
-                RawTooltip::new(
-                    "Diff is only available for server threads in Git repositories.",
-                    button,
-                )
-                .prefer_below(false)
-                .vertical_offset(4.0)
-                .into()
+                // RightPanelEmptyState uses the short launcher hint, not the
+                // full reason from the header's Add surface menu.
+                let hint = "Available for Git repositories.";
+                RawTooltip::new(hint, button)
+                    .content(move || {
+                        DecoratedBox::new(
+                            Container::new()
+                                .constraints(Constraints::new(0.0, 320.0, 0.0, f32::INFINITY))
+                                .padding(EdgeInsets::symmetric(9.0, 5.0))
+                                .child(
+                                    Text::new(hint).style(
+                                        TextStyle::new()
+                                            .font_size(12.0)
+                                            .color(Color::rgba(24, 24, 27, 255)),
+                                    ),
+                                ),
+                        )
+                        .decoration(
+                            BoxDecoration::new()
+                                .color(Color::rgba(255, 255, 255, 255))
+                                .border_radius(BorderRadius::circular(6.0))
+                                .border(Border::all(BorderSide::solid(
+                                    Color::rgba(228, 228, 231, 255),
+                                    1.0,
+                                ))),
+                        )
+                        .into()
+                    })
+                    .semantics_tooltip(hint)
+                    .prefer_below(false)
+                    .vertical_offset(4.0)
+                    .position_delegate(|geometry| {
+                        // The offset is measured from the trigger edge, not
+                        // the center used by Flutter's default RawTooltip.
+                        let left = geometry.target.x - geometry.tooltip_size.width * 0.5;
+                        let top = geometry.target.y
+                            - geometry.target_size.height * 0.5
+                            - geometry.vertical_offset
+                            - geometry.tooltip_size.height;
+                        Offset::new(
+                            left.clamp(
+                                5.0,
+                                (geometry.overlay_size.width - geometry.tooltip_size.width - 5.0)
+                                    .max(5.0),
+                            ),
+                            top,
+                        )
+                    })
+                    .into()
             }
         };
         let body: Widget = Column::new([
