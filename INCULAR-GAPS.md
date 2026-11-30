@@ -127,15 +127,13 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 **Butler impact:** The writable editor keeps native input and plain text. No overpainted syntax layer or separate shadow editor is used. A future Incular hook should let an app style spans without changing the underlying text or bypassing selection/composition.
 
 
-### IG-015: The built-in byte-backed image path cannot decode GIF
+### IG-015: The built-in byte-backed image path could not decode GIF
 
-**Status:** Reproduced at Incular `e841217f`, `69b73c25`, `555255ff`, `3ac49601`, `567a6e20`, `db16a3b8`, `24e39344`, `cf7a5a35`, `f9b53b7c`, `c5525aaf`, `e5897e2`, `c0723e7`, `89c1797`, `9bfd54a`, `11bebd8`, `6ff1600`, and `dd861ef`. The two-frame local GIF fixture `assets/test-media/fixture-motion.gif` is real GIF89a. Calling `ImageHandle::from_bytes` on it returns a GIF format-not-supported decode error. The same test verifies the application's actual image route reports failure rather than silently flattening or re-encoding the file.
+**Status:** Resolved for the tested workspace preview path on Incular [`a054015`](https://github.com/FabortLabs/incular/commit/a054015236fe14b2c3a3d66becdd4a9c024d426a). Previously reproduced from `e841217f` through `dd861ef` as a GIF format-not-supported error on a real GIF89a file.
 
-**Reference:** Flutter's [instantiateImageCodec](https://api.flutter.dev/flutter/dart-ui/instantiateImageCodec.html) lists both GIF and animated GIF among the supported formats.
+**Reference:** Flutter's [instantiateImageCodec](https://api.flutter.dev/flutter/dart-ui/instantiateImageCodec.html) supports GIF and animated GIF.
 
-**Evidence:** The pinned [image feature list](https://github.com/FabortLabs/incular/blob/3ac49601ec59205273e839b634bdd6967e841a35/Cargo.toml#L150) enables PNG, JPEG and WebP, not GIF. Its [provider image path](https://github.com/FabortLabs/incular/blob/e841217fbc49c3f4cf5d2a9ff40dfd632769175a/crates/incular-widgets/src/provider_image.rs#L118-L138) has a native animated WebP route, not a GIF codec. This is a claim about the built-in byte-backed decoder, not the ability of an app to provide external decoded frames.
-
-**Butler impact:** GIF preview remains unavailable. No conversion, alternate decoder, or app-side animation workaround was added.
+**Evidence:** The original `assets/test-media/fixture-motion.gif` opens with Incular's own GIF decoder. Butler preserves the encoded bytes, validates a two-frame color change, and routes animation through Incular's existing `Image::memory` widget. The mounted workspace preview test asserts both frames paint. No app-side codec, conversion, or playback workaround; native screenshot parity and other disposal/loop combinations are not established by this test.
 
 ### IG-016: No distinct native semantics role for a visible tooltip
 

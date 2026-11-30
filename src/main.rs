@@ -7589,7 +7589,7 @@ mod ui_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn local_media_pane_paints_the_jpeg_and_plays_distinct_webp_frames() {
+    fn local_media_pane_paints_jpeg_and_plays_distinct_gif_and_webp_frames() {
         use incular::rendering::PaintCommand;
         use std::time::Instant;
         let tmp = Fixture::new();
@@ -7600,6 +7600,8 @@ mod ui_tests {
         let motion = include_bytes!("../assets/test-media/fixture-motion.webp");
         fs::write(root.join("picture.jpeg"), bytes).unwrap();
         fs::write(root.join("motion.webp"), motion).unwrap();
+        let gif = include_bytes!("../assets/test-media/fixture-motion.gif");
+        fs::write(root.join("motion.gif"), gif).unwrap();
         LocalProjects::new(&profile)
             .open_named(&root, "Media Fixture")
             .unwrap();
@@ -7660,20 +7662,23 @@ mod ui_tests {
                 .zip([180u8, 32, 90, 255])
                 .all(|(&actual, reference)| actual.abs_diff(reference) <= 5)
         }));
-        interact(&mut app, |sim| open(sim, "motion.webp"));
-        let start = Instant::now();
-        let mut frames = std::collections::BTreeSet::new();
-        while start.elapsed() < Duration::from_millis(1200) {
-            frames.extend(colors(&mut app));
-            if frames.contains(&[180, 32, 90, 255]) && frames.contains(&[40, 118, 210, 255]) {
-                break;
+        for name in ["motion.webp", "motion.gif"] {
+            interact(&mut app, |sim| open(sim, name));
+            let start = Instant::now();
+            let mut frames = std::collections::BTreeSet::new();
+            while start.elapsed() < Duration::from_millis(1200) {
+                frames.extend(colors(&mut app));
+                if frames.contains(&[180, 32, 90, 255]) && frames.contains(&[40, 118, 210, 255]) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(11));
             }
-            thread::sleep(Duration::from_millis(11));
+            assert!(frames.contains(&[180, 32, 90, 255]), "{name}: {frames:?}");
+            assert!(frames.contains(&[40, 118, 210, 255]), "{name}: {frames:?}");
         }
-        assert!(frames.contains(&[180, 32, 90, 255]), "{frames:?}");
-        assert!(frames.contains(&[40, 118, 210, 255]), "{frames:?}");
         assert_eq!(fs::read(root.join("picture.jpeg")).unwrap(), bytes);
         assert_eq!(fs::read(root.join("motion.webp")).unwrap(), motion);
+        assert_eq!(fs::read(root.join("motion.gif")).unwrap(), gif);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

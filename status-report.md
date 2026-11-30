@@ -963,3 +963,8 @@ Added hover hints to the terminal split, new and close controls. They show the c
 
 - Ported Ghostty's bottom-alignment rule: a fresh terminal (or alternate-screen app) begins at its normal 4 px top inset. Once the primary screen retains history, unused fractional row space moves above the rows so the grid ends at the bottom inset. This is independent of the current scrollback offset, and backgrounds, text, underlines, and cursor use the same origin.
 - The regression covers fresh, live, scrolled, alternate, and overflow-clamped states. Native screenshot verification remains open.
+
+### Incular GIF preview and matched terminal fixture
+
+- Update the git dependency to `a054015236fe14b2c3a3d66becdd4a9c024d426a`. Its native GIF codec replaces Butler's former unsupported-format path. The existing local-file image surface uses the original bytes and Incular playback, and a mounted test checks both GIF frames plus the existing JPEG/WebP paths. Update IG-015 without changing Incular. Native GIF screenshot comparison remains open.
+- Verified the GitHub Linux comparison for Butler `6066cdf` and T3 Code `59651c1` (run `46475032868`). Matching Bash binary and startup-file hashes and independent screenshot OCR show the same startup marker in both panes of both apps. Dividers were at 520px initially and 440px after resizing, disappeared when hidden, and returned at 440px on reopening. This verifies those scenarios, not pixel parity or right-panel input; the separate right-panel gate remains open.

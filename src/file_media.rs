@@ -1,7 +1,7 @@
 //! In-memory local preview for saved files as in T3's PreviewImageContent.
 //! The path never reaches a provider. Incular owns static decoding, and its
-//! scheduled MemoryImage path owns animated WebP playback.
-use incular::image::{AnimatedWebpDecoder, ImageHandle};
+//! scheduled MemoryImage path owns animated GIF and WebP playback.
+use incular::image::{AnimatedGifDecoder, AnimatedWebpDecoder, ImageHandle};
 use std::{io, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ impl Format {
 #[derive(Clone, PartialEq)]
 pub enum Source {
     Still(ImageHandle),
-    AnimatedWebp(Arc<[u8]>),
+    AnimatedMemory(Arc<[u8]>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -72,7 +72,21 @@ fn decode(bytes: Arc<[u8]>, format: Format) -> io::Result<FileImage> {
         return Ok(FileImage {
             width: decoded.width(),
             height: decoded.height(),
-            source: Source::AnimatedWebp(bytes),
+            source: Source::AnimatedMemory(bytes),
+        });
+    }
+    if format == Format::Gif {
+        let mut codec = AnimatedGifDecoder::from_bytes(bytes.clone()).map_err(bad)?;
+        let first = codec.decode_next().map_err(bad)?;
+        let image = first.image.image().clone();
+        return Ok(FileImage {
+            width: image.decoded().width(),
+            height: image.decoded().height(),
+            source: if codec.frame_count().get() > 1 {
+                Source::AnimatedMemory(bytes)
+            } else {
+                Source::Still(image)
+            },
         });
     }
     let image = ImageHandle::from_bytes(&bytes).map_err(bad)?;
@@ -115,24 +129,31 @@ mod tests {
     }
 
     #[test]
-    fn incular_does_not_yet_decode_the_animated_gif_fixture() {
-        let valid = include_bytes!("../assets/test-media/fixture-motion.gif");
-        assert!(valid.starts_with(b"GIF89a"));
-        let result = ImageHandle::from_bytes(valid);
-        assert!(
-            result.is_err(),
-            "the GIF parity gap should be removed once Incular supports this fixture"
-        );
-        let problem = result.unwrap_err().to_string().to_lowercase();
-        assert!(
-            problem.contains("gif") && problem.contains("not supported"),
-            "{problem}"
-        );
+    fn gif_preview_keeps_both_native_frames_and_rejects_incomplete_data() {
+        let bytes = include_bytes!("../assets/test-media/fixture-motion.gif");
         assert_eq!(
             Format::from_path(Path::new("animation.GIF")),
             Some(Format::Gif)
         );
-        assert!(decode(Arc::from(valid.as_slice()), Format::Gif).is_err());
+        let picture = decode(Arc::from(bytes.as_slice()), Format::Gif).unwrap();
+        assert_eq!((picture.width, picture.height), (12, 8));
+        let Source::AnimatedMemory(encoded) = picture.source else {
+            panic!("animation was flattened")
+        };
+        assert_eq!(encoded.as_ref(), bytes);
+        let mut decoder = AnimatedGifDecoder::from_bytes(encoded).unwrap();
+        assert_eq!(decoder.frame_count().get(), 2);
+        let first = decoder.decode_next().unwrap();
+        let second = decoder.decode_next().unwrap();
+        assert_eq!(
+            &first.image.image().decoded().pixels()[..4],
+            &[180, 32, 90, 255]
+        );
+        assert_eq!(
+            &second.image.image().decoded().pixels()[..4],
+            &[40, 118, 210, 255]
+        );
+        assert!(decode(Arc::from(&bytes[..20]), Format::Gif).is_err());
     }
 
     #[test]
@@ -168,7 +189,7 @@ mod tests {
     fn animated_webp_keeps_both_frames_and_timing_for_incular_playback() {
         let picture = decode(Arc::from(MOTION), Format::Webp).unwrap();
         assert_eq!((picture.width, picture.height), (12, 8));
-        let Source::AnimatedWebp(bytes) = picture.source else {
+        let Source::AnimatedMemory(bytes) = picture.source else {
             panic!("animation was flattened")
         };
         let mut decoder = AnimatedWebpDecoder::from_bytes(bytes).unwrap().unwrap();

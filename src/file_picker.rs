@@ -3511,7 +3511,7 @@ impl Files {
                     .height(image_height)
                     .fit(BoxFit::Contain)
                     .into(),
-                crate::file_media::Source::AnimatedWebp(data) => Image::memory(data.clone())
+                crate::file_media::Source::AnimatedMemory(data) => Image::memory(data.clone())
                     .width(image_width)
                     .height(image_height)
                     .fit(BoxFit::Contain)
