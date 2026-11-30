@@ -3005,14 +3005,14 @@ verify_reference_file_preview() (
 )
 
 empty_launcher_files_ready() {
-  local frame=$1
+  local frame=$1 entries_roi=${2:-535x350+745+75}
   # Native T3 labels the focused search near y57, above the launcher
   # heading crop. A real root fixture item also has to appear.
   { settings_phrase "$frame" '139x22+786+47' 'Search files' 7 gray 400% >/dev/null ||
     settings_phrase "$frame" '205x28+760+43' 'Search files' 7 gray 400% >/dev/null ||
     settings_phrase "$frame" '235x36+760+80' 'Search files' 11 gray 300% >/dev/null ||
     settings_phrase "$frame" '214x24+1064+87' 'Search files' 11 >/dev/null; } &&
-    settings_phrase "$frame" '535x350+745+75' 'decoy.txt' 11 >/dev/null &&
+    settings_phrase "$frame" "$entries_roi" 'decoy.txt' 11 >/dev/null &&
     ! settings_phrase "$frame" '675x740+605+60' 'Open a surface' 11 >/dev/null &&
     ! settings_phrase "$frame" '315x36+740+417' 'Could not preview file' 11 >/dev/null
 }
@@ -3284,15 +3284,27 @@ capture_root_files_context_menu() {
   rm -f -- "$marker"
 }
 
+mixed_file_tab_label() {
+  # The long inactive filename and close glyph of the adjacent Files
+  # tab can merge into one OCR line. Read their titles in separate ROIs.
+  settings_phrase "$1" '117x23+765+10' 'project-note.txt' 7 gray 400%
+}
+
 mixed_file_tab_header() {
-  local frame=$1 file root fx fy rx ry crop='365x33+744+4'
-  file=$(settings_phrase "$frame" "$crop" 'project-note.txt' 7 gray 400%) || return 1
-  root=$(settings_phrase "$frame" "$crop" 'Files' 7 gray 400%) || return 1
+  local frame=$1 file root fx fy rx ry
+  file=$(mixed_file_tab_label "$frame") || return 1
+  root=$(settings_phrase "$frame" '75x22+877+10' 'Files' 7 gray 400%) || return 1
   read -r fx fy <<<"$file"
   read -r rx ry <<<"$root"
   (( fx >= 755 && rx >= fx + 42 && rx <= 1080 &&
      fy >= 9 && fy <= 31 && ry >= 9 && ry <= 31 )) || return 1
   printf '%s %s\n' "$fx" "$rx"
+}
+
+mixed_files_explorer_ready() {
+  # The file preview expanded src and added more than a dozen rows.
+  # Require the same root file, but allow it lower in the explorer.
+  empty_launcher_files_ready "$1" '450x555+750+80'
 }
 
 capture_inactive_file_copy_path() {
@@ -3321,7 +3333,7 @@ capture_inactive_file_copy_path() {
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$before" || return 1
     if ! settings_phrase "$before" "$addcrop" 'Files' 11 >/dev/null &&
-       empty_launcher_files_ready "$before" &&
+       mixed_files_explorer_ready "$before" &&
        files_split_transcript "$app" "$before" &&
        order=$(mixed_file_tab_header "$before"); then break; fi
     sleep .2
@@ -3360,7 +3372,7 @@ capture_inactive_file_copy_path() {
   "${capture[@]}" -window root "$dismissed" || return 1
   ! settings_phrase "$dismissed" "$crop" 'Copy path' 11 >/dev/null || return 1
   "${capture[@]}" -window "$window" "$after" || return 1
-  empty_launcher_files_ready "$after" && files_split_transcript "$app" "$after" || return 1
+  mixed_files_explorer_ready "$after" && files_split_transcript "$app" "$after" || return 1
   order_after=$(mixed_file_tab_header "$after") || return 1
   local fx_after rx_after
   read -r fx_after rx_after <<<"$order_after"
@@ -3386,7 +3398,7 @@ capture_inactive_file_hover_close() {
   "${capture[@]}" -window "$window" "$before" || return 1
   order=$(mixed_file_tab_header "$before") || return 1
   read -r fx rx <<<"$order"
-  empty_launcher_files_ready "$before" && files_split_transcript "$app" "$before" || return 1
+  mixed_files_explorer_ready "$before" && files_split_transcript "$app" "$before" || return 1
   regular_inactive_icon_mask "$before" "$prefix-normal.gray" || return 1
   xdotool mousemove --window "$window" "$fx" 20 || return 1
   for ((tick=0; tick<10; tick++)); do
@@ -3404,8 +3416,8 @@ capture_inactive_file_hover_close() {
   xdotool mousemove --window "$window" 763 20 click 1 || return 1
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$after" || return 1
-    if ! settings_phrase "$after" '365x33+744+4' 'project-note.txt' 7 gray 400% >/dev/null &&
-       empty_launcher_files_ready "$after" &&
+    if ! mixed_file_tab_label "$after" >/dev/null &&
+       mixed_files_explorer_ready "$after" &&
        files_split_transcript "$app" "$after"; then break; fi
     sleep .2
   done
