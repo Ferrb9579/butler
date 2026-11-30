@@ -93,11 +93,55 @@ struct Session {
     target: Cell<PtySize>,
     cell_height: Cell<f32>,
     wheel_remainder: Cell<f32>,
+    thumb_grab: Cell<Option<(u64, f32)>>,
+    scrollbar_focus: FocusNode,
+    scrollbar_highlight: Signal<bool>,
+    scrollbar_hover: Signal<bool>,
     requested: Cell<PtySize>,
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
     input_backpressure: Signal<bool>,
     deadline: RefCell<Option<FrameDeadlineHandle>>,
+}
+
+#[derive(Clone, Copy)]
+struct Scrollbar {
+    height: f32,
+    top: f32,
+    travel: f32,
+    history: usize,
+    offset: usize,
+    visible: u16,
+}
+
+impl Scrollbar {
+    fn new(track: f32, history: usize, offset: usize, visible: u16) -> Option<Self> {
+        if !track.is_finite() || track <= 0.0 || history == 0 {
+            return None;
+        }
+        let height = (track * f32::from(visible) / (history + usize::from(visible)) as f32)
+            .max(18.0)
+            .min(track);
+        let travel = track - height;
+        let offset = offset.min(history);
+        let top = travel * (history - offset) as f32 / history as f32;
+        Some(Self {
+            height,
+            top,
+            travel,
+            history,
+            offset,
+            visible,
+        })
+    }
+
+    fn offset_at(self, y: f32, grab: f32) -> usize {
+        if self.travel <= 0.0 {
+            return self.offset;
+        }
+        let fraction = ((y - grab) / self.travel).clamp(0.0, 1.0);
+        self.history - (fraction * self.history as f32).round() as usize
+    }
 }
 
 impl Session {
@@ -121,6 +165,126 @@ impl Session {
     fn scroll_rows(&self, rows: i32) {
         let previous = self.grid.borrow().screen().scrollback();
         self.scroll_to(previous.saturating_add_signed(-(rows as isize)));
+    }
+
+    fn scrollbar(self: &Rc<Self>, track: f32) -> Option<Widget> {
+        let state = {
+            let grid = self.grid.borrow();
+            let screen = grid.screen();
+            if screen.alternate_screen() {
+                return None;
+            }
+            Scrollbar::new(
+                track,
+                screen.scrollback_len(),
+                screen.scrollback(),
+                screen.size().0.get(),
+            )?
+        };
+        let color = if self.scrollbar_hover.get() || self.scrollbar_highlight.get() {
+            191
+        } else {
+            217
+        };
+        let thumb = Container::new().decoration(
+            BoxDecoration::new()
+                .color(Color::rgba(color, color, color, 255))
+                .border_radius(BorderRadius::circular(3.0)),
+        );
+        let track_widget = Stack::new([Positioned::new(thumb)
+            .top(state.top)
+            .left(1.0)
+            .right(1.0)
+            .height(state.height)])
+        .fit(incular::widgets::StackFit::Expand);
+        let down = self.clone();
+        let drag = self.clone();
+        let up = self.clone();
+        let cancel = self.clone();
+        let listen = incular::widgets::Listener::new(track_widget)
+            .behavior(incular::widgets::HitTestBehavior::Opaque)
+            .on_pointer_down(move |event| {
+                if event.button != Some(incular::core::PRIMARY_POINTER_BUTTON)
+                    || down.thumb_grab.get().is_some()
+                {
+                    return;
+                }
+                let y = event.local_position.y;
+                let grab = if (state.top..=state.top + state.height).contains(&y) {
+                    y - state.top
+                } else {
+                    state.height / 2.0
+                };
+                down.thumb_grab.set(Some((event.pointer, grab)));
+                down.scrollbar_focus.request_focus();
+                down.scroll_to(state.offset_at(y, grab));
+            })
+            .on_pointer_move(move |event| {
+                if let Some((id, grab)) = drag.thumb_grab.get()
+                    && id == event.pointer
+                {
+                    drag.scroll_to(state.offset_at(event.local_position.y, grab));
+                }
+            })
+            .on_pointer_up(move |event| {
+                if up
+                    .thumb_grab
+                    .get()
+                    .is_some_and(|(id, _)| id == event.pointer)
+                {
+                    up.thumb_grab.set(None);
+                }
+            })
+            .on_pointer_cancel(move |event| {
+                if cancel
+                    .thumb_grab
+                    .get()
+                    .is_some_and(|(id, _)| id == event.pointer)
+                {
+                    cancel.thumb_grab.set(None);
+                }
+            });
+        let entered = self.scrollbar_hover.clone();
+        let exited = entered.clone();
+        let region = incular::widgets::MouseRegion::new(listen)
+            .on_enter(move |_| {
+                entered.set(true);
+            })
+            .on_exit(move |_| {
+                exited.set(false);
+            });
+        let highlight = self.scrollbar_highlight.clone();
+        let keyboard = self.clone();
+        let focus = self.scrollbar_focus.clone();
+        let semantic_focus = focus.clone();
+        let focused = Focus::new(region)
+            .node(focus)
+            .include_semantics(false)
+            .on_focus_change(move |focused| {
+                highlight.set(focused);
+            })
+            .on_key_event(move |node, event| {
+                if !node.has_primary_focus() || !event.state.is_down() || event.is_composing {
+                    return KeyEventResult::Ignored;
+                }
+                match event.code {
+                    Code::ArrowUp => keyboard.scroll_rows(-1),
+                    Code::ArrowDown => keyboard.scroll_rows(1),
+                    Code::PageUp => keyboard.scroll_rows(-i32::from(state.visible)),
+                    Code::PageDown => keyboard.scroll_rows(i32::from(state.visible)),
+                    Code::Home => keyboard.scroll_to(usize::MAX),
+                    Code::End => keyboard.scroll_to(0),
+                    _ => return KeyEventResult::Ignored,
+                }
+                KeyEventResult::Handled
+            });
+        Some(
+            incular::widgets::Semantics::new(focused)
+                .label("Terminal scrollback")
+                .focusable(true)
+                .on_focus(move || semantic_focus.request_focus())
+                .into(),
+        )
     }
 
     fn wheel(&self, dy: f32) {
@@ -353,6 +517,10 @@ impl Panel {
             target: Cell::new(INITIAL),
             cell_height: Cell::new(18.0),
             wheel_remainder: Cell::new(0.0),
+            thumb_grab: Cell::new(None),
+            scrollbar_focus: FocusNode::new(),
+            scrollbar_highlight: Signal::new(false),
+            scrollbar_hover: Signal::new(false),
             requested: Cell::new(INITIAL),
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
@@ -846,18 +1014,28 @@ impl Panel {
                 }
                 _ => None,
             };
+            let mut layers = vec![view];
             if let Some(notice) = notice {
-                Stack::new([
-                    view,
+                layers.push(
                     Positioned::new(Text::new(notice))
                         .left(4.0)
                         .bottom(4.0)
                         .into(),
-                ])
-                .into()
-            } else {
-                view
+                );
             }
+            if let Some(scrollbar) = session.scrollbar(constraints.max_height() - 8.0) {
+                layers.push(
+                    Positioned::new(scrollbar)
+                        .right(1.0)
+                        .top(4.0)
+                        .bottom(4.0)
+                        .width(6.0)
+                        .into(),
+                );
+            }
+            Stack::new(layers)
+                .fit(incular::widgets::StackFit::Expand)
+                .into()
         });
         let owner = self.clone();
         let scope = scope.clone();

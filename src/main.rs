@@ -10569,6 +10569,50 @@ mod ui_tests {
         };
         wait_output(&mut app, "FixtureScroll:80");
         interact_with_frames(&mut app, viewport, move |sim| {
+            sim.focus("Terminal scrollback").unwrap();
+            sim.press(Code::Home).unwrap();
+            sim.focus("FixtureScroll:01").unwrap();
+            sim.focus("Terminal scrollback").unwrap();
+            sim.press(Code::End).unwrap();
+            sim.focus("FixtureScroll:80").unwrap();
+        });
+        let drag = |app: &mut Application, from, to| {
+            use incular::core::{
+                InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+                PointerSampleMetadata,
+            };
+            app.dispatch(move |rt| {
+                for (phase, position, buttons, button) in [
+                    (
+                        PointerPhase::Down,
+                        from,
+                        PRIMARY_POINTER_BUTTON,
+                        Some(PRIMARY_POINTER_BUTTON),
+                    ),
+                    (PointerPhase::Move, to, PRIMARY_POINTER_BUTTON, None),
+                    (PointerPhase::Up, to, 0, Some(PRIMARY_POINTER_BUTTON)),
+                ] {
+                    let _ = rt.handle_input(InputEvent::PointerWithMetadata {
+                        pointer: 1,
+                        device: 1,
+                        kind: PointerDeviceKind::Mouse,
+                        position,
+                        phase,
+                        buttons,
+                        button,
+                        sample: PointerSampleMetadata::default(),
+                    });
+                }
+            });
+            app.process_runtime_work();
+        };
+        let low = Offset::new(1276.0, 740.0);
+        let high = Offset::new(1276.0, 48.0);
+        drag(&mut app, low, high);
+        wait_output(&mut app, "FixtureScroll:01");
+        drag(&mut app, high, low);
+        wait_output(&mut app, "FixtureScroll:80");
+        interact_with_frames(&mut app, viewport, move |sim| {
             sim.mouse().move_to(Offset::new(920.0, 370.0)).unwrap();
             sim.scroll(Offset::new(0.0, -2500.0)).unwrap();
             sim.focus("FixtureScroll:01").unwrap();

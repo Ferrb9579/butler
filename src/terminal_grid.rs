@@ -130,4 +130,20 @@ mod tests {
         grid.resize(5, 12).unwrap();
         assert_eq!(grid.screen().contents(), "one\ntwo\nthree\nfour\nfive");
     }
+    #[test]
+    fn streaming_more_rows_preserves_the_anchored_view_and_reports_actual_extent() {
+        let mut grid = TerminalGrid::new(10, 25).unwrap();
+        for row in 1..=90 {
+            grid.push(format!("row {row:02}\r\n").as_bytes());
+        }
+        grid.scrollback(30);
+        let original = grid.screen().contents();
+        let length = grid.screen().scrollback_len();
+        for row in 91..=102 {
+            grid.push(format!("row {row:02}\r\n").as_bytes());
+        }
+        assert_eq!(grid.screen().scrollback_len(), length + 12);
+        assert_eq!(grid.screen().scrollback(), 42);
+        assert_eq!(grid.screen().contents(), original);
+    }
 }

@@ -857,3 +857,7 @@ Pinned Butler to the observed Incular Git master commit `fadc718c4f27ccbd12fb2b6
 ### Terminal scrollback input
 
 Translated the reference Ghostty wheel accumulation, Shift+PageUp/PageDown and platform-primary+Shift+Home/End to the focused terminal pane. Normal history scroll stays local to that pane. On non-mouse-tracking alternate screens, wheel steps are sent as the appropriate regular or application-cursor arrow sequence. A mounted shell printed 80 lines to verify historical and live output, then switched to the alternate screen and checked the exact wheel bytes reaching the shell. Formatting, locked build and 520 default tests passed (6 opt-in skipped). Visible/dragged scrollbar, mouse reporting modes, clipboard, history-capacity parity, and native screenshots remain open.
+
+### Terminal scrollback bar
+
+Matched the pinned reference’s six-pixel track, padding, minimum 18-pixel thumb, colors and scrollbar keys, using the actual retained rows and viewport offset. A mounted terminal scrolled the real 80-line shell output by dragging the thumb both ways and by focusing the scrollback track and pressing Home/End. The parser regression verifies that appending 12 lines preserves the visible history and advances the offset once. Locked build, format and 521 default tests passed (6 opt-in skipped). Native screenshots, resize anchoring, scrollbar accessibility value parity, mouse reporting and clipboard are not yet verified.
