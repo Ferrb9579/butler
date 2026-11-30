@@ -161,6 +161,8 @@ impl AddPanelLauncher {
 #[derive(Clone, PartialEq)]
 struct ActiveTabDrag {
     origin: Offset,
+    last_point: Offset,
+    scroll_intent: crate::tab_drag::ScrollIntent,
     from: usize,
     keys: Vec<incular::widgets::GlobalKey>,
     geometry: crate::tab_drag::MeasuredStrip,
@@ -174,6 +176,7 @@ struct DragMeasurement {
     clip: incular::widgets::GlobalKey,
     revision: u64,
     active: Signal<Option<ActiveTabDrag>>,
+    edge_tick: Option<incular::animation::scheduler::FrameDeadlineHandle>,
     published: std::sync::Arc<std::sync::Mutex<Option<crate::tab_drag::MeasuredStrip>>>,
 }
 impl Default for DragMeasurement {
@@ -186,6 +189,7 @@ impl Default for DragMeasurement {
             clip: incular::widgets::GlobalKey::new(),
             revision: 0,
             active: Signal::new(None),
+            edge_tick: None,
             published: Default::default(),
         }
     }
@@ -236,6 +240,69 @@ impl DragMeasurement {
             incular::widgets::Transform::translation(Offset::new(x, 0.0), child.clone()).into()
         });
         Widget::from(SizedBox::new().child(shifted)).with_key(key)
+    }
+
+    fn edge_step(&self, drag: &ActiveTabDrag) -> f32 {
+        if self.ordered != drag.keys || !self.scroll.has_clients() {
+            return 0.0;
+        }
+        crate::tab_drag::edge_scroll_step(
+            drag.geometry.clip,
+            drag.last_point,
+            self.scroll.offset(),
+            self.scroll.min_offset(),
+            self.scroll.max_offset(),
+            drag.scroll_intent,
+        )
+    }
+
+    fn arm_edge_scroll(owner: &Rc<RefCell<Self>>, now: std::time::Instant) {
+        use incular::animation::scheduler::{current_system_frame_time, schedule_frame_deadline};
+        let mut strip = owner.borrow_mut();
+        let should_tick = strip
+            .active
+            .get()
+            .is_some_and(|drag| strip.edge_step(&drag) != 0.0);
+        if !should_tick {
+            strip.edge_tick.take();
+            return;
+        }
+        if strip.edge_tick.is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(owner);
+        strip.edge_tick = Some(schedule_frame_deadline(
+            now + crate::tab_drag::SCROLL_INTERVAL,
+            move |_| {
+                let Some(owner) = weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut strip = owner.borrow_mut();
+                    strip.edge_tick.take();
+                    let Some(mut drag) = strip.active.get() else {
+                        return;
+                    };
+                    let step = strip.edge_step(&drag);
+                    if step == 0.0 || !strip.scroll.jump_to(strip.scroll.offset() + step) {
+                        return;
+                    }
+                    let Some(preview) = drag.geometry.preview(
+                        drag.from,
+                        drag.last_point - drag.origin,
+                        strip.scroll.offset(),
+                    ) else {
+                        return;
+                    };
+                    drag.preview = preview;
+                    strip.active.set(Some(drag));
+                }
+                Self::arm_edge_scroll(
+                    &owner,
+                    current_system_frame_time().unwrap_or_else(std::time::Instant::now),
+                );
+            },
+        ));
     }
 
     fn request(&mut self, cx: &incular::runtime::BuildContext) {
@@ -2525,13 +2592,15 @@ impl Files {
         self.drag_measurement.borrow_mut().request(cx);
     }
     pub(crate) fn cancel_tab_drag(&self) -> bool {
-        let active = self.drag_measurement.borrow().active.clone();
-        if active.get().is_some() {
-            active.set(None);
-            true
-        } else {
-            false
-        }
+        let mut strip = self.drag_measurement.borrow_mut();
+        strip.edge_tick.take();
+        let active = strip.active.clone();
+        let Some(drag) = active.get() else {
+            return false;
+        };
+        let visible_owner = strip.ordered == drag.keys;
+        active.set(None);
+        visible_owner
     }
     fn drag_tab_event(
         &self,
@@ -2543,6 +2612,9 @@ impl Files {
         let active = self.drag_measurement.borrow().active.clone();
         match phase {
             Phase::StartFrom(origin, point) => {
+                if active.get().is_some() {
+                    return;
+                }
                 let drag = self.drag_measurement.borrow();
                 let Some(from) = drag.ordered.iter().position(|slot| *slot == key) else {
                     return;
@@ -2560,13 +2632,19 @@ impl Files {
                 let Some(preview) = geometry.preview(from, point - origin, geometry.scroll) else {
                     return;
                 };
+                let mut scroll_intent = crate::tab_drag::ScrollIntent::default();
+                scroll_intent.observe(point.x - origin.x);
                 active.set(Some(ActiveTabDrag {
                     origin,
+                    last_point: point,
+                    scroll_intent,
                     from,
                     keys: drag.ordered.clone(),
                     geometry,
                     preview,
                 }));
+                drop(drag);
+                DragMeasurement::arm_edge_scroll(&self.drag_measurement, std::time::Instant::now());
             }
             Phase::Move(point) | Phase::Drop(point) => {
                 let Some(mut drag) = active.get() else {
@@ -2580,7 +2658,7 @@ impl Files {
                 let scroll = state.scroll.offset();
                 drop(state);
                 if current != drag.keys {
-                    active.set(None);
+                    self.cancel_tab_drag();
                     return;
                 }
                 let Some(preview) = drag
@@ -2590,15 +2668,26 @@ impl Files {
                     return;
                 };
                 if matches!(phase, Phase::Drop(_)) {
-                    active.set(None);
+                    self.cancel_tab_drag();
                     self.move_tab(target, drag.from, preview.target);
                 } else {
+                    drag.scroll_intent.observe(point.x - drag.last_point.x);
+                    drag.last_point = point;
                     drag.preview = preview;
                     active.set(Some(drag));
+                    DragMeasurement::arm_edge_scroll(
+                        &self.drag_measurement,
+                        std::time::Instant::now(),
+                    );
                 }
             }
             Phase::Cancel => {
-                self.cancel_tab_drag();
+                if active
+                    .get()
+                    .is_some_and(|drag| drag.keys.get(drag.from) == Some(&key))
+                {
+                    self.cancel_tab_drag();
+                }
             }
             Phase::ClickAt(point, bounds) => {
                 let local = point - bounds.origin;
@@ -4278,6 +4367,175 @@ mod tests {
         assert!(sample.tabs[0].origin.x < sample.tabs[1].origin.x);
         assert_eq!(sample.tabs[0].size.height, 24.0);
         assert_eq!(sample.tabs[1].size.height, 24.0);
+    }
+
+    #[test]
+    fn drag_edge_scrolls_a_real_overflowing_strip_while_the_pointer_is_stationary() {
+        use incular::{
+            core::{
+                InputEvent, PRIMARY_POINTER_BUTTON, PointerDeviceKind, PointerPhase,
+                PointerSampleMetadata,
+            },
+            platform::{PlatformEvent, WindowEvent},
+            runtime::Application,
+        };
+        let files = Files::new(None, Default::default());
+        let mounted = files.clone();
+        let root = PathBuf::from("/fixture/repo");
+        let thread = uuid::Uuid::new_v4();
+        for i in 0..7 {
+            files.open_path(
+                root.clone(),
+                Some(thread),
+                format!("named-file-{i}.txt").into(),
+                None,
+            );
+        }
+        let before = files
+            .opened
+            .get()
+            .iter()
+            .map(|row| row.key.path.clone())
+            .collect::<Vec<_>>();
+        let mut app = Application::new(move |cx| {
+            let opened = mounted.opened.get();
+            let (strip, _) = mounted.file_tabs_strip(&root, Some(thread), &opened, None);
+            mounted.measure_drag_strip(cx);
+            incular::widgets::Directionality::new(incular::widgets::TextDirection::Ltr, strip)
+                .into()
+        })
+        .unwrap();
+        let window = app.primary_window();
+        let viewport = Constraints::tight(Size::new(240.0, 40.0));
+        let paint = |app: &mut Application, now| {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, viewport, now).unwrap();
+            app.process_runtime_work();
+        };
+        let now = std::time::Instant::now();
+        for i in 0..4 {
+            paint(&mut app, now + std::time::Duration::from_millis(i));
+        }
+        let (first, clip, scroll) = {
+            let strip = files.drag_measurement.borrow();
+            let published = strip.published.lock().unwrap();
+            let measured = published
+                .as_ref()
+                .expect("mounted tab geometry was captured");
+            assert!(
+                strip.scroll.max_offset() > 300.0,
+                "fixture needs an overflowing strip"
+            );
+            (measured.tabs[0], measured.clip, strip.scroll.clone())
+        };
+        let start = first.origin + Offset::new(40.0, 12.0);
+        let edge = Offset::new(clip.origin.x + clip.size.width - 3.0, start.y);
+        let send = |app: &mut Application, phase, position| {
+            app.handle_window_event(WindowEvent::platform(
+                window,
+                PlatformEvent::Input(InputEvent::PointerWithMetadata {
+                    pointer: 0,
+                    device: 0,
+                    kind: PointerDeviceKind::Mouse,
+                    buttons: if phase == PointerPhase::Up {
+                        0
+                    } else {
+                        PRIMARY_POINTER_BUTTON
+                    },
+                    button: (phase != PointerPhase::Move).then_some(PRIMARY_POINTER_BUTTON),
+                    sample: PointerSampleMetadata::default(),
+                    phase,
+                    position,
+                }),
+            ));
+        };
+        send(&mut app, PointerPhase::Down, start);
+        send(&mut app, PointerPhase::Move, edge);
+        assert!(files.drag_measurement.borrow().active.get().is_some());
+        // Anchor synthetic frames after native event handling. A parallel
+        // test run can delay input setup past an earlier fixture timestamp.
+        let held_since = std::time::Instant::now();
+        for i in 1..7 {
+            paint(
+                &mut app,
+                held_since + std::time::Duration::from_millis(50 + i * 16),
+            );
+        }
+        let advanced = scroll.offset();
+        assert!(
+            advanced > 12.0,
+            "edge ticks should scroll without mouse motion, got {advanced}"
+        );
+        assert!(
+            files.cancel_tab_drag(),
+            "the drag is still held after scrolling"
+        );
+        for i in 7..13 {
+            paint(
+                &mut app,
+                held_since + std::time::Duration::from_millis(50 + i * 16),
+            );
+        }
+        assert_eq!(
+            scroll.offset(),
+            advanced,
+            "Escape shuts off further edge ticks"
+        );
+        send(&mut app, PointerPhase::Up, edge);
+        assert_eq!(
+            before,
+            files
+                .opened
+                .get()
+                .iter()
+                .map(|row| row.key.path.clone())
+                .collect::<Vec<_>>()
+        );
+        let active = files.selected_files.get();
+        assert!(scroll.jump_to(0.0));
+        let next = std::time::Instant::now();
+        paint(&mut app, next);
+        send(&mut app, PointerPhase::Down, start);
+        send(&mut app, PointerPhase::Move, edge);
+        assert!(files.drag_measurement.borrow().active.get().is_some());
+        // Anchor synthetic frames after native event handling. A parallel
+        // test run can delay input setup past an earlier fixture timestamp.
+        let held_since = std::time::Instant::now();
+        for i in 1..7 {
+            paint(
+                &mut app,
+                held_since + std::time::Duration::from_millis(50 + i * 16),
+            );
+        }
+        let before_drop = scroll.offset();
+        assert!(before_drop > 12.0);
+        send(&mut app, PointerPhase::Up, edge);
+        for i in 7..13 {
+            paint(
+                &mut app,
+                held_since + std::time::Duration::from_millis(50 + i * 16),
+            );
+        }
+        let after = files
+            .opened
+            .get()
+            .iter()
+            .map(|row| row.key.path.clone())
+            .collect::<Vec<_>>();
+        assert_ne!(
+            after, before,
+            "a released edge drag commits its visible drop"
+        );
+        assert_eq!(
+            files.selected_files.get(),
+            active,
+            "edge drag must not select its dragged tab"
+        );
+        assert_eq!(
+            scroll.offset(),
+            before_drop,
+            "release must stop the edge timer"
+        );
     }
 
     #[test]

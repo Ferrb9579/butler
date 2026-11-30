@@ -433,6 +433,67 @@ fn raw_tab_sensor_and_existing_button_emit_only_one_click() {
     );
 }
 
+/// T3 uses pointer-activated dnd-kit scrolling: a 20% edge zone, up to
+/// ten logical pixels per 5 ms at the edge, and per-direction intent.
+pub(crate) const SCROLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScrollIntent {
+    backward: bool,
+    forward: bool,
+}
+
+impl ScrollIntent {
+    pub(crate) fn observe(&mut self, dx: f32) {
+        self.backward |= dx < 0.0;
+        self.forward |= dx > 0.0;
+    }
+}
+
+pub(crate) fn edge_scroll_step(
+    clip: Rect,
+    pointer: Offset,
+    offset: f32,
+    min: f32,
+    max: f32,
+    intent: ScrollIntent,
+) -> f32 {
+    let left = clip.origin.x;
+    let right = left + clip.size.width;
+    let threshold = clip.size.width * 0.20;
+    if threshold <= 0.0 || !threshold.is_finite() || !pointer.x.is_finite() {
+        return 0.0;
+    }
+    if offset < max && pointer.x >= right - threshold && intent.forward {
+        (10.0 * (pointer.x - (right - threshold)) / threshold).min(max - offset)
+    } else if offset > min && pointer.x <= left + threshold && intent.backward {
+        (-10.0 * ((left + threshold) - pointer.x) / threshold).max(min - offset)
+    } else {
+        0.0
+    }
+}
+
+#[test]
+fn edge_scroll_uses_pointer_intent_reference_width_and_live_bounds() {
+    let clip = Rect::from_origin_size(Offset::new(100.0, 8.0), Size::new(200.0, 24.0));
+    let mut intent = ScrollIntent::default();
+    let near = Offset::new(280.0, 20.0);
+    assert_eq!(edge_scroll_step(clip, near, 10.0, 0.0, 80.0, intent), 0.0);
+    intent.observe(6.0);
+    assert_eq!(edge_scroll_step(clip, near, 10.0, 0.0, 80.0, intent), 5.0);
+    assert_eq!(edge_scroll_step(clip, near, 78.0, 0.0, 80.0, intent), 2.0);
+    assert_eq!(edge_scroll_step(clip, near, 80.0, 0.0, 80.0, intent), 0.0);
+    let other = Offset::new(120.0, 20.0);
+    assert_eq!(edge_scroll_step(clip, other, 10.0, 0.0, 80.0, intent), 0.0);
+    intent.observe(-3.0);
+    assert_eq!(edge_scroll_step(clip, other, 10.0, 0.0, 80.0, intent), -5.0);
+    assert_eq!(edge_scroll_step(clip, other, 1.0, 0.0, 80.0, intent), -1.0);
+    assert_eq!(
+        edge_scroll_step(clip, Offset::new(200.0, 20.0), 10.0, 0.0, 80.0, intent),
+        0.0
+    );
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MeasuredStrip {
     pub(crate) revision: u64,
