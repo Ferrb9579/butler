@@ -944,6 +944,15 @@ mod appearance_tests {
         })
         .unwrap();
         let window = app.primary_window();
+        // Advertise the same native viewport to the hosted view and the
+        // frame layout, as a desktop surface does before opening a menu.
+        app.handle_window_event(WindowEvent::platform(
+            window,
+            PlatformEvent::Metrics(incular::platform::WindowMetrics::new(
+                incular::platform::PhysicalSize::new(570, 230),
+                1.0,
+            )),
+        ));
         let bounds = Constraints::tight(Size::new(570.0, 230.0));
         let input = |app: &mut Application, event| {
             app.handle_window_event(WindowEvent::platform(window, PlatformEvent::Input(event)))
@@ -1023,6 +1032,15 @@ mod appearance_tests {
         })
         .unwrap();
         let window = app.primary_window();
+        // Advertise the same native viewport to the hosted view and the
+        // frame layout, as a desktop surface does before opening a menu.
+        app.handle_window_event(WindowEvent::platform(
+            window,
+            PlatformEvent::Metrics(incular::platform::WindowMetrics::new(
+                incular::platform::PhysicalSize::new(570, 230),
+                1.0,
+            )),
+        ));
         let bounds = Constraints::tight(Size::new(570.0, 230.0));
         let render = |app: &mut Application| {
             for _ in 0..4 {
