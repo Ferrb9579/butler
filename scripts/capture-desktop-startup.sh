@@ -37,7 +37,7 @@ capture_one() (
   mkdir -p -m 700 "$runtime"/{config,cache,data,state,run}
   if [[ "$name" == t3-thread-find || "$name" == t3-compact-details || "$name" == t3-branch-details ||
         "$name" == t3-markdown-find || "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ||
-        "$name" == t3-empty-launcher || "$name" == t3-archive-panel ]]; then
+        "$name" == t3-empty-launcher || "$name" == t3-terminal-panel || "$name" == t3-archive-panel ]]; then
     # The upstream release smoke launches the pinned executable directly and
     # opens the thread by its DOM row. Use that known-good navigation only
     # for this optional fixture, then keep the actual Electron window alive
@@ -254,6 +254,8 @@ capture_one() (
     capture_native_root_depth "$window"
   elif [[ "$name" == t3-empty-launcher ]]; then
     capture_empty_launcher "$window" t3
+  elif [[ "$name" == t3-terminal-panel ]]; then
+    capture_terminal_panel "$window" t3
   elif [[ "$name" == t3-file-panel-toggle ]]; then
     capture_reference_file_preview "$window" "$out/$name-file" || return 1
     capture_file_panel_toggle "$window" t3
@@ -277,7 +279,8 @@ capture_one() (
     fi
   elif [[ "$name" == butler-right-panel-restart ]]; then
     capture_native_restored_files "$window" "$runtime" "$pid" || return 1
-  elif [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ]]; then
+  elif [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ||
+          "$name" == butler-terminal-panel ]]; then
     local row
     row=$(settings_phrase "$out/$name-startup.png" "$(thread_find_row_crop butler)" 'Does the release open' 11) || return 1
     local x y
@@ -293,6 +296,10 @@ capture_one() (
     if [[ "$name" == butler-empty-launcher ]]; then
       capture_empty_launcher "$window" butler || return 1
       printf '%s\n' "$pid" >"$runtime/first-butler-pid"
+      return
+    fi
+    if [[ "$name" == butler-terminal-panel ]]; then
+      capture_terminal_panel "$window" butler
       return
     fi
     capture_native_file_preview "$window" "$out/$name-opened" || return 1
@@ -2987,7 +2994,8 @@ verify_reference_file_preview() (
   local name=${1:-t3-file-preview} fixture=${2:-"$out/t3-file-fixture.sha256"}
   local marker="$out/$name-unverified" runtime="$tmp/$name" known_root='/tmp/t3-launch-check-workspace'
   local source="${CAPTURE_THREAD_FIND_DB:-}" code before after
-  [[ "$name" == t3-file-preview || "$name" == t3-file-panel-toggle || "$name" == t3-empty-launcher ]] || return 1
+  [[ "$name" == t3-file-preview || "$name" == t3-file-panel-toggle ||
+     "$name" == t3-empty-launcher || "$name" == t3-terminal-panel ]] || return 1
   touch "$marker" || return 1
   [[ -f "$source" && ! -e "$known_root" && ! -L "$known_root" ]] || return 1
   mkdir -p -m 700 "$runtime/t3-code/userdata" "$runtime/home" || return 1
@@ -3674,6 +3682,55 @@ capture_mixed_tab_drag() (
   printf '%s\n' "$app: a 4 px title motion still selected the file; Escape cancelled a visible drag while held; a later drop reordered the inactive file without selecting it." >"$prefix-notes.txt" || return 1
   rm -f -- "$prefix-unverified"
 )
+
+# Independent disposable shell fixture. Refuse to type unless the native
+# saved transcript and terminal header both prove the expected surface.
+capture_terminal_panel() {
+  local window=$1 app=$2 prefix="$out/$2-terminal-panel" tick
+  local launcher_roi='535x690+742+50' header_roi='420x31+744+4' output_roi='520x280+748+42'
+  touch "$prefix-content-unverified" || return 1
+  "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
+  thread_find_transcript "$app" "$prefix-before.png" || return 1
+  xdotool windowfocus "$window" key --clearmodifiers ctrl+alt+b || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-launcher.png" || return 1
+    if settings_phrase "$prefix-launcher.png" "$launcher_roi" 'Open a surface' 11 >/dev/null &&
+       settings_phrase "$prefix-launcher.png" "$launcher_roi" 'Terminal' 11 >/dev/null; then break; fi
+    sleep .25
+  done
+  (( tick < 12 )) || return 1
+  xdotool key --clearmodifiers t || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-ready.png" || return 1
+    if settings_phrase "$prefix-ready.png" "$header_roi" 'Terminal 1' 7 gray 400% >/dev/null &&
+       files_split_transcript "$app" "$prefix-ready.png"; then break; fi
+    sleep .25
+  done
+  (( tick < 16 )) || return 1
+  # Put focus explicitly inside the validated terminal canvas, separated
+  # from the chat pane, and verify the expected X window before typing.
+  [[ $(xdotool getwindowfocus) == "$window" ]] || return 1
+  xdotool mousemove --window "$window" 980 110 click 1 || return 1
+  # Use a fixed shell builtin. The terminal echo contains octal escapes,
+  # so it cannot satisfy the standalone rendered-result line.
+  xdotool type --clearmodifiers --delay 35 -- "printf 'BUTLER\040TERMINAL\040OK\n'" || return 1
+  xdotool key --clearmodifiers Return || return 1
+  for ((tick=0; tick<16; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-output.png" || return 1
+    local observed
+    observed=$("${transform[@]}" "$prefix-output.png" -crop "$output_roi" +repage -resize 300% -colorspace gray png:- |
+      tesseract stdin stdout --psm 6 2>/dev/null) || return 1
+    if grep -Fxq -- 'BUTLER TERMINAL OK' <<<"$observed" &&
+       settings_phrase "$prefix-output.png" "$header_roi" 'Terminal 1' 7 gray 400% >/dev/null &&
+       files_split_transcript "$app" "$prefix-output.png"; then
+      printf '%s\n' 'Terminal opened through T; native keystrokes produced a distinct rendered shell reply.' >"$prefix-notes.txt" || return 1
+      rm -f -- "$prefix-content-unverified"
+      return 0
+    fi
+    sleep .25
+  done
+  return 1
+}
 
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
@@ -5085,7 +5142,8 @@ capture_native_file_resize() {
 
 verify_native_saved_file_fixture() {
   local name=${1:-butler-file-panel-toggle} runtime root before after
-  [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ]] || return 1
+  [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ||
+     "$name" == butler-terminal-panel ]] || return 1
   runtime=$(realpath -m "$tmp/$name") || return 1
   root="$runtime/project"
   touch "$out/$name-unverified" || return 1
@@ -5094,7 +5152,13 @@ verify_native_saved_file_fixture() {
   before=$(preview_workspace_manifest "$root" include) || return 1
   printf '%s
 ' "$before" > "$out/$name-fixture.sha256" || return 1
-  GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler" || return 1
+  if [[ "$name" == butler-terminal-panel ]]; then
+    mkdir -p -m 700 "$runtime/home" || return 1
+    HOME="$runtime/home" SHELL=/bin/sh GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" \
+      capture_one "$name" "$butler" || return 1
+  else
+    GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE="$name" capture_one "$name" "$butler" || return 1
+  fi
   after=$(preview_workspace_manifest "$root" include) || return 1
   [[ "$before" == "$after" ]] || return 1
   rm -f -- "$out/$name-unverified"
@@ -6673,6 +6737,21 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   fi
   if ! compare_mixed_tab_drag; then
     echo 'Optional native mixed tab drag pair was incomplete; verified partial phases were kept.' >&2
+  fi
+  touch "$out/terminal-panel-pair-unverified"
+  if ! verify_native_saved_file_fixture butler-terminal-panel; then
+    echo 'Optional native Butler terminal did not verify' >&2
+  fi
+  if ! verify_reference_file_preview t3-terminal-panel "$out/t3-terminal-panel-fixture.sha256"; then
+    echo 'Optional native T3 terminal did not verify' >&2
+  fi
+  if [[ ! -e "$out/t3-terminal-panel-unverified" && ! -e "$out/butler-terminal-panel-unverified" &&
+        ! -e "$out/t3-terminal-panel-content-unverified" && ! -e "$out/butler-terminal-panel-content-unverified" &&
+        -s "$out/t3-terminal-panel-notes.txt" && -s "$out/butler-terminal-panel-notes.txt" ]] &&
+     cmp -s -- "$out/t3-terminal-panel-fixture.sha256" "$out/butler-terminal-panel-fixture.sha256" &&
+     compare_frames t3-terminal-panel-ready butler-terminal-panel-ready terminal-panel-ready &&
+     compare_frames t3-terminal-panel-output butler-terminal-panel-output terminal-panel-output; then
+    rm -f -- "$out/terminal-panel-pair-unverified"
   fi
   if ! compare_breadcrumb_route '' file-fixture.sha256 start folder nested file; then
     echo 'Optional breadcrumb menu image comparison failed' >&2
