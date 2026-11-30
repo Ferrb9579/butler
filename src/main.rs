@@ -8219,7 +8219,7 @@ mod ui_tests {
                             if (755.0..771.0).contains(&center.x)
                                 && (12.0..28.0).contains(&center.y)
                             {
-                                icons.push(path.id());
+                                icons.push(path.bez_path().clone());
                             }
                         }
                     }
@@ -8231,7 +8231,7 @@ mod ui_tests {
                 1,
                 "only the root tab icon occupies its close slot"
             );
-            icons[0]
+            icons.pop().unwrap()
         };
         interact_with_frames(&mut app, viewport, |sim| {
             sim.move_mouse_to(Offset::new(690.0, 310.0)).unwrap();
@@ -8241,9 +8241,9 @@ mod ui_tests {
             // Hover over the label, outside the distinct icon slot.
             sim.move_mouse_to(Offset::new(777.0, 20.0)).unwrap();
         });
+        let close_mark = close_glyph(&mut app);
         assert_ne!(
-            close_glyph(&mut app),
-            normal_glyph,
+            close_mark, normal_glyph,
             "title hover changes the close slot glyph"
         );
         interact_with_frames(&mut app, viewport, |sim| {
@@ -8352,6 +8352,23 @@ mod ui_tests {
             sim.click("Files").unwrap();
         });
         let file_tab = position(&mut app, "Show file: root-entry.txt");
+        // The regular file is the left tab and Files is now selected.
+        // Hovering its title must still reveal the separate X.
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.move_mouse_to(file_tab).unwrap();
+        });
+        assert_eq!(close_glyph(&mut app), close_mark);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Close file tab: root-entry.txt").unwrap();
+            assert!(sim.focus("Show file: root-entry.txt").is_err());
+            sim.focus("Show files").unwrap();
+            sim.focus("Saved chat next to Files.").unwrap();
+            sim.click("Open workspace file: root-entry.txt").unwrap();
+            sim.focus("Show file: root-entry.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.click("Files").unwrap();
+        });
+        let file_tab = position(&mut app, "Show file: root-entry.txt");
         click(&mut app, file_tab, SECONDARY_POINTER_BUTTON);
         interact_with_frames(&mut app, viewport, |sim| {
             sim.focus("Show file: root-entry.txt").unwrap();
@@ -8402,6 +8419,64 @@ mod ui_tests {
             fs::read(root.join("root-entry.txt")).unwrap(),
             b"root file control"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regular_file_add_target_stays_inside_native_copy_path_fixture() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/project-note.txt"),
+            "Pocket compass from the saved file",
+        )
+        .unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Copy path fixture".into(),
+                reply: "Saved chat next to the file.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click("Open thread: Copy path fixture").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.type_text("project-note").unwrap();
+            assert!((0..100).any(|_| {
+                if sim.focus("Open file: src/project-note.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Show file: src/project-note.txt").unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let add = runtime.tree().semantics().iter().find_map(|(_, node)| {
+                (node.label.as_deref() == Some("Add panel surface")).then_some(node.bounds)
+            });
+            send.send(add.unwrap()).unwrap();
+        });
+        app.process_runtime_work();
+        let bounds = receive.try_recv().unwrap();
+        assert!(bounds.contains(Offset::new(893.0, 20.0)), "{bounds:?}");
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click_at(Offset::new(893.0, 20.0)).unwrap();
+            sim.focus("Files").unwrap();
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

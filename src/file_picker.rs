@@ -1080,42 +1080,33 @@ impl Files {
                 };
                 let active = key == selected;
                 let close_key = key.clone();
-                let select = self.clone();
                 let root_files_tab = key.path.as_os_str().is_empty()
                     && file
                         .folder_trail()
                         .is_some_and(|trail| trail.as_os_str().is_empty());
-                if root_files_tab {
-                    let tab = self.root_files_tab(key, active);
-                    return self.file_tab_menu(close_key, tab, false);
-                }
-                let color = if active { INK } else { MUTED };
-                let graphic = if folder {
-                    icon("folder-tree", 14.0, MUTED)
+                let foreground = if active { INK } else { MUTED };
+                let graphic = if root_files_tab {
+                    icon("files", 12.0, foreground)
+                } else if folder {
+                    icon("folder-tree", 12.0, foreground)
                 } else {
-                    file_preview_tab_icon(&key.path, 14.0, MUTED)
+                    file_preview_tab_icon(&key.path, 12.0, foreground)
                 };
-                let tab = Button::with_child(
-                    &semantic,
-                    Row::new([graphic, preview_label(&name, 12.0, color)])
-                        .spacing(6.0)
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .into(),
-                )
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .height(29.0)
-                        .padding(EdgeInsets::symmetric(8.0, 0.0))
-                        .background(if active {
-                            Color::rgba(244, 244, 245, 255)
-                        } else {
-                            Color::TRANSPARENT
-                        }),
-                )
-                .on_click(move || select.select_file(key.clone()));
-                self.file_tab_menu(close_key, tab.into(), !folder)
+                let close = if root_files_tab {
+                    "Close Files".to_owned()
+                } else if folder {
+                    format!("Close folder tab: {}", key.path.display())
+                } else {
+                    format!("Close file tab: {}", key.path.display())
+                };
+                let container = if root_files_tab {
+                    "Files tab".to_owned()
+                } else {
+                    format!("{} tab", name)
+                };
+                let labels = (name.into_owned(), semantic, close, container);
+                let tab = self.file_surface_tab(key, active, labels, graphic);
+                self.file_tab_menu(close_key, tab, !folder)
             })
             .collect::<Vec<Widget>>();
         if let Some(thread) = thread {
@@ -2050,7 +2041,14 @@ impl Files {
         .into()
     }
 
-    fn root_files_tab(&self, key: FileKey, active: bool) -> Widget {
+    fn file_surface_tab(
+        &self,
+        key: FileKey,
+        active: bool,
+        labels: (String, String, String, String),
+        file_graphic: Widget,
+    ) -> Widget {
+        let (caption, select_label, close_label, container_label) = labels;
         let foreground = if active { INK } else { MUTED };
         let tab_hover = Signal::new(false);
         let close_focus = Signal::new(false);
@@ -2059,14 +2057,13 @@ impl Files {
         let hover_icon = tab_hover.clone();
         let focus_icon = close_focus.clone();
         let graphic = Builder::new(move |_| {
-            let glyph = if hover_icon.get() || focus_icon.get() {
-                "x"
+            if hover_icon.get() || focus_icon.get() {
+                icon("x", 12.0, foreground)
             } else {
-                "files"
-            };
-            icon(glyph, 12.0, foreground)
+                file_graphic.clone()
+            }
         });
-        let close = Button::with_child("Close Files", Center::new(graphic).into())
+        let close = Button::with_child(close_label, Center::new(graphic).into())
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
@@ -2084,11 +2081,25 @@ impl Files {
                 close_focus.set(focused);
             });
         let select = self.clone();
-        let title = ActionSurface::with_child(preview_label("Files", 12.0, foreground))
-            .label("Show files")
+        let title = Builder::new({
+            let hover_title = tab_hover.clone();
+            move |_| {
+                preview_label(
+                    &caption,
+                    12.0,
+                    if hover_title.get() { INK } else { foreground },
+                )
+            }
+        });
+        let title = ActionSurface::with_child(title)
+            .label(select_label)
             .mouse_cursor(MouseCursor::Click)
             .on_press(move || select.select_file(key.clone()));
-        let children: Widget = Row::new([Widget::from(close), Widget::from(title)])
+        let title: Widget = Container::new()
+            .constraints(Constraints::new(0.0, 112.0, 0.0, 24.0))
+            .child(title)
+            .into();
+        let children: Widget = Row::new([Widget::from(close), title])
             .spacing(2.0)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2123,7 +2134,7 @@ impl Files {
                     tab_hover.set(false);
                 }),
         )
-        .label("Files tab")
+        .label(container_label)
         .container(true)
         .explicit_child_nodes(true)
         .into()

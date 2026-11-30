@@ -3370,6 +3370,50 @@ capture_inactive_file_copy_path() {
   rm -f -- "$marker"
 }
 
+regular_inactive_icon_mask() {
+  "${transform[@]}" "$1" -crop '16x16+755+12' +repage -colorspace gray -alpha off -threshold 75% -depth 8 gray:"$2" || return 1
+  [[ "$(wc -c < "$2")" -eq 256 ]]
+}
+
+capture_inactive_file_hover_close() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-inactive-hover" tick order fx rx
+  local before="$prefix-before.png" hover="$prefix-over.png" away="$prefix-away.png" after="$prefix-after-close.png"
+  local marker="$prefix-unverified"
+  touch "$marker" || return 1
+  [[ -f "$out/$app-empty-launcher-files-inactive-context-notes.txt" ]] || return 1
+  xdotool mousemove --window "$window" 703 351 || return 1
+  sleep .2
+  "${capture[@]}" -window "$window" "$before" || return 1
+  order=$(mixed_file_tab_header "$before") || return 1
+  read -r fx rx <<<"$order"
+  empty_launcher_files_ready "$before" && files_split_transcript "$app" "$before" || return 1
+  regular_inactive_icon_mask "$before" "$prefix-normal.gray" || return 1
+  xdotool mousemove --window "$window" "$fx" 20 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$hover" || return 1
+    regular_inactive_icon_mask "$hover" "$prefix-over.gray" || return 1
+    if ! cmp -s "$prefix-normal.gray" "$prefix-over.gray"; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  xdotool mousemove --window "$window" 703 351 || return 1
+  sleep .2
+  "${capture[@]}" -window "$window" "$away" || return 1
+  regular_inactive_icon_mask "$away" "$prefix-away.gray" || return 1
+  cmp -s "$prefix-normal.gray" "$prefix-away.gray" || return 1
+  xdotool mousemove --window "$window" 763 20 click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$after" || return 1
+    if ! settings_phrase "$after" '365x33+744+4' 'project-note.txt' 7 gray 400% >/dev/null &&
+       empty_launcher_files_ready "$after" &&
+       files_split_transcript "$app" "$after"; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  printf '%s\n' 'The inactive file icon changed on title hover and restored on exit. Clicking its close slot removed only that tab, leaving Files and chat.' >"$prefix-notes.txt"
+  rm -f -- "$marker"
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3419,6 +3463,9 @@ capture_empty_launcher() {
   if ! capture_inactive_file_copy_path "$window" "$app"; then
     printf '%s\n' 'Inactive file Copy path probe remained unverified.' >&2
     xdotool key --clearmodifiers Escape || true
+  fi
+  if ! capture_inactive_file_hover_close "$window" "$app"; then
+    printf '%s\n' 'Inactive file hover-close probe remained unverified.' >&2
   fi
 }
 
