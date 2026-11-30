@@ -821,3 +821,7 @@
 - Fixed terminal output being discarded when shrinking the viewport. The regression reproduced the old parser throwing away the last two visible lines; vt100 0.18.1 keeps the active bottom rows, moves earlier ones into bounded scrollback and expands them back. Targeted dependency update and strict nonzero viewport sizes. Independent PTY resize timing and a mounted split/rejoin check are still needed.
 
 - Local right-panel terminal groups now split side by side or stack vertically. Each pane owns a separate PTY, terminal grid and focus; selecting a pane updates the shared tab caption. The source-driven toolbar uses exact pinned split icons and a four-pane cap; closing the active split leaves the other members. The render grid applies the worker’s kernel-acknowledged size instead of the queued request. Mounted disposable shell tests independently query kernel geometry in both panes in both orientations and verify earlier output remains visible through shrink and rejoin. Cross-platform/native visual parity, terminal New, custom shortcuts and close confirmation still remain.
+
+### Incular pin: fde2019
+
+Pinned Incular to Git commit `fde20191d0eb37980b69aabf64fd6c1dfaacba66` and regenerated the lockfile for its new internal animation dependency. The exact locked build, formatting, and default suite passed (517 tests, 6 opt-in skipped).
