@@ -1864,8 +1864,10 @@ impl Files {
                 Color::TRANSPARENT
             };
             Container::new()
-                .width(18.0)
-                .height(18.0)
+                // The reference ring's painted outer bounds are 20 px,
+                // inset inside the 24 px desktop Add control.
+                .width(20.0)
+                .height(20.0)
                 .alignment(Alignment::CENTER)
                 .decoration(
                     BoxDecoration::new()

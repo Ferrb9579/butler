@@ -8080,7 +8080,7 @@ mod ui_tests {
                     false
                 }
                 PaintCommand::Border { rrect, border }
-                    if rrect.rect.size == Size::new(18.0, 18.0)
+                    if rrect.rect.size == Size::new(20.0, 20.0)
                         && border.width == 2.0
                         && border.color == Color::rgba(27, 78, 216, 255) =>
                 {
@@ -8088,7 +8088,7 @@ mod ui_tests {
                         .last()
                         .unwrap()
                         .transform_point(rrect.rect.origin);
-                    origin.x >= 811.0 && origin.x <= 823.0 && origin.y == 11.0
+                    origin.x >= 811.0 && origin.x <= 823.0 && origin.y == 10.0
                 }
                 _ => false,
             })
@@ -8905,7 +8905,7 @@ mod ui_tests {
             .unwrap();
         use incular::rendering::PaintCommand;
         assert!(display.commands().iter().any(|command| matches!(
-            command, PaintCommand::Border { rrect, border } if rrect.rect.size == Size::new(18.0, 18.0)
+            command, PaintCommand::Border { rrect, border } if rrect.rect.size == Size::new(20.0, 20.0)
                 && border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
         )), "using F to add Files gives the plus its keyboard ring");
         interact_with_frames(&mut app, viewport, |sim| {
