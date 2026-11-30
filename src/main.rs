@@ -9648,6 +9648,26 @@ mod ui_tests {
             sim.press(Code::Escape).unwrap();
             assert!(sim.focus("Files").is_err());
         });
+        interact_with_frames(&mut app, viewport, |sim| {
+            // Pointer short-click after keyboard Add should move away
+            // from the trigger's retained keyboard-focus presentation.
+            sim.click_at(Offset::new(805.0, 20.0)).unwrap();
+        });
+        let (display, _) = app
+            .run_window_frame_at(
+                app.primary_window(),
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!display.commands().iter().any(|command| matches!(
+            command, PaintCommand::Border { rrect, border } if rrect.rect.size == Size::new(20.0, 20.0)
+                && border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
+        )), "the Add focus ring clears when the real file tab is clicked");
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click_at(Offset::new(904.0, 20.0)).unwrap();
+        });
         use incular::core::Transform;
         let window = app.primary_window();
         let close_glyph = |app: &mut Application| {

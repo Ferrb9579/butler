@@ -1622,6 +1622,7 @@ impl Files {
                 let path = root.to_owned();
                 let close = self.clone();
                 let close_path = path.clone();
+                let tab_focus = self.clone();
                 let tab = Self::panel_surface_tab(
                     active,
                     (
@@ -1631,7 +1632,10 @@ impl Files {
                         "Diff tab".into(),
                     ),
                     icon("file-diff", 12.0, if active { INK } else { MUTED }),
-                    move || review.switch_mixed_tab(thread, &path, true),
+                    move || {
+                        tab_focus.leave_add_trigger(&path, Some(thread));
+                        review.switch_mixed_tab(thread, &path, true);
+                    },
                     move || {
                         close.close_mixed_diff(&close_path, thread);
                     },
@@ -2210,6 +2214,21 @@ impl Files {
         launcher
     }
 
+    /// In the reference, activating an existing tab moves focus away
+    /// from the Add button (a separate native button). Pointer release
+    /// is routed by the tab sensor, so it must hand off that focus too.
+    fn leave_add_trigger(&self, root: &Path, thread: Option<uuid::Uuid>) {
+        let launcher = self.add_launcher.borrow().as_ref().cloned();
+        if let Some(launcher) = launcher
+            && Some(launcher.scope.thread) == thread
+            && launcher.scope.root == root
+            && launcher.trigger.has_primary_focus()
+        {
+            launcher.ring.set(false);
+            launcher.trigger.unfocus();
+        }
+    }
+
     // Keep one launcher identity through the file and mixed Diff header
     // rebuilds. Async file/diff loads do not change the same tab scope.
     fn add_panel_surface(&self, root: PathBuf, thread: uuid::Uuid) -> Widget {
@@ -2696,8 +2715,12 @@ impl Files {
                     self.run_tab_menu(target, FileTabMenuAction::Close);
                 } else if local.x >= 24.0 && bounds.contains(point) {
                     match target {
-                        TabMenuTarget::File { key, .. } => self.select_file(key.clone()),
+                        TabMenuTarget::File { key, .. } => {
+                            self.leave_add_trigger(&key.root, key.thread);
+                            self.select_file(key.clone());
+                        }
                         TabMenuTarget::Diff { root, thread } => {
+                            self.leave_add_trigger(root, Some(*thread));
                             if let Some(review) = &self.mixed_review {
                                 review.switch_mixed_tab(*thread, root, true);
                             }
@@ -2998,7 +3021,10 @@ impl Files {
             active,
             labels,
             file_graphic,
-            move || select.select_file(key.clone()),
+            move || {
+                select.leave_add_trigger(&key.root, key.thread);
+                select.select_file(key.clone());
+            },
             move || close.close_file(&close_key),
         )
     }
