@@ -7890,7 +7890,7 @@ mod ui_tests {
                         Some("Open workspace file: root-entry.txt") => {
                             first_file = Some(node.bounds)
                         }
-                        Some("Show files") => files_tab = Some(node.bounds),
+                        Some("Files tab") => files_tab = Some(node.bounds),
                         Some("Launcher files fixture") => crumb = true,
                         _ => {}
                     }
@@ -7929,6 +7929,101 @@ mod ui_tests {
         assert!(
             (first_file.origin.y + first_file.size.height * 0.5 - 92.0).abs() <= 4.0,
             "first explorer entry: {first_file:?}"
+        );
+
+        let close_glyph = |app: &mut Application| {
+            let (display, _) = app
+                .run_window_frame_at(
+                    window,
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![Transform::IDENTITY];
+            let mut icons = Vec::new();
+            for command in display.commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::StrokePath { path, .. } => {
+                        if let Some(bounds) = path.bounds() {
+                            let center = transforms.last().unwrap().transform_point(
+                                bounds.origin
+                                    + Offset::new(
+                                        bounds.size.width * 0.5,
+                                        bounds.size.height * 0.5,
+                                    ),
+                            );
+                            if (755.0..771.0).contains(&center.x)
+                                && (12.0..28.0).contains(&center.y)
+                            {
+                                icons.push(path.id());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                icons.len(),
+                1,
+                "only the root tab icon occupies its close slot"
+            );
+            icons[0]
+        };
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(690.0, 310.0)).unwrap();
+        });
+        let normal_glyph = close_glyph(&mut app);
+        interact_with_frames(&mut app, viewport, |sim| {
+            // Hover over the label, outside the distinct icon slot.
+            sim.move_mouse_to(Offset::new(777.0, 20.0)).unwrap();
+        });
+        assert_ne!(
+            close_glyph(&mut app),
+            normal_glyph,
+            "title hover changes the close slot glyph"
+        );
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.move_mouse_to(Offset::new(690.0, 310.0)).unwrap();
+        });
+        assert_eq!(close_glyph(&mut app), normal_glyph);
+
+        // The icon slot closes Files without touching the chat. Opening a
+        // regular file afterwards follows T3's rule: replace the standalone explorer.
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Show files").unwrap();
+            sim.move_mouse_to(Offset::new(777.0, 20.0)).unwrap();
+            sim.click("Close Files").unwrap();
+            assert!(sim.focus("Show files").is_err());
+            sim.focus("Saved chat next to Files.").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            assert!((0..100).any(|_| {
+                if sim.click("Open workspace file: root-entry.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+            sim.focus("Show file: root-entry.txt").unwrap();
+            assert!(sim.focus("Show files").is_err());
+        });
+        assert_eq!(
+            fs::read(root.join("root-entry.txt")).unwrap(),
+            b"root file control"
         );
     }
 

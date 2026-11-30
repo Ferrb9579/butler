@@ -1075,54 +1075,49 @@ impl Files {
                     && file
                         .folder_trail()
                         .is_some_and(|trail| trail.as_os_str().is_empty());
-                // The plain Files surface uses the 12px Lucide Files mark
-                // in a 16px slot; breadcrumb folders keep their own glyph.
+                if root_files_tab {
+                    return self.root_files_tab(key, active);
+                }
                 let color = if active { INK } else { MUTED };
-                let graphic = if root_files_tab {
-                    SizedBox::new()
-                        .width(16.0)
-                        .height(16.0)
-                        .child(Center::new(icon("files", 12.0, color)))
-                        .into()
-                } else if folder {
+                let graphic = if folder {
                     icon("folder-tree", 14.0, MUTED)
                 } else {
                     file_preview_tab_icon(&key.path, 14.0, MUTED)
                 };
-                let style = if root_files_tab {
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .height(24.0)
-                        .border_radius(6.0)
-                        .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
-                } else {
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .height(29.0)
-                        .padding(EdgeInsets::symmetric(8.0, 0.0))
-                };
                 Button::with_child(
                     &semantic,
                     Row::new([graphic, preview_label(&name, 12.0, color)])
-                        .spacing(if root_files_tab { 2.0 } else { 6.0 })
+                        .spacing(6.0)
                         .main_axis_size(MainAxisSize::Min)
                         .cross_axis_alignment(CrossAxisAlignment::Center)
                         .into(),
                 )
-                .style(style.background(if active {
-                    Color::rgba(244, 244, 245, 255)
-                } else {
-                    Color::TRANSPARENT
-                }))
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(29.0)
+                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                        .background(if active {
+                            Color::rgba(244, 244, 245, 255)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
                 .on_click(move || select.select_file(key.clone()))
                 .into()
             })
             .collect::<Vec<Widget>>();
+        let has_root_files_tab = tabs.iter().any(|tab| {
+            tab.key.path.as_os_str().is_empty()
+                && tab
+                    .folder_trail()
+                    .is_some_and(|trail| trail.as_os_str().is_empty())
+        });
         let tab_row = Row::new(tab_buttons)
             .spacing(4.0)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Center);
-        let tab_row: Widget = if launcher_root {
+        let tab_row: Widget = if has_root_files_tab {
             // Center 24px root tab in the 40px toolbar without
             // changing the toolbar controls or the horizontal scroll.
             Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tab_row).into()
@@ -1137,12 +1132,14 @@ impl Files {
         if let Some(presentation) = presentation {
             title_controls.push(presentation.widget());
         }
-        title_controls.push(close.into());
+        if !launcher_root {
+            title_controls.push(close.into());
+        }
         let tab = Container::new()
             .height(40.0)
             .color(PAGE)
             .padding(EdgeInsets::only(
-                if launcher_root { 8.0 } else { 10.0 },
+                if has_root_files_tab { 8.0 } else { 10.0 },
                 0.0,
                 6.0,
                 0.0,
@@ -1602,6 +1599,85 @@ impl Files {
                 .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch))
                 .into(),
         )
+    }
+
+    fn root_files_tab(&self, key: FileKey, active: bool) -> Widget {
+        let foreground = if active { INK } else { MUTED };
+        let tab_hover = Signal::new(false);
+        let close_focus = Signal::new(false);
+        let close = self.clone();
+        let close_key = key.clone();
+        let hover_icon = tab_hover.clone();
+        let focus_icon = close_focus.clone();
+        let graphic = Builder::new(move |_| {
+            let glyph = if hover_icon.get() || focus_icon.get() {
+                "x"
+            } else {
+                "files"
+            };
+            icon(glyph, 12.0, foreground)
+        });
+        let close = Button::with_child("Close Files", Center::new(graphic).into())
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .border_radius(4.0)
+                    .fixed_size(Size::new(16.0, 16.0))
+                    .padding(EdgeInsets::ZERO),
+            )
+            .on_click(move || close.close_file(&close_key));
+        // Observe the existing close button's focus; this wrapper is not
+        // another stop and does not intercept its keyboard activation.
+        let close = Focus::new(close)
+            .include_semantics(false)
+            .can_request_focus(false)
+            .on_focus_change(move |focused| {
+                close_focus.set(focused);
+            });
+        let select = self.clone();
+        let title = ActionSurface::with_child(preview_label("Files", 12.0, foreground))
+            .label("Show files")
+            .mouse_cursor(MouseCursor::Click)
+            .on_press(move || select.select_file(key.clone()));
+        let children: Widget = Row::new([Widget::from(close), Widget::from(title)])
+            .spacing(2.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into();
+        let hover_fill = tab_hover.clone();
+        let capsule = Builder::new(move |_| {
+            let fill = if active {
+                Color::rgba(244, 244, 245, 255)
+            } else if hover_fill.get() {
+                Color::rgba(244, 244, 245, 153)
+            } else {
+                Color::TRANSPARENT
+            };
+            Container::new()
+                .height(24.0)
+                .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(fill)
+                        .border_radius(BorderRadius::circular(6.0)),
+                )
+                .child(children.clone())
+                .into()
+        });
+        let entered = tab_hover.clone();
+        Semantics::new(
+            MouseRegion::new(capsule)
+                .on_enter(move |_| {
+                    entered.set(true);
+                })
+                .on_exit(move |_| {
+                    tab_hover.set(false);
+                }),
+        )
+        .label("Files tab")
+        .container(true)
+        .explicit_child_nodes(true)
+        .into()
     }
 
     fn picture(&self, file: &FileKey, picture: PictureView) -> Widget {
