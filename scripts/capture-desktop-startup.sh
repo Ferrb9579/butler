@@ -3409,8 +3409,75 @@ regular_inactive_icon_mask() {
   [[ "$(wc -c < "$2")" -eq 256 ]]
 }
 
+# Compare to this app's own controls. Allow up to two thresholded edge
+# pixels of variation, but require well-separated controls and otherwise
+# leave the crop unclassified.
+stationary_files_glyph() {
+  python3 - "$@" <<'PYMASK'
+from pathlib import Path
+from sys import argv
+
+try:
+    sample, normal, close = [Path(name).read_bytes() for name in argv[1:]]
+except OSError:
+    raise SystemExit(1)
+if not all(len(mask) == 256 and set(mask) == {0, 255} for mask in (sample, normal, close)):
+    raise SystemExit(1)
+
+def distance(a, b):
+    return sum(left != right for left, right in zip(a, b))
+
+if distance(normal, close) < 8:
+    raise SystemExit(1)
+if distance(sample, close) <= 2:
+    print("close")
+elif distance(sample, normal) <= 2:
+    print("normal")
+else:
+    print("unknown")
+PYMASK
+}
+
+stationary_pointer_xy() {
+  local location
+  location=$(xdotool getmouselocation --shell) || return 1
+  awk -F= '
+    $1=="X" && $2~/^-?[0-9]+$/ { x=$2; found_x=1 }
+    $1=="Y" && $2~/^-?[0-9]+$/ { y=$2; found_y=1 }
+    END { if (!found_x || !found_y) exit 1; print x "," y }
+  ' <<<"$location"
+}
+
+record_stationary_files_hover() {
+  local window=$1 app=$2 origin=$3 delay tick=0 frame glyph all_close=1
+  local base="$out/$2-empty-launcher-files" prefix="$out/$2-empty-launcher-files-stationary"
+  local marker="$prefix-unverified" observations="$prefix-samples.txt"
+  touch "$marker" || return 1
+  [[ -n "$origin" && -f "$base-hover-close-notes.txt" && ! -e "$base-hover-close-unverified" ]] || return 1
+  printf 'pointer=%s\n' "$origin" >"$observations" || return 1
+  # Capture a short sequence after the first confirmed close, without moving
+  # the pointer. Check before and after capture, not just once at the end.
+  for delay in .25 .5 .75; do
+    tick=$((tick + 1))
+    frame="$prefix-$tick.png"
+    sleep "$delay"
+    [[ "$(stationary_pointer_xy)" == "$origin" ]] || return 1
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    [[ "$(stationary_pointer_xy)" == "$origin" ]] || return 1
+    if mixed_file_tab_label "$frame" >/dev/null ||
+       ! mixed_files_explorer_ready "$frame" ||
+       ! files_split_transcript "$app" "$frame"; then return 1; fi
+    files_tab_icon_mask "$frame" "$prefix-$tick.gray" || return 1
+    glyph=$(stationary_files_glyph "$prefix-$tick.gray" "$base-icon-normal.gray" "$base-icon-over.gray") || return 1
+    printf 'sample=%s delay_since_previous=%s glyph=%s\n' "$tick" "$delay" "$glyph" >>"$observations" || return 1
+    [[ "$glyph" == close ]] || all_close=0
+  done
+  (( all_close )) || return 1
+  rm -f -- "$marker"
+}
+
 capture_inactive_file_hover_close() {
-  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-inactive-hover" tick order fx rx
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-inactive-hover" tick order fx rx origin
   local before="$prefix-before.png" hover="$prefix-over.png" away="$prefix-away.png" after="$prefix-after-close.png"
   local marker="$prefix-unverified"
   touch "$marker" || return 1
@@ -3435,7 +3502,9 @@ capture_inactive_file_hover_close() {
   "${capture[@]}" -window "$window" "$away" || return 1
   regular_inactive_icon_mask "$away" "$prefix-away.gray" || return 1
   cmp -s "$prefix-normal.gray" "$prefix-away.gray" || return 1
-  xdotool mousemove --window "$window" 763 20 click 1 || return 1
+  xdotool mousemove --window "$window" 763 20 || return 1
+  origin=$(stationary_pointer_xy) || origin=
+  xdotool click 1 || return 1
   for ((tick=0; tick<10; tick++)); do
     "${capture[@]}" -window "$window" "$after" || return 1
     if ! mixed_file_tab_label "$after" >/dev/null &&
@@ -3445,7 +3514,10 @@ capture_inactive_file_hover_close() {
   done
   (( tick < 10 )) || return 1
   printf '%s\n' 'The inactive file icon changed on title hover and restored on exit. Clicking its close slot removed only that tab, leaving Files and chat.' >"$prefix-notes.txt"
-  rm -f -- "$marker"
+  rm -f -- "$marker" || return 1
+  if ! record_stationary_files_hover "$window" "$app" "$origin"; then
+    printf '%s\n' "$app: stationary Files close glyph remained unverified." >&2
+  fi
 }
 
 capture_empty_launcher() {
