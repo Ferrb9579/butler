@@ -990,3 +990,7 @@ Added hover hints to the terminal split, new and close controls. They show the c
 
 - Center full-width glyphs inside their two-column grid bounds in both ordinary and block-cursor inverted paint, following the pinned Ghostty renderer. Neighboring ordinary text still starts at its own column. An explicit cursor on a continuation column paints only that column and does not redraw the preceding glyph.
 - A mounted paint test pushes real CJK text and ANSI positioning, checks glyph positions including the Shaper's glyph offset, and verifies both cursor spans. Chromium/font fallback equivalence, full emoji shaping, and native screenshot checks remain open.
+
+### Incular Git checkpoint
+
+- Retested the exact Incular Git revision `04dac59924a4787f5b3fe5877e7d095b4ebc3e3a`, which includes upstream reorder-edge auto-scroll and ambient retained icon changes. The locked build, 540 tests (six opt-in skips) and both synthetic capture gates passed; native drag and icon parity are not implied.
