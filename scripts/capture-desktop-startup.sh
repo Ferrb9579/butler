@@ -3750,7 +3750,8 @@ capture_terminal_panel() {
 }
 
 drawer_sidebar_phrase() {
-  settings_phrase "$1" '158x300+1122+409' "$2" 11 gray 350%
+  # settings_phrase maps coordinates only for its supported 300%/400% crops.
+  settings_phrase "$1" '158x300+1122+409' "$2" 11 gray 400%
 }
 
 drawer_terminal_labels() {

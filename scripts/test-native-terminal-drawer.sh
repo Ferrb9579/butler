@@ -14,6 +14,8 @@ xdotool() {
 sleep() { true; }
 settings_phrase() {
  local file=$1 query=$3 row
+ # Keep the synthetic OCR shim's scale contract identical to settings_phrase.
+ case "${6:-300%}" in 300%|400%) ;; *) return 1 ;; esac
  case "$file" in
    *-before.png) return 1 ;;
    *-split.png) row=563 ;;

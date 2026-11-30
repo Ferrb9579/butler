@@ -1188,10 +1188,9 @@ fn application_with_services(
                         .replace(visible_scope.as_ref().map(|scope| scope.thread));
                     visible_scope.and_then(|scope| {
                         if let Some(editor) = &saved_input {
-                            if previous != Some(scope.thread) {
-                                editor.geometry.invalidate();
-                            }
-                            editor.geometry.request_initial(cx);
+                            editor
+                                .geometry
+                                .request_initial(cx, previous != Some(scope.thread));
                         }
                         let composer_height = saved_input
                             .as_ref()

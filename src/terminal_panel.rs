@@ -1080,6 +1080,12 @@ impl Panel {
                 .into(),
         };
         let full = model.members().len() >= MAX_TERMINALS_PER_GROUP;
+        let groups = if drawer {
+            self.drawer_members(&scope)
+        } else {
+            Vec::new()
+        };
+        let in_sidebar = !groups.is_empty();
         let button = |name, glyph| {
             Button::with_child(
                 name,
@@ -1088,6 +1094,12 @@ impl Panel {
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
+                    .background(if in_sidebar {
+                        Color::TRANSPARENT
+                    } else {
+                        Color::WHITE
+                    })
+                    .border_radius(if in_sidebar { 0.0 } else { 8.0 })
                     .padding(EdgeInsets::ZERO)
                     .fixed_size(Size::new(21.0, 21.0)),
             )
@@ -1095,8 +1107,13 @@ impl Panel {
         let divider = || {
             Container::new()
                 .width(1.0)
-                .height(16.0)
-                .color(Color::rgba(228, 228, 231, 204))
+                .height(if in_sidebar { 22.0 } else { 16.0 })
+                .color(Color::rgba(
+                    228,
+                    228,
+                    231,
+                    if in_sidebar { 179 } else { 204 },
+                ))
         };
         let split_button = |name, glyph, direction| {
             let panel = self.clone();
@@ -1107,7 +1124,7 @@ impl Panel {
         };
         let close_panel = self.clone();
         let close_scope = scope.clone();
-        let tools = Row::new([
+        let tools: Widget = Row::new([
             Widget::from(split_button(
                 "Split Terminal Horizontally",
                 "square-split-horizontal",
@@ -1130,7 +1147,48 @@ impl Panel {
                 .into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)
-        .main_axis_size(MainAxisSize::Min);
+        .main_axis_size(MainAxisSize::Min)
+        .into();
+        if in_sidebar {
+            let toolbar: Widget = Column::new([
+                Widget::from(
+                    Container::new()
+                        .height(21.0)
+                        .alignment(Alignment::CENTER_RIGHT)
+                        .child(tools),
+                ),
+                Container::new()
+                    .height(1.0)
+                    .color(Color::rgba(228, 228, 231, 179))
+                    .into(),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into();
+            let sidebar = Container::new()
+                .width(144.0)
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::rgba(251, 251, 251, 255))
+                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 179))),
+                )
+                .child(
+                    Column::new([
+                        toolbar,
+                        Expanded::new(SingleChildScrollView::new(Padding::new(
+                            EdgeInsets::all(4.0),
+                            Column::new(groups).cross_axis_alignment(CrossAxisAlignment::Stretch),
+                        )))
+                        .into(),
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                );
+            return Some(
+                Row::new([Widget::from(Expanded::new(panes)), sidebar.into()])
+                    .spacing(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .into(),
+            );
+        }
         let toolbar = Container::new()
             .decoration(
                 BoxDecoration::new()
@@ -1139,40 +1197,6 @@ impl Panel {
                     .border_radius(BorderRadius::circular(6.0)),
             )
             .child(tools);
-        if drawer {
-            let groups = self.drawer_members(&scope);
-            if !groups.is_empty() {
-                let sidebar = Container::new()
-                    .width(144.0)
-                    .decoration(
-                        BoxDecoration::new()
-                            .color(Color::rgba(250, 250, 250, 255))
-                            .border(Border::new(1.0, Color::rgba(228, 228, 231, 179))),
-                    )
-                    .child(
-                        Column::new([
-                            Widget::from(
-                                Container::new()
-                                    .height(22.0)
-                                    .alignment(Alignment::CENTER_RIGHT)
-                                    .child(toolbar),
-                            ),
-                            Expanded::new(SingleChildScrollView::new(
-                                Column::new(groups)
-                                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                            ))
-                            .into(),
-                        ])
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                    );
-                return Some(
-                    Row::new([Widget::from(Expanded::new(panes)), sidebar.into()])
-                        .spacing(6.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .into(),
-                );
-            }
-        }
         Some(
             Stack::new([panes, Positioned::new(toolbar).right(8.0).top(8.0).into()])
                 .fit(incular::widgets::StackFit::Expand)
@@ -1428,7 +1452,7 @@ impl Panel {
                             .variant(ButtonVariant::Ghost)
                             .height(22.0)
                             .background(if active_group {
-                                Color::rgba(248, 248, 249, 255)
+                                Color::rgba(247, 247, 248, 255)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -1472,6 +1496,7 @@ impl Panel {
                         .style(
                             ButtonStyle::new()
                                 .variant(ButtonVariant::Ghost)
+                                .background(Color::TRANSPARENT)
                                 .padding(EdgeInsets::ZERO)
                                 .fixed_size(Size::new(16.0, 16.0))
                                 .border_radius(4.0),
@@ -1487,7 +1512,14 @@ impl Panel {
                             .style(
                                 ButtonStyle::new()
                                     .variant(ButtonVariant::Ghost)
+                                    .background(Color::TRANSPARENT)
+                                    .border_radius(0.0)
                                     .height(24.0)
+                                    .text_style(
+                                        crate::typography::interface()
+                                            .font_size(12.0)
+                                            .line_height_absolute(16.0),
+                                    )
                                     .foreground(foreground)
                                     .padding(EdgeInsets::ZERO)
                                     .alignment(Alignment::CENTER_LEFT),
@@ -1504,6 +1536,8 @@ impl Panel {
                                     .border_radius(BorderRadius::circular(6.0))
                                     .color(if selected {
                                         Color::rgba(244, 244, 245, 255)
+                                    } else if is_hovered {
+                                        Color::rgba(247, 247, 248, 255)
                                     } else {
                                         Color::TRANSPARENT
                                     }),
@@ -1525,9 +1559,14 @@ impl Panel {
                     .collect::<Vec<Widget>>();
                 Padding::new(
                     EdgeInsets::only(0.0, 0.0, 0.0, 2.0),
-                    Column::new(std::iter::once(Widget::from(group_button)).chain(rows))
-                        .spacing(2.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    Column::new([
+                        Widget::from(group_button),
+                        Column::new(rows)
+                            .spacing(2.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                            .into(),
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 )
                 .into()
             })

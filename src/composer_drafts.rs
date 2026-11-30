@@ -56,6 +56,7 @@ pub struct ComposerGeometry {
     key: GlobalKey,
     height: Signal<Option<f32>>,
     in_flight: Rc<Cell<bool>>,
+    revision: Rc<Cell<u64>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -65,6 +66,7 @@ impl ComposerGeometry {
             key: GlobalKey::new(),
             height: Signal::new(None),
             in_flight: Rc::new(Cell::new(false)),
+            revision: Rc::new(Cell::new(0)),
         }
     }
 
@@ -74,16 +76,22 @@ impl ComposerGeometry {
             .unwrap_or(crate::saved_composer::MIN_RESERVATION)
     }
 
-    pub fn invalidate(&self) {
-        self.height.set(None);
-    }
-
     pub fn observe(&self, dock: Widget) -> Widget {
         let height = self.height.clone();
+        let revision = self.revision.clone();
         Widget::from(SizeChangedLayoutNotifier::new(
             move |size| {
                 if size.height.is_finite() && size.height > 0.0 {
-                    height.set(Some(size.height + crate::saved_composer::BOTTOM_INSET));
+                    let current = revision.get().wrapping_add(1);
+                    revision.set(current);
+                    let notified = size.height + crate::saved_composer::BOTTOM_INSET;
+                    let height = height.clone();
+                    let revision = revision.clone();
+                    incular::animation::add_post_frame_callback(move |_| {
+                        if revision.get() == current {
+                            height.set(Some(notified));
+                        }
+                    });
                 }
             },
             dock,
@@ -94,8 +102,8 @@ impl ComposerGeometry {
     // SizeChangedLayoutNotifier intentionally skips the first layout. Sample
     // the same retained composer key once after its initial layout, including
     // a multiline draft that was restored before its window opened.
-    pub fn request_initial(&self, cx: &BuildContext) {
-        if self.height.get_untracked().is_some() || self.in_flight.replace(true) {
+    pub fn request_initial(&self, cx: &BuildContext, remounted: bool) {
+        if (!remounted && self.height.get_untracked().is_some()) || self.in_flight.replace(true) {
             return;
         }
         let (send, recv) = async_channel::bounded(1);
@@ -117,11 +125,13 @@ impl ComposerGeometry {
         });
         let measured = self.height.clone();
         let busy = self.in_flight.clone();
+        let revision = self.revision.clone();
+        let requested_revision = revision.get();
         cx.spawn_into(
             async move { recv.recv().await.ok().flatten() },
             move |result, _| {
                 busy.set(false);
-                if measured.get_untracked().is_none()
+                if revision.get() == requested_revision
                     && let Ok(Some(height)) = result
                 {
                     measured.set(Some(height));

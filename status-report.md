@@ -933,3 +933,7 @@ The visible bottom drawer now uses the mounted composer height plus its bottom i
 ### Incular pin: 7a8c290
 
 Updated to the observed Incular Git master commit `7a8c290f49b0559eaa5ce9487e42fb606a29ad33`, including checked intrinsic diagnostics and retained rendering verification. Locked build, formatting, all 531 default tests and the drawer capture replay passed (6 opt-in Rust skips).
+
+### Native drawer split evidence and follow-up
+
+[Linux run 46443274201](https://github.com/Ferrb9579/butler/actions/runs/46443274201) captured a stacked drawer with both labels in both apps. The fixture stopped before dragging because its OCR helper rejected the requested scale. The corrected supported scale recognizes the original split captures independently: Terminal 1 is at y=581 in both. The replay now enforces the same supported scales. Based on the captures and T3Code source, the drawer sidebar now uses transparent member actions, 12px labels, four-pixel list insets and a flat, divided 22px toolbar. Composer size updates publish after layout, eliminating the build-time diagnostic while preserving the multiline and cold restart regression. Locked build, formatting, 531 default tests and capture replay passed (6 opt-in Rust skips). Native resize, reopen and updated pixels still await a new paired capture.
