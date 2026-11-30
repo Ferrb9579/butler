@@ -124,7 +124,8 @@ capture_one() (
     await_thread_draft "$window" "$out/$name-startup.png" 'Launch Check'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find || "$name" == t3-file-preview || "$name" == *-file-panel-toggle ||
-          "$name" == *-empty-launcher || "$name" == butler-right-panel-restart ]]; then
+          "$name" == *-empty-launcher || "$name" == *-terminal-panel ||
+          "$name" == butler-right-panel-restart ]]; then
     local thread_title='Release launch check'
     local thread_app=${name%%-*}
     if [[ "$thread_app" == butler ]]; then thread_title='Does the release open'; fi
@@ -2917,7 +2918,7 @@ seed_preview_workspace() {
   local root=$1 i
   # Both callers own a disposable root created by this capture runtime.
   [[ "$root" == "$tmp/butler-file-preview/project" || "$root" == "$tmp/butler-file-panel-toggle/project" ||
-     "$root" == "$tmp/butler-empty-launcher/project" ||
+     "$root" == "$tmp/butler-empty-launcher/project" || "$root" == "$tmp/butler-terminal-panel/project" ||
      "$root" == /tmp/t3-launch-check-workspace ]] || return 1
   [[ ! -e "$root/src" && ! -L "$root/src" ]] || return 1
   mkdir -p -m 700 "$root/src/examples" || return 1
@@ -3687,10 +3688,15 @@ capture_mixed_tab_drag() (
 # saved transcript and terminal header both prove the expected surface.
 capture_terminal_panel() {
   local window=$1 app=$2 prefix="$out/$2-terminal-panel" tick
-  local launcher_roi='535x690+742+50' header_roi='420x31+744+4' output_roi='520x280+748+42'
+  # Read only the tab label. Including Add and window controls in a
+  # single OCR line merges the trailing 1 into "Terminal1".
+  local launcher_roi='535x690+742+50' header_roi='93x24+747+7' output_roi='520x280+741+42'
+  local gate="$prefix-gates.txt"
+  printf '%s\n' 'Beginning saved-thread terminal probe.' >"$gate" || return 1
   touch "$prefix-content-unverified" || return 1
   "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
   thread_find_transcript "$app" "$prefix-before.png" || return 1
+  printf '%s\n' 'Saved transcript verified.' >>"$gate" || return 1
   xdotool windowfocus "$window" key --clearmodifiers ctrl+alt+b || return 1
   for ((tick=0; tick<12; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-launcher.png" || return 1
@@ -3699,6 +3705,7 @@ capture_terminal_panel() {
     sleep .25
   done
   (( tick < 12 )) || return 1
+  printf '%s\n' 'Launcher and Terminal entry verified.' >>"$gate" || return 1
   xdotool key --clearmodifiers t || return 1
   for ((tick=0; tick<16; tick++)); do
     "${capture[@]}" -window "$window" "$prefix-ready.png" || return 1
@@ -3707,10 +3714,13 @@ capture_terminal_panel() {
     sleep .25
   done
   (( tick < 16 )) || return 1
+  printf '%s\n' 'Terminal tab and original transcript verified.' >>"$gate" || return 1
   # Put focus explicitly inside the validated terminal canvas, separated
   # from the chat pane, and verify the expected X window before typing.
   [[ $(xdotool getwindowfocus) == "$window" ]] || return 1
   xdotool mousemove --window "$window" 980 110 click 1 || return 1
+  [[ $(xdotool getwindowfocus) == "$window" ]] || return 1
+  printf '%s\n' 'Validated native window focused after terminal click.' >>"$gate" || return 1
   # Use a fixed shell builtin. The terminal echo contains octal escapes,
   # so it cannot satisfy the standalone rendered-result line.
   xdotool type --clearmodifiers --delay 35 -- "printf 'BUTLER\040TERMINAL\040OK\n'" || return 1

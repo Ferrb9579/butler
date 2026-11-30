@@ -829,3 +829,7 @@ Pinned Incular to Git commit `fde20191d0eb37980b69aabf64fd6c1dfaacba66` and rege
 ### Terminal split shortcut routing
 
 T3Code’s right-panel terminal uses `Mod+D` and `Mod+Shift+D` for the two split directions. Butler resolves those commands, including saved remaps, only for the focused right-panel terminal. Incular’s early focus-key route consumes the chord before the PTY; desktop hardware observers alone do not consume focused input. This prevents the Linux `Ctrl+D` EOF from reaching the original shell. Mounted fixtures used the two defaults and a saved vertical-split remap, then checked that both shells still accepted input and reported their real sizes. The locked default suite passed (517 tests, 6 opt-in skips), as did formatting and build. Terminal New and destructive close confirmation, native capture, and Windows verification remain open.
+
+### Native terminal fixture repair
+
+Native run 46412775427 showed the pinned reference opening Terminal 1 via T but did not validate rendered output or a Butler pair. Replayed the saved reference frame with the exact probe: its previous broad text crop read “Terminal1”; the narrow tab crop and both transcript checks passed. Corrected Butler’s seeded-project allowlist and saved-thread startup route. The disposable fixture’s manifest exactly matches the captured reference; existing-project and unowned-root reseeding remain rejected. The next native capture must still show the standalone shell response in both apps before claiming behavior or pixel parity.
