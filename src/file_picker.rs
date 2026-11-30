@@ -755,6 +755,23 @@ impl Files {
             .push(PendingFile { id, key, line });
     }
 
+    fn count_scope_before(tabs: &[Rc<OpenedFile>], global_index: usize, key: &FileKey) -> usize {
+        tabs[..global_index]
+            .iter()
+            .filter(|tab| tab.key.in_scope(&key.root, key.thread))
+            .count()
+    }
+
+    fn remove_diff_position_file(&self, tabs: &[Rc<OpenedFile>], index: usize, key: &FileKey) {
+        if let (Some(review), Some(thread)) = (&self.mixed_review, key.thread) {
+            review.removed_file_tab(
+                thread,
+                &key.root,
+                Self::count_scope_before(tabs, index, key),
+            );
+        }
+    }
+
     fn navigate_folder(&self, source: &FileKey, destination: PathBuf, old_trail: &Path) {
         // Only route known ancestors inside the same descriptor-backed workspace.
         if destination
@@ -782,7 +799,21 @@ impl Files {
         };
         let existing = tabs.iter().any(|tab| tab.key == destination);
         let keep_source = tabs[index].folder_trail().is_none();
+        let inherited_left_slot = !keep_source
+            && !existing
+            && self
+                .mixed_review
+                .as_ref()
+                .zip(source.thread)
+                .is_some_and(|(review, thread)| {
+                    review
+                        .mixed_tab_position(thread, &source.root)
+                        .is_some_and(|(_, pos)| {
+                            Self::count_scope_before(&tabs, index, source) < pos
+                        })
+                });
         if !keep_source {
+            self.remove_diff_position_file(&tabs, index, source);
             tabs.remove(index);
             self.preview_scrolls.borrow_mut().remove(source);
         } else {
@@ -796,6 +827,7 @@ impl Files {
                         && tab.folder_trail().is_some()
                 })
             {
+                self.remove_diff_position_file(&tabs, root_index, source);
                 let root = tabs.remove(root_index);
                 self.preview_scrolls.borrow_mut().remove(&root.key);
                 if root_index < index {
@@ -805,6 +837,14 @@ impl Files {
             let id = self.file_generation.get().wrapping_add(1);
             self.file_generation.set(id);
             let trail = retained_local_breadcrumb_trail(old_trail, &destination.path);
+            if let (Some(review), Some(thread)) = (&self.mixed_review, source.thread) {
+                review.inserted_file_tab(
+                    thread,
+                    &source.root,
+                    Self::count_scope_before(&tabs, index, source),
+                    inherited_left_slot,
+                );
+            }
             tabs.insert(
                 index,
                 Rc::new(OpenedFile {
@@ -889,6 +929,26 @@ impl Files {
         let Some(index) = tabs.iter().position(|file| &file.key == key) else {
             return;
         };
+        let scoped_index = Self::count_scope_before(&tabs, index, key);
+        let diff = self
+            .mixed_review
+            .as_ref()
+            .zip(key.thread)
+            .and_then(|(review, thread)| {
+                review
+                    .mixed_tab_position(thread, &key.root)
+                    .map(|(active, pos)| (review, thread, active, pos))
+            });
+        let scoped_len = tabs
+            .iter()
+            .filter(|tab| tab.key.in_scope(&key.root, key.thread))
+            .count();
+        let diff_neighbour = diff.is_some_and(|(_, _, active, pos)| {
+            !active
+                && (pos == scoped_index + 1
+                    || (pos == scoped_index && scoped_index + 1 == scoped_len))
+        });
+        self.remove_diff_position_file(&tabs, index, key);
         tabs.remove(index);
         // T3 closeSurface keeps the old scoped slot if possible; if the
         // closed tab was last it falls back to the nearest preceding tab.
@@ -900,8 +960,14 @@ impl Files {
         let mut selected = self.selected_files.get();
         let was_active = selected.iter().any(|file| file == key);
         selected.retain(|file| file != key);
-        if was_active && let Some(next) = next {
-            selected.push(next);
+        if was_active {
+            if diff_neighbour && let Some((review, thread, _, _)) = diff {
+                review.switch_mixed_tab(thread, &key.root, true);
+            }
+            // Preserve a file fallback even while Diff is foreground.
+            if let Some(next) = next {
+                selected.push(next);
+            }
         }
         self.pending_file
             .borrow_mut()
@@ -948,6 +1014,40 @@ impl Files {
     pub(crate) fn with_mixed_review(mut self, review: crate::diff_panel::Pane) -> Self {
         self.mixed_review = Some(review);
         self
+    }
+
+    pub(crate) fn close_mixed_diff(&self, root: &Path, thread: uuid::Uuid) -> bool {
+        let Some(review) = &self.mixed_review else {
+            return false;
+        };
+        let Some((active, position)) = review.mixed_tab_position(thread, root) else {
+            return false;
+        };
+        let tabs: Vec<_> = self
+            .opened
+            .get()
+            .into_iter()
+            .filter(|tab| tab.key.in_scope(root, Some(thread)))
+            .collect();
+        if !review.close_for(thread, root) {
+            return false;
+        }
+        if active && let Some(next) = tabs.get(position).or_else(|| tabs.last()) {
+            self.select_file(next.key.clone());
+        }
+        true
+    }
+
+    fn open_mixed_diff(&self, root: PathBuf, thread: uuid::Uuid) {
+        if let Some(review) = &self.mixed_review {
+            let count = self
+                .opened
+                .get()
+                .iter()
+                .filter(|tab| tab.key.in_scope(&root, Some(thread)))
+                .count();
+            review.open_from_file_tabs(thread, root, count);
+        }
     }
 
     pub(crate) fn mixed_review_title(&self, root: &Path, thread: uuid::Uuid) -> Option<Widget> {
@@ -1111,11 +1211,11 @@ impl Files {
             .collect::<Vec<Widget>>();
         if let Some(thread) = thread {
             if let Some(review) = self.mixed_review.as_ref()
-                && let Some(active) = review.mixed_tab_in(thread, root)
+                && let Some((active, index)) = review.mixed_tab_position(thread, root)
             {
                 let review = review.clone();
                 let path = root.to_owned();
-                let close = review.clone();
+                let close = self.clone();
                 let close_path = path.clone();
                 let middle_close = close.clone();
                 let middle_path = close_path.clone();
@@ -1130,14 +1230,15 @@ impl Files {
                     icon("file-diff", 12.0, if active { INK } else { MUTED }),
                     move || review.switch_mixed_tab(thread, &path, true),
                     move || {
-                        close.close_for(thread, &close_path);
+                        close.close_mixed_diff(&close_path, thread);
                     },
                 );
-                tab_buttons.push(
+                tab_buttons.insert(
+                    index.min(tab_buttons.len()),
                     GestureDetector::new(tab)
                         .exclude_from_semantics(true)
                         .on_tertiary_tap_up(move |_| {
-                            middle_close.close_for(thread, &middle_path);
+                            middle_close.close_mixed_diff(&middle_path, thread);
                         })
                         .into(),
                 );
@@ -1787,13 +1888,13 @@ impl Files {
                 open.open_root_folder(files_root.clone(), thread);
             });
             let choose_by_button = choose.clone();
-            let choose_diff: Option<Rc<dyn Fn()>> = open_diff.as_ref().map(|review| {
-                let review = review.clone();
+            let choose_diff: Option<Rc<dyn Fn()>> = open_diff.as_ref().map(|_| {
+                let files = state.clone();
                 let path = root.clone();
                 let close = close.clone();
                 Rc::new(move || {
                     close.close();
-                    review.open_from_file_tabs(thread, path.clone());
+                    files.open_mixed_diff(path.clone(), thread);
                 }) as Rc<dyn Fn()>
             });
             let row = |title: &'static str, shortcut: &'static str, glyph: &'static str| {
@@ -1956,11 +2057,11 @@ impl Files {
             .zip(key.thread)
             .and_then(|(review, thread)| {
                 review
-                    .mixed_tab_in(thread, &key.root)
-                    .map(|active| (review, thread, active))
+                    .mixed_tab_position(thread, &key.root)
+                    .map(|(active, pos)| (review, thread, active, pos))
             });
         let close_review = || {
-            if let Some((review, thread, _)) = review {
+            if let Some((review, thread, _, _)) = review {
                 review.close_for(thread, &key.root);
             }
         };
@@ -1977,18 +2078,25 @@ impl Files {
                     self.close_file(tab);
                 }
             }
-            CloseRight if index + 1 < scoped.len() || review.is_some() => {
+            CloseRight
+                if index + 1 < scoped.len() || review.is_some_and(|(_, _, _, pos)| pos > index) =>
+            {
                 let removed = &scoped[index + 1..];
-                if self
-                    .selected_files
-                    .get()
-                    .iter()
-                    .any(|tab| removed.contains(tab))
-                    || review.is_some_and(|(_, _, active)| active)
+                let remove_diff = review.is_some_and(|(_, _, _, pos)| pos > index);
+                let active_diff = review.is_some_and(|(_, _, active, _)| active);
+                if (remove_diff && active_diff)
+                    || (!active_diff
+                        && self
+                            .selected_files
+                            .get()
+                            .iter()
+                            .any(|tab| removed.contains(tab)))
                 {
                     self.select_file(key.clone());
                 }
-                close_review();
+                if remove_diff {
+                    close_review();
+                }
                 for tab in removed {
                     self.close_file(tab);
                 }
@@ -2036,7 +2144,7 @@ impl Files {
                 .mixed_review
                 .as_ref()
                 .zip(key.thread)
-                .is_some_and(|(review, thread)| review.mixed_tab_in(thread, &key.root).is_some());
+                .and_then(|(review, thread)| review.mixed_tab_position(thread, &key.root));
             const WIDTH: f32 = 168.0;
             let height = if copy_path { 150.0 } else { 122.0 };
             let point = bounds.position.unwrap_or(Offset::ZERO);
@@ -2053,12 +2161,14 @@ impl Files {
                 (
                     "Close others",
                     CloseOthers,
-                    at.is_some() && (scoped.len() > 1 || mixed_review),
+                    at.is_some() && (scoped.len() > 1 || mixed_review.is_some()),
                 ),
                 (
                     "Close to the right",
                     CloseRight,
-                    at.is_some_and(|index| index + 1 < scoped.len() || mixed_review),
+                    at.is_some_and(|index| {
+                        index + 1 < scoped.len() || mixed_review.is_some_and(|(_, pos)| pos > index)
+                    }),
                 ),
                 ("Close all", CloseAll, at.is_some()),
             ]);
@@ -3365,13 +3475,13 @@ mod tests {
         };
         files.open_path(root.clone(), Some(thread), key.path.clone(), None);
         files.open_path(root.clone(), Some(other), "other.txt".into(), None);
-        review.open_from_file_tabs(thread, root.clone());
+        files.open_mixed_diff(root.clone(), thread);
         assert_eq!(review.mixed_tab_in(thread, &root), Some(true));
         files.run_file_tab_menu(&key, FileTabMenuAction::CloseRight);
         assert_eq!(review.mixed_tab_in(thread, &root), None);
         assert!(files.selected_files.get().contains(&key));
 
-        review.open_from_file_tabs(thread, root.clone());
+        files.open_mixed_diff(root.clone(), thread);
         files.select_file(key.clone());
         assert_eq!(review.mixed_tab_in(thread, &root), Some(false));
         files.close_file(&key);
@@ -3385,6 +3495,40 @@ mod tests {
                 .any(|tab| tab.key.in_scope(&root, Some(other)))
         );
         assert_eq!(review.mixed_tab_in(other, &root), None);
+    }
+
+    #[test]
+    fn mixed_diff_position_follows_neighbours_and_scoped_close_to_right() {
+        let clip = crate::thread_details::ClipboardWriter::default();
+        let review = crate::diff_panel::Pane::new(None, clip.clone());
+        let files = Files::new(None, clip).with_mixed_review(review.clone());
+        let root = PathBuf::from("/example/project");
+        let thread = uuid::Uuid::new_v4();
+        let key = |name: &str| FileKey {
+            root: root.clone(),
+            thread: Some(thread),
+            path: name.into(),
+        };
+        let open = |name: &str| files.open_path(root.clone(), Some(thread), name.into(), None);
+        open("a");
+        files.open_mixed_diff(root.clone(), thread);
+        open("b");
+        open("c");
+        assert_eq!(review.mixed_tab_position(thread, &root), Some((false, 1)));
+        review.switch_mixed_tab(thread, &root, true);
+        files.run_file_tab_menu(&key("b"), FileTabMenuAction::CloseRight);
+        assert_eq!(review.mixed_tab_position(thread, &root), Some((true, 1)));
+        assert!(!files.opened.get().iter().any(|tab| tab.key == key("c")));
+        assert!(files.close_mixed_diff(&root, thread));
+        assert!(files.selected_files.get().contains(&key("b")));
+        files.close_file(&key("b"));
+        files.open_mixed_diff(root.clone(), thread);
+        open("b");
+        files.select_file(key("a"));
+        files.close_file(&key("a"));
+        assert_eq!(review.mixed_tab_position(thread, &root), Some((true, 0)));
+        assert!(files.close_mixed_diff(&root, thread));
+        assert!(files.selected_files.get().contains(&key("b")));
     }
 
     #[test]

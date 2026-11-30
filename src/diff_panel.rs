@@ -709,7 +709,7 @@ impl PatchQueue {
 pub struct Pane {
     profile: Option<Profile>,
     owner: Signal<Option<Owner>>,
-    mixed_tab: Signal<Option<bool>>,
+    mixed_tab: Signal<Option<(bool, usize)>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     selection: Signal<DiffSelections>,
     layout: Signal<DiffLayout>,
@@ -1159,6 +1159,11 @@ impl Pane {
     }
 
     pub(crate) fn mixed_tab_in(&self, thread: Uuid, root: &Path) -> Option<bool> {
+        self.mixed_tab_position(thread, root)
+            .map(|(active, _)| active)
+    }
+
+    pub(crate) fn mixed_tab_position(&self, thread: Uuid, root: &Path) -> Option<(bool, usize)> {
         self.owner
             .get()
             .filter(|owner| owner.thread == thread && owner.root == root)
@@ -1166,12 +1171,34 @@ impl Pane {
     }
 
     pub(crate) fn switch_mixed_tab(&self, thread: Uuid, root: &Path, review: bool) {
-        if self.mixed_tab_in(thread, root).is_some() {
-            self.mixed_tab.set(Some(review));
+        if let Some((_, position)) = self.mixed_tab_position(thread, root) {
+            self.mixed_tab.set(Some((review, position)));
         }
     }
 
-    pub(crate) fn open_from_file_tabs(&self, thread: Uuid, root: PathBuf) {
+    pub(crate) fn removed_file_tab(&self, thread: Uuid, root: &Path, index: usize) {
+        if let Some((active, position)) = self.mixed_tab_position(thread, root)
+            && index < position
+        {
+            self.mixed_tab.set(Some((active, position - 1)));
+        }
+    }
+
+    pub(crate) fn inserted_file_tab(
+        &self,
+        thread: Uuid,
+        root: &Path,
+        index: usize,
+        retain_left_slot: bool,
+    ) {
+        if let Some((active, position)) = self.mixed_tab_position(thread, root)
+            && (index < position || retain_left_slot && index == position)
+        {
+            self.mixed_tab.set(Some((active, position + 1)));
+        }
+    }
+
+    pub(crate) fn open_from_file_tabs(&self, thread: Uuid, root: PathBuf, initial_index: usize) {
         let mut options = self.selection.get();
         options.select_changes(thread);
         if let Some(profile) = &self.profile
@@ -1184,7 +1211,7 @@ impl Pane {
             self.switch_mixed_tab(thread, &root, true);
         } else {
             self.open(thread, root);
-            self.mixed_tab.set(Some(true));
+            self.mixed_tab.set(Some((true, initial_index)));
         }
     }
 

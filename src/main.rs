@@ -214,9 +214,6 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let files = file_picker::Files::new(profile.clone(), details_clipboard.clone())
-        .with_panel_layout(right_layout.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -233,6 +230,10 @@ fn application_with_services(
     } else {
         diff_panel
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let files = file_picker::Files::new(profile.clone(), details_clipboard.clone())
+        .with_panel_layout(right_layout.clone())
+        .with_mixed_review(diff_panel.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_tree_bridge = diff_panel.tree_bridge();
     let local_browse = LocalBrowse::new();
@@ -697,10 +698,8 @@ fn application_with_services(
                             })
                         });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let scoped_files = files.clone().with_mixed_review(diff_panel.clone());
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = project.as_ref().and_then(|row| {
-                    scoped_files.panel_shell(
+                    files.panel_shell(
                         &row.root,
                         &row.title(),
                         current.as_ref().map(|turn| turn.id),
@@ -718,7 +717,7 @@ fn application_with_services(
                     let registered = project.as_ref().map(|row| row.root.clone());
                     let open_root = registered.clone();
                     let open_thread = current.as_ref().map(|turn| turn.id);
-                    let open_files = scoped_files.clone();
+                    let open_files = files.clone();
                     let close_review = diff_panel.clone();
                     let open_path = Rc::new(move |path: &[u8]| {
                         if let Some(root) = &open_root {
@@ -742,13 +741,10 @@ fn application_with_services(
                         .as_ref()
                         .zip(current.as_ref())
                         .and_then(|(root, thread)| diff_panel.mixed_tab_in(thread.id, root));
-                    let mixed_title =
-                        registered
-                            .as_ref()
-                            .zip(current.as_ref())
-                            .and_then(|(root, thread)| {
-                                scoped_files.mixed_review_title(root, thread.id)
-                            });
+                    let mixed_title = registered
+                        .as_ref()
+                        .zip(current.as_ref())
+                        .and_then(|(root, thread)| files.mixed_review_title(root, thread.id));
                     (mode != Some(false))
                         .then(|| {
                             diff_panel.widget_with_tabs(
@@ -891,13 +887,17 @@ fn application_with_services(
                         {
                             return false;
                         }
-                        // A Diff surface covers a file preview while visible.
-                        // Close only the layer the user sees at the moment.
                         if let Some(turn) = selection
                             && turn.workspace == Workspace::Local(expected_root.clone())
-                            && review.close_for(turn.id, &expected_root)
                         {
-                            return true;
+                            match review.mixed_tab_in(turn.id, &expected_root) {
+                                Some(true) => {
+                                    return file_views.close_mixed_diff(&expected_root, turn.id);
+                                }
+                                Some(false) => {}
+                                None if review.close_for(turn.id, &expected_root) => return true,
+                                None => {}
+                            }
                         }
                         file_views.close_selected(&expected_root, current_thread)
                     });
@@ -8476,8 +8476,9 @@ mod ui_tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         };
+        fs::write(root.join("workspace-note.txt"), "A second unmodified file").unwrap();
         git(&["init", "-q", "-b", "current"]);
-        git(&["add", "--", "review-note.txt"]);
+        git(&["add", "--", "review-note.txt", "workspace-note.txt"]);
         git(&["commit", "-qm", "Disposable review seed"]);
         git(&["branch", "stable"]);
         git(&["branch", "main"]);
@@ -8499,7 +8500,7 @@ mod ui_tests {
             })
             .unwrap();
         let mut app = application_with_services(
-            Some(state),
+            Some(state.clone()),
             Some(tmp.0.clone()),
             "Offline mixed review".into(),
             clone_runner::clone_https,
@@ -8531,6 +8532,7 @@ mod ui_tests {
         )
         .unwrap();
         let viewport = Size::new(1280.0, 800.0);
+        let first_profile = profile.clone();
         interact_with_frames(&mut app, viewport, move |sim| {
             sim.click("Open thread: Mixed review fixture").unwrap();
             sim.key_down(Code::ControlLeft).unwrap();
@@ -8556,7 +8558,7 @@ mod ui_tests {
             sim.focus("Show Diff tab").unwrap();
             sim.focus("Show file: review-note.txt").unwrap();
             assert_eq!(
-                profile.diff_selections().unwrap().selected(thread),
+                first_profile.diff_selections().unwrap().selected(thread),
                 DiffSelection::Changes {
                     base_ref: Some("refs/heads/stable".into())
                 }
@@ -8622,9 +8624,85 @@ mod ui_tests {
             sim.focus("Edit file: review-note.txt").unwrap();
             sim.focus("Saved chat next to the file.").unwrap();
         });
+        interact_with_frames(&mut app, viewport, move |sim| {
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            sim.click("Diff scope: Changes").unwrap();
+            sim.click("Uncommitted").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            assert!((0..100).any(|_| {
+                if sim.click("Open workspace file: workspace-note.txt").is_ok() {
+                    return true;
+                }
+                thread::park_timeout(Duration::from_millis(8));
+                false
+            }));
+            sim.focus("Edit file: workspace-note.txt").unwrap();
+            assert_eq!(
+                profile.diff_selections().unwrap().selected(thread),
+                DiffSelection::Uncommitted
+            );
+            sim.click("Show Diff tab").unwrap();
+            assert_eq!(
+                profile.diff_selections().unwrap().selected(thread),
+                DiffSelection::Uncommitted
+            );
+            sim.click("Show file: workspace-note.txt").unwrap();
+            sim.click("Add panel surface").unwrap();
+            sim.press_key(KeyboardKey::Character("d".into()), Code::KeyD)
+                .unwrap();
+            assert_eq!(
+                profile.diff_selections().unwrap().selected(thread),
+                DiffSelection::Changes {
+                    base_ref: Some("refs/heads/stable".into())
+                }
+            );
+            // The fallback must come from the tab to the right, not whichever
+            // preview happened to be foremost before activating Diff.
+            sim.click("Show file: review-note.txt").unwrap();
+            sim.click("Show Diff tab").unwrap();
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let labels = [
+                "Show file: review-note.txt",
+                "Show Diff tab",
+                "Show file: workspace-note.txt",
+            ];
+            let positions = labels.map(|label| {
+                runtime
+                    .tree()
+                    .semantics()
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.label.as_deref() == Some(label)).then_some(node.bounds.origin.x)
+                    })
+                    .unwrap()
+            });
+            send.send(positions).unwrap();
+        });
+        app.process_runtime_work();
+        let [first, diff, last] = receive.try_recv().unwrap();
+        assert!(first < diff && diff < last, "{first}, {diff}, {last}");
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("w".into()), Code::KeyW)
+                .unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            assert!(sim.focus("Show Diff tab").is_err());
+            sim.focus("Edit file: workspace-note.txt").unwrap();
+            sim.focus("Saved chat next to the file.").unwrap();
+        });
         assert_eq!(
             fs::read(root.join("review-note.txt")).unwrap(),
             b"The original file"
+        );
+        assert_eq!(
+            fs::read(root.join("workspace-note.txt")).unwrap(),
+            b"A second unmodified file"
         );
     }
 
