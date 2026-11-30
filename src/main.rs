@@ -7839,6 +7839,74 @@ mod ui_tests {
                 false
             }));
         });
+        let search_ink = |app: &mut Application| {
+            let (display, _) = app
+                .run_window_frame_at(
+                    app.primary_window(),
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let mut transforms = vec![Transform::IDENTITY];
+            let mut borders = Vec::new();
+            for command in display.commands() {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::Border { rrect, border }
+                        if matches!(
+                            border.color,
+                            Color {
+                                red: 27,
+                                green: 78,
+                                blue: 216,
+                                ..
+                            }
+                        ) =>
+                    {
+                        let origin = transforms
+                            .last()
+                            .unwrap()
+                            .transform_point(rrect.rect.origin);
+                        if origin.x >= 740.0 && origin.y >= 40.0 && origin.y < 75.0 {
+                            borders.push((
+                                origin,
+                                rrect.rect.size.height,
+                                border.width,
+                                border.color.alpha,
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            borders
+        };
+        assert!(search_ink(&mut app).is_empty());
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.click_at(Offset::new(815.0, 58.0)).unwrap();
+        });
+        let ring = search_ink(&mut app);
+        assert_eq!(ring.len(), 2, "{ring:?}");
+        assert!(
+            ring.iter()
+                .any(|(_, height, width, alpha)| (*height, *width, *alpha) == (28.0, 1.0, 255)),
+            "{ring:?}"
+        );
+        assert!(
+            ring.iter()
+                .any(|(_, height, width, alpha)| (*height, *width, *alpha) == (26.0, 3.0, 61)),
+            "{ring:?}"
+        );
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.press(Code::Escape).unwrap();
+        });
+        assert!(search_ink(&mut app).is_empty());
         // Native screenshot probe uses this coordinate in the same root-only
         // tab strip. Calibrate it against actual hit testing, not just labels.
         interact_with_frames(&mut app, viewport, |sim| {

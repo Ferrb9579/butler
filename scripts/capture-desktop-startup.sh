@@ -3069,6 +3069,19 @@ capture_files_tab_hover_close() {
   rm -f -- "$marker"
 }
 
+# With the explorer open the split makes chat narrower than the full
+# width used by thread_find_transcript's original saved-Find fixture.
+files_split_transcript() {
+  local app=$1 frame=$2 user reply
+  case "$app" in
+    t3) user='219x38+498+65'; reply='359x36+288+148' ;;
+    butler) user='204x38+533+60'; reply='360x38+264+109' ;;
+    *) return 1 ;;
+  esac
+  settings_phrase "$frame" "$user" 'Does the release open' 7 >/dev/null &&
+    settings_phrase "$frame" "$reply" 'The release opens and shows this thread' 7 >/dev/null
+}
+
 # The fixture has only a root Files tab when this probe begins. Read a
 # standalone Files menu row, not the underlying "Search files" placeholder.
 files_add_menu_row() {
@@ -3108,11 +3121,44 @@ capture_files_add_menu() {
     "${capture[@]}" -window "$window" "$dismissed" || return 1
     if ! files_add_menu_row "$dismissed" &&
        empty_launcher_files_ready "$dismissed" &&
-       thread_find_transcript "$app" "$dismissed"; then break; fi
+       files_split_transcript "$app" "$dismissed"; then break; fi
     sleep 0.2
   done
   (( tick < 10 )) || return 1
   printf '%s\n' 'The root tab plus displayed a separate Files menu row; Escape removed it with the explorer and transcript intact.' >"$prefix-notes.txt"
+  rm -f -- "$marker"
+}
+
+files_search_focus_ink() {
+  # Read the straight solid border, clear of text, corners, and native caret.
+  "${transform[@]}" "$1" -crop '250x8+820+42' +repage -alpha off     -fill black +opaque '#1b4ed8' -fill white -opaque '#1b4ed8'     -colorspace gray -format '%[fx:mean*w*h]' info:
+}
+
+capture_files_search_focus() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-search-focus" tick ink
+  local focused="$prefix-focused.png" blurred="$prefix-after-escape.png"
+  local marker="$prefix-unverified"
+  touch "$marker" || return 1
+  xdotool mousemove --window "$window" 815 58 click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$focused" || return 1
+    ink=$(files_search_focus_ink "$focused") || return 1
+    if awk -v n="$ink" 'BEGIN { exit !(n >= 150 && n <= 500) }' &&
+       empty_launcher_files_ready "$focused"; then break; fi
+    sleep 0.2
+  done
+  (( tick < 10 )) || return 1
+  xdotool key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$blurred" || return 1
+    ink=$(files_search_focus_ink "$blurred") || return 1
+    if awk -v n="$ink" 'BEGIN { exit !(n <= 10) }' &&
+       empty_launcher_files_ready "$blurred" &&
+       files_split_transcript "$app" "$blurred"; then break; fi
+    sleep 0.2
+  done
+  (( tick < 10 )) || return 1
+  printf '%s\n' 'Clicking the root Files search painted its blue border; Escape removed the border without removing Files or the transcript.' >"$prefix-notes.txt"
   rm -f -- "$marker"
 }
 
@@ -3141,6 +3187,10 @@ capture_empty_launcher() {
   if ! capture_files_add_menu "$window" "$app"; then
     printf '%s\n' 'Root Files Add surface menu probe remained unverified.' >&2
     # Do not let a partially opened menu leak into the separate hover check.
+    xdotool key --clearmodifiers Escape || true
+  fi
+  if ! capture_files_search_focus "$window" "$app"; then
+    printf '%s\n' 'Root Files search focus probe remained unverified.' >&2
     xdotool key --clearmodifiers Escape || true
   fi
   # Preserve the verified opening comparison even if a new close test fails.

@@ -52,6 +52,7 @@ pub struct Explorer {
     query: Signal<String>,
     query_field: TextEditingController,
     query_focus: FocusNode,
+    query_focused: Signal<bool>,
     index: Rc<RefCell<SearchIndex>>,
     index_generation: Rc<Cell<u64>>,
     index_requested: Rc<Cell<bool>>,
@@ -79,6 +80,7 @@ impl Explorer {
             query: Signal::new(String::new()),
             query_field: TextEditingController::new(),
             query_focus: FocusNode::new(),
+            query_focused: Signal::new(false),
             index: Rc::new(RefCell::new(SearchIndex::Empty)),
             index_generation: Default::default(),
             index_requested: Default::default(),
@@ -445,7 +447,7 @@ impl Explorer {
                     .placeholder_color(MUTED)
                     .style(
                         crate::typography::interface()
-                            .font_size(13.0)
+                            .font_size(14.0)
                             .line_height_absolute(20.0)
                             .color(INK),
                     )
@@ -457,11 +459,55 @@ impl Explorer {
         .on_key(move |event| {
             if event.state.is_down() && event.code == Code::Escape && !event.is_composing {
                 escape.clear_query();
+                escape.query_focus.unfocus();
                 true
             } else {
                 false
             }
         });
+        // T3's ghost InputGroup is visually transparent until its input
+        // takes focus, then paints a blue 1px border and an inset 3px ring.
+        let query_focused = self.query_focused.clone();
+        let decoration_state = query_focused.clone();
+        let search = Builder::new(move |_| {
+            let focused = decoration_state.get();
+            let stroke = Color::rgba(27, 78, 216, 255);
+            let ring = Color::rgba(27, 78, 216, 61);
+            DecoratedBox::new(
+                Container::new().padding(EdgeInsets::all(1.0)).child(
+                    DecoratedBox::new(
+                        Container::new()
+                            .padding(EdgeInsets::symmetric(8.0, 0.0))
+                            .alignment(Alignment::CENTER_LEFT)
+                            .child(search.clone()),
+                    )
+                    .decoration(
+                        BoxDecoration::new()
+                            .border(Border::new(
+                                3.0,
+                                if focused { ring } else { Color::TRANSPARENT },
+                            ))
+                            .border_radius(BorderRadius::circular(7.0)),
+                    ),
+                ),
+            )
+            .decoration(
+                BoxDecoration::new()
+                    .color(if focused { PAGE } else { Color::TRANSPARENT })
+                    .border(Border::new(
+                        1.0,
+                        if focused { stroke } else { Color::TRANSPARENT },
+                    ))
+                    .border_radius(BorderRadius::circular(8.0)),
+            )
+            .into()
+        });
+        let search = Focus::new(SizedBox::new().height(28.0).child(search))
+            .include_semantics(false)
+            .can_request_focus(false)
+            .on_focus_change(move |focused| {
+                query_focused.set(focused);
+            });
         let header = Container::new()
             .height(36.0)
             .padding(EdgeInsets::symmetric(8.0, 0.0))
@@ -476,12 +522,7 @@ impl Explorer {
                         )
                         .on_click(move || refresh.refresh())
                         .into(),
-                    Expanded::new(
-                        Container::new()
-                            .padding(EdgeInsets::only(9.0, 0.0, 0.0, 0.0))
-                            .child(search),
-                    )
-                    .into(),
+                    Expanded::new(search).into(),
                     bulk_toggle,
                 ]))
                 .spacing(4.0)
