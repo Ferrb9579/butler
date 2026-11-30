@@ -9,6 +9,7 @@ use butler::project_file_views::{
     ExplorerChildren, ExplorerEntry, Index, expand_explorer_tree, explorer_children, index_local,
     matching_files,
 };
+use icu_segmenter::GraphemeClusterSegmenter;
 use incular::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -16,6 +17,96 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+
+/// Pierre uses an extension-first split (max ten UTF-16 units), otherwise
+/// a center split outside whitespace. The end is prioritized on overflow.
+fn tree_label_split(name: &str) -> (&str, &str) {
+    let length = name.encode_utf16().count();
+    if length < 5 {
+        return ("", name);
+    }
+    if let Some((prefix, suffix)) = name.rsplit_once('.')
+        && suffix.encode_utf16().count() <= 10
+    {
+        return name.split_at(prefix.len() + 1);
+    }
+    let points: Vec<_> = GraphemeClusterSegmenter::new().segment_str(name).collect();
+    let midpoint = length.div_ceil(2);
+    let center = points.partition_point(|&p| name[..p].encode_utf16().count() < midpoint);
+    let valid = |index| {
+        if let Some(&p) = points.get(index) {
+            p > 0
+                && p < name.len()
+                && !name[..p].ends_with(char::is_whitespace)
+                && !name[p..].starts_with(char::is_whitespace)
+        } else {
+            false
+        }
+    };
+    let selected = (0..points.len())
+        .flat_map(|d| [center.checked_sub(d), center.checked_add(d)])
+        .flatten()
+        .find(|&index| valid(index))
+        .unwrap_or(center);
+    name.split_at(points[selected])
+}
+
+fn fit_tree_label(name: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    const MARKER: &str = "…";
+    if !width.is_finite() || measure(name) <= width {
+        return name.to_owned();
+    }
+    if measure(MARKER) > width {
+        return String::new();
+    }
+    let (start, end) = tree_label_split(name);
+    let mut candidate = format!("{MARKER}{end}");
+    if measure(&candidate) > width {
+        let points: Vec<_> = GraphemeClusterSegmenter::new().segment_str(end).collect();
+        let first_fit =
+            points.partition_point(|&i| measure(&format!("{MARKER}{}", &end[i..])) > width);
+        return format!("{MARKER}{}", &end[points[first_fit]..]);
+    }
+    let points: Vec<_> = GraphemeClusterSegmenter::new().segment_str(start).collect();
+    let first_wide =
+        points.partition_point(|&i| measure(&format!("{}{MARKER}{end}", &start[..i])) <= width);
+    if let Some(&i) = first_wide.checked_sub(1).and_then(|at| points.get(at)) {
+        candidate = format!("{}{MARKER}{end}", &start[..i]);
+    }
+    candidate
+}
+
+fn tree_label_style() -> TextStyle {
+    crate::typography::interface()
+        .font_size(12.0)
+        .line_height_absolute(20.0)
+        .color(Color::rgba(24, 24, 27, 255))
+}
+
+fn tree_label_width(text: &str, style: &TextStyle) -> f32 {
+    incular::text::TextPainter::compute_max_intrinsic_width(
+        TextSpan::new(text).style(style.clone()),
+        TextDirection::Ltr,
+        0.0,
+        f32::INFINITY,
+    )
+    .unwrap_or(f32::INFINITY)
+}
+
+fn tree_label(name: String) -> Widget {
+    LayoutBuilder::new(move |_, constraints| {
+        let style = tree_label_style();
+        let measured = fit_tree_label(&name, constraints.max_width(), |s| {
+            tree_label_width(s, &style)
+        });
+        Text::new(measured)
+            .max_lines(Some(1))
+            .overflow(TextOverflow::Clip)
+            .style(style)
+            .into()
+    })
+    .into()
+}
 
 #[derive(Clone)]
 pub(crate) enum Listing {
@@ -554,18 +645,7 @@ impl Explorer {
             };
             let row = Row::new(vec![
                 graphic,
-                Expanded::new(
-                    Text::new(name.as_ref())
-                        .max_lines(Some(1))
-                        .overflow(TextOverflow::Ellipsis)
-                        .style(
-                            crate::typography::interface()
-                                .font_size(12.0)
-                                .line_height_absolute(20.0)
-                                .color(Color::rgba(24, 24, 27, 255)),
-                        ),
-                )
-                .into(),
+                Expanded::new(tree_label(name.into_owned())).into(),
             ])
             .spacing(TREE_ROW_GAP)
             .cross_axis_alignment(CrossAxisAlignment::Center);
@@ -695,4 +775,74 @@ fn found_rows(paths: Vec<PathBuf>) -> Vec<(ExplorerEntry, usize)> {
             (ExplorerEntry { path, directory }, depth)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tree_label_tests {
+    use super::*;
+
+    #[test]
+    fn file_tree_labels_keep_the_extension_and_prefer_the_suffix() {
+        let measure = |s: &str| {
+            GraphemeClusterSegmenter::new()
+                .segment_str(s)
+                .count()
+                .saturating_sub(1) as f32
+        };
+        assert_eq!(
+            tree_label_split("a-big-file.tar.gz"),
+            ("a-big-file.tar.", "gz")
+        );
+        assert_eq!(tree_label_split("prefix suffix"), ("prefix s", "uffix"));
+        assert_eq!(
+            fit_tree_label("a-big-file.tar.gz", 40.0, measure),
+            "a-big-file.tar.gz"
+        );
+        assert_eq!(
+            fit_tree_label("a-big-file.tar.gz", 9.0, measure),
+            "a-big-…gz"
+        );
+        assert_eq!(fit_tree_label("file.txt", 3.0, measure), "…xt");
+        assert_eq!(fit_tree_label("a.rs", 3.0, measure), "…rs");
+        assert_eq!(fit_tree_label("camera👩‍💻.png", 4.0, measure), "…png");
+    }
+    #[test]
+    fn mounted_tree_label_reflows_from_suffix_truncation_back_to_full_name() {
+        use incular::{rendering::PaintCommand, widgets::internal::WidgetTree};
+        let name = "Wide ancestor breadcrumb path with distinct folder suffix";
+        let mount = |widget: Widget| {
+            let mut tree = WidgetTree::new();
+            tree.mount(Directionality::new(TextDirection::Ltr, widget).into())
+                .unwrap();
+            tree
+        };
+        let snapshot = |tree: &mut WidgetTree, width| {
+            tree.layout(Constraints::tight(Size::new(width, 24.0)))
+                .unwrap();
+            let mut glyphs = Vec::new();
+            for command in tree.paint().commands() {
+                if let PaintCommand::GlyphRun { run, .. } = command {
+                    glyphs.extend(run.glyphs.iter().map(|glyph| glyph.id));
+                }
+            }
+            assert!(!glyphs.is_empty());
+            glyphs
+        };
+        let style = tree_label_style();
+        let narrow = fit_tree_label(name, 190.0, |s| tree_label_width(s, &style));
+        assert!(
+            narrow.starts_with("Wide") && narrow.contains('…'),
+            "{narrow}"
+        );
+        assert!(narrow.ends_with("folder suffix"), "{narrow}");
+        let expected = |s: &str| mount(Text::new(s).style(style.clone()).max_lines(Some(1)).into());
+        let mut tree = mount(tree_label(name.into()));
+        let tiny = snapshot(&mut expected(&narrow), 190.0);
+        assert_eq!(snapshot(&mut tree, 190.0), tiny);
+        assert_eq!(
+            snapshot(&mut tree, 480.0),
+            snapshot(&mut expected(name), 480.0)
+        );
+        assert_eq!(snapshot(&mut tree, 190.0), tiny);
+    }
 }

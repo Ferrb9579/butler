@@ -1008,3 +1008,8 @@ Added hover hints to the terminal split, new and close controls. They show the c
 ### Incular Git checkpoint
 
 - Retested exact Incular Git revision `072e14f911cd8a9f8c374d71cf6a2de6c88e3e5c`, which includes upstream mounted form registration/rebinding and reorder proxy updates. The locked build, 541 tests (six opt-in skips) and both synthetic capture gates passed. No new native form or drag parity is claimed.
+
+### File-tree label overflow
+
+- Ordinary Files rows now use the pinned Pierre tree's suffix-first middle truncation: prefer an extension up to ten UTF-16 units, or split near the center away from whitespace. Long names retain their distinguishing tail instead of dropping it; the full path remains the row's action label. The text fits against actual measured Incular glyph widths without clipping a Unicode grapheme.
+- Focused tests cover narrow extension and folder names. A mounted test compares glyphs against expected narrow and full text as the same widget shrinks, widens and shrinks again. The source port does not cover flattened folder rows or exact DOM marker fade, and fresh native screenshots are pending.
