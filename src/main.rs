@@ -7845,11 +7845,65 @@ mod ui_tests {
             assert!(sim.focus("Files").is_err());
             sim.click_at(Offset::new(823.0, 20.0)).unwrap();
             sim.focus("Files").unwrap();
+        });
+        use incular::rendering::{ColorFilter, ImageFilter};
+        let reference_filter = ImageFilter::compose(
+            ImageFilter::color(ColorFilter::saturation(1.14)),
+            ImageFilter::blur(12.0, 12.0),
+        );
+        let add_glass = |app: &mut Application| {
+            let (display, _) = app
+                .run_window_frame_at(
+                    app.primary_window(),
+                    Constraints::tight(viewport),
+                    std::time::Instant::now(),
+                )
+                .unwrap()
+                .unwrap();
+            display
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    PaintCommand::PushBackdropFilter {
+                        enabled: true,
+                        bounds,
+                        image_filter: Some(filter),
+                        ..
+                    } if filter.as_ref() == &reference_filter => Some(bounds.size),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(add_glass(&mut app), vec![Size::new(160.0, 38.0)]);
+        // The popup's action is also exposed where it paints, not at the
+        // trigger or in its original pre-overlay local coordinates.
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let rows: Vec<_> = semantics
+                .iter()
+                .filter(|(_, node)| {
+                    node.role == SemanticRole::Button && node.label.as_deref() == Some("Files")
+                })
+                .map(|(_, node)| node.bounds)
+                .collect();
+            send.send(rows).unwrap();
+        });
+        app.process_runtime_work();
+        let accessible_rows = receive.try_recv().unwrap();
+        assert_eq!(accessible_rows.len(), 1, "{accessible_rows:?}");
+        assert!(
+            accessible_rows[0].contains(Offset::new(900.0, 57.0)),
+            "{accessible_rows:?}"
+        );
+        assert!(!accessible_rows[0].contains(Offset::new(823.0, 20.0)));
+        interact_with_frames(&mut app, viewport, |sim| {
             sim.press(Code::Escape).unwrap();
             assert!(sim.focus("Files").is_err());
             sim.focus("Show files").unwrap();
             sim.move_mouse_to(Offset::new(690.0, 310.0)).unwrap();
         });
+        assert!(add_glass(&mut app).is_empty());
         let window = app.primary_window();
         let (display, _) = app
             .run_window_frame_at(

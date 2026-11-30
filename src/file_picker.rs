@@ -1650,11 +1650,21 @@ impl Files {
             let action = Button::with_child(
                 "Files",
                 Row::new([
-                    icon("files", 14.0, MUTED),
-                    Expanded::new(preview_label("Files", 13.0, INK)).into(),
-                    preview_label("F", 12.0, MUTED),
+                    icon("files", 16.0, Color::rgba(113, 113, 122, 204)),
+                    Expanded::new(preview_label("Files", 14.0, Color::rgba(24, 24, 27, 255)))
+                        .into(),
+                    Text::new("F")
+                        .style(
+                            crate::typography::interface()
+                                .font_size(12.0)
+                                .line_height_absolute(16.0)
+                                .font_weight(FontWeight::W500)
+                                .letter_spacing(1.2)
+                                .color(MUTED),
+                        )
+                        .into(),
                 ])
-                .spacing(8.0)
+                .spacing(6.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .into(),
             )
@@ -1662,7 +1672,7 @@ impl Files {
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
                     .fixed_size(Size::new(150.0, 28.0))
-                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
                     .border_radius(4.0)
                     .alignment(Alignment::CENTER_LEFT),
             )
@@ -1711,12 +1721,36 @@ impl Files {
                 .height(HEIGHT)
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(255, 255, 255, 255))
-                        .border(Border::new(1.0, RULE))
+                        .color(Color::rgba(255, 255, 255, 213))
+                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .padding(EdgeInsets::all(4.0))
                 .child(action);
+            // Shared T3 dropdown-glass tokens, applied to the panel only.
+            use incular::rendering::{ColorFilter, ImageFilter};
+            let glass = BackdropFilter::image_filter(
+                ImageFilter::compose(
+                    ImageFilter::color(ColorFilter::saturation(1.14)),
+                    ImageFilter::blur(12.0, 12.0),
+                ),
+                panel,
+            )
+            .expect("supported dropdown backdrop effects");
+            let panel = Container::new()
+                .width(WIDTH)
+                .height(HEIGHT)
+                .decoration(
+                    BoxDecoration::new()
+                        .border_radius(BorderRadius::circular(8.0))
+                        .box_shadow([BoxShadow::new(
+                            Color::rgba(0, 0, 0, 140),
+                            Offset::new(0.0, 16.0),
+                            40.0,
+                            -18.0,
+                        )]),
+                )
+                .child(ClipRRect::new(8.0, glass));
             let outside = close.clone();
             let panel = TapRegion::new(panel)
                 .group_id(bounds.tap_region_group_id.clone())
