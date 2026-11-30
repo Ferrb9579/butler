@@ -3523,6 +3523,131 @@ capture_inactive_file_hover_close() {
   fi
 }
 
+# T3 moves a tab by the center of its translated box, not by the
+# final pointer coordinate. Distinguish the original file-first layout
+# from a Files-first strip and require the selected surface separately.
+reference_files_first_header() {
+  local frame=$1 root file rx ry fx fy
+  root=$(settings_phrase "$frame" '60x24+773+8' 'Files' 7 gray 400%) || return 1
+  file=$(
+    settings_phrase "$frame" '104x23+837+10' 'project-note.txt' 7 gray 400% ||
+      settings_phrase "$frame" '102x23+862+10' 'project-note.txt' 7 gray 400%
+  ) || return 1
+  read -r rx ry <<<"$root"
+  read -r fx fy <<<"$file"
+  (( rx >= 777 && fx >= rx + 48 && fx <= 1000 &&
+     ry >= 9 && ry <= 31 && fy >= 9 && fy <= 31 ))
+}
+
+reference_tab_drag_frame() {
+  local phase=$1 frame=$2 current previous_file previous_root actual_file actual_root
+  files_split_transcript t3 "$frame" || return 1
+  case "$phase" in
+    short)
+      mixed_file_tab_header "$frame" >/dev/null &&
+        short_fixture_file_contents_visible "$frame"
+      ;;
+    before|cancelled)
+      mixed_files_explorer_ready "$frame" || return 1
+      current=$(mixed_file_tab_header "$frame") || return 1
+      read -r previous_file previous_root <<<"$drag_initial"
+      read -r actual_file actual_root <<<"$current"
+      (( actual_file >= previous_file - 3 && actual_file <= previous_file + 3 &&
+         actual_root >= previous_root - 3 && actual_root <= previous_root + 3 ))
+      ;;
+    moving|dropped)
+      mixed_files_explorer_ready "$frame" &&
+        reference_files_first_header "$frame"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+await_reference_tab_drag_frame() {
+  local window=$1 phase=$2 frame=$3 tick
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$frame" || return 1
+    if reference_tab_drag_frame "$phase" "$frame"; then return 0; fi
+    sleep .2
+  done
+  return 1
+}
+
+capture_reference_mixed_tab_drag() (
+  local window=$1 prefix="$out/t3-empty-launcher-tab-drag" tick drag_initial fx rx
+  local base="$out/t3-empty-launcher-files-inactive-hover"
+  local pressed=0
+  trap 'if (( pressed )); then xdotool mouseup 1 >/dev/null 2>&1 || true; fi' EXIT
+  touch "$prefix-unverified" || return 1
+  [[ -e "$base-notes.txt" && ! -e "$base-unverified" ]] || return 1
+  # Start with the verified remaining root tab and close it before
+  # rebuilding the two-tab fixture. Neither app's earlier frames change.
+  xdotool mousemove --window "$window" 763 20 click 1 || return 1
+  capture_reference_file_preview "$window" "$prefix-file" || return 1
+  xdotool mousemove --window "$window" 885 20 click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-add-menu.png" || return 1
+    if settings_phrase "$prefix-add-menu.png" '128x90+899+40' 'Files' 11 >/dev/null; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  xdotool key --clearmodifiers f || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-before.png" || return 1
+    if mixed_files_explorer_ready "$prefix-before.png" &&
+       files_split_transcript t3 "$prefix-before.png" &&
+       drag_initial=$(mixed_file_tab_header "$prefix-before.png"); then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  read -r fx rx <<<"$drag_initial"
+
+  # A 4 px movement must still click the same file tab, not move it.
+  xdotool mousemove --window "$window" "$fx" 20 mousedown 1 || return 1
+  pressed=1
+  sleep .15
+  xdotool mousemove --window "$window" "$((fx + 4))" 20 || return 1
+  sleep .15
+  xdotool mouseup 1 || return 1
+  pressed=0
+  await_reference_tab_drag_frame "$window" short "$prefix-short.png" || return 1
+  xdotool mousemove --window "$window" "$rx" 20 click 1 || return 1
+  await_reference_tab_drag_frame "$window" before "$prefix-before-cancel.png" || return 1
+
+  # See a real reorder preview while the pointer is down, then cancel.
+  xdotool mousemove --window "$window" "$fx" 20 mousedown 1 || return 1
+  pressed=1
+  sleep .15
+  xdotool mousemove --window "$window" "$((fx + 12))" 20 || return 1
+  sleep .15
+  xdotool mousemove --window "$window" "$rx" 20 || return 1
+  await_reference_tab_drag_frame "$window" moving "$prefix-moving.png" || return 1
+  xdotool key --clearmodifiers Escape || return 1
+  await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled-held.png" || return 1
+  xdotool mouseup 1 || return 1
+  pressed=0
+  await_reference_tab_drag_frame "$window" cancelled "$prefix-cancelled.png" || return 1
+
+  # Repeat the large motion and release. Files stays selected; the
+  # inactive file moves without opening or closing either tab.
+  xdotool mousemove --window "$window" "$fx" 20 mousedown 1 || return 1
+  pressed=1
+  sleep .15
+  xdotool mousemove --window "$window" "$((fx + 12))" 20 || return 1
+  sleep .15
+  xdotool mousemove --window "$window" "$rx" 20 || return 1
+  sleep .3
+  xdotool mouseup 1 || return 1
+  pressed=0
+  await_reference_tab_drag_frame "$window" dropped "$prefix-dropped.png" || return 1
+  xdotool mousemove --window "$window" 703 351 || return 1
+  # Do not mistake a transient drag transform for a committed tab order.
+  sleep .6
+  await_reference_tab_drag_frame "$window" dropped "$prefix-settled.png" || return 1
+  printf '%s\n' 'T3 reference only: a 4 px title motion still selected the file; Escape cancelled a visible drag while held; a later drop reordered the inactive file without selecting it.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$prefix-unverified"
+)
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3578,6 +3703,9 @@ capture_empty_launcher() {
   fi
   if ! capture_inactive_file_hover_close "$window" "$app"; then
     printf '%s\n' 'Inactive file hover-close probe remained unverified.' >&2
+  fi
+  if [[ "$app" == t3 ]] && ! capture_reference_mixed_tab_drag "$window"; then
+    printf '%s\n' 'Reference-only mixed tab drag probe remained unverified.' >&2
   fi
 }
 
