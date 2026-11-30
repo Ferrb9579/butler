@@ -9261,6 +9261,20 @@ mod ui_tests {
         });
         let [before_file, before_files] = positions(&mut app);
         assert!(before_file.origin.x < before_files.origin.x);
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let add = runtime
+                .tree()
+                .semantics()
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label.as_deref() == Some("Add panel surface")).then_some(node.bounds)
+                })
+                .unwrap();
+            send.send(add).unwrap();
+        });
+        app.process_runtime_work();
+        let before_add = receive.try_recv().unwrap();
 
         pointer(&mut app, PointerPhase::Down, start);
         pointer(&mut app, PointerPhase::Move, end);
@@ -9268,6 +9282,82 @@ mod ui_tests {
         assert!(
             slid_files.origin.x < lifted_file.origin.x,
             "show a moved layout before cancelling"
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree();
+            let labelled = |label| {
+                tree.semantics()
+                    .iter()
+                    .filter(|(_, n)| n.label.as_deref() == Some(label))
+                    .map(|(_, n)| n.bounds)
+                    .collect::<Vec<_>>()
+            };
+            send.send((labelled(title), labelled("Add panel surface")))
+                .unwrap();
+        });
+        app.process_runtime_work();
+        let (titles, additions) = receive.try_recv().unwrap();
+        assert_eq!(
+            titles,
+            [lifted_file],
+            "the paint proxy must not duplicate the tab action"
+        );
+        assert_eq!(
+            additions,
+            [before_add],
+            "the drag must not move the Add control"
+        );
+        let add_center = center(additions[0]);
+        let (display, _) = app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(viewport),
+                std::time::Instant::now(),
+            )
+            .unwrap()
+            .unwrap();
+        let mut transform = vec![incular::core::Transform::IDENTITY];
+        let mut plus = None;
+        let mut lift = None;
+        for (i, command) in display.commands().iter().enumerate() {
+            use incular::rendering::{Brush, PaintCommand};
+            match command {
+                PaintCommand::PushTransform { transform: next } => {
+                    transform.push(transform.last().unwrap().then(*next));
+                }
+                PaintCommand::PopTransform => {
+                    transform.pop();
+                }
+                PaintCommand::StrokePath { path, .. } => {
+                    if let Some(bounds) = path.bounds() {
+                        let midpoint = transform.last().unwrap().transform_point(center(bounds));
+                        if (midpoint.x - add_center.x).abs() < 1.0
+                            && (midpoint.y - add_center.y).abs() < 1.0
+                        {
+                            plus = Some(i);
+                        }
+                    }
+                }
+                PaintCommand::RRect {
+                    rrect,
+                    brush: Brush::Solid(color),
+                } if *color == Color::rgba(244, 244, 245, 153)
+                    && rrect.rect.size.height == 24.0
+                    && rrect.rect.size.width > 70.0 =>
+                {
+                    let origin = transform.last().unwrap().transform_point(rrect.rect.origin);
+                    let bounds = Rect::from_origin_size(origin, rrect.rect.size);
+                    if bounds.contains(add_center) {
+                        lift = Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            matches!((plus, lift), (Some(plus), Some(lift)) if lift > plus),
+            "the lifted file paints above Add without moving the button: {plus:?}, {lift:?}",
         );
         interact_with_frames(&mut app, viewport, |sim| sim.press(Code::Escape).unwrap());
         let [cancelled_file, cancelled_files] = positions(&mut app);

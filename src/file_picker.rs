@@ -158,8 +158,75 @@ impl AddPanelLauncher {
         }
     }
 }
+// Only the dragged tab's paint moves above the strip. Input, focus and
+// semantics stay on the original, uniquely keyed tab.
+#[derive(Clone)]
+struct TabDragChrome {
+    key: incular::widgets::GlobalKey,
+    caption: String,
+    active: bool,
+    icon: Widget,
+}
+
+impl TabDragChrome {
+    fn paint(&self, hovered: bool) -> Widget {
+        let foreground = if self.active { INK } else { MUTED };
+        let graphic = if hovered {
+            icon("x", 12.0, foreground)
+        } else {
+            self.icon.clone()
+        };
+        let title = Container::new()
+            .constraints(Constraints::new(0.0, 112.0, 0.0, 24.0))
+            .child(preview_label(
+                &self.caption,
+                12.0,
+                if hovered { INK } else { foreground },
+            ));
+        let row: Widget = Row::new([
+            Widget::from(
+                SizedBox::new()
+                    .width(16.0)
+                    .height(16.0)
+                    .child(Center::new(graphic)),
+            ),
+            title.into(),
+        ])
+        .spacing(2.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into();
+        let fill = panel_tab_fill(self.active, hovered);
+        panel_tab_capsule(fill, row)
+    }
+}
+
+fn panel_tab_fill(active: bool, hovered: bool) -> Color {
+    if active {
+        Color::rgba(244, 244, 245, 255)
+    } else if hovered {
+        Color::rgba(244, 244, 245, 153)
+    } else {
+        Color::TRANSPARENT
+    }
+}
+
+fn panel_tab_capsule(fill: Color, child: Widget) -> Widget {
+    Container::new()
+        .height(24.0)
+        .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
+        .decoration(
+            BoxDecoration::new()
+                .color(fill)
+                .border_radius(BorderRadius::circular(6.0)),
+        )
+        .child(child)
+        .into()
+}
+
 #[derive(Clone, PartialEq)]
 struct ActiveTabDrag {
+    owner: incular::widgets::GlobalKey,
     origin: Offset,
     last_point: Offset,
     scroll_intent: crate::tab_drag::ScrollIntent,
@@ -226,18 +293,21 @@ impl DragMeasurement {
         );
         let active = self.active.clone();
         let shifted = Builder::new(move |_| {
-            let x = active
-                .get()
-                .and_then(|drag| {
-                    let index = drag.keys.iter().position(|slot| *slot == key)?;
-                    Some(if index == drag.from {
-                        drag.preview.active_shift
-                    } else {
-                        drag.preview.sibling_shifts[index]
-                    })
-                })
-                .unwrap_or_default();
-            incular::widgets::Transform::translation(Offset::new(x, 0.0), child.clone()).into()
+            let projection = active.get().and_then(|drag| {
+                let index = drag.keys.iter().position(|slot| *slot == key)?;
+                let lifted = index == drag.from;
+                let x = if lifted {
+                    drag.preview.active_shift
+                } else {
+                    drag.preview.sibling_shifts[index]
+                };
+                Some((lifted, x))
+            });
+            let (lifted, x) = projection.unwrap_or_default();
+            let in_row =
+                incular::widgets::Opacity::new(if lifted { 0.0 } else { 1.0 }, child.clone())
+                    .always_include_semantics(true);
+            incular::widgets::Transform::translation(Offset::new(x, 0.0), in_row).into()
         });
         Widget::from(SizedBox::new().child(shifted)).with_key(key)
     }
@@ -1556,6 +1626,7 @@ impl Files {
                     .is_some_and(|review| review.mixed_tab_position(id, root).is_some())
             }))
             > 1;
+        let mut chrome = Vec::new();
         let mut tab_buttons = tabs
             .iter()
             .map(|file| {
@@ -1600,17 +1671,22 @@ impl Files {
                 } else {
                     format!("{} tab", name)
                 };
-                let labels = (name.into_owned(), semantic, close, container);
-                let tab = self.file_surface_tab(key, active, labels, graphic);
+                let caption = name.into_owned();
+                let labels = (caption.clone(), semantic, close, container);
+                let tab = self.file_surface_tab(key, active, labels, graphic.clone());
                 let target = TabMenuTarget::File {
                     key: close_key,
                     copy_path: !folder,
                 };
                 let child = self.tab_menu(target.clone(), tab);
-                let child = self
-                    .drag_measurement
-                    .borrow_mut()
-                    .tab(target, child, self, draggable);
+                let mut measured = self.drag_measurement.borrow_mut();
+                let child = measured.tab(target, child, self, draggable);
+                chrome.push(TabDragChrome {
+                    key: *measured.ordered.last().expect("tab registered"),
+                    caption,
+                    active,
+                    icon: graphic,
+                });
                 child
             })
             .collect::<Vec<Widget>>();
@@ -1651,6 +1727,12 @@ impl Files {
                     let child = measured.tab(target, child, self, draggable);
                     let key = measured.ordered.pop().unwrap();
                     measured.ordered.insert(index, key);
+                    chrome.push(TabDragChrome {
+                        key,
+                        caption: "Diff".to_owned(),
+                        active,
+                        icon: icon("file-diff", 12.0, if active { INK } else { MUTED }),
+                    });
                     child
                 };
                 tab_buttons.insert(index, child);
@@ -1681,8 +1763,44 @@ impl Files {
         )
         .behavior(incular::widgets::ScrollBehavior::new().scrollbars(false));
         let tabs: Widget = tabs.into();
-        let tabs = tabs.with_key(self.drag_measurement.borrow().clip);
-        (tabs, has_root_files_tab)
+        let drag = self.drag_measurement.borrow();
+        let tabs = tabs.with_key(drag.clip);
+        if !draggable {
+            return (tabs, has_root_files_tab);
+        }
+        let active = drag.active.clone();
+        let scroll = drag.scroll.clone();
+        let scope = drag.clip;
+        drop(drag);
+        let lift: Widget = Builder::new(move |_| {
+            let Some(drag) = active.get().filter(|drag| drag.owner == scope) else {
+                return SizedBox::new().into();
+            };
+            let Some(chrome) = chrome.iter().find(|tab| tab.key == drag.keys[drag.from]) else {
+                return SizedBox::new().into();
+            };
+            let geometry = drag.geometry.at_scroll(scroll.offset());
+            let mut bounds = geometry.tabs[drag.from];
+            bounds.origin.x += drag.preview.active_shift;
+            let hover = bounds.contains(drag.last_point);
+            let visual: Widget =
+                incular::widgets::ExcludeSemantics::new(IgnorePointer::new(chrome.paint(hover)))
+                    .into();
+            Stack::new([Positioned::new(visual)
+                .left(bounds.origin.x - geometry.clip.origin.x)
+                .top(bounds.origin.y - geometry.clip.origin.y)
+                .width(bounds.size.width)
+                .height(bounds.size.height)])
+            .fit(incular::widgets::StackFit::Expand)
+            .into()
+        })
+        .into();
+        (
+            Stack::new([tabs, Positioned::fill(lift).into()])
+                .fit(incular::widgets::StackFit::Passthrough)
+                .into(),
+            has_root_files_tab,
+        )
     }
 
     pub fn panel(
@@ -2654,6 +2772,7 @@ impl Files {
                 let mut scroll_intent = crate::tab_drag::ScrollIntent::default();
                 scroll_intent.observe(point.x - origin.x);
                 active.set(Some(ActiveTabDrag {
+                    owner: drag.clip,
                     origin,
                     last_point: point,
                     scroll_intent,
@@ -3091,23 +3210,7 @@ impl Files {
             .into();
         let hover_fill = tab_hover.clone();
         let capsule = Builder::new(move |_| {
-            let fill = if active {
-                Color::rgba(244, 244, 245, 255)
-            } else if hover_fill.get() {
-                Color::rgba(244, 244, 245, 153)
-            } else {
-                Color::TRANSPARENT
-            };
-            Container::new()
-                .height(24.0)
-                .padding(EdgeInsets::only(6.0, 0.0, 8.0, 0.0))
-                .decoration(
-                    BoxDecoration::new()
-                        .color(fill)
-                        .border_radius(BorderRadius::circular(6.0)),
-                )
-                .child(children.clone())
-                .into()
+            panel_tab_capsule(panel_tab_fill(active, hover_fill.get()), children.clone())
         });
         let entered = tab_hover.clone();
         Semantics::new(
