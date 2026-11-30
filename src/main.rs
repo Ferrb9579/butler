@@ -8968,6 +8968,71 @@ mod ui_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn cold_root_files_restores_a_populated_explorer_without_another_open() {
+        let temp = Fixture::new();
+        let state = temp.0.join("profile");
+        let root = temp.0.join("project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("restart-decoy.txt"), "Untouched explorer entry").unwrap();
+        let project = LocalProjects::new(&state).open(&root).unwrap();
+        Profile::new(&state).complete_onboarding().unwrap();
+        ThreadStore::new(&state)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Cold Files explorer".into(),
+                reply: "Saved conversation next to Files.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
+        let viewport = Size::new(1280.0, 800.0);
+        let spawn =
+            || application(Some(state.clone()), Some(temp.0.clone()), "Fixture".into()).unwrap();
+        let await_explorer = |sim: &Simulation| {
+            sim.focus("Show files").unwrap();
+            assert!(
+                (0..100).any(|_| {
+                    if sim.focus("Open workspace file: restart-decoy.txt").is_ok() {
+                        return true;
+                    }
+                    thread::park_timeout(Duration::from_millis(8));
+                    false
+                }),
+                "the Files tab must contain the actual workspace explorer"
+            );
+            sim.focus("Saved conversation next to Files.").unwrap();
+        };
+        let mut initial = spawn();
+        interact_with_frames(&mut initial, viewport, move |sim| {
+            sim.click("Open thread: Cold Files explorer").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(Code::AltLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("b".into()), Code::KeyB)
+                .unwrap();
+            sim.key_up(Code::AltLeft).unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.focus("Open a surface").unwrap();
+            sim.press_key(KeyboardKey::Character("f".into()), Code::KeyF)
+                .unwrap();
+            await_explorer(&sim);
+        });
+        drop(initial);
+
+        let mut cold = spawn();
+        interact_with_frames(&mut cold, viewport, move |sim| {
+            // Only clicking the thread rehydrates the explorer.
+            sim.click("Open thread: Cold Files explorer").unwrap();
+            await_explorer(&sim);
+            assert!(sim.focus("Open a surface").is_err());
+        });
+        assert_eq!(
+            fs::read(root.join("restart-decoy.txt")).unwrap(),
+            b"Untouched explorer entry"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn cold_saved_thread_remembers_an_open_empty_surface_launcher() {
         let temp = Fixture::new();
         let state = temp.0.join("profile");

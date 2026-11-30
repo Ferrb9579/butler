@@ -795,6 +795,12 @@ impl Files {
             choices.push((index, Some(key)));
             file_index += 1;
         }
+        if file_index != 0 {
+            // The cold route has no prior selection to create this model.
+            // Hydrate the same explorer without selecting a tab, replaying
+            // a reveal, or requesting keyboard focus.
+            self.workspace_explorer(&scope.root);
+        }
         // An unavailable active path falls right, then left, like Close.
         let active = panel.active.and_then(|requested| {
             choices
@@ -1069,6 +1075,16 @@ impl Files {
         self.select_file(destination);
     }
 
+    fn workspace_explorer(&self, root: &Path) -> crate::file_explorer::Explorer {
+        self.explorers
+            .borrow_mut()
+            .entry(root.to_owned())
+            .or_insert_with(|| {
+                crate::file_explorer::Explorer::new(root.to_owned(), self.explorer_profile.clone())
+            })
+            .clone()
+    }
+
     fn select_file(&self, key: FileKey) {
         let mut selected = self.selected_files.get();
         if let Some(previous) = selected
@@ -1081,14 +1097,7 @@ impl Files {
         {
             editor.flush();
         }
-        let explorer = self
-            .explorers
-            .borrow_mut()
-            .entry(key.root.clone())
-            .or_insert_with(|| {
-                crate::file_explorer::Explorer::new(key.root.clone(), self.explorer_profile.clone())
-            })
-            .clone();
+        let explorer = self.workspace_explorer(&key.root);
         let folder = self
             .opened
             .get()
