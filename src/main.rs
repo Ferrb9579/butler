@@ -7839,6 +7839,17 @@ mod ui_tests {
                 false
             }));
         });
+        // Native screenshot probe uses this coordinate in the same root-only
+        // tab strip. Calibrate it against actual hit testing, not just labels.
+        interact_with_frames(&mut app, viewport, |sim| {
+            assert!(sim.focus("Files").is_err());
+            sim.click_at(Offset::new(823.0, 20.0)).unwrap();
+            sim.focus("Files").unwrap();
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("Files").is_err());
+            sim.focus("Show files").unwrap();
+            sim.move_mouse_to(Offset::new(690.0, 310.0)).unwrap();
+        });
         let window = app.primary_window();
         let (display, _) = app
             .run_window_frame_at(

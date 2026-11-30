@@ -3069,6 +3069,53 @@ capture_files_tab_hover_close() {
   rm -f -- "$marker"
 }
 
+# The fixture has only a root Files tab when this probe begins. Read a
+# standalone Files menu row, not the underlying "Search files" placeholder.
+files_add_menu_row() {
+  settings_ocr "$1" '128x232+845+32' 11 gray 400% |
+    awk -F '\t' '
+      $1 == 5 && $11 >= 20 {
+        k = $2 FS $3 FS $4 FS $5
+        word = tolower($12)
+        gsub(/^[[:punct:]]+|[[:punct:]]+$/, "", word)
+        if (word == "") next
+        if (k in words) words[k] = words[k] " " word
+        else words[k] = word
+      }
+      END {
+        for (k in words) if (words[k] == "files" || words[k] == "files f") found = 1
+        exit !found
+      }'
+}
+
+capture_files_add_menu() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-add-menu" tick
+  local before="$prefix-before.png" opened="$prefix-open.png" dismissed="$prefix-dismissed.png"
+  local marker="$prefix-unverified"
+  touch "$marker" || return 1
+  "${capture[@]}" -window "$window" "$before" || return 1
+  empty_launcher_files_ready "$before" && ! files_add_menu_row "$before" || return 1
+  # Plus follows the single 24px root tab in this 1280×800 fixture.
+  xdotool mousemove --window "$window" 823 20 click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$opened" || return 1
+    if files_add_menu_row "$opened"; then break; fi
+    sleep 0.2
+  done
+  (( tick < 10 )) || return 1
+  xdotool key --clearmodifiers Escape || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$dismissed" || return 1
+    if ! files_add_menu_row "$dismissed" &&
+       empty_launcher_files_ready "$dismissed" &&
+       thread_find_transcript "$app" "$dismissed"; then break; fi
+    sleep 0.2
+  done
+  (( tick < 10 )) || return 1
+  printf '%s\n' 'The root tab plus displayed a separate Files menu row; Escape removed it with the explorer and transcript intact.' >"$prefix-notes.txt"
+  rm -f -- "$marker"
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3091,6 +3138,11 @@ capture_empty_launcher() {
   done
   (( tick < 12 )) || return 1
   printf '%s\n' 'Native input opened the empty launcher and its Files route from the saved thread.' > "$prefix-notes.txt"
+  if ! capture_files_add_menu "$window" "$app"; then
+    printf '%s\n' 'Root Files Add surface menu probe remained unverified.' >&2
+    # Do not let a partially opened menu leak into the separate hover check.
+    xdotool key --clearmodifiers Escape || true
+  fi
   # Preserve the verified opening comparison even if a new close test fails.
   if ! capture_files_tab_hover_close "$window" "$app"; then
     printf '%s\n' 'Root Files hover-close probe remained unverified.' >&2
