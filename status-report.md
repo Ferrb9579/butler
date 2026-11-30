@@ -861,3 +861,7 @@ Translated the reference Ghostty wheel accumulation, Shift+PageUp/PageDown and p
 ### Terminal scrollback bar
 
 Matched the pinned reference’s six-pixel track, padding, minimum 18-pixel thumb, colors and scrollbar keys, using the actual retained rows and viewport offset. A mounted terminal scrolled the real 80-line shell output by dragging the thumb both ways and by focusing the scrollback track and pressing Home/End. The parser regression verifies that appending 12 lines preserves the visible history and advances the offset once. Locked build, format and 521 default tests passed (6 opt-in skipped). Native screenshots, resize anchoring, scrollbar accessibility value parity, mouse reporting and clipboard are not yet verified.
+
+### Incular pin: 8971c29
+
+Pinned to Incular Git master commit `8971c2975357146bed6b5c5620851b515a7bf785` as observed before this checkpoint. Formatting, locked build and 521 default tests passed with 6 opt-in skips, including the terminal scrollback interactions.
