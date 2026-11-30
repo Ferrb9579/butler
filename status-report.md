@@ -783,3 +783,5 @@
 - Advanced all 23 Incular Git packages to tested master `c48ffe0386c997f28965908179859d9a791c1b8b`; only the Incular revision changed in the lockfile. All 496 default locked tests, the locked build and formatting passed. Native parity is still separate.
 
 - Butler now paints the lifted tab above the rest of the right-panel strip, matching the source order without moving Add or replacing the active pointer capture. Only paint moves; existing tab actions and accessibility nodes stay on their keyed widgets. The mounted mixed fixture confirms the dragged filename capsule paints after Add at the overlap, Add geometry remains fixed and the file action exists once. Escape, committed drop, keyboard Close and edge auto-scroll also pass. Native paired pixels and motion timing still need verification.
+
+- Advanced all 23 Incular Git packages to tested master `6c97607c46b0717b634b0bc141627665683f0ffa`; no other locked dependencies changed. All 496 default locked tests, the locked build and formatting passed. The paired desktop result is separate.
