@@ -123,7 +123,7 @@ capture_one() (
     await_thread_draft "$window" "$out/$name-startup.png" 'Launch Check'
   elif [[ "$name" == *-thread-find || "$name" == *-compact-details || "$name" == *-branch-details ||
           "$name" == *-markdown-find || "$name" == t3-file-preview || "$name" == *-file-panel-toggle ||
-          "$name" == *-empty-launcher ]]; then
+          "$name" == *-empty-launcher || "$name" == butler-right-panel-restart ]]; then
     local thread_title='Release launch check'
     local thread_app=${name%%-*}
     if [[ "$thread_app" == butler ]]; then thread_title='Does the release open'; fi
@@ -274,6 +274,8 @@ capture_one() (
     if ! capture_native_file_markdown "$window" t3 /tmp/t3-launch-check-workspace; then
       echo 'Optional reference file Markdown route did not verify' >&2
     fi
+  elif [[ "$name" == butler-right-panel-restart ]]; then
+    capture_native_restored_files "$window" "$runtime" "$pid" || return 1
   elif [[ "$name" == butler-file-panel-toggle || "$name" == butler-empty-launcher ]]; then
     local row
     row=$(settings_phrase "$out/$name-startup.png" "$(thread_find_row_crop butler)" 'Does the release open' 11) || return 1
@@ -288,7 +290,8 @@ capture_one() (
     done
     (( tick < 12 )) || return 1
     if [[ "$name" == butler-empty-launcher ]]; then
-      capture_empty_launcher "$window" butler
+      capture_empty_launcher "$window" butler || return 1
+      printf '%s\n' "$pid" >"$runtime/first-butler-pid"
       return
     fi
     capture_native_file_preview "$window" "$out/$name-opened" || return 1
@@ -3578,6 +3581,32 @@ capture_empty_launcher() {
   fi
 }
 
+native_root_files_restored() {
+  local frame=$1
+  mixed_files_explorer_ready "$frame" &&
+    files_split_transcript butler "$frame" &&
+    ! mixed_file_tab_label "$frame" >/dev/null
+}
+
+capture_native_restored_files() {
+  local window=$1 runtime=$2 pid=$3 prefix="$out/butler-right-panel-restart" original row x y tick
+  [[ "$runtime" == "$tmp/butler-empty-launcher" && -s "$runtime/first-butler-pid" ]] || return 1
+  read -r original <"$runtime/first-butler-pid" || return 1
+  [[ "$original" =~ ^[1-9][0-9]*$ && "$pid" != "$original" ]] || return 1
+  ! kill -0 "$original" 2>/dev/null || return 1
+  row=$(settings_phrase "$prefix-startup.png" "$(thread_find_row_crop butler)" 'Does the release open' 11) || return 1
+  # Only select the saved thread. Do not press F, Add, or toggle Files
+  # open; the post-click frame must reflect the new process's saved state.
+  read -r x y <<<"$row"
+  xdotool windowfocus "$window" mousemove --window "$window" "$x" "$y" click 1 || return 1
+  for ((tick=0; tick<12; tick++)); do
+    "${capture[@]}" -window "$window" "$prefix-restored.png" || return 1
+    if native_root_files_restored "$prefix-restored.png"; then return 0; fi
+    sleep .3
+  done
+  return 1
+}
+
 capture_file_panel_toggle() {
   local window=$1 app=$2 prefix="$out/$2-file-panel-toggle" tick
   touch "$prefix-unverified" || return 1
@@ -4907,6 +4936,25 @@ verify_native_saved_file_fixture() {
   after=$(preview_workspace_manifest "$root" include) || return 1
   [[ "$before" == "$after" ]] || return 1
   rm -f -- "$out/$name-unverified"
+}
+
+verify_native_right_panel_restart() {
+  local prefix="$out/butler-right-panel-restart" base="$out/butler-empty-launcher"
+  local runtime="$tmp/butler-empty-launcher" before after
+  touch "$prefix-unverified" || return 1
+  [[ ! -e "$base-unverified" && -f "$base-files-inactive-hover-notes.txt" &&
+     ! -e "$base-files-inactive-hover-unverified" ]] || return 1
+  native_root_files_restored "$base-files-inactive-hover-after-close.png" || return 1
+  # Do not re-seed the fixture or fabricate a right-panels profile file.
+  before=$(preview_workspace_manifest "$runtime/project" include) || return 1
+  cmp -s -- "$base-fixture.sha256" <(printf '%s\n' "$before") || return 1
+  cp -- "$base-files-inactive-hover-after-close.png" "$prefix-before.png" || return 1
+  GIT_ALLOW_PROTOCOL= GIT_TERMINAL_PROMPT=0 CAPTURE_PROFILE=butler-empty-launcher \
+    capture_one butler-right-panel-restart "$butler" || return 1
+  after=$(preview_workspace_manifest "$runtime/project" include) || return 1
+  [[ "$before" == "$after" ]] || return 1
+  printf '%s\n' 'A fresh Butler process restored Files and the same local conversation by selecting its thread, without opening Files again. The previously closed file stayed closed and the workspace manifest matched.' >"$prefix-notes.txt" || return 1
+  rm -f -- "$prefix-unverified"
 }
 
 verify_native_file_preview() {
@@ -6418,6 +6466,9 @@ if [[ "${VERIFY_BUTLER_THREAD_CHOOSER:-0}" == 1 ]]; then
   touch "$out/empty-launcher-pair-unverified"
   if ! verify_native_saved_file_fixture butler-empty-launcher; then
     echo 'Optional native Butler empty launcher did not verify' >&2
+  fi
+  if ! verify_native_right_panel_restart; then
+    echo 'Optional native cold right-panel restoration did not verify' >&2
   fi
   if ! verify_reference_file_preview t3-empty-launcher "$out/t3-empty-launcher-fixture.sha256"; then
     echo 'Optional native T3 empty launcher did not verify' >&2
