@@ -10103,6 +10103,46 @@ mod ui_tests {
             }
         }
         assert!(visible, "PTY reply should reach the mounted cell grid");
+        let expect_cursor =
+            |app: &mut Application, focused: bool| {
+                use incular::rendering::{Brush, PaintCommand};
+                let cursor = butler::terminal_view::Theme::default_for(false).cursor;
+                for _ in 0..24 {
+                    app.process_runtime_work();
+                    if let Some((list, _)) = app
+                        .run_window_frame_at(
+                            window,
+                            Constraints::tight(viewport),
+                            std::time::Instant::now(),
+                        )
+                        .unwrap()
+                    {
+                        let fill = list.commands().iter().any(|command| {
+                            matches!(
+                                command, PaintCommand::RRect { brush: Brush::Solid(color), .. }
+                                    if *color == cursor
+                            )
+                        });
+                        let outline = list.commands().iter().any(|command| matches!(
+                        command, PaintCommand::Border { border, .. } if border.color == cursor
+                    ));
+                        if (fill, outline) == (focused, !focused) {
+                            return;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+                panic!("Mounted cursor did not follow terminal focus: {focused}");
+            };
+        expect_cursor(&mut app, true);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Message Terminal north").unwrap();
+        });
+        expect_cursor(&mut app, false);
+        interact_with_frames(&mut app, viewport, |sim| {
+            sim.focus("Terminal input").unwrap();
+        });
+        expect_cursor(&mut app, true);
         interact_with_frames(&mut app, viewport, |sim| {
             sim.click("Open thread: Terminal south").unwrap();
             assert!(

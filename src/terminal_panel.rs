@@ -180,6 +180,7 @@ struct Session {
     scrollbar_highlight: Signal<bool>,
     scrollbar_hover: Signal<bool>,
     drawer_row_hover: Signal<bool>,
+    cursor_focused: Signal<bool>,
     requested: Cell<PtySize>,
     resized: Cell<PtySize>,
     last_status: RefCell<SessionStatus>,
@@ -648,6 +649,7 @@ impl Panel {
             scrollbar_highlight: Signal::new(false),
             scrollbar_hover: Signal::new(false),
             drawer_row_hover: Signal::new(false),
+            cursor_focused: Signal::new(false),
             requested: Cell::new(INITIAL),
             resized: Cell::new(INITIAL),
             last_status: RefCell::new(SessionStatus::Starting),
@@ -1615,6 +1617,7 @@ impl Panel {
         let keyboard = session.clone();
         let wheel = session.clone();
         let paste_scope = session.paste_read.clone();
+        let cursor_focus = session.cursor_focused.clone();
         let clipboard = self.clipboard.clone();
         let focus = session.focus.clone();
         let body = LayoutBuilder::new(move |_, constraints| {
@@ -1633,6 +1636,7 @@ impl Panel {
                 geometry,
                 Theme::default_for(false),
                 true,
+                session.cursor_focused.get(),
                 constraints.max_height(),
             );
             let status = session.last_status.borrow();
@@ -1693,6 +1697,7 @@ impl Panel {
         .node(focus)
         .include_semantics(false)
         .on_focus_change(move |focused| {
+            cursor_focus.set(focused);
             if !focused {
                 paste_scope.lock().unwrap().invalidate();
             }

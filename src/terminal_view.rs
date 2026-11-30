@@ -193,6 +193,29 @@ fn positioned(child: impl Into<Widget>, bounds: Rect) -> Widget {
         .into()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CursorShape {
+    Outline,
+    Block,
+    Underline,
+    Bar,
+}
+
+fn cursor_shape(style: vt100::CursorStyle, focused: bool) -> CursorShape {
+    if !focused {
+        return CursorShape::Outline;
+    }
+    match style {
+        vt100::CursorStyle::BlinkUnderline | vt100::CursorStyle::SteadyUnderline => {
+            CursorShape::Underline
+        }
+        vt100::CursorStyle::BlinkVerticalBar | vt100::CursorStyle::SteadyVerticalBar => {
+            CursorShape::Bar
+        }
+        _ => CursorShape::Block,
+    }
+}
+
 /// One mounted surface using low-level widgets, not a design-system terminal.
 /// Scroll position and focus come from the owner. The model never executes
 /// anything recorded in the grid.
@@ -201,6 +224,7 @@ pub fn viewport(
     geometry: Geometry,
     theme: Theme,
     cursor_on: bool,
+    cursor_focused: bool,
     viewport_height: f32,
 ) -> Widget {
     let origin_y = geometry.origin_y(screen, viewport_height);
@@ -295,11 +319,52 @@ pub fn viewport(
             col,
             (col + if wide { 2 } else { 1 }).min(cols),
         );
-        layers.push(positioned(
-            Container::new()
-                .decoration(BoxDecoration::new().border(Border::new(1.0, theme.cursor))),
-            cursor,
-        ));
+        let shape = cursor_shape(screen.cursor_style(), cursor_focused);
+        match shape {
+            CursorShape::Outline => layers.push(positioned(
+                Container::new()
+                    .decoration(BoxDecoration::new().border(Border::new(1.0, theme.cursor))),
+                cursor,
+            )),
+            CursorShape::Bar => layers.push(positioned(
+                paint_cell(theme.cursor),
+                Rect::from_origin_size(cursor.origin, Size::new(2.0, cursor.size.height)),
+            )),
+            CursorShape::Underline => layers.push(positioned(
+                paint_cell(theme.cursor),
+                Rect::from_origin_size(
+                    cursor.origin + Offset::new(0.0, cursor.size.height - 2.0),
+                    Size::new(cursor.size.width, 2.0),
+                ),
+            )),
+            CursorShape::Block => {
+                layers.push(positioned(paint_cell(theme.cursor), cursor));
+                if let Some(cell) = screen.cell(row, col).filter(|cell| cell.has_contents()) {
+                    let current = ink(cell, theme);
+                    layers.push(positioned(
+                        Text::new(cell.contents())
+                            .style(font(
+                                geometry.font_size,
+                                theme.background,
+                                current.bold,
+                                current.italic,
+                            ))
+                            .max_lines(Some(1))
+                            .overflow(TextOverflow::Clip),
+                        cursor,
+                    ));
+                    if current.underline {
+                        layers.push(positioned(
+                            paint_cell(theme.background),
+                            Rect::from_origin_size(
+                                cursor.origin + Offset::new(0.0, cursor.size.height - 2.0),
+                                Size::new(cursor.size.width, 1.0),
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
     }
     Container::new()
         .color(theme.background)
@@ -388,8 +453,15 @@ mod tests {
 
         let positions = |grid: &crate::terminal_grid::TerminalGrid| {
             let mut tree = WidgetTree::new();
-            tree.mount(viewport(grid.screen(), geometry, theme, true, size.height))
-                .unwrap();
+            tree.mount(viewport(
+                grid.screen(),
+                geometry,
+                theme,
+                true,
+                false,
+                size.height,
+            ))
+            .unwrap();
             tree.layout(Constraints::tight(size)).unwrap();
             let mut transforms = vec![AffineTransform::IDENTITY];
             let (mut background, mut text, mut cursor) = (None, None, None);
@@ -438,6 +510,70 @@ mod tests {
     }
 
     #[test]
+    fn ansi_cursor_shapes_paint_native_dimensions_without_changing_cell_layout() {
+        use incular::{
+            rendering::{Brush, PaintCommand},
+            widgets::internal::WidgetTree,
+        };
+        let geometry = Geometry::measure(13.0);
+        let theme = Theme::default_for(false);
+        let size = Size::new(220.0, 85.0);
+        let cell_size = geometry.rect(4.0, 0, 0, 1).size;
+        let capture = |bytes: &[u8], focused| {
+            let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+            grid.push(bytes);
+            let mut tree = WidgetTree::new();
+            tree.mount(viewport(
+                grid.screen(),
+                geometry,
+                theme,
+                true,
+                focused,
+                size.height,
+            ))
+            .unwrap();
+            tree.layout(Constraints::tight(size)).unwrap();
+            let (mut blocks, mut outlines, mut inverted) = (Vec::new(), Vec::new(), false);
+            for cmd in tree.paint().commands() {
+                match cmd {
+                    PaintCommand::RRect {
+                        rrect,
+                        brush: Brush::Solid(color),
+                    } if *color == theme.cursor => blocks.push(rrect.rect.size),
+                    PaintCommand::Border { rrect, border } if border.color == theme.cursor => {
+                        outlines.push(rrect.rect.size)
+                    }
+                    PaintCommand::GlyphRun { color, .. } if *color == theme.background => {
+                        inverted = true
+                    }
+                    _ => {}
+                }
+            }
+            (blocks, outlines, inverted)
+        };
+        let block = b"X\x1b[1;1H\x1b[2 q";
+        assert_eq!(capture(block, true), (vec![cell_size], vec![], true));
+        for focused in [false, true] {
+            assert_eq!(
+                capture(b"X\x1b[1;1H\x1b[?25l", focused),
+                (vec![], vec![], false)
+            );
+        }
+        assert_eq!(
+            capture(b"\x1b[6 q", false),
+            (vec![], vec![cell_size], false)
+        );
+        assert_eq!(
+            capture(b"\x1b[6 q", true),
+            (vec![Size::new(2.0, cell_size.height)], vec![], false)
+        );
+        assert_eq!(
+            capture(b"\x1b[4 q", true),
+            (vec![Size::new(cell_size.width, 2.0)], vec![], false)
+        );
+    }
+
+    #[test]
     fn viewport_mounts_real_ansi_colors_text_and_cursor_in_incular() {
         use incular::{
             rendering::{Brush, PaintCommand},
@@ -448,7 +584,7 @@ mod tests {
         let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
         grid.push(b"\x1b[31;44;4mAB\x1b[0mC");
         let mut tree = WidgetTree::new();
-        tree.mount(viewport(grid.screen(), geometry, theme, true, 90.0))
+        tree.mount(viewport(grid.screen(), geometry, theme, true, false, 90.0))
             .unwrap();
         tree.layout(Constraints::tight(Size::new(220.0, 90.0)))
             .unwrap();
