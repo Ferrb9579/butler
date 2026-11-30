@@ -929,3 +929,7 @@ Updated to the observed Incular Git master commit `ee2f904d2745a235647716619443c
 ### Drawer fit with the multiline composer
 
 The visible bottom drawer now uses the mounted composer height plus its bottom inset, rather than the one-line estimate, when applying the reference chat-column cap. An initial retained widget measurement handles restored multiline drafts, and height-change notifications update the cap as the composer grows or shrinks. Measurements are scoped to the currently visible drawer and leave unrelated transcript screens alone. The mounted fixture opens a short window, expands and cold-restarts with a multiline draft, verifies the compose controls stay above the drawer, then clears the draft to regain space without changing saved heights. Formatting, locked build, 531 default tests and the capture gate replay passed (6 opt-in Rust skips). Native visual comparison is tracked separately.
+
+### Incular pin: 7a8c290
+
+Updated to the observed Incular Git master commit `7a8c290f49b0559eaa5ce9487e42fb606a29ad33`, including checked intrinsic diagnostics and retained rendering verification. Locked build, formatting, all 531 default tests and the drawer capture replay passed (6 opt-in Rust skips).
