@@ -3284,6 +3284,92 @@ capture_root_files_context_menu() {
   rm -f -- "$marker"
 }
 
+mixed_file_tab_header() {
+  local frame=$1 file root fx fy rx ry crop='365x33+744+4'
+  file=$(settings_phrase "$frame" "$crop" 'project-note.txt' 7 gray 400%) || return 1
+  root=$(settings_phrase "$frame" "$crop" 'Files' 7 gray 400%) || return 1
+  read -r fx fy <<<"$file"
+  read -r rx ry <<<"$root"
+  (( fx >= 755 && rx >= fx + 42 && rx <= 1080 &&
+     fy >= 9 && fy <= 31 && ry >= 9 && ry <= 31 )) || return 1
+  printf '%s %s\n' "$fx" "$rx"
+}
+
+capture_inactive_file_copy_path() {
+  local window=$1 app=$2 prefix="$out/$2-empty-launcher-files-inactive-context"
+  local before="$prefix-tabs-before.png" after="$prefix-tabs-after.png"
+  local desk="$prefix-root-before.png" menu="$prefix-menu.png" dismissed="$prefix-root-after.png"
+  local marker="$prefix-unverified" tick plus order order_after pos fx rx px py crop
+  local sentinel="$prefix-sentinel.txt" expected="$prefix-expected.txt" clipboard="$prefix-clipboard.txt"
+  touch "$marker" || return 1
+  case "$app" in
+    t3) capture_reference_file_preview "$window" "$prefix-file" || return 1; plus=885 ;;
+    butler) capture_native_file_preview "$window" "$prefix-file" || return 1; plus=893 ;;
+    *) return 1 ;;
+  esac
+  # Measured on the existing paired project-note native fixture. Check that
+  # this click really opens the Add menu, not another tab or the editor.
+  xdotool mousemove --window "$window" "$plus" 20 click 1 || return 1
+  local added="$prefix-add-menu.png" addcrop="128x90+$((plus + 14))+40"
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$added" || return 1
+    if settings_phrase "$added" "$addcrop" 'Files' 11 >/dev/null; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  xdotool key --clearmodifiers f || return 1
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window "$window" "$before" || return 1
+    if ! settings_phrase "$before" "$addcrop" 'Files' 11 >/dev/null &&
+       empty_launcher_files_ready "$before" &&
+       files_split_transcript "$app" "$before" &&
+       order=$(mixed_file_tab_header "$before"); then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  read -r fx rx <<<"$order"
+  printf '%s' 'inactive file clipboard sentinel' >"$sentinel" || return 1
+  printf '%s' 'src/project-note.txt' >"$expected" || return 1
+  xclip -selection clipboard -in <"$sentinel" || return 1
+  timeout 3s xclip -selection clipboard -out 2>/dev/null | cmp -s -- "$sentinel" - || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" "$fx" 20 || return 1
+  pos=$(xdotool getmouselocation --shell) || return 1
+  px=$(awk -F= '$1=="X" {print $2}' <<<"$pos")
+  py=$(awk -F= '$1=="Y" {print $2}' <<<"$pos")
+  [[ "$px" =~ ^[0-9]+$ && "$py" =~ ^[0-9]+$ ]] && (( px >= 16 && py >= 10 )) || return 1
+  crop="278x205+$((px - 16))+$((py - 10))"
+  "${capture[@]}" -window root "$desk" || return 1
+  ! settings_phrase "$desk" "$crop" 'Copy path' 11 >/dev/null || return 1
+  xdotool click 3 || return 1
+  local command
+  for ((tick=0; tick<10; tick++)); do
+    "${capture[@]}" -window root "$menu" || return 1
+    if root_files_context_rows_visible "$menu" "$crop" &&
+       command=$(settings_phrase "$menu" "$crop" 'Copy path' 11); then break; fi
+    sleep .2
+  done
+  if (( tick == 10 )); then xdotool key --clearmodifiers Escape; return 1; fi
+  read -r px py <<<"$command"
+  xdotool mousemove "$px" "$py" click 1 || return 1
+  for ((tick=0; tick<10; tick++)); do
+    if timeout 3s xclip -selection clipboard -out >"$clipboard" 2>/dev/null &&
+       cmp -s -- "$expected" "$clipboard"; then break; fi
+    sleep .2
+  done
+  (( tick < 10 )) || return 1
+  "${capture[@]}" -window root "$dismissed" || return 1
+  ! settings_phrase "$dismissed" "$crop" 'Copy path' 11 >/dev/null || return 1
+  "${capture[@]}" -window "$window" "$after" || return 1
+  empty_launcher_files_ready "$after" && files_split_transcript "$app" "$after" || return 1
+  order_after=$(mixed_file_tab_header "$after") || return 1
+  local fx_after rx_after
+  read -r fx_after rx_after <<<"$order_after"
+  (( fx_after >= fx - 3 && fx_after <= fx + 3 &&
+     rx_after >= rx - 3 && rx_after <= rx + 3 )) || return 1
+  printf '%s\n' 'Copied the inactive project-note tab path as exact relative bytes; Files stayed selected, tab order and chat were unchanged.' >"$prefix-notes.txt"
+  rm -f -- "$marker"
+}
+
 capture_empty_launcher() {
   local window=$1 app=$2 prefix="$out/$2-empty-launcher" tick
   local right='675x740+605+60'
@@ -3329,6 +3415,10 @@ capture_empty_launcher() {
   fi
   if ! capture_files_tab_middle_close "$window" "$app"; then
     printf '%s\n' 'Root Files middle-click close probe remained unverified.' >&2
+  fi
+  if ! capture_inactive_file_copy_path "$window" "$app"; then
+    printf '%s\n' 'Inactive file Copy path probe remained unverified.' >&2
+    xdotool key --clearmodifiers Escape || true
   fi
 }
 
