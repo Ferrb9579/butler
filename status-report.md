@@ -909,3 +909,7 @@ Added the source's Single, Stacked, and Side by side headings, member counts, gr
 ### Native bottom drawer comparison fixture
 
 Added independent saved-thread captures of the bottom drawer for both pinned native apps. The fixture requires both numbered members and the Stacked header, verifies an approximately 80px pointer resize, then checks hide and reopen at that height. It compares matching fixture manifests and captures separate split, resized and reopened states. The strict right-panel command probe remains unchanged. Shell syntax, workflow parsing and a replay (seven negative cases plus the success path) passed. The replay is not native capture evidence; paired Linux results are pending.
+
+### Incular pin: 1b3588e
+
+Updated to the observed Incular Git master commit `1b3588e927f0c7e9034cf0f90dbd55cb4e7b837f`, with retained-layer repaint verification, diagnostics, and browser worker lifecycle checks. The locked build, formatting, all 530 default tests, and the drawer capture gate replay passed (6 opt-in Rust skips).
