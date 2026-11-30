@@ -869,3 +869,7 @@ Pinned to Incular Git master commit `8971c2975357146bed6b5c5620851b515a7bf785` a
 ### Terminal header and history across resize
 
 The native comparison showed a black header and the tab 8 pixels too high. Applied the pinned reference’s RGB 252 header fill and centered the tab at y=20, accounting for the shared Files strip inset. Preserve the current history row on resize without changing live-tail following. The mounted fixture verified the header geometry, actual split-pane PTY resize and history staying on the same output; parser tests cover width/height changes and an evicted oldest row. Formatting, locked build and 523 default tests passed (6 opt-in skips). Recheck paired native captures on this commit before claiming pixel or native-shell parity.
+
+### Incular pin: d34d1f6
+
+Updated the Git dependency and lockfile to Incular master `d34d1f6d512f4e8709d4787a7ad636db987bb39b`. Upstream changes cover Navigator routing/restoration and ordered Overlay updates. Formatting, locked build and 523 default tests passed, with 6 opt-in skips. This does not change Butler's terminal implementation or establish native screenshot parity.
