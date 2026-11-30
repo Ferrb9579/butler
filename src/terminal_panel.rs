@@ -112,6 +112,7 @@ pub(crate) struct Panel {
     pending_close: Signal<Option<CloseRequest>>,
     close_preference: crate::terminal_close_setting::Preference,
     clipboard: ClipboardBridge,
+    bindings: Option<crate::local_keybindings::LocalKeybindings>,
     drawer_heights: Signal<BTreeMap<uuid::Uuid, f32>>,
     drawer_profile: Option<butler::profile::Profile>,
     drawer_drag: Signal<Option<DrawerDrag>>,
@@ -127,6 +128,7 @@ impl Default for Panel {
             pending_close: Signal::new(None),
             close_preference: crate::terminal_close_setting::Preference::new(None),
             clipboard: ClipboardBridge::default(),
+            bindings: None,
             drawer_heights: Signal::new(BTreeMap::new()),
             drawer_profile: None,
             drawer_drag: Signal::new(None),
@@ -1048,6 +1050,11 @@ impl Panel {
         )
     }
 
+    pub fn with_keybindings(mut self, keys: crate::local_keybindings::LocalKeybindings) -> Self {
+        self.bindings = Some(keys);
+        self
+    }
+
     fn group_body(
         &self,
         scope: &Scope,
@@ -1124,27 +1131,56 @@ impl Panel {
         };
         let close_panel = self.clone();
         let close_scope = scope.clone();
+        let label_bindings = self.bindings.as_ref().map(|keys| keys.custom());
+        let hints = crate::shell_keys::terminal_shortcut_labels(
+            label_bindings
+                .as_deref()
+                .map_or(&[], |rules| rules.as_slice()),
+            cfg!(target_os = "macos"),
+        );
+        let hint = |label: &str, command| {
+            if full && matches!(command, "terminal.split" | "terminal.splitVertical") {
+                format!("{label} (max {MAX_TERMINALS_PER_GROUP} per group)")
+            } else if let Some(shortcut) = hints.get(command) {
+                format!("{label} ({shortcut})")
+            } else {
+                label.to_owned()
+            }
+        };
         let tools: Widget = Row::new([
-            Widget::from(split_button(
-                "Split Terminal Horizontally",
-                "square-split-horizontal",
-                SplitDirection::Horizontal,
-            )),
-            divider().into(),
-            split_button(
-                "Split Terminal Vertically",
-                "square-split-vertical",
-                SplitDirection::Vertical,
-            )
-            .into(),
-            divider().into(),
-            button("New Terminal", "plus").on_click(new_terminal).into(),
-            divider().into(),
-            button("Close active terminal", "trash-2")
-                .on_click(move || {
-                    close_panel.request_close_member(&close_scope);
-                })
+            terminal_action_tooltip(
+                hint("Split Terminal Horizontally", "terminal.split"),
+                split_button(
+                    "Split Terminal Horizontally",
+                    "square-split-horizontal",
+                    SplitDirection::Horizontal,
+                )
                 .into(),
+            ),
+            divider().into(),
+            terminal_action_tooltip(
+                hint("Split Terminal Vertically", "terminal.splitVertical"),
+                split_button(
+                    "Split Terminal Vertically",
+                    "square-split-vertical",
+                    SplitDirection::Vertical,
+                )
+                .into(),
+            ),
+            divider().into(),
+            terminal_action_tooltip(
+                hint("New Terminal", "terminal.new"),
+                button("New Terminal", "plus").on_click(new_terminal).into(),
+            ),
+            divider().into(),
+            terminal_action_tooltip(
+                hint("Close Terminal", "terminal.close"),
+                button("Close active terminal", "trash-2")
+                    .on_click(move || {
+                        close_panel.request_close_member(&close_scope);
+                    })
+                    .into(),
+            ),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .main_axis_size(MainAxisSize::Min)
@@ -1697,6 +1733,52 @@ impl Panel {
         });
         body.into()
     }
+}
+
+fn terminal_action_tooltip(label: String, button: Widget) -> Widget {
+    use incular::widgets::{RawTooltip, TooltipTriggerMode};
+    let caption = label.clone();
+    RawTooltip::new(label.clone(), button)
+        .semantics_tooltip(label)
+        .trigger_mode(TooltipTriggerMode::Hover)
+        .hover_delay(Duration::from_millis(300))
+        .exit_duration(Duration::ZERO)
+        .ignore_pointer(true)
+        .prefer_below(true)
+        .vertical_offset(6.0)
+        .content(move || {
+            Container::new()
+                .constraints(Constraints::new(0.0, 320.0, 0.0, f32::INFINITY))
+                .padding(EdgeInsets::symmetric(8.0, 4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(Color::rgba(252, 252, 252, 255))
+                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
+                        .border_radius(BorderRadius::circular(6.0)),
+                )
+                .child(
+                    Text::new(caption.clone()).style(
+                        crate::typography::interface()
+                            .font_size(12.0)
+                            .line_height_absolute(16.0)
+                            .color(Color::rgba(24, 24, 27, 255)),
+                    ),
+                )
+                .into()
+        })
+        .position_delegate(|g| {
+            let min = 5.0_f32;
+            let max_y = (g.overlay_size.height - g.tooltip_size.height - min).max(min);
+            let below = g.target.y + g.target_size.height * 0.5 + 6.0;
+            let above = g.target.y - g.target_size.height * 0.5 - 6.0 - g.tooltip_size.height;
+            let y = if below <= max_y { below } else { above }.clamp(min, max_y);
+            let max_x = (g.overlay_size.width - g.tooltip_size.width - min).max(min);
+            Offset::new(
+                (g.target.x - g.tooltip_size.width * 0.5).clamp(min, max_x),
+                y,
+            )
+        })
+        .into()
 }
 
 fn is_paste_shortcut(event: &KeyboardEvent, mac: bool) -> bool {

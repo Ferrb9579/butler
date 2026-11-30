@@ -941,3 +941,7 @@ Updated to the observed Incular Git master commit `7a8c290f49b0559eaa5ce9487e42f
 ### Incular pin: 6304696
 
 Updated to the observed Incular Git master commit `630469679df0d7607411657dba8f05daafe74ac7`, including localized glyph/cache shaping and retained native resource checks. Locked build, formatting, 531 default tests and the drawer gate replay passed (6 opt-in Rust skips).
+
+### Terminal toolbar action hints
+
+Added hover hints to the terminal split, new and close controls. They show the current supported desktop shortcut when it is available and the split-limit message when full. Conflicting or disabled shortcuts are not advertised. The hint follows the pinned T3Code toolbar's 6px bottom offset, [Base UI's 300ms hover delay](https://github.com/mui/base-ui/blob/v1.9.0/packages/react/src/popover/utils/constants.ts), and does not intercept pointer input. A mounted test verifies delay, the semantic shortcut description, and actual painted glyphs below the New Terminal control. Locked build, formatting, 532 default tests and capture gate replay passed (6 opt-in skips). No native tooltip image comparison claimed.

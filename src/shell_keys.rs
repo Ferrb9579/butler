@@ -97,6 +97,38 @@ fn shell_default_bindings() -> Vec<Rule> {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn terminal_shortcut_labels(
+    custom: &[Rule],
+    mac: bool,
+) -> std::collections::BTreeMap<String, String> {
+    use std::collections::{BTreeMap, HashSet};
+    let custom: Vec<_> = custom
+        .iter()
+        .filter(|r| shell_route_code(&r.command).is_some())
+        .cloned()
+        .collect();
+    let mut claimed = HashSet::new();
+    let mut labels = BTreeMap::new();
+    for rule in merge(&shell_default_bindings(), &custom).iter().rev() {
+        if rule.when.as_ref().is_some_and(|when| {
+            !when.matches(&|name| matches!(name, "isDesktop" | "terminalFocus"))
+        }) {
+            continue;
+        }
+        let m = rule.shortcut.resolved_modifiers(mac);
+        if !claimed.insert((rule.shortcut.key.clone(), m.ctrl, m.alt, m.shift, m.meta)) {
+            continue;
+        }
+        if rule.command.starts_with("terminal.") {
+            labels
+                .entry(rule.command.clone())
+                .or_insert_with(|| rule.shortcut.display(mac));
+        }
+    }
+    labels
+}
+
 #[derive(Clone)]
 pub struct ShellKeys {
     actions: Rc<RefCell<Actions>>,
@@ -538,6 +570,32 @@ impl ShellKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_hints_respect_replacements_and_conflicts_in_active_scope() {
+        let base = terminal_shortcut_labels(&[], false);
+        assert_eq!(base.get("terminal.new").map(String::as_str), Some("Ctrl+N"));
+        let remaps = [
+            Rule::compile("terminal.new", "mod+alt+n", Some("terminalFocus")).unwrap(),
+            Rule::compile("terminal.split", "mod+k", Some("terminalFocus")).unwrap(),
+            Rule::compile("commandPalette.toggle", "mod+k", Some("terminalFocus")).unwrap(),
+            Rule::compile("terminal.close", "mod+w", Some("false")).unwrap(),
+        ];
+        let changed = terminal_shortcut_labels(&remaps, false);
+        assert_eq!(
+            changed.get("terminal.new").map(String::as_str),
+            Some("Ctrl+Alt+N")
+        );
+        assert!(!changed.contains_key("terminal.split"));
+        assert!(!changed.contains_key("terminal.close"));
+        assert_eq!(
+            terminal_shortcut_labels(&[], true)
+                .get("terminal.new")
+                .map(String::as_str),
+            Some("⌘N")
+        );
+    }
 
     #[test]
     fn pinned_sidebar_action_uses_the_logical_letter_in_the_mounted_workspace() {

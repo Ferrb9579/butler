@@ -231,12 +231,14 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let terminals = terminal_panel::Panel::default()
         .with_close_preference(terminal_close)
-        .with_clipboard(terminal_clipboard.clone());
+        .with_clipboard(terminal_clipboard.clone())
+        .with_keybindings(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let drawer_terminals = terminal_panel::Panel::default()
         .with_close_preference(terminals_close_preference.clone())
         .with_clipboard(terminal_clipboard.clone())
-        .with_drawer_profile(profile.clone());
+        .with_drawer_profile(profile.clone())
+        .with_keybindings(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measured_drawer_thread = Cell::new(None);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -11170,6 +11172,98 @@ mod ui_tests {
             sim.press(Code::Backspace).unwrap();
         });
         check_view_height(&mut reopened, short, short_cap);
+        let hint = if cfg!(target_os = "macos") {
+            "New Terminal (⌘N)"
+        } else {
+            "New Terminal (Ctrl+N)"
+        };
+        let (send, recv) = std::sync::mpsc::channel();
+        reopened.dispatch(move |runtime| {
+            let nodes = runtime.tree().semantics();
+            let target = nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label.as_deref() == Some("New Terminal")).then_some(node.bounds)
+                })
+                .unwrap();
+            let described = nodes
+                .iter()
+                .any(|(_, node)| node.state.tooltip.as_deref() == Some(hint));
+            send.send((target, described)).unwrap();
+        });
+        reopened.process_runtime_work();
+        let (target, described) = recv.try_recv().unwrap();
+        assert!(described);
+        let point = target.origin + Offset::new(target.size.width / 2.0, target.size.height / 2.0);
+        interact_with_frames(&mut reopened, short, move |sim| {
+            sim.move_mouse_to(point).unwrap()
+        });
+        let window = reopened.primary_window();
+        assert!(
+            !reopened
+                .transient_surfaces(window)
+                .iter()
+                .any(|s| s.role == TransientRole::Tooltip),
+            "hover delay must not be skipped"
+        );
+        let hint_style = crate::typography::interface()
+            .font_size(12.0)
+            .line_height_absolute(16.0);
+        let expected_glyphs = incular::text::TextEngine::with_shared(|engine| {
+            engine
+                .layout(hint, &hint_style, None, TextAlign::Start)
+                .lines
+                .iter()
+                .flat_map(|line| line.runs.iter())
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+                .collect::<Vec<_>>()
+        });
+        let mut painted = None;
+        for _ in 0..110 {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            reopened.process_runtime_work();
+            let frame = reopened
+                .run_window_frame_at(window, Constraints::tight(short), std::time::Instant::now())
+                .unwrap();
+            let Some((draw, _)) = frame else { continue };
+            if !reopened
+                .transient_surfaces(window)
+                .iter()
+                .any(|s| s.role == TransientRole::Tooltip)
+            {
+                continue;
+            }
+            // CustomSingleChildLayout owns the whole overlay, so its
+            // transient bounding box does not locate the actual popup.
+            let mut transforms = vec![incular::core::Transform::IDENTITY];
+            for command in draw.commands() {
+                match command {
+                    incular::rendering::PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    incular::rendering::PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    incular::rendering::PaintCommand::GlyphRun { run, .. }
+                        if run.font_size == 12.0
+                            && run
+                                .glyphs
+                                .iter()
+                                .map(|g| g.id)
+                                .eq(expected_glyphs.iter().copied()) =>
+                    {
+                        painted = Some(transforms.last().unwrap().transform_point(run.origin));
+                    }
+                    _ => {}
+                }
+            }
+            if painted.is_some() {
+                break;
+            }
+        }
+        let painted = painted.expect("mounted hover should paint the resolved action caption");
+        let gap = painted.y - (target.origin.y + target.size.height);
+        assert!((6.0..28.0).contains(&gap), "{painted:?} for {target:?}");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
