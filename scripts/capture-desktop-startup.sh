@@ -3293,7 +3293,7 @@ mixed_file_tab_label() {
 mixed_file_tab_header() {
   local frame=$1 file root fx fy rx ry
   file=$(mixed_file_tab_label "$frame") || return 1
-  root=$(settings_phrase "$frame" '75x22+877+10' 'Files' 7 gray 400%) || return 1
+  root=$(settings_phrase "$frame" '54x22+893+10' 'Files' 7 gray 400%) || return 1
   read -r fx fy <<<"$file"
   read -r rx ry <<<"$root"
   (( fx >= 755 && rx >= fx + 42 && rx <= 1080 &&
