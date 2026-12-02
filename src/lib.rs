@@ -32,6 +32,9 @@ pub mod project_file_edit;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_file_views;
 pub mod projects;
+pub mod pull_request_host;
+pub mod pull_request_list;
+pub mod pull_request_query;
 pub mod remote_projects;
 pub mod review_context;
 pub mod review_index;
