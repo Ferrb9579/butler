@@ -92,6 +92,64 @@ impl PanelSelection {
     }
 }
 
+/// The current row intent. The UI supplies a monotonic clock and the actual
+/// listed rows; background reads are emitted only after the T3 delay.
+#[derive(Default)]
+pub struct RowIntent {
+    pending: Option<(RowTarget, u64)>,
+    active: Option<RowTarget>,
+}
+
+impl RowIntent {
+    pub fn intend(&mut self, target: RowTarget, now_ms: u64) {
+        self.pending = Some((target, now_ms.saturating_add(INTENT_DELAY_MS)));
+    }
+
+    // A pointer leave keeps intent when the row still has focus, and a blur
+    // keeps intent while the pointer is still over the row.
+    pub fn leave(&mut self, target: &RowTarget, still_hovered_or_focused: bool) {
+        if still_hovered_or_focused {
+            return;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(row, _)| row.matches_request(target))
+        {
+            self.pending = None;
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|row| row.matches_request(target))
+        {
+            self.active = None;
+        }
+    }
+
+    pub fn advance(&mut self, now_ms: u64, is_listed: impl Fn(&RowTarget) -> bool) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| !is_listed(active))
+        {
+            self.active = None;
+        }
+        let Some((row, deadline)) = self.pending.as_ref() else {
+            return;
+        };
+        if !is_listed(row) {
+            self.pending = None;
+        } else if now_ms >= *deadline {
+            self.active = self.pending.take().map(|(row, _)| row);
+        }
+    }
+
+    pub fn active(&self) -> Option<&RowTarget> {
+        self.active.as_ref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +210,49 @@ mod tests {
         let reopened = selection.select(target("b"));
         assert!(!selection.accepts(&b, &reopened.target));
         assert!(selection.accepts(&reopened, &b.target));
+    }
+}
+
+#[cfg(test)]
+mod intent_tests {
+    use super::*;
+
+    fn row(n: u64) -> RowTarget {
+        RowTarget {
+            environment: "local".into(),
+            project: "demo".into(),
+            host: "github.com".into(),
+            repository: "Test/Demo".into(),
+            number: n,
+        }
+    }
+
+    #[test]
+    fn rapid_pass_and_removed_rows_do_not_start_reads() {
+        let mut intent = RowIntent::default();
+        intent.intend(row(1), 0);
+        intent.leave(&row(1), false);
+        intent.intend(row(2), 75);
+        intent.advance(224, |_| true);
+        assert!(intent.active().is_none());
+        intent.advance(225, |candidate| candidate.number == 1);
+        assert!(intent.active().is_none());
+        intent.advance(400, |_| true);
+        assert!(intent.active().is_none());
+    }
+
+    #[test]
+    fn sustained_focus_survives_pointer_exit_until_blur_or_removal() {
+        let mut intent = RowIntent::default();
+        intent.intend(row(17), 0);
+        intent.leave(&row(17), true);
+        intent.advance(149, |_| true);
+        assert!(intent.active().is_none());
+        intent.advance(150, |_| true);
+        assert_eq!(intent.active(), Some(&row(17)));
+        intent.leave(&row(999), false);
+        assert_eq!(intent.active(), Some(&row(17)));
+        intent.advance(151, |_| false);
+        assert!(intent.active().is_none());
     }
 }

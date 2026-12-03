@@ -51,3 +51,13 @@ symbols without running its JavaScript, and writes local SVGs and
 Incular-native fill geometry. The bundled [Apache-2.0 license](../../LICENSES/Pierre-Diffs-Apache-2.0.txt) is retained.
 Run `python3 scripts/export-pierre-diff-icons.py /path/to/diffs-1.7.0-beta.4.tgz --check`
 to verify the checked-in output.
+
+## Pull request glyphs
+
+The supplemental `pull-request/` SVGs come from the Lucide React 0.564.0
+package pinned in T3 Code's lockfile, using the names imported in
+`pullRequestIcons.tsx` and `PullRequestListGroups.tsx`. The existing
+AppImage exports still supply the open PR, alert, eye, and layers glyphs.
+Run `python3 scripts/export-pr-icons.py /path/to/lucide-react-0.564.0.tgz --check`
+to verify the supplemental SVGs and native Rust paths against the lockfile
+SHA-512. No package JavaScript is executed.

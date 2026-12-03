@@ -501,6 +501,9 @@ fn rendered_icon(name: &str, size: f32, color: Color, extent: f32, stroke_width:
 #[path = "reference_icons_generated.rs"]
 mod generated;
 
+#[path = "pr_icons_generated.rs"]
+mod pull_request_generated;
+
 fn glyph(name: &str) -> Option<&'static Glyph> {
     if name == "square" {
         static GLYPH: Glyph = Glyph::new(
@@ -638,7 +641,7 @@ fn glyph(name: &str) -> Option<&'static Glyph> {
         "close" | "Close" => "x",
         _ => name,
     };
-    generated::glyph(slug)
+    generated::glyph(slug).or_else(|| pull_request_generated::glyph(slug))
 }
 
 // T3 v0.1.11 apps/web/src/components/Icons.tsx:414–426 (OpenAI).
@@ -1096,5 +1099,28 @@ mod pierre_tests {
             tree_kind(std::path::Path::new("extension.unknown")),
             "default"
         );
+    }
+}
+
+#[cfg(test)]
+mod pull_request_glyph_tests {
+    #[test]
+    fn resolves_t3_pull_request_row_and_group_glyphs() {
+        for name in [
+            "git-pull-request-arrow",
+            "git-pull-request-draft",
+            "git-pull-request-closed",
+            "git-merge",
+            "triangle-alert",
+            "link-2",
+            "unlink-2",
+            "layers",
+            "pen-line",
+            "eye",
+            "users",
+        ] {
+            let glyph = super::glyph(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(!glyph.outline.is_empty(), "{name} must contain strokes");
+        }
     }
 }
