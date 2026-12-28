@@ -140,6 +140,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
 done
 "##,
     );
+    let window_folder = window._folder.0.clone();
     window.act(|sim| sim.click("Start without a project").unwrap());
     window.wait_for("Submit message");
     window.send("Message New thread", "What is here?");
@@ -159,7 +160,7 @@ done
         labels.iter().any(|label| label.starts_with("Worked for "))
     });
     window.wait_for("There is one file:");
-    assert!(!has(&labels, "Ran 1 command"), "finished work starts folded");
+    assert!(!has(&labels, "ls -la"), "finished work starts folded");
     assert!(!has(&labels, "Waiting for approval"));
     let answers = fs::read_to_string(window._folder.0.join("answers")).unwrap();
     assert!(answers.contains(r#""behavior":"allow""#), "{answers}");
@@ -170,7 +171,7 @@ done
 
     let fold = labels.iter().find(|label| label.starts_with("Worked for ")).unwrap().clone();
     window.act(move |sim| sim.click(fold).unwrap());
-    window.wait_for("Ran 1 command");
+    window.wait_for("ls -la");
 
     window.reopen();
     window.act(|sim| sim.click("Start without a project").unwrap());
@@ -183,6 +184,14 @@ done
     let arguments = fs::read_to_string(window._folder.0.join("arguments")).unwrap();
     let resumed = arguments.lines().last().unwrap();
     assert!(resumed.contains("--resume native-1"), "{arguments}");
+
+    // Writing to a waiting approval declines it and follows with the text.
+    window.send("Message What is here?", "Use git instead");
+    window.wait("the declined approval", |_| {
+        fs::read_to_string(window_folder.join("answers"))
+            .is_ok_and(|answers| answers.contains(r#""behavior":"deny""#))
+    });
+    window.wait_for("Use git instead");
 }
 
 #[cfg(target_os = "linux")]

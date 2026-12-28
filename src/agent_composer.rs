@@ -61,6 +61,9 @@ pub struct Menus {
     pub pictures: Pictures,
     pub commands: CommandMenu,
     pub preferences: Preferences,
+    /// The message under the pointer: thread, exchange, and whether it is
+    /// the user's own.
+    pub hovered: Signal<Option<(Uuid, usize, bool)>>,
     follow: Rc<RefCell<Option<(Uuid, Follow)>>>,
 }
 
@@ -145,6 +148,7 @@ impl Menus {
             pictures: Pictures::new(profile, error.clone()),
             commands: CommandMenu::default(),
             preferences,
+            hovered: Signal::new(None),
             error,
             follow: Rc::default(),
         }
@@ -373,6 +377,8 @@ pub fn controls(
     Controls {
         placeholder: if view.asked.is_some() {
             "Type your own answer, or leave this blank to use the selected option"
+        } else if !view.approvals.is_empty() {
+            "Send feedback to decline this request"
         } else {
             "Ask anything. @ files, $ skills, / commands"
         },

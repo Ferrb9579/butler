@@ -618,7 +618,6 @@ fn send_error(message: &str) -> Widget {
         .into()
 }
 
-/// A dot and a word at the end of a sidebar row (resolveThreadStatusPill).
 fn row_style(height: f32, current: bool) -> ButtonStyle {
     let style = ButtonStyle::new()
         .variant(ButtonVariant::Ghost)
@@ -858,7 +857,49 @@ fn transcript(
         if let Some(pictures) = activity.and_then(|turn| pane.menus.pictures.sent(&turn.images)) {
             messages.extend([pictures, space(8.0)]);
         }
-        messages.push(row(prompt.as_str(), MessageSource::User));
+        let meta = |at, text: &str, mine| {
+            let key = (turn.id, index, mine);
+            let (hovered, clipboard, text) = (
+                pane.menus.hovered.clone(),
+                pane.clipboard.clone(),
+                text.to_owned(),
+            );
+            Widget::from(Builder::new(move |_| {
+                let shown = hovered.get() == Some(key);
+                crate::agent_timeline::message_meta(at, &text, mine, shown, &clipboard)
+            }))
+        };
+        let hoverable = |parts: Vec<Widget>, mine| {
+            let key = (turn.id, index, mine);
+            let (enter, exit) = (pane.menus.hovered.clone(), pane.menus.hovered.clone());
+            let parts = Column::new(parts)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch);
+            Widget::from(
+                incular::widgets::MouseRegion::new(parts)
+                    .opaque(false)
+                    .on_enter(move |_| {
+                        enter.set(Some(key));
+                    })
+                    .on_exit(move |_| {
+                        if exit.get() == Some(key) {
+                            exit.set(None);
+                        }
+                    }),
+            )
+        };
+        messages.push(hoverable(
+            vec![
+                row(prompt.as_str(), MessageSource::User),
+                space(4.0),
+                meta(
+                    activity.map(|activity| activity.started_at_millis),
+                    prompt,
+                    true,
+                ),
+            ],
+            true,
+        ));
         // Find marks text in the saved reply, so its target is shown plain.
         let found = jump.is_some_and(|jump| {
             jump.target()
@@ -879,8 +920,9 @@ fn transcript(
                 };
                 let rows =
                     crate::agent_timeline::rows(&context, activity, &pane.view, index == last);
+                let mut parts = Vec::new();
                 for row in rows {
-                    messages.extend([
+                    parts.extend([
                         space(12.0),
                         Container::new()
                             .padding(EdgeInsets::symmetric(4.0, 0.0))
@@ -888,8 +930,20 @@ fn transcript(
                             .into(),
                     ]);
                 }
+                if !activity.is_running() && !reply.trim().is_empty() {
+                    parts.extend([space(4.0), meta(activity.finished_at_millis, reply, false)]);
+                }
+                messages.push(hoverable(parts, false));
             }
-            _ => messages.extend([space(12.0), row(reply.as_str(), MessageSource::Assistant)]),
+            _ => messages.push(hoverable(
+                vec![
+                    space(12.0),
+                    row(reply.as_str(), MessageSource::Assistant),
+                    space(4.0),
+                    meta(None, reply, false),
+                ],
+                false,
+            )),
         }
     }
     messages.extend(

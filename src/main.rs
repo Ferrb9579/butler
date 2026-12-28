@@ -564,6 +564,11 @@ fn application_with_services(
                                 (conversation_saved.clone(), selected_thread.clone());
                             let follow = follow.clone();
                             let asking = view.asked.is_some();
+                            let waiting = view
+                                .approvals
+                                .iter()
+                                .map(|approval| approval.request.clone())
+                                .collect::<Vec<_>>();
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let hydrate = hydrate_right_panel.clone();
                             move |opposite| {
@@ -596,6 +601,16 @@ fn application_with_services(
                                     text
                                 };
                                 let kept = images.clone();
+                                // Feedback on a waiting approval declines it.
+                                if let Some(turn) = &current {
+                                    for request in &waiting {
+                                        chat.decide(
+                                            turn.id,
+                                            request,
+                                            butler::agent::Decision::Decline,
+                                        );
+                                    }
+                                }
                                 let sent = match &current {
                                     Some(turn) => chat.send(turn, text, images, opposite),
                                     None => chat.begin(root.clone(), text, images),

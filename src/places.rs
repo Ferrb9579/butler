@@ -169,17 +169,20 @@ pub fn wakes_in(until: u64, now: u64) -> String {
     }
 }
 
-/// The local clock time of a message, such as "9:12 PM". Older days add the date.
+/// The local clock time of a message, such as "9:12 PM", with
+/// the day where it was not today.
 pub fn message_time(at: u64, now: &Zoned) -> Option<String> {
     let at = Timestamp::from_millisecond(i64::try_from(at).ok()?)
         .ok()?
         .to_zoned(now.time_zone().clone());
-    let format = if at.date() == now.date() {
+    let format = if at.date() >= now.date() {
         "%-I:%M %p"
+    } else if at.date().tomorrow().ok() == Some(now.date()) {
+        "yesterday at %-I:%M %p"
     } else if at.year() == now.year() {
-        "%b %-d, %-I:%M %p"
+        "%-m/%-d %-I:%M %p"
     } else {
-        "%b %-d, %Y, %-I:%M %p"
+        "%-m/%-d/%Y %-I:%M %p"
     };
     Some(at.strftime(format).to_string())
 }
@@ -308,7 +311,11 @@ mod tests {
         assert_eq!(message_time(at, &now).unwrap(), "2:20 PM");
         assert_eq!(
             message_time(at - 86_400_000, &now).unwrap(),
-            "Mar 5, 2:20 PM"
+            "yesterday at 2:20 PM"
+        );
+        assert_eq!(
+            message_time(at - 86_400_000 * 2, &now).unwrap(),
+            "3/4 2:20 PM"
         );
     }
 

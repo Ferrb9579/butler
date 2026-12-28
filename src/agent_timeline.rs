@@ -19,7 +19,10 @@ use butler::agent::{
 use butler::settings::ToolCallVisibility;
 use incular::{
     prelude::*,
-    widgets::internal::{ActionInteractionController, ActionPolicy, ActionSurface},
+    widgets::{
+        MenuController,
+        internal::{ActionInteractionController, ActionPolicy, ActionSurface},
+    },
 };
 use std::path::Path;
 use uuid::Uuid;
@@ -104,6 +107,49 @@ pub fn rows(cx: &Context<'_>, turn: &Turn, view: &ThreadView, last: bool) -> Vec
     rows
 }
 
+/// What a message shows under it while the pointer is over it: when it was
+/// sent and a way to copy it. The room is kept, so nothing moves.
+pub fn message_meta(
+    at: Option<u64>,
+    text: &str,
+    mine: bool,
+    shown: bool,
+    clipboard: &ClipboardWriter,
+) -> Widget {
+    let (clipboard, text) = (clipboard.clone(), text.to_owned());
+    let copy = Button::with_child("Copy message", icon("copy", 12.0, muted_color()))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .fixed_size(Size::new(24.0, 24.0))
+                .padding(EdgeInsets::ZERO)
+                .border_radius(8.0),
+        )
+        .on_click(move || clipboard.write(text.clone()));
+    let time = at
+        .and_then(|at| butler::places::message_time(at, &jiff::Zoned::now()))
+        .map(|time| Widget::from(Text::new(time).style(css_text(12.0, 16.0).color(muted_color()))));
+    let mut line = vec![Widget::from(copy)];
+    line.extend(time);
+    if mine {
+        line.reverse();
+    }
+    let line = Row::new(line)
+        .spacing(8.0)
+        .main_axis_alignment(if mine {
+            MainAxisAlignment::End
+        } else {
+            MainAxisAlignment::Start
+        })
+        .cross_axis_alignment(CrossAxisAlignment::Center);
+    Container::new()
+        .height(24.0)
+        .padding(EdgeInsets::symmetric(4.0, 0.0))
+        .child(Opacity::new(if shown { 1.0 } else { 0.0 }, line))
+        .into()
+}
+
 /// Whether the last item already shows that something is happening.
 fn busy(item: Option<&Item>) -> bool {
     match item {
@@ -161,7 +207,7 @@ fn visible_items(cx: &Context<'_>, items: &[Item], live: bool) -> Vec<Widget> {
                 rows.push(chat_markdown_view::view(text, live, cx.clipboard));
             }
             Item::Plan { id, markdown } => rows.push(plan(cx, id.as_str(), markdown)),
-            Item::Todos { steps } => rows.push(todos(steps)),
+            Item::Todos { steps } => rows.push(todos(cx, index, steps)),
             Item::Steer { text } => rows.push(steer(text)),
             Item::Notice { level, text } => rows.push(notice(*level, text)),
             Item::Tool(_) | Item::Reasoning { .. } => unreachable!("grouped above"),
@@ -178,6 +224,12 @@ fn group(cx: &Context<'_>, entries: &[Item], live: bool) -> Vec<Widget> {
         Item::Reasoning { id, .. } => id.as_str(),
         _ => unreachable!("a group holds tools and thoughts"),
     };
+    // A tool that ran alone needs no summary.
+    if let [Item::Tool(call)] = entries
+        && !live
+    {
+        return vec![tool_row(cx, call)];
+    }
     let key = format!("group:{id}");
     let open = cx.chat.toggled(cx.thread, cx.exchange, &key);
     let failed = entries
@@ -616,48 +668,67 @@ fn steer(text: &str) -> Widget {
     .into()
 }
 
-fn todos(steps: &[Todo]) -> Widget {
+/// One quiet row that opens to every step.
+fn todos(cx: &Context<'_>, index: usize, steps: &[Todo]) -> Widget {
+    let key = format!("todos:{index}");
+    let open = cx.chat.toggled(cx.thread, cx.exchange, &key);
+    let row = disclosure(cx, &key, "list-todo", &todo_label(steps), false, open);
+    if !open {
+        return row;
+    }
+    Column::new([row, space_above(todo_card(steps))])
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+fn todo_label(steps: &[Todo]) -> String {
     let done = steps
         .iter()
         .filter(|step| step.state == TodoState::Completed)
         .count();
-    let mut rows = vec![
-        Row::new([
-            icon("list-todo", 14.0, muted_color()),
-            Text::new(format!("{done} of {} done", steps.len()))
-                .style(
-                    css_text(12.0, 18.0)
-                        .font_weight(FontWeight::W500)
-                        .color(muted_color()),
-                )
-                .into(),
-        ])
-        .spacing(6.0)
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .into(),
-    ];
-    rows.extend(steps.iter().map(|step| {
-        let mut style = css_text(14.0, 20.0).color(match step.state {
-            TodoState::Completed => muted_color(),
-            _ => ink_color(),
-        });
-        if step.state == TodoState::InProgress {
-            style = style.font_weight(FontWeight::W500);
-        }
-        if step.state == TodoState::Completed {
-            style = style.decoration(TextDecoration::LINE_THROUGH);
-        }
-        Row::new([
-            Container::new()
-                .padding(EdgeInsets::only(0.0, 3.0, 0.0, 0.0))
-                .child(checkbox(step.state == TodoState::Completed))
-                .into(),
-            Widget::from(Expanded::new(Text::new(&step.text).style(style))),
-        ])
-        .spacing(8.0)
-        .cross_axis_alignment(CrossAxisAlignment::Start)
+    let current = [TodoState::InProgress, TodoState::Pending]
+        .iter()
+        .find_map(|state| steps.iter().find(|step| step.state == *state));
+    match current {
+        Some(step) => format!("Tasks {done}/{} · {}", steps.len(), step.text),
+        None => format!("Tasks {done}/{}", steps.len()),
+    }
+}
+
+fn space_above(child: Widget) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::only(30.0, 6.0, 0.0, 4.0))
+        .child(child)
         .into()
-    }));
+}
+
+fn todo_card(steps: &[Todo]) -> Widget {
+    let rows = steps
+        .iter()
+        .map(|step| {
+            let mut style = css_text(14.0, 20.0).color(match step.state {
+                TodoState::Completed => muted_color(),
+                _ => ink_color(),
+            });
+            if step.state == TodoState::InProgress {
+                style = style.font_weight(FontWeight::W500);
+            }
+            if step.state == TodoState::Completed {
+                style = style.decoration(TextDecoration::LINE_THROUGH);
+            }
+            Row::new([
+                Container::new()
+                    .padding(EdgeInsets::only(0.0, 3.0, 0.0, 0.0))
+                    .child(checkbox(step.state == TodoState::Completed))
+                    .into(),
+                Widget::from(Expanded::new(Text::new(&step.text).style(style))),
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .into()
+        })
+        .collect();
     card(rows, 12.0)
 }
 
@@ -775,6 +846,66 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
     card(rows, 20.0)
 }
 
+/// The less common answers to an approval, in a small menu.
+fn more(cx: &Context<'_>, approval: &Approval) -> Widget {
+    let menu = MenuController::new();
+    let open = Button::with_child(
+        "More approval options",
+        Text::new("More")
+            .style(
+                css_text(12.0, 16.0)
+                    .font_weight(FontWeight::W500)
+                    .color(muted_color()),
+            )
+            .into(),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .background(Color::TRANSPARENT)
+            .height(24.0)
+            .padding(EdgeInsets::symmetric(6.0, 0.0))
+            .border_radius(6.0),
+    )
+    .on_click(crate::popover::toggle(&menu));
+    let (chat, thread, request) = (cx.chat.clone(), cx.thread, approval.request.clone());
+    crate::popover::panel(
+        &menu.clone(),
+        Size::new(200.0, 66.0),
+        open.into(),
+        move || {
+            let choice = |label: &str, decision: Decision| -> Widget {
+                let (chat, request, menu) = (chat.clone(), request.clone(), menu.clone());
+                Button::new(label)
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .background(Color::TRANSPARENT)
+                            .height(28.0)
+                            .padding(EdgeInsets::symmetric(8.0, 0.0))
+                            .alignment(Alignment::CENTER_LEFT)
+                            .text_style(css_text(13.0, 18.0)),
+                    )
+                    .on_click(move || {
+                        menu.close();
+                        chat.decide(thread, &request, decision);
+                    })
+                    .into()
+            };
+            Container::new()
+                .padding(EdgeInsets::all(4.0))
+                .child(
+                    Column::new([
+                        choice("Cancel", Decision::Cancel),
+                        choice("Always allow this session", Decision::ApproveForSession),
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into()
+        },
+    )
+}
+
 fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
     let glyph = match approval.kind {
         ApprovalKind::Command => "terminal",
@@ -837,14 +968,12 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
                     .cross_axis_alignment(CrossAxisAlignment::Center),
                 )
                 .into(),
-            action("Approve", Decision::Approve, true),
-            action(
-                "Always allow this session",
-                Decision::ApproveForSession,
-                false,
-            ),
+            Text::new("·")
+                .style(css_text(12.0, 24.0).color(muted_color()))
+                .into(),
             action("Decline", Decision::Decline, false),
-            action("Cancel", Decision::Cancel, false),
+            action("Approve", Decision::Approve, true),
+            more(cx, approval),
         ])
         .spacing(4.0)
         .main_axis_size(MainAxisSize::Min)

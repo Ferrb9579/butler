@@ -49,7 +49,11 @@ for scheme in light dark; do
   xdotool key BackSpace
   xdotool type --delay 20 'Why does the queue never stop?'; shot typed
   xdotool key Return; sleep 4; shot approval
+  # Approve, let the answer come, then point at it.
   touch "$work/$scheme.gate"
+  xdotool mousemove 668 334 click 1; sleep 3; shot reply
+  xdotool mousemove 640 300; shot reply-hover
+  xdotool key ctrl+comma; sleep 1; shot settings
   kill "$app"; wait "$app" 2>/dev/null
 done
 exit 0
