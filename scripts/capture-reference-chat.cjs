@@ -125,13 +125,16 @@ function measure() {
       await page.evaluate(() => document.documentElement.classList.remove("dark"));
       await page.emulateMedia({ colorScheme: "light" });
     });
+    await attempt("open settings", async () => {
+      await page.getByRole("button", { name: "Settings", exact: true }).first().click({ timeout: 5_000 });
+      await page.waitForTimeout(1_200);
+      await shot("settings");
+    });
     for (const section of ["Appearance", "Chat", "Providers", "Threads", "Projects", "Source control & issues", "Worktrees", "Diffs & pull requests"]) {
       await attempt(`settings ${section}`, async () => {
-        if (!(await page.getByRole("button", { name: "Back to workspace" }).count())) {
-          await page.keyboard.press("Control+Comma");
-          await page.waitForTimeout(1_200);
-        }
-        await page.getByText(section, { exact: true }).first().click({ timeout: 4_000 });
+        const link = page.getByRole("link", { name: section, exact: true })
+          .or(page.getByRole("button", { name: section, exact: true })).first();
+        await link.click({ timeout: 4_000 });
         await shot(`settings-${section.toLowerCase().replace(/[^a-z]+/g, "-")}`);
       });
     }

@@ -70,7 +70,7 @@ jobs:
           cd artifacts/agent-chat
           note() { printf '::notice title=%s::%s\n' "$1" "$(head -c 4000 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"; }
           cat t3-steps.txt t3-error.txt 2>/dev/null | note steps
-          for state in new-thread slash-menu model-picker approval reply reply-hover settings-appearance settings-chat settings-providers; do
+          for state in new-thread slash-menu approval working reply reply-hover settings settings-appearance settings-chat; do
             if [[ -f "t3-$state.txt" ]]; then note "$state" < "t3-$state.txt"; fi
           done
       - name: Report the reference's other settings pages
@@ -78,7 +78,7 @@ jobs:
         run: |
           cd artifacts/agent-chat
           note() { printf '::notice title=%s::%s\n' "$1" "$(head -c 4000 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')"; }
-          for state in welcome landing typed working settings-threads settings-projects settings-source-control-issues settings-worktrees settings-diffs-pull-requests; do
+          for state in settings-providers model-picker settings-threads settings-projects settings-source-control-issues settings-worktrees settings-diffs-pull-requests; do
             if [[ -f "t3-$state.txt" ]]; then note "$state" < "t3-$state.txt"; fi
           done
       - uses: actions/upload-artifact@v4

@@ -15,11 +15,14 @@ if (args[0] === "auth") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }));
   process.exit(0);
 }
-const flag = (name) => args[args.indexOf(name) + 1];
-const session = args.includes("--resume")
-  ? flag("--resume")
-  : args.includes("--session-id") ? flag("--session-id") : randomUUID();
-const model = args.includes("--model") ? flag("--model") : "claude-opus-5-5";
+// Both "--name value" and "--name=value" are in use.
+const flag = (name) => {
+  const joined = args.find((arg) => arg.startsWith(`${name}=`));
+  if (joined) return joined.slice(name.length + 1);
+  return args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+};
+const session = flag("--resume") ?? flag("--session-id") ?? randomUUID();
+const model = flag("--model") ?? "claude-opus-5-5";
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const emit = (value) => process.stdout.write(
   `${JSON.stringify({ ...value, session_id: session, uuid: randomUUID() })}\n`,
@@ -50,7 +53,9 @@ function control({ request_id, request }) {
         commands, agents: [], models: [], output_style: "default", available_output_styles: ["default"],
         account: { email: "fixture@example.com", tokenSource: "claude.ai", subscriptionType: "max", apiProvider: "firstParty" },
       }
-    : {};
+    : request.subtype === "mcp_set_servers"
+      ? { added: Object.keys(request.servers ?? {}), removed: [], errors: {} }
+      : {};
   process.stdout.write(`${JSON.stringify({
     type: "control_response", response: { subtype: "success", request_id, response },
   })}\n`);
