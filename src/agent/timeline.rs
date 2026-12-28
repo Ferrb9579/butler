@@ -242,6 +242,8 @@ pub enum AgentEvent {
         markdown: String,
     },
     Todos(Vec<Todo>),
+    /// The models that the installed agent offers.
+    Models(Vec<super::catalog::ExtraModel>),
     Notice {
         level: NoticeLevel,
         text: String,
@@ -359,6 +361,7 @@ impl Turn {
             }),
             AgentEvent::TurnFinished(outcome) => self.finish(outcome, now),
             AgentEvent::SessionStarted { .. }
+            | AgentEvent::Models(_)
             | AgentEvent::Usage(_)
             | AgentEvent::ApprovalRequested(_)
             | AgentEvent::QuestionsAsked(_)

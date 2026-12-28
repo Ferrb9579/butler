@@ -809,21 +809,46 @@ fn display_name_row(compact: bool, selected: usize, names: Names) -> Widget {
 }
 
 fn binary_path_row(compact: bool, provider: Provider, programs: ProviderPrograms) -> Widget {
+    let input = programs.input(provider);
+    typed_row(
+        compact,
+        "Binary path",
+        "Leave empty to find the program on PATH.",
+        provider.program(),
+        input,
+        Rc::new(move || programs.save(provider)),
+    )
+}
+
+fn models_row(compact: bool, provider: Provider, programs: ProviderPrograms) -> Widget {
+    let input = programs.models_input(provider);
+    typed_row(
+        compact,
+        "Custom models",
+        "Ids of models that the picker does not list yet, separated by commas.",
+        "model-id, another-id",
+        input,
+        Rc::new(move || programs.save_models(provider)),
+    )
+}
+
+fn typed_row(
+    compact: bool,
+    title: &'static str,
+    description: &'static str,
+    placeholder: &'static str,
+    input: TextEditingController,
+    save: Rc<dyn Fn()>,
+) -> Widget {
     let copy = Column::new([
-        styled("Binary path", 14.0, 20.0, FontWeight::W500, ink_color()),
-        styled(
-            "Leave empty to find the program on PATH.",
-            12.0,
-            16.0,
-            FontWeight::W400,
-            muted_color(),
-        ),
+        styled(title, 14.0, 20.0, FontWeight::W500, ink_color()),
+        styled(description, 12.0, 16.0, FontWeight::W400, muted_color()),
     ])
     .spacing(4.0)
     .main_axis_size(MainAxisSize::Min)
     .cross_axis_alignment(CrossAxisAlignment::Start);
     let layout = LayoutBuilder::new(move |_, constraints| {
-        let save = programs.clone();
+        let save = save.clone();
         let mut field = Container::new()
             .height(if compact { 32.0 } else { 28.0 })
             .decoration(
@@ -833,8 +858,8 @@ fn binary_path_row(compact: bool, provider: Provider, programs: ProviderPrograms
             )
             .child(
                 GestureDetector::new(
-                    EditableText::new(programs.input(provider))
-                        .placeholder(provider.program())
+                    EditableText::new(input.clone())
+                        .placeholder(placeholder)
                         .content_padding(EdgeInsets::symmetric(9.0, 0.0))
                         .style(
                             typography::interface()
@@ -845,7 +870,7 @@ fn binary_path_row(compact: bool, provider: Provider, programs: ProviderPrograms
                 .callbacks(GestureCallbacks {
                     on_focus_within: Some(Rc::new(move |focused| {
                         if !focused {
-                            save.save(provider);
+                            save();
                         }
                     })),
                     ..GestureCallbacks::default()
@@ -1068,6 +1093,8 @@ fn details(
         display_name_row(compact, selected, names.clone()),
         Container::new().height(1.0).color(row_rule_color()).into(),
         binary_path_row(compact, Provider::ALL[selected], programs.clone()),
+        Container::new().height(1.0).color(row_rule_color()).into(),
+        models_row(compact, Provider::ALL[selected], programs.clone()),
     ];
     if let Some(error) = name_error {
         property_rows.push(inset_content(label(

@@ -19,6 +19,7 @@ struct Inner {
     known: RefCell<HashMap<(Provider, Option<PathBuf>), State>>,
     changed: Signal<u64>,
     inputs: [TextEditingController; 3],
+    models: [TextEditingController; 3],
 }
 
 #[derive(Clone)]
@@ -33,7 +34,15 @@ impl ProviderPrograms {
             }
             input
         });
+        let models = Provider::ALL.map(|provider| {
+            let input = TextEditingController::new();
+            if let Some(ids) = preferences.get().custom_models.get(&provider) {
+                input.set_text(ids.join(", "));
+            }
+            input
+        });
         Self(Rc::new(Inner {
+            models,
             programs,
             preferences,
             known: RefCell::default(),
@@ -129,6 +138,15 @@ impl ProviderPrograms {
 
     pub fn input(&self, provider: Provider) -> TextEditingController {
         self.0.inputs[index(provider)].clone()
+    }
+
+    pub fn models_input(&self, provider: Provider) -> TextEditingController {
+        self.0.models[index(provider)].clone()
+    }
+
+    pub fn save_models(&self, provider: Provider) {
+        let typed = self.0.models[index(provider)].text();
+        self.0.preferences.save_custom_models(provider, &typed);
     }
 
     /// An empty field goes back to finding the program on PATH.

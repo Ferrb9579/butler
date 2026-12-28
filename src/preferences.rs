@@ -11,7 +11,8 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::{
-    profile::Profile,
+    agent::catalog::{self, ExtraModel},
+    profile::{Profile, Provider},
     settings::{Choice, ColorScheme, Settings},
 };
 use incular::{
@@ -49,6 +50,14 @@ impl Preferences {
             }
             None => Settings::default(),
         };
+        for model in &current.reported_models {
+            catalog::offer(model);
+        }
+        for (provider, ids) in &current.custom_models {
+            for id in ids {
+                catalog::offer(&ExtraModel::typed(*provider, id));
+            }
+        }
         let field = |title, text: &str| {
             let input = TextEditingController::new();
             input.set_text(text);
@@ -91,6 +100,51 @@ impl Preferences {
                     .set(Some(format!("Could not save settings: {error}")));
             }
         }
+    }
+
+    /// Keep models that an installed agent offers beyond the listed ones.
+    pub fn report_models(&self, models: Vec<ExtraModel>) {
+        let mut fresh = false;
+        for model in &models {
+            fresh |= catalog::offer(model);
+        }
+        if fresh {
+            self.update(|settings| {
+                settings.reported_models.extend(models);
+                settings
+                    .reported_models
+                    .dedup_by(|left, right| left.id == right.id);
+            });
+        }
+    }
+
+    /// One id on each line or between commas.
+    pub fn save_custom_models(&self, provider: Provider, typed: &str) {
+        let ids = typed
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if self
+            .get()
+            .custom_models
+            .get(&provider)
+            .unwrap_or(&Vec::new())
+            == &ids
+        {
+            return;
+        }
+        for id in &ids {
+            catalog::offer(&ExtraModel::typed(provider, id));
+        }
+        self.update(|settings| {
+            if ids.is_empty() {
+                settings.custom_models.remove(&provider);
+            } else {
+                settings.custom_models.insert(provider, ids);
+            }
+        });
     }
 
     pub fn dark(&self, system: Brightness) -> bool {

@@ -2,6 +2,7 @@
 
 use crate::profile::Provider;
 use serde::{Deserialize, Serialize};
+use std::sync::RwLock;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -252,9 +253,81 @@ pub static MODELS: &[Model] = &[
     model(Provider::Cursor, "auto", "Auto", false, &[], None, false),
 ];
 
+/// A model that this list does not know: one that the installed agent
+/// reported, or an id that the user typed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ExtraModel {
+    pub provider: Provider,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub efforts: Vec<Effort>,
+    #[serde(default)]
+    pub fast: bool,
+}
+
+impl ExtraModel {
+    /// An id the user typed. The agent picks the effort until they do.
+    pub fn typed(provider: Provider, id: &str) -> Self {
+        Self {
+            provider,
+            id: id.into(),
+            name: id.into(),
+            efforts: match provider {
+                Provider::Codex => CODEX,
+                Provider::Claude => &[Low, Medium, High, Xhigh, Max],
+                Provider::Cursor => &[],
+            }
+            .to_vec(),
+            fast: false,
+        }
+    }
+}
+
+/// Kept for the life of the app, as the listed models are. An agent reports
+/// a handful, so nothing is ever dropped.
+static EXTRA: RwLock<Vec<&'static Model>> = RwLock::new(Vec::new());
+
+fn same_id(left: &str, right: &str) -> bool {
+    // "[1m]" only asks for a longer context.
+    let plain = |id: &str| id.trim_end_matches("[1m]").to_ascii_lowercase();
+    plain(left) == plain(right)
+}
+
+pub fn known(provider: Provider, id: &str) -> bool {
+    models(provider).any(|model| same_id(model.id, id))
+}
+
+/// Offer another model. Returns whether it was new.
+pub fn offer(extra: &ExtraModel) -> bool {
+    let mut offered = EXTRA.write().unwrap_or_else(|lock| lock.into_inner());
+    if MODELS
+        .iter()
+        .chain(offered.iter().copied())
+        .any(|model| model.provider == extra.provider && same_id(model.id, &extra.id))
+    {
+        return false;
+    }
+    offered.push(Box::leak(Box::new(Model {
+        provider: extra.provider,
+        id: String::leak(extra.id.clone()),
+        name: String::leak(extra.name.clone()),
+        legacy: false,
+        efforts: Vec::leak(extra.efforts.clone()),
+        default_effort: None,
+        fast: extra.fast,
+    })));
+    true
+}
+
 pub fn models(provider: Provider) -> impl Iterator<Item = &'static Model> {
+    let offered = EXTRA
+        .read()
+        .unwrap_or_else(|lock| lock.into_inner())
+        .clone();
     MODELS
         .iter()
+        .chain(offered)
         .filter(move |model| model.provider == provider)
 }
 
@@ -273,6 +346,26 @@ pub fn default_choice(provider: Provider) -> ModelChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offered_model_is_listed_once_and_known_ones_are_left_out() {
+        let extra = ExtraModel::typed(Provider::Claude, "claude-test-9");
+        assert!(offer(&extra));
+        assert!(!offer(&ExtraModel::typed(
+            Provider::Claude,
+            "Claude-Test-9[1m]"
+        )));
+        assert!(!offer(&ExtraModel::typed(Provider::Claude, MODELS[10].id)));
+        let listed = find(&ModelChoice {
+            provider: Provider::Claude,
+            model: "claude-test-9".into(),
+            effort: None,
+            fast: false,
+        })
+        .unwrap();
+        assert_eq!(listed.choice().effort, None);
+        assert!(models(Provider::Codex).all(|model| model.id != "claude-test-9"));
+    }
 
     #[test]
     fn every_default_is_offered_and_every_provider_has_a_current_model() {

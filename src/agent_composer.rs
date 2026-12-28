@@ -15,10 +15,7 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
-    agent::{
-        InteractionMode, Model, RuntimeMode, TurnOptions,
-        catalog::{self, MODELS},
-    },
+    agent::{InteractionMode, Model, RuntimeMode, TurnOptions, catalog},
     profile::Provider,
     settings::SendShortcut,
 };
@@ -562,9 +559,7 @@ fn model_list(
     let query = menus.search.text();
     let searching = !query.trim().is_empty();
     let older = menus.older.get();
-    let shown = MODELS
-        .iter()
-        .filter(|model| model.provider == provider && matches(model, &query));
+    let shown = catalog::models(provider).filter(|model| matches(model, &query));
     let row = |model: &'static Model| -> Widget {
         let selected = options.model.provider == model.provider && options.model.model == model.id;
         let (options, change) = (options.clone(), change.clone());
@@ -1131,7 +1126,7 @@ mod tests {
 
     #[test]
     fn model_search_needs_every_word_in_any_order() {
-        let opus = MODELS
+        let opus = catalog::MODELS
             .iter()
             .find(|model| model.id == "claude-opus-5-5")
             .unwrap();

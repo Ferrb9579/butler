@@ -240,3 +240,31 @@ fn a_sign_in_error_keeps_the_provider_wording() {
         ))]
     );
 }
+
+#[test]
+fn models_that_the_picker_lacks_are_reported_with_their_controls() {
+    let out = feed(
+        &mut Claude::default(),
+        &[
+            json!({ "type": "control_response", "response": {
+                "subtype": "success", "request_id": "1", "response": { "commands": [], "models": [
+                    { "value": "default", "displayName": "Default", "description": "" },
+                    { "value": "opus", "resolvedModel": "claude-opus-5-5[1m]", "displayName": "Opus", "description": "" },
+                    { "value": "claude-fresh-1", "displayName": "Claude Fresh 1", "description": "",
+                      "supportsEffort": true, "supportedEffortLevels": ["low", "high", "new"], "supportsFastMode": true },
+                ]}
+            }}),
+            json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "2" }}),
+        ],
+    );
+    assert_eq!(
+        out.events,
+        [AgentEvent::Models(vec![ExtraModel {
+            provider: Provider::Claude,
+            id: "claude-fresh-1".into(),
+            name: "Claude Fresh 1".into(),
+            efforts: vec![Effort::Low, Effort::High],
+            fast: true,
+        }])]
+    );
+}

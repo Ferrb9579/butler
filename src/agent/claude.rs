@@ -5,10 +5,11 @@ use super::{
     AgentError, AgentEvent, Approval, ApprovalKind, Decision, ItemId, NoticeLevel, Question,
     QuestionOption, RequestId, Todo, TodoState, ToolCall, ToolKind, ToolStatus, TurnOutcome,
     TurnRequest, Usage, UserQuestions,
-    catalog::Effort,
+    catalog::{self, Effort, ExtraModel},
     protocol::{Answers, Outbox, Protocol, image_type},
 };
 use crate::agent::{InteractionMode, RuntimeMode, SessionConfig};
+use crate::profile::Provider;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -317,11 +318,78 @@ struct ToolPermission {
 #[derive(Deserialize)]
 #[serde(tag = "subtype", rename_all = "snake_case")]
 enum ControlOutcome {
-    Success,
+    Success {
+        #[serde(default)]
+        response: Option<Answer>,
+    },
     Error {
         #[serde(default)]
         error: String,
     },
+}
+
+/// What Butler reads from an answer; only the first one lists models.
+#[derive(Default, Deserialize)]
+struct Answer {
+    #[serde(default)]
+    models: Vec<ReportedModel>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportedModel {
+    value: String,
+    #[serde(default)]
+    resolved_model: Option<String>,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    supports_effort: bool,
+    #[serde(default)]
+    supported_effort_levels: Vec<String>,
+    #[serde(default)]
+    supports_fast_mode: bool,
+}
+
+impl ReportedModel {
+    /// `None` for one that the picker already has under any of its names.
+    fn unknown(self) -> Option<ExtraModel> {
+        let known = |id: &str| catalog::known(Provider::Claude, id);
+        // "default" points at another entry.
+        if self.value.is_empty()
+            || self.value == "default"
+            || known(&self.value)
+            || self.resolved_model.as_deref().is_some_and(known)
+        {
+            return None;
+        }
+        let levels = [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::Xhigh,
+            Effort::Max,
+        ];
+        Some(ExtraModel {
+            provider: Provider::Claude,
+            name: match self.display_name.trim() {
+                "" => self.value.clone(),
+                name => name.to_owned(),
+            },
+            id: self.value,
+            efforts: levels
+                .into_iter()
+                .filter(|level| {
+                    self.supports_effort
+                        && self
+                            .supported_effort_levels
+                            .iter()
+                            .any(|id| id == level.id())
+                })
+                .collect(),
+            fast: self.supports_fast_mode,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -814,6 +882,17 @@ impl Protocol for Claude {
                 level: NoticeLevel::Error,
                 text: error,
             }),
+            Incoming::ControlResponse {
+                response:
+                    ControlOutcome::Success {
+                        response: Some(Answer { models }),
+                    },
+            } if !models.is_empty() => out.event(AgentEvent::Models(
+                models
+                    .into_iter()
+                    .filter_map(ReportedModel::unknown)
+                    .collect(),
+            )),
             Incoming::System(System::Other)
             | Incoming::StreamEvent { .. }
             | Incoming::Assistant { .. }

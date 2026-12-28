@@ -2,7 +2,10 @@
 //! files. Unknown fields are preserved, so an older Butler does not erase
 //! what a newer one has saved.
 
-use crate::{agent::TurnOptions, profile::Provider};
+use crate::{
+    agent::{TurnOptions, catalog::ExtraModel},
+    profile::Provider,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -147,6 +150,12 @@ pub struct Settings {
     /// The model and access controls last used, for new threads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer: Option<TurnOptions>,
+    /// Models that an installed agent reported, for the next start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reported_models: Vec<ExtraModel>,
+    /// Model ids that the user typed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_models: BTreeMap<Provider, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_binaries: BTreeMap<Provider, PathBuf>,
     #[serde(flatten)]
@@ -170,6 +179,8 @@ impl Default for Settings {
             branch_prefix: "butler".into(),
             delete_unused_worktrees: false,
             composer: None,
+            reported_models: Vec::new(),
+            custom_models: BTreeMap::new(),
             provider_binaries: BTreeMap::new(),
             unknown: BTreeMap::new(),
         }

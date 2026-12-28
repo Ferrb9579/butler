@@ -676,6 +676,7 @@ impl Chat {
         for (tag, event) in batch {
             let mut finished = None;
             let mut store = false;
+            let mut offered = None;
             {
                 let mut live = self.0.live.borrow_mut();
                 let Some(live) = live.get_mut(&tag.thread) else {
@@ -690,6 +691,7 @@ impl Chat {
                     continue;
                 }
                 match &event {
+                    AgentEvent::Models(models) => offered = Some(models.clone()),
                     AgentEvent::SessionStarted { native_id } => {
                         store = live.record.native_id.as_ref() != Some(native_id);
                         live.record.native_id = Some(native_id.clone());
@@ -733,6 +735,9 @@ impl Chat {
                         }
                     }
                 }
+            }
+            if let Some(models) = offered {
+                self.0.preferences.report_models(models);
             }
             if let Some(outcome) = finished {
                 self.finish(tag.thread, outcome);
