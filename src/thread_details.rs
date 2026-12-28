@@ -39,6 +39,8 @@ fn glass_color() -> Color {
 fn border_color() -> Color {
     crate::theme::rgba(24, 24, 27, 26)
 }
+/// Stands for every thread that has not started: they share one card state.
+pub const DRAFT: Uuid = Uuid::nil();
 pub const TOGGLE: &str = "Toggle thread details panel";
 
 #[derive(Clone, Copy)]

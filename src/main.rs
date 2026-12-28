@@ -784,6 +784,13 @@ fn application_with_services(
                 let local_thread = current
                     .as_ref()
                     .and_then(|turn| Some((turn.id, turn.checkout()?)));
+                // A thread that has not started shows where it would run.
+                let details_target = local_thread.or_else(|| {
+                    checkout_root
+                        .as_deref()
+                        .filter(|_| current.is_none())
+                        .map(|root| (thread_details::DRAFT, root))
+                });
                 let details_mode = thread_details::mode_for_canvas(
                     viewport.width
                         - if show_sidebar {
@@ -795,10 +802,10 @@ fn application_with_services(
                     jump.is_some(),
                 );
                 let presentation = details_visibility
-                    .present(local_thread.map(|(thread, _)| (thread, details_mode)));
+                    .present(details_target.map(|(thread, _)| (thread, details_mode)));
                 let details_open =
                     presentation.is_some_and(|presentation| match presentation.mode {
-                        thread_details::Mode::Inline => local_thread
+                        thread_details::Mode::Inline => details_target
                             .is_some_and(|(thread, _)| details_visibility.is_open(thread)),
                         thread_details::Mode::Popover => {
                             details_visibility.popover_open(presentation)
@@ -915,7 +922,7 @@ fn application_with_services(
                         action
                     });
                 let details =
-                    local_thread
+                    details_target
                         .zip(presentation)
                         .map(
                             |((thread, path), presentation)| thread_details::LocalDetails {
@@ -1717,7 +1724,10 @@ fn application_with_services(
                         let toggle: Rc<dyn Fn()> = Rc::new(move || {
                             if !panel_settings.get()
                                 && picker.get() == Picker::Closed
-                                && selection.get().is_some_and(|turn| turn.id == detail.thread)
+                                && selection
+                                    .get()
+                                    .map_or(thread_details::DRAFT, |turn| turn.id)
+                                    == detail.thread
                             {
                                 detail.toggle();
                             }
@@ -6516,9 +6526,9 @@ mod ui_tests {
             }
             panic!("named branch did not reach its visible details row");
         };
-        assert_eq!(branch_role(&mut app, 1280.0), None);
+        // A thread that has not started shows the branch it would use.
+        wait_for_branch(&mut app, 1280.0);
         app.dispatch(|runtime| runtime.set_clipboard_text("keep this"));
-        right_click(&mut app, wide_branch, 1280.0);
         assert_eq!(menu_count(&app), 0);
         interact(&mut app, |sim| {
             sim.click("Open thread: Branch details fixture").unwrap()

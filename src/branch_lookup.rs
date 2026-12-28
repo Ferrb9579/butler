@@ -10,13 +10,15 @@ use uuid::Uuid;
 
 pub fn visible_target<'a>(
     selected: Option<&'a Conversation>,
-    registered: Option<&Path>,
+    registered: Option<&'a Path>,
     details_open: bool,
 ) -> Option<(Uuid, &'a Path)> {
     if !details_open {
         return None;
     }
-    let selected = selected?;
+    let Some(selected) = selected else {
+        return registered.map(|root| (Uuid::nil(), root));
+    };
     let root = selected.checkout()?;
     (registered == Some(root)).then_some((selected.id, root))
 }

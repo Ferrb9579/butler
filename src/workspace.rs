@@ -270,33 +270,33 @@ pub fn draft(
                         let margin = if width >= 720.0 { 48.0 } else { 16.0 };
                         let limit = pane.menus.preferences.get().chat_width.limit();
                         let composer_width = (width - 2.0 * margin).clamp(1.0, limit);
+                        let details_layout = details
+                            .as_ref()
+                            .filter(|detail| {
+                                detail.presentation.mode == crate::thread_details::Mode::Inline
+                            })
+                            .and_then(|detail| {
+                                crate::thread_details::inline_layout(
+                                    width, height, margin, find_open,
+                                )
+                                .map(|placement| (detail, placement))
+                            });
+                        let (left, lane_width) = if let Some((detail, placement)) = details_layout {
+                            let right = if detail.inline_open {
+                                placement.lane_right
+                            } else {
+                                width - margin
+                            };
+                            let lane_width = (right - margin).clamp(1.0, limit);
+                            let left = ((width - lane_width) / 2.0)
+                                .min(right - lane_width)
+                                .max(margin);
+                            (left, lane_width)
+                        } else {
+                            ((width - composer_width) / 2.0, composer_width)
+                        };
                         if let Some(turn) = selected.as_ref() {
-                            let details_layout = details
-                                .as_ref()
-                                .filter(|detail| {
-                                    detail.presentation.mode == crate::thread_details::Mode::Inline
-                                })
-                                .and_then(|detail| {
-                                    crate::thread_details::inline_layout(
-                                        width, height, margin, find_open,
-                                    )
-                                    .map(|placement| (detail, placement))
-                                });
-                            let (left, composer_width) =
-                                if let Some((detail, placement)) = details_layout {
-                                    let right = if detail.inline_open {
-                                        placement.lane_right
-                                    } else {
-                                        width - margin
-                                    };
-                                    let lane_width = (right - margin).clamp(1.0, limit);
-                                    let left = ((width - lane_width) / 2.0)
-                                        .min(right - lane_width)
-                                        .max(margin);
-                                    (left, lane_width)
-                                } else {
-                                    ((width - composer_width) / 2.0, composer_width)
-                                };
+                            let composer_width = lane_width;
                             let find_width = (width - 24.0).clamp(1.0, 280.0);
                             let top = if jump.is_some()
                                 && left + composer_width > width - 12.0 - find_width
@@ -386,25 +386,36 @@ pub fn draft(
                             return Stack::new(layers).into();
                         }
                         let top = (height * 0.28).max(28.0);
-                        Container::new()
-                            .padding(EdgeInsets::symmetric(margin, 0.0))
-                            .child(
-                                Column::new(vec![
-                                    space(top),
-                                    Container::new()
-                                        .width(composer_width)
-                                        .child(composer(
-                                            &title,
-                                            open_settings.clone(),
-                                            &pane,
-                                            #[cfg(test)]
-                                            offline.clone(),
-                                        ))
-                                        .into(),
-                                ])
-                                .cross_axis_alignment(CrossAxisAlignment::Center),
-                            )
-                            .into()
+                        let draft = Column::new(vec![
+                            space(top),
+                            composer(
+                                &title,
+                                open_settings.clone(),
+                                &pane,
+                                #[cfg(test)]
+                                offline.clone(),
+                            ),
+                        ])
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch);
+                        let mut layers = vec![Widget::from(
+                            Positioned::new(draft)
+                                .left(left)
+                                .top(0.0)
+                                .bottom(0.0)
+                                .width(lane_width),
+                        )];
+                        if let Some((detail, placement)) =
+                            details_layout.filter(|(detail, _)| detail.inline_open)
+                        {
+                            layers.push(
+                                Positioned::new(detail.card())
+                                    .top(placement.top)
+                                    .right(placement.right)
+                                    .width(placement.width)
+                                    .into(),
+                            );
+                        }
+                        Stack::new(layers).into()
                     }))
                     .into(),
                 ]

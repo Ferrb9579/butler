@@ -311,7 +311,7 @@ fn settings_pages_change_the_app_at_once_and_after_a_restart() {
     use butler::settings::{ColorScheme, SendShortcut};
     let mut window = AgentWindow::new(
         butler::profile::Provider::Claude,
-        "if [ \"$1\" = --version ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\nread forever\n",
+        "if [ \"$1\" = --version ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\nwhile read line; do :; done\n",
     );
     window.act(|sim| sim.click("Settings").unwrap());
     window.wait_for("Select Claude");
