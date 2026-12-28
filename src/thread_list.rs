@@ -1,7 +1,7 @@
 //! The saved threads of every project, as the sidebar lists them.
 
 use butler::{
-    places::Move,
+    places::{Move, Place},
     projects::LocalProjects,
     threads::{ListedThread, ThreadStore, Workspace},
 };
@@ -110,6 +110,13 @@ impl ThreadList {
             .iter()
             .find(|row| row.id() == id)
             .map(|row| row.thread.workspace.clone())
+    }
+
+    pub fn place(&self, id: Uuid) -> Option<Place> {
+        self.get()
+            .iter()
+            .find(|row| row.id() == id)
+            .map(|row| row.thread.place)
     }
 
     pub fn arrange(&self, id: Uuid, change: Move) -> Option<String> {

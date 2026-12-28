@@ -83,6 +83,7 @@ mod terminal_panel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_paste;
 mod theme;
+mod thread_commands;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
@@ -90,6 +91,7 @@ mod thread_list;
 mod thread_rows;
 mod thread_settings;
 mod thread_title;
+mod trail;
 mod typography;
 mod ui;
 mod welcome;
@@ -102,9 +104,11 @@ use butler::{
     landing::{Landing, resolve_landing},
     managed_projects,
     onboarding::{Route, StartupEvidence},
+    places::Move,
     profile::Profile,
     projects::{LocalProject, LocalProjects},
     remote_projects::{self, RemoteProject},
+    settings::{Choice, ColorScheme},
     threads::{Conversation, ThreadStore, Workspace},
 };
 use incular::prelude::*;
@@ -115,6 +119,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+use thread_commands::Command;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     incular::run(application(profile_root(), local_home(), machine_label())?)?;
@@ -313,6 +318,7 @@ fn application_with_services(
     let thread_projects = ThreadProjects::new();
     let sidebar_search = sidebar_search::Search::new();
     let shelves = thread_rows::Shelves::default();
+    let trail = trail::Trail::default();
     let message_lookup = message_search::Lookup::default();
     let palette_message_lookup = message_search::Lookup::default();
     let project_icon_lookup = project_icon_view::Lookup::default();
@@ -1441,43 +1447,8 @@ fn application_with_services(
                 };
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let terminal_drawer = None;
-                let workspace = workspace::draft(
-                    show_sidebar,
-                    title,
-                    project_icon,
-                    history,
-                    shown_threads,
-                    messages,
-                    current,
-                    jump,
-                    message_jump.clone(),
-                    thread_find_input.clone(),
-                    thread_title_editor.clone(),
-                    details,
-                    file_panel,
-                    terminal_drawer,
-                    right_maximized,
-                    saved_input,
-                    pane,
-                    move |id, title| {
-                        let Some(workspace) = rename_history.workspace(id) else {
-                            return;
-                        };
-                        let result = rename_store
-                            .as_ref()
-                            .ok_or_else(|| std::io::Error::other("No local profile."))
-                            .and_then(|store| store.rename(id, &workspace, title));
-                        rename_error.set(match result {
-                            Ok(()) => rename_history.refresh(),
-                            Err(error) => Some(error.to_string()),
-                        });
-                    },
-                    move || menu_find(),
-                    history_error.get(),
-                    sidebar_search.clone(),
-                    archive_notice,
-                    add_project,
-                    move |id, seed| {
+                let open_thread = Rc::new(
+                    move |id: uuid::Uuid, seed: Option<(message_search::MessageHit, String)>| {
                         let outcome = (|| {
                             let store = store
                                 .as_ref()
@@ -1533,12 +1504,171 @@ fn application_with_services(
                             }
                         }
                     },
+                );
+                trail.observe(match &current {
+                    Some(turn) => trail::Stop::Thread(turn.id),
+                    None => trail::Stop::New(project.as_ref().map(|project| project.root.clone())),
+                });
+                let visit = {
+                    let trail = trail.clone();
+                    let list = thread_history.clone();
+                    let open_thread = open_thread.clone();
+                    let (projects, active) = (projects.clone(), active_project.clone());
+                    let (scratch, selected) = (scratch_open.clone(), selected_thread.clone());
+                    let icons = project_icon_revision.clone();
+                    let error = history_error.clone();
+                    let reachable = move |stop: &trail::Stop| match stop {
+                        trail::Stop::Thread(id) => list.workspace(*id).is_some(),
+                        trail::Stop::New(_) => true,
+                    };
+                    move |direction| -> Option<Rc<dyn Fn()>> {
+                        if !trail.can(direction, &reachable) {
+                            return None;
+                        }
+                        let (trail, reachable) = (trail.clone(), reachable.clone());
+                        let open_thread = open_thread.clone();
+                        let (projects, active) = (projects.clone(), active.clone());
+                        let (scratch, selected) = (scratch.clone(), selected.clone());
+                        let (icons, error) = (icons.clone(), error.clone());
+                        Some(Rc::new(move || match trail.step(direction, &reachable) {
+                            Some(trail::Stop::Thread(id)) => open_thread(id, None),
+                            Some(trail::Stop::New(root)) => {
+                                let project = root
+                                    .zip(projects.as_ref())
+                                    .map(|(root, projects)| projects.open(&root))
+                                    .transpose();
+                                match project {
+                                    Ok(project) => {
+                                        scratch.set(project.is_none());
+                                        active.set(project);
+                                        icons.set(icons.get().wrapping_add(1));
+                                        selected.set(None);
+                                    }
+                                    Err(cause) => {
+                                        error.set(Some(format!("Could not open project: {cause}")));
+                                    }
+                                }
+                            }
+                            None => {}
+                        }))
+                    }
+                };
+                let visits = empty_workspace::Visits {
+                    back: visit(trail::Direction::Back),
+                    forward: visit(trail::Direction::Forward),
+                };
+                let run_command: Rc<dyn Fn(Command) -> bool> = {
+                    let order = shown_threads.order(&history);
+                    let current = current.as_ref().map(|turn| turn.id);
+                    let list = thread_history.clone();
+                    let error = history_error.clone();
+                    let (chat, menus) = (chat.clone(), composer_menus.clone());
+                    let preferences = preferences.clone();
+                    let open_thread = open_thread.clone();
+                    Rc::new(move |command| {
+                        let arrange = |change: fn(butler::places::Place) -> Move| {
+                            let Some((id, place)) =
+                                current.and_then(|id| Some((id, list.place(id)?)))
+                            else {
+                                return false;
+                            };
+                            error.set(list.arrange(id, change(place)));
+                            true
+                        };
+                        let open = |id: Option<uuid::Uuid>| {
+                            id.is_some_and(|id| {
+                                open_thread(id, None);
+                                true
+                            })
+                        };
+                        match command {
+                            Command::Visit(direction) => visit(direction).is_some_and(|go| {
+                                go();
+                                true
+                            }),
+                            Command::Jump(index) => open(order.get(index).copied()),
+                            Command::Thread(step) => open(step.from(&order, current)),
+                            Command::Pin => arrange(|place| match place.pinned_at {
+                                Some(_) => Move::Unpin,
+                                None => Move::Pin,
+                            }),
+                            Command::Settle => arrange(|place| match place.settled_at {
+                                Some(_) => Move::Unsettle,
+                                None => Move::Settle,
+                            }),
+                            Command::Stop => current.is_some_and(|id| {
+                                let running = chat.running(id);
+                                if running {
+                                    chat.stop(id);
+                                }
+                                running
+                            }),
+                            Command::Appearance => {
+                                preferences.update(|settings| {
+                                    let all = ColorScheme::ALL;
+                                    let at = all
+                                        .iter()
+                                        .position(|scheme| *scheme == settings.color_scheme)
+                                        .unwrap_or_default();
+                                    settings.color_scheme = all[(at + 1) % all.len()];
+                                });
+                                true
+                            }
+                            command => menus.run(command, &chat, current),
+                        }
+                    })
+                };
+                shell_keys.set_commands(run_command, {
+                    let menus = composer_menus.clone();
+                    move || menus.model.is_open()
+                });
+                let workspace = workspace::draft(
+                    show_sidebar,
+                    title,
+                    project_icon,
+                    history,
+                    shown_threads,
+                    messages,
+                    current,
+                    jump,
+                    message_jump.clone(),
+                    thread_find_input.clone(),
+                    thread_title_editor.clone(),
+                    details,
+                    file_panel,
+                    terminal_drawer,
+                    right_maximized,
+                    saved_input,
+                    pane,
+                    move |id, title| {
+                        let Some(workspace) = rename_history.workspace(id) else {
+                            return;
+                        };
+                        let result = rename_store
+                            .as_ref()
+                            .ok_or_else(|| std::io::Error::other("No local profile."))
+                            .and_then(|store| store.rename(id, &workspace, title));
+                        rename_error.set(match result {
+                            Ok(()) => rename_history.refresh(),
+                            Err(error) => Some(error.to_string()),
+                        });
+                    },
+                    move || menu_find(),
+                    history_error.get(),
+                    sidebar_search.clone(),
+                    archive_notice,
+                    add_project,
+                    {
+                        let open_thread = open_thread.clone();
+                        move |id, seed| open_thread(id, seed)
+                    },
                     choose_new.clone(),
                     start_here.clone(),
                     move || {
                         settings_navigation.open_providers();
                         settings_open.set(true);
                     },
+                    visits,
                     #[cfg(test)]
                     fixture_enabled.get().then(|| {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3722,6 +3852,30 @@ mod ui_tests {
             sim.focus("New thread in Beta").unwrap();
             sim.click("Open thread: Alpha work").unwrap();
             sim.focus("New thread in Alpha").unwrap();
+            sim.focus("Alpha reply").unwrap();
+
+            sim.click("Go back").unwrap();
+            sim.focus("New thread in Beta").unwrap();
+            sim.click("Go forward").unwrap();
+            sim.focus("Alpha reply").unwrap();
+            let shortcut = |modifiers: &[Code], key: &str, code| {
+                for &modifier in modifiers {
+                    sim.key_down(modifier).unwrap();
+                }
+                sim.press_key(KeyboardKey::Character(key.into()), code)
+                    .unwrap();
+                for &modifier in modifiers.iter().rev() {
+                    sim.key_up(modifier).unwrap();
+                }
+            };
+            // The newest thread is first.
+            shortcut(&[Code::ControlLeft], "1", Code::Digit1);
+            sim.focus("Beta reply").unwrap();
+            shortcut(
+                &[Code::ControlLeft, Code::ShiftLeft],
+                "}",
+                Code::BracketRight,
+            );
             sim.focus("Alpha reply").unwrap();
 
             menu(&sim, "Open thread: Alpha work", "Settle thread");

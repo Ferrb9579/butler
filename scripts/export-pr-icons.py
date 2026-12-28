@@ -34,6 +34,7 @@ SETS = {
         (
             "alarm-clock",
             "alarm-clock-off",
+            "arrow-down",
             "bell",
             "brain",
             "circle-check",
@@ -56,6 +57,7 @@ SETS = {
             "rotate-ccw",
             "shield",
             "shield-question-mark",
+            "star",
             "sun",
             "zap",
         ),

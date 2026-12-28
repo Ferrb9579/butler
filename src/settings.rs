@@ -126,6 +126,13 @@ fn yes() -> bool {
     true
 }
 
+/// Listed first in the model picker.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FavoriteModel {
+    pub provider: Provider,
+    pub id: String,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -150,6 +157,8 @@ pub struct Settings {
     /// The model and access controls last used, for new threads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer: Option<TurnOptions>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub favorite_models: Vec<FavoriteModel>,
     /// Models that an installed agent reported, for the next start.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reported_models: Vec<ExtraModel>,
@@ -179,6 +188,7 @@ impl Default for Settings {
             branch_prefix: "butler".into(),
             delete_unused_worktrees: false,
             composer: None,
+            favorite_models: Vec::new(),
             reported_models: Vec::new(),
             custom_models: BTreeMap::new(),
             provider_binaries: BTreeMap::new(),

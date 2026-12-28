@@ -11,12 +11,14 @@ use crate::{
     popover,
     preferences::Preferences,
     settings_icons::{compose_send, icon, provider_brand},
+    thread_commands::Command,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
     agent::{InteractionMode, Model, RuntimeMode, TurnOptions, catalog},
     profile::Provider,
+    settings::FavoriteModel,
     settings::SendShortcut,
 };
 use incular::{
@@ -43,7 +45,7 @@ fn secondary_color() -> Color {
 /// Menu state outlives rebuilds, so an open menu survives streamed updates.
 #[derive(Clone)]
 pub struct Menus {
-    model: MenuController,
+    pub model: MenuController,
     access: MenuController,
     provider: Signal<Option<Provider>>,
     older: Signal<bool>,
@@ -158,6 +160,64 @@ impl Menus {
         self.choosing_access.set(false);
         self.typed();
         self.model.open(None);
+    }
+
+    /// Runs a shortcut that belongs to the message box. `false` leaves the
+    /// key alone.
+    pub fn run(&self, command: Command, chat: &Chat, thread: Option<Uuid>) -> bool {
+        let mut options = chat.options(thread);
+        match command {
+            Command::Models if self.model.is_open() => self.model.close(),
+            Command::Models => self.open_models(),
+            Command::Mode => {
+                options.interaction = match options.interaction {
+                    InteractionMode::Default => InteractionMode::Plan,
+                    InteractionMode::Plan => InteractionMode::Default,
+                };
+                chat.set_options(thread, options);
+            }
+            Command::Effort(step) => {
+                let Some(effort) = catalog::find(&options.model)
+                    .and_then(|model| step.from(model.efforts, options.model.effort))
+                else {
+                    return false;
+                };
+                options.model.effort = Some(effort);
+                chat.set_options(thread, options);
+            }
+            Command::Model(index) if self.model.is_open() => {
+                let provider = self.provider.get().unwrap_or(options.model.provider);
+                let Some(model) = self.offered(provider).into_iter().nth(index) else {
+                    return false;
+                };
+                chat.set_options(thread, picked(&options, model));
+            }
+            Command::Provider(step) if self.model.is_open() => {
+                let shown = self.provider.get().unwrap_or(options.model.provider);
+                let started = thread.is_some_and(|thread| chat.has_session(thread));
+                let Some(next) = step
+                    .from(&chat.available(), Some(shown))
+                    .filter(|_| !started)
+                else {
+                    return false;
+                };
+                self.provider.set(Some(next));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The models listed for a provider now, favorites first.
+    fn offered(&self, provider: Provider) -> Vec<&'static Model> {
+        let query = self.search.text();
+        let all = self.older.get() || !query.trim().is_empty();
+        let liked = self.preferences.get().favorite_models.clone();
+        let mut shown = catalog::models(provider)
+            .filter(|model| matches(model, &query) && (all || !model.legacy))
+            .collect::<Vec<_>>();
+        shown.sort_by_key(|model| (model.legacy, !is_liked(&liked, model)));
+        shown
     }
 
     /// The scroll position belongs to one thread; another starts at its end.
@@ -540,6 +600,27 @@ fn provider_rail(providers: &[Provider], shown: Provider, menus: &Menus) -> Widg
         .into()
 }
 
+fn star_color() -> Color {
+    crate::theme::rgba(234, 179, 8, 255)
+}
+
+fn is_liked(liked: &[FavoriteModel], model: &Model) -> bool {
+    liked
+        .iter()
+        .any(|liked| liked.provider == model.provider && liked.id == model.id)
+}
+
+/// Keeps the chosen effort where the new model also offers it.
+fn picked(options: &TurnOptions, model: &'static Model) -> TurnOptions {
+    let mut next = options.clone();
+    let kept = next.model.effort;
+    next.model = model.choice();
+    if let Some(effort) = kept.filter(|effort| model.efforts.contains(effort)) {
+        next.model.effort = Some(effort);
+    }
+    next
+}
+
 /// Every word typed must appear in the model's name.
 fn matches(model: &Model, query: &str) -> bool {
     let name = format!("{} {}", model.name, model.id).to_lowercase();
@@ -559,8 +640,10 @@ fn model_list(
     let query = menus.search.text();
     let searching = !query.trim().is_empty();
     let older = menus.older.get();
-    let shown = catalog::models(provider).filter(|model| matches(model, &query));
-    let row = |model: &'static Model| -> Widget {
+    let liked = menus.preferences.get().favorite_models.clone();
+    let shown = menus.offered(provider);
+    let has_older = catalog::models(provider).any(|model| model.legacy);
+    let row = |index: usize, model: &'static Model| -> Widget {
         let selected = options.model.provider == model.provider && options.model.model == model.id;
         let (options, change) = (options.clone(), change.clone());
         let mut line =
@@ -568,7 +651,76 @@ fn model_list(
         if selected {
             line.push(icon("check", 14.0, ink_color()));
         }
-        Button::with_child(
+        // The star floats over the row here.
+        line.push(SizedBox::new().width(24.0).into());
+        if index < 9 {
+            line.push(
+                Container::new()
+                    .height(20.0)
+                    .padding(EdgeInsets::symmetric(6.0, 0.0))
+                    .alignment(Alignment::CENTER)
+                    .decoration(
+                        BoxDecoration::new()
+                            .color(hover_color())
+                            .border_radius(BorderRadius::all(Radius::circular(4.0))),
+                    )
+                    .child(text(
+                        &format!(
+                            "{}{}",
+                            if cfg!(target_os = "macos") {
+                                "⌘"
+                            } else {
+                                "Ctrl+"
+                            },
+                            index + 1
+                        ),
+                        12.0,
+                        FontWeight::W500,
+                        muted_color(),
+                    ))
+                    .into(),
+            );
+        }
+        let star = is_liked(&liked, model);
+        let preferences = menus.preferences.clone();
+        let favorite = Button::with_child(
+            format!(
+                "{} {}",
+                if star {
+                    "Remove from favorites:"
+                } else {
+                    "Add to favorites:"
+                },
+                model.name
+            ),
+            icon(
+                "star",
+                14.0,
+                if star { star_color() } else { muted_color() },
+            ),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .fixed_size(Size::new(24.0, 24.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(move || {
+            preferences.update(|settings| {
+                let before = settings.favorite_models.len();
+                settings
+                    .favorite_models
+                    .retain(|liked| liked.provider != model.provider || liked.id != model.id);
+                if settings.favorite_models.len() == before {
+                    settings.favorite_models.push(FavoriteModel {
+                        provider: model.provider,
+                        id: model.id.into(),
+                    });
+                }
+            });
+        });
+        let choose = Button::with_child(
             model.name,
             Row::new(line)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -587,25 +739,23 @@ fn model_list(
                 .padding(EdgeInsets::symmetric(8.0, 0.0))
                 .alignment(Alignment::CENTER_LEFT),
         )
-        .on_click(move || {
-            let mut next = options.clone();
-            let kept = next.model.effort;
-            next.model = model.choice();
-            // Keep the chosen level where the new model also offers it.
-            if let Some(effort) = kept.filter(|effort| model.efforts.contains(effort)) {
-                next.model.effort = Some(effort);
-            }
-            change(next);
-        })
+        .on_click(move || change(picked(&options, model)));
+        Stack::new([
+            Widget::from(choose),
+            Positioned::new(favorite)
+                .right(if index < 9 { 58.0 } else { 8.0 })
+                .top(5.0)
+                .into(),
+        ])
         .into()
     };
-    let (current, legacy): (Vec<_>, Vec<_>) = shown.partition(|model| !model.legacy);
-    let mut rows = current.into_iter().map(row).collect::<Vec<_>>();
-    if !legacy.is_empty() {
-        let open = older || searching;
-        if open {
-            rows.extend(legacy.into_iter().map(row));
-        }
+    let mut rows = shown
+        .into_iter()
+        .enumerate()
+        .map(|(index, model)| row(index, model))
+        .collect::<Vec<_>>();
+    if has_older {
+        let open = older;
         if !searching {
             let toggle = menus.older.clone();
             rows.push(

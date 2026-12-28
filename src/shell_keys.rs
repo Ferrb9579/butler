@@ -1,5 +1,5 @@
 //! Workspace shortcuts owned by the focused desktop window, not an editor.
-use crate::local_keybindings::LocalKeybindings;
+use crate::{local_keybindings::LocalKeybindings, thread_commands::Command};
 use butler::keybindings::{Rule, defaults, merge, resolve_native};
 use incular::prelude::*;
 use std::{
@@ -39,6 +39,8 @@ struct Actions {
     right_panel_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
+    commands: Option<Rc<dyn Fn(Command) -> bool>>,
+    models_open: Option<Rc<dyn Fn() -> bool>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     terminal_scope: Option<TerminalScope>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -86,7 +88,8 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "terminal.toggle" => Some(Code::KeyJ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.close" => Some(Code::KeyW),
-        _ => None,
+        // No page gives this key a rule of its own.
+        _ => Command::named(command).map(|_| Code::KeyB),
     }
 }
 
@@ -296,9 +299,13 @@ impl ShellKeys {
                 let terminal_focus = focused_terminal(&actions).is_some();
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let terminal_focus = false;
+                let models_open = actions.borrow().models_open.clone();
+                let models_open = models_open.is_some_and(|open| open());
                 let command = resolved.as_ref().and_then(|rules| {
                     resolve_native(rules, event, cfg!(target_os = "macos"), &|condition| {
-                        condition == "isDesktop" || condition == "terminalFocus" && terminal_focus
+                        condition == "isDesktop"
+                            || condition == "terminalFocus" && terminal_focus
+                            || condition == "modelPickerOpen" && models_open
                     })
                 });
                 // The legacy gate is a window/page guard, not a binding.
@@ -349,6 +356,10 @@ impl ShellKeys {
                             return true;
                         }
                     }
+                    if models_open {
+                        let run = actions.borrow().commands.clone();
+                        return run.is_some_and(|run| run(Command::Models));
+                    }
                     let modal = actions.borrow().modal_dismiss.clone();
                     if modal.is_some_and(|modal| modal()) {
                         return true;
@@ -391,6 +402,10 @@ impl ShellKeys {
                         }
                     };
                     return route.is_some_and(|run| run());
+                }
+                if let Some(command) = command.and_then(Command::named) {
+                    let run = actions.borrow().commands.clone();
+                    return run.is_some_and(|run| run(command));
                 }
                 let action = {
                     let actions = actions.borrow();
@@ -492,6 +507,16 @@ impl ShellKeys {
         actions.new_here = here.map(|action| Rc::new(action) as Action);
     }
 
+    pub fn set_commands(
+        &self,
+        run: Rc<dyn Fn(Command) -> bool>,
+        models_open: impl Fn() -> bool + 'static,
+    ) {
+        let mut actions = self.actions.borrow_mut();
+        actions.commands = Some(run);
+        actions.models_open = Some(Rc::new(models_open));
+    }
+
     pub fn set_archive_undo(&self, handler: Option<Rc<dyn Fn(bool) -> bool>>) {
         self.actions.borrow_mut().archive_undo = handler;
     }
@@ -556,6 +581,8 @@ impl ShellKeys {
 
     pub fn clear_threads(&self) {
         let mut actions = self.actions.borrow_mut();
+        actions.commands = None;
+        actions.models_open = None;
         actions.new_thread = None;
         actions.new_here = None;
         actions.find_thread = None;

@@ -9,6 +9,7 @@ use incular::{
         internal::{ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface},
     },
 };
+use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) fn page_color() -> Color {
@@ -128,6 +129,7 @@ pub fn view(
                 .into(),
             open_settings,
             None,
+            None,
         )
     } else {
         SizedBox::new().width(0.0).into()
@@ -153,6 +155,37 @@ pub fn view(
     .into()
 }
 
+/// What the arrows over the sidebar do. An empty one has nowhere to go.
+#[derive(Clone, Default)]
+pub(crate) struct Visits {
+    pub back: Option<Rc<dyn Fn()>>,
+    pub forward: Option<Rc<dyn Fn()>>,
+}
+
+fn arrow(label: &str, glyph: &str, go: Option<Rc<dyn Fn()>>) -> Widget {
+    let enabled = go.is_some();
+    let ink = if enabled {
+        muted_color()
+    } else {
+        faint_color()
+    };
+    Button::with_child(label, icon(glyph, 14.0, ink))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(28.0, 28.0))
+                .padding(EdgeInsets::ZERO)
+                .background(Color::TRANSPARENT),
+        )
+        .enabled(enabled)
+        .on_click(move || {
+            if let Some(go) = &go {
+                go();
+            }
+        })
+        .into()
+}
+
 /// `controls` stand beside the search field; `body` fills the rest.
 pub(crate) fn sidebar(
     controls: Vec<Widget>,
@@ -160,6 +193,7 @@ pub(crate) fn sidebar(
     body: Widget,
     open_settings: impl Fn() + 'static,
     archive_notice: Option<Widget>,
+    visits: Option<&Visits>,
 ) -> Widget {
     let search_field = if let Some(field) = search_input {
         field
@@ -184,6 +218,7 @@ pub(crate) fn sidebar(
             ])
             .cross_axis_alignment(CrossAxisAlignment::Center),
         );
+    let visits = visits.cloned().unwrap_or_default();
     let footer_notice = archive_notice.map_or_else(
         || Widget::from(SizedBox::shrink()),
         |notice| Widget::from(Expanded::new(notice)),
@@ -197,12 +232,13 @@ pub(crate) fn sidebar(
                     SizedBox::new().width(36.0).into(),
                     label("Butler", 14.0, FontWeight::W500, ink_color()),
                     SizedBox::new().width(8.0).into(),
-                    toolbar_glyph("arrow-left", 14.0, faint_color()),
-                    toolbar_glyph("arrow-right", 14.0, faint_color()),
+                    arrow("Go back", "arrow-left", visits.back),
+                    arrow("Go forward", "arrow-right", visits.forward),
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .into(),
                 40.0,
+                16.0,
             ),
             search.into(),
             Expanded::new(body).into(),
@@ -212,27 +248,28 @@ pub(crate) fn sidebar(
                         .style(
                             ButtonStyle::new()
                                 .variant(ButtonVariant::Ghost)
-                                .fixed_size(Size::new(28.0, 28.0))
+                                .fixed_size(Size::new(32.0, 32.0))
+                                .padding(EdgeInsets::ZERO)
                                 .background(sidebar_color()),
                         )
                         .on_click(open_settings)
                         .into(),
-                    toolbar_glyph("chart-no-axes-column", 16.0, muted_color()),
                     footer_notice,
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .into(),
                 48.0,
+                8.0,
             ),
         ]))
         .into()
 }
 
-fn line(child: Widget, height: f32) -> Widget {
+fn line(child: Widget, height: f32, inset: f32) -> Widget {
     Container::new()
         .width(255.0)
         .height(height)
-        .padding(EdgeInsets::symmetric(16.0, 0.0))
+        .padding(EdgeInsets::symmetric(inset, 0.0))
         .alignment(Alignment::CENTER_LEFT)
         .child(child)
         .into()
@@ -339,15 +376,6 @@ fn sidebar_project_button(click: impl Fn() + 'static) -> Widget {
             transition_duration: Duration::ZERO,
         })
         .on_press(click)
-        .into()
-}
-
-fn toolbar_glyph(name: &str, size: f32, color: Color) -> Widget {
-    Container::new()
-        .width(28.0)
-        .height(28.0)
-        .alignment(Alignment::CENTER)
-        .child(icon(name, size, color))
         .into()
 }
 

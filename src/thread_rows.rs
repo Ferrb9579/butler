@@ -114,6 +114,26 @@ impl Shelves {
 }
 
 impl Shown {
+    /// The cards above the shelves, in the order shown.
+    pub fn order(&self, threads: &[Thread]) -> Vec<Uuid> {
+        let filter = self.shelves.filter.get();
+        let (mut pinned, mut active) = (Vec::new(), Vec::new());
+        for thread in threads.iter().filter(|thread| {
+            filter
+                .as_ref()
+                .is_none_or(|root| thread.root() == root.as_ref())
+        }) {
+            let place = thread.thread.place;
+            match place.section(thread.thread.changed_at_millis, self.now) {
+                Section::Pinned => pinned.push((place.pinned_at, thread.id())),
+                Section::Active => active.push(thread.id()),
+                Section::Snoozed { .. } | Section::Settled { .. } => {}
+            }
+        }
+        pinned.sort_by_key(|(at, _)| *at);
+        pinned.into_iter().map(|(_, id)| id).chain(active).collect()
+    }
+
     /// Rows in T3's order: pinned and active above, the shelves at the foot.
     /// `row` turns a thread's content into its finished control.
     pub fn list(

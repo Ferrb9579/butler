@@ -119,12 +119,12 @@ impl Branches {
         } else {
             self.menu(anchor)
         };
-        let place = Align::new(Alignment::CENTER_LEFT, place.picker(&self.root)).height_factor(1.0);
+        let place = place.picker(&self.root);
         let mut lines = vec![Widget::from(
             Container::new()
                 .padding(EdgeInsets::symmetric(0.0, 0.0))
                 .child(
-                    Row::new([Widget::from(Expanded::new(place)), control])
+                    Row::new([place, Spacer::new().into(), control])
                         .cross_axis_alignment(CrossAxisAlignment::Center),
                 ),
         )];

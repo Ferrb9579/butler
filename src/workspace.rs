@@ -49,6 +49,7 @@ pub fn draft(
     new_thread: impl Fn() + Clone + 'static,
     start_here: impl Fn() + 'static,
     open_settings: impl Fn() + Clone + 'static,
+    visits: crate::empty_workspace::Visits,
     #[cfg(test)] offline: Option<OfflineDraft>,
 ) -> Widget {
     let title = project.clone().unwrap_or_else(|| "No project".into());
@@ -210,6 +211,7 @@ pub fn draft(
             body,
             sidebar_settings.clone(),
             archive_notice.clone(),
+            Some(&visits),
         )
     });
     let header = Container::new()
