@@ -167,7 +167,7 @@ capture_one() (
       xdotool windowfocus "$window" mousemove --window "$window" 828 462 click 1
       xdotool mousemove 1390 890
       assert_provider_gate "$window" "$out/t3-scratch-draft.png"
-      xdotool windowfocus "$window" mousemove --window "$window" 990 421 click 1
+      xdotool windowfocus "$window" mousemove --window "$window" 800 424 click 1
       xdotool mousemove 1390 890
       if ! await_text "$window" "$out/t3-provider-settings.png" 'Add provider|Refresh provider status' ||
          ! assert_disabled_cursor "$window" "$out/t3-provider-settings.png"; then
