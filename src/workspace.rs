@@ -418,7 +418,8 @@ pub fn draft(
                         let width = constraints.max_width();
                         let height = constraints.max_height();
                         let margin = if width >= 720.0 { 48.0 } else { 16.0 };
-                        let composer_width = (width - 2.0 * margin).clamp(1.0, 652.0);
+                        let limit = pane.menus.preferences.get().chat_width.limit();
+                        let composer_width = (width - 2.0 * margin).clamp(1.0, limit);
                         if let Some(turn) = selected.as_ref() {
                             let details_layout = details
                                 .as_ref()
@@ -438,13 +439,13 @@ pub fn draft(
                                     } else {
                                         width - margin
                                     };
-                                    let lane_width = (right - margin).clamp(1.0, 736.0);
+                                    let lane_width = (right - margin).clamp(1.0, limit);
                                     let left = ((width - lane_width) / 2.0)
                                         .min(right - lane_width)
                                         .max(margin);
                                     (left, lane_width)
                                 } else {
-                                    (margin, composer_width)
+                                    ((width - composer_width) / 2.0, composer_width)
                                 };
                             let find_width = (width - 24.0).clamp(1.0, 280.0);
                             let top = if jump.is_some()
@@ -551,7 +552,7 @@ pub fn draft(
                                         ))
                                         .into(),
                                 ])
-                                .cross_axis_alignment(CrossAxisAlignment::Start),
+                                .cross_axis_alignment(CrossAxisAlignment::Center),
                             )
                             .into()
                     }))
