@@ -46,6 +46,15 @@ impl ProviderPrograms {
         &self.0.programs
     }
 
+    /// Where to find Git and the GitHub CLI.
+    pub fn tools(&self) -> Programs {
+        if cfg!(test) {
+            Programs::only_in(std::path::Path::new("/usr/bin"))
+        } else {
+            self.0.programs.clone()
+        }
+    }
+
     /// The program chosen in settings, if the user chose one.
     pub fn chosen(&self, provider: Provider) -> Option<PathBuf> {
         self.0

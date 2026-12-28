@@ -34,6 +34,8 @@ fn remove_color() -> Color {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Intent {
     pub files: Vec<Vec<u8>>,
+    /// Nothing was left out, so files that appear meanwhile go in too.
+    pub all_files: bool,
     pub message: Option<String>,
     pub on_new_branch: bool,
 }
@@ -61,9 +63,9 @@ impl Dialog {
     }
 
     fn intent(&self, on_new_branch: bool) -> Option<Intent> {
-        let files = self
-            .selection
-            .get()
+        let selection = self.selection.get();
+        let all_files = selection.checkbox() == AllFiles::All;
+        let files = selection
             .included()
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
@@ -77,6 +79,7 @@ impl Dialog {
         }
         Some(Intent {
             files,
+            all_files,
             message: (!message.is_empty()).then(|| message.to_owned()),
             on_new_branch,
         })
@@ -367,30 +370,31 @@ impl Dialog {
     }
 }
 
-/// The source dialog can be audited before Git writes are capable. The
-/// explicit preview notice prevents a disabled submit from implying a send.
-pub fn preview_overlay(
+/// The Commit dialog over the workspace, once its local changes are read.
+pub fn overlay(
     workspace: Widget,
     load: crate::git_commit_session::Load,
     open_file: OpenFile,
     close: Cancel,
+    submit: Submit,
 ) -> Widget {
     use crate::git_commit_session::Load;
     if matches!(load, Load::Hidden) {
         return workspace;
     }
     let cancel = close.clone();
-    let dismiss_key = close.clone();
-    let pointer_close = close.clone();
-    let icon_close = close.clone();
-    let dialog_frame = LayoutBuilder::new(move |_, constraints| {
-        let body: Widget = match &load {
+    dialog_shell(
+        workspace,
+        "Commit changes",
+        512.0,
+        close,
+        move |compact| match &load {
             Load::Ready(dialog) => dialog.view(
                 open_file.clone(),
                 cancel.clone(),
-                None,
-                false,
-                constraints.max_width() < 640.0,
+                Some(submit.clone()),
+                true,
+                compact,
             ),
             Load::Waiting | Load::Unavailable => {
                 let cancel = cancel.clone();
@@ -405,24 +409,30 @@ pub fn preview_overlay(
                     Button::new("Cancel").on_click(move || cancel()).into(),
                 ])
                 .spacing(12.0)
+                .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .into()
             }
             Load::Hidden => SizedBox::shrink().into(),
-        };
-        let panel = Column::new([
-            body,
-            text(
-                "Preview only. No Git changes will be made.",
-                12.0,
-                muted_color(),
-                FontWeight::W400,
-            ),
-        ])
-        .spacing(12.0)
-        .main_axis_size(MainAxisSize::Min)
-        .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let width = (constraints.max_width() - 32.0).clamp(0.0, 512.0);
+        },
+    )
+}
+
+/// T3's dialog glass, centered over a blurred workspace that takes no input.
+pub fn dialog_shell(
+    workspace: Widget,
+    title: &str,
+    max_width: f32,
+    close: Cancel,
+    body: impl Fn(bool) -> Widget + 'static,
+) -> Widget {
+    let dismiss_key = close.clone();
+    let pointer_close = close.clone();
+    let icon_close = close;
+    let title = title.to_owned();
+    let dialog_frame = LayoutBuilder::new(move |_, constraints| {
+        let panel = body(constraints.max_width() < 640.0);
+        let width = (constraints.max_width() - 32.0).clamp(0.0, max_width);
         let available_height = (constraints.max_height() - 32.0).max(0.0);
         let scrim =
             GestureDetector::new(Container::new().color(crate::theme::rgba(252, 252, 252, 153)))
@@ -488,7 +498,7 @@ pub fn preview_overlay(
         let enclosed =
             GestureDetector::new(surface).behavior(incular::widgets::HitTestBehavior::Opaque);
         let shell = Widget::from(FocusScope::new(enclosed).include_semantics(false))
-            .semantics(ExplicitSemantics::new(SemanticRole::Dialog).label("Commit changes"));
+            .semantics(ExplicitSemantics::new(SemanticRole::Dialog).label(title.clone()));
         Stack::new([
             Widget::from(
                 Focus::new(workspace.clone())
@@ -515,6 +525,23 @@ pub fn preview_overlay(
                 false
             }
         })
+        .into()
+}
+
+/// Wrapping dialog text, as a heading or a description.
+pub fn paragraph(value: &str, size: f32, heading: bool) -> Widget {
+    Text::new(value)
+        .style(
+            typography::interface()
+                .font_size(size)
+                .font_weight(if heading {
+                    FontWeight::W600
+                } else {
+                    FontWeight::W400
+                })
+                .line_height_absolute(size + 6.0)
+                .color(if heading { ink_color() } else { muted_color() }),
+        )
         .into()
 }
 
@@ -735,6 +762,7 @@ mod tests {
             request,
             Intent {
                 files: vec![b"bravo".to_vec()],
+                all_files: false,
                 message: Some("Restricted to one file".into()),
                 on_new_branch: true
             }

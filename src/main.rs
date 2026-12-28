@@ -46,6 +46,8 @@ mod git_commit_dialog;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod git_commit_session;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod git_controls;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod large_file_pane;
 mod local_keybindings;
 mod message_jump;
@@ -262,6 +264,8 @@ fn application_with_services(
     let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let git_controls = git_controls::GitControls::for_chat(&chat);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let commit_session = git_commit_session::Session::default();
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     let commit_session = if let Some(services) = review_services.as_ref() {
@@ -391,12 +395,16 @@ fn application_with_services(
     shell_keys.set_modal_dismiss({
         let session = commit_session.clone();
         let terminals = terminals.clone();
+        let controls = git_controls.clone();
         move || {
             if terminals.close_is_pending() {
                 // The shared alert consumes Escape in the focus route.
                 true
             } else if session.is_open() {
                 session.close();
+                true
+            } else if controls.is_asking() {
+                controls.cancel();
                 true
             } else {
                 false
@@ -422,6 +430,8 @@ fn application_with_services(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_commit = commit_session.clone();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let command_git = git_controls.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_terminals = terminals.clone();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_drawer = drawer_terminals.clone();
@@ -431,6 +441,7 @@ fn application_with_services(
         shell_keys.install(cx, move |code| {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if command_commit.is_open()
+                || command_git.is_asking()
                 || command_terminals.close_is_pending()
                 || command_drawer.close_is_pending()
             {
@@ -734,22 +745,43 @@ fn application_with_services(
                     local_thread
                         .filter(|_| details_open && open_review.is_some())
                         .map(|(thread, root)| (thread, root.as_path())),
-                    local_thread.map_or(0, |(_, root)| files.workspace_revision(root)),
+                    local_thread.map_or(0, |(_, root)| {
+                        files
+                            .workspace_revision(root)
+                            .wrapping_add(git_controls.revision())
+                    }),
                 );
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let changes = None;
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let open_commit = {
+                let git = {
+                    git_controls.poll(cx);
                     let target = commit_target
                         .clone()
                         .filter(|_| details_open && open_review.is_some());
-                    if diff_panel.can_preview_local_commit(cx, target.clone()) {
-                        target.map(|target| {
+                    let owner = target
+                        .clone()
+                        .map(|target| (target, git_controls.revision()));
+                    let facts = diff_panel.action_facts(cx, owner);
+                    target.zip(facts).map(|(target, facts)| {
+                        // Only a branch that was pushed can have a pull request.
+                        let key = facts
+                            .branch
+                            .clone()
+                            .filter(|_| facts.upstream.is_some() && !facts.default_ref)
+                            .map(|branch| (target.root.clone(), branch, facts.head.clone()));
+                        let runner = key
+                            .as_ref()
+                            .and_then(|(root, ..)| git_controls.runner(root).ok());
+                        let request =
+                            diff_panel.pull_request(cx, key, move || runner?.pull_request());
+                        let review = {
+                            let target = target.clone();
                             let session = commit_session.clone();
                             let selected = selected_thread.clone();
                             let project = active_project.clone();
                             let visibility = details_visibility.clone();
-                            let action: Rc<dyn Fn()> = Rc::new(move || {
+                            Rc::new(move || {
                                 if !selected.get().is_some_and(|turn| {
                                     turn.id == target.thread
                                         && turn.workspace == Workspace::Local(target.root.clone())
@@ -763,15 +795,29 @@ fn application_with_services(
                                     visibility.close_popover(presentation);
                                 }
                                 session.open(target.clone());
-                            });
-                            action
-                        })
-                    } else {
-                        None
-                    }
+                            })
+                        };
+                        git_controls.row(&target, facts, request.as_deref().cloned(), review)
+                    })
                 };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let branch = git.as_ref().map_or(branch, |row| row.branch.clone());
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let open_commit = None;
+                let initialize_git = None;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let initialize_git = local_thread
+                    .filter(|(_, path)| {
+                        details_open
+                            && std::fs::symlink_metadata(path.join(".git")).is_err()
+                            && project
+                                .as_ref()
+                                .is_some_and(|project| &project.root == *path)
+                    })
+                    .map(|(_, path)| {
+                        let (controls, path) = (git_controls.clone(), path.clone());
+                        let action: Rc<dyn Fn()> = Rc::new(move || controls.initialize(&path));
+                        action
+                    });
                 let details =
                     local_thread
                         .zip(presentation)
@@ -788,7 +834,9 @@ fn application_with_services(
                                 branch,
                                 open_review,
                                 changes,
-                                open_commit,
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                git,
+                                initialize_git,
                             },
                         );
                 // The pinned T3 keyboard command is scoped to the active
@@ -2283,7 +2331,11 @@ fn application_with_services(
                 let source = commit_target.clone();
                 let latest_thread = commit_selected_thread;
                 let latest_project = menu_active_project.clone();
-                git_commit_dialog::preview_overlay(
+                let submit_session = commit_session.clone();
+                let submit_target = commit_target.clone();
+                let submit_controls = git_controls.clone();
+                let desktop = git_controls.overlay(desktop, commit_target.as_ref());
+                git_commit_dialog::overlay(
                     desktop,
                     commit_load,
                     Rc::new(move |path| {
@@ -2307,6 +2359,12 @@ fn application_with_services(
                         close.close();
                     }),
                     Rc::new(move || dismiss.close()),
+                    Rc::new(move |intent| {
+                        submit_session.close();
+                        if let Some(target) = &submit_target {
+                            submit_controls.commit(target.root.clone(), intent);
+                        }
+                    }),
                 )
             };
             let show_settings = settings_open.get();
@@ -5489,10 +5547,7 @@ mod ui_tests {
                     while let Some(id) = ids.pop() {
                         if let Some(node) = tree.node(id) {
                             for (i, want) in wants.iter().enumerate() {
-                                if *want == "disabled commit submission" {
-                                    hits[i] |= node.label.as_deref() == Some("Commit")
-                                        && !node.state.enabled;
-                                } else if *want != "focused search input" {
+                                if *want != "focused search input" {
                                     hits[i] |= node.value.as_deref() == Some(want)
                                         || node.label.as_deref() == Some(want);
                                 }
@@ -5593,17 +5648,17 @@ mod ui_tests {
             enter_phase(1);
             wait_for("Git action options");
             sim.click("Git action options").unwrap();
-            wait_for("Review local commit");
-            sim.click("Review local commit").unwrap();
+            wait_for("Git action: Commit");
+            sim.click("Git action: Commit").unwrap();
             assert!(
                 (0..90).any(|_| {
                     let loaded = present(&[
-                        "Preview only. No Git changes will be made.",
+                        "Commit changes",
                         "Open alpha.txt in editor",
                         "Commit message (optional)",
+                        "Commit on new branch",
                         "Changes",
-                        "disabled commit submission",
-                    ]) == [true, true, true, false, true];
+                    ]) == [true, true, true, true, false];
                     if !loaded {
                         thread::sleep(Duration::from_millis(5));
                     }
@@ -5614,19 +5669,19 @@ mod ui_tests {
             sim.press_key(KeyboardKey::Named(NamedKey::Escape), Code::Escape)
                 .unwrap();
             assert!((0..60).any(|_| {
-                let closed = present(&["Preview only. No Git changes will be made."]) == [false];
+                let closed = present(&["Commit changes"]) == [false];
                 if !closed {
                     thread::sleep(Duration::from_millis(5));
                 }
                 closed
             }));
             sim.click("Git action options").unwrap();
-            wait_for("Review local commit");
-            sim.click("Review local commit").unwrap();
+            wait_for("Git action: Commit");
+            sim.click("Git action: Commit").unwrap();
             wait_for("Close");
             sim.click("Close").unwrap();
             assert!((0..60).any(|_| {
-                let closed = present(&["Preview only. No Git changes will be made."]) == [false];
+                let closed = present(&["Commit changes"]) == [false];
                 if !closed {
                     thread::sleep(Duration::from_millis(5));
                 }

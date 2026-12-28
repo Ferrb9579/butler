@@ -72,6 +72,14 @@ pub struct Outcome {
     pub url: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Runner {
     git: PathBuf,
@@ -97,11 +105,7 @@ impl Runner {
     }
 
     /// Runs on a background thread. `progress` gets the line to show.
-    pub fn run(
-        &self,
-        request: &Request,
-        progress: &dyn Fn(&str),
-    ) -> Result<Outcome, ActionError> {
+    pub fn run(&self, request: &Request, progress: &dyn Fn(&str)) -> Result<Outcome, ActionError> {
         if request.action == Action::Pull {
             progress("Pulling...");
             self.git(["pull", "--ff-only"])?;
@@ -265,7 +269,12 @@ impl Runner {
     /// The remote branch, or `None` when it already had everything.
     fn push(&self, branch: &str) -> Result<Option<String>, ActionError> {
         let upstream = self
-            .git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
+            .git([
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ])
             .ok();
         if let Some(upstream) = &upstream {
             let ahead = self.git(["rev-list", "--count", "@{upstream}..HEAD"])?;
@@ -292,24 +301,8 @@ impl Runner {
         Ok(Some(format!("{remote}/{branch}")))
     }
 
-    fn open_request(
-        &self,
-        branch: &str,
-        progress: &dyn Fn(&str),
-    ) -> Result<Outcome, ActionError> {
-        #[derive(Deserialize)]
-        struct Existing {
-            number: u64,
-            title: String,
-            url: String,
-            state: String,
-        }
-        let existing = self
-            .github(&["pr", "view", "--json", "number,title,url,state"], None)
-            .ok()
-            .and_then(|found| serde_json::from_str::<Existing>(&found).ok())
-            .filter(|found| found.state == "OPEN");
-        if let Some(found) = existing {
+    fn open_request(&self, branch: &str, progress: &dyn Fn(&str)) -> Result<Outcome, ActionError> {
+        if let Some(found) = self.pull_request() {
             return Ok(Outcome {
                 title: format!("Opened PR #{}", found.number),
                 detail: Some(found.title),
@@ -322,8 +315,13 @@ impl Runner {
         let range = [format!("{remote}/{base}"), base.clone()]
             .into_iter()
             .find(|name| {
-                self.git(["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])
-                    .is_ok()
+                self.git([
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{name}^{{commit}}"),
+                ])
+                .is_ok()
             })
             .map_or_else(|| "HEAD~1..HEAD".to_owned(), |name| format!("{name}..HEAD"));
         let commits = self.git(["log", "--format=%h %s%n%b", &range, "--"])?;
@@ -398,6 +396,21 @@ impl Runner {
         })
     }
 
+    /// The open pull request of the branch that is checked out, if `gh` finds one.
+    pub fn pull_request(&self) -> Option<PullRequest> {
+        let found = self
+            .github(&["pr", "view", "--json", "number,title,url,state"], None)
+            .ok()?;
+        serde_json::from_str::<PullRequest>(&found)
+            .ok()
+            .filter(|found| found.state == "OPEN" && found.url.starts_with("https://"))
+    }
+
+    /// Turns a plain folder into a repository.
+    pub fn initialize(&self) -> Result<(), ActionError> {
+        self.git(["init"]).map(drop)
+    }
+
     fn branch(&self) -> Option<String> {
         self.git(["symbolic-ref", "--quiet", "--short", "HEAD"])
             .ok()
@@ -425,11 +438,8 @@ impl Runner {
     /// remote's default, else a branch called main or master.
     fn base(&self, branch: Option<&str>) -> Option<String> {
         if let Some(branch) = branch
-            && let Ok(base) = self.git([
-                "config",
-                "--get",
-                &format!("branch.{branch}.gh-merge-base"),
-            ])
+            && let Ok(base) =
+                self.git(["config", "--get", &format!("branch.{branch}.gh-merge-base")])
         {
             return Some(base);
         }
@@ -441,10 +451,7 @@ impl Runner {
             &format!("refs/remotes/{remote}/HEAD"),
         ])
         .ok()
-        .and_then(|full| {
-            full.strip_prefix(&format!("{remote}/"))
-                .map(str::to_owned)
-        })
+        .and_then(|full| full.strip_prefix(&format!("{remote}/")).map(str::to_owned))
         .or_else(|| {
             ["main", "master"].into_iter().find_map(|name| {
                 self.git([
@@ -541,7 +548,10 @@ impl Draft {
         match files {
             // Only the chosen files, whatever else is staged.
             Some(files) => {
-                if runner.git(["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+                if runner
+                    .git(["rev-parse", "--verify", "--quiet", "HEAD"])
+                    .is_ok()
+                {
                     draft.git(runner, &["read-tree", "HEAD"])?;
                 }
                 runner.git_with(
@@ -589,12 +599,7 @@ fn last_part(text: &str) -> String {
 
 fn subject_line(raw: &str) -> String {
     let line = raw.trim().lines().next().unwrap_or_default();
-    let line: String = line
-        .trim()
-        .trim_end_matches('.')
-        .chars()
-        .take(72)
-        .collect();
+    let line: String = line.trim().trim_end_matches('.').chars().take(72).collect();
     match line.trim_end() {
         "" => "Update project files".into(),
         line => line.into(),
@@ -771,7 +776,10 @@ echo https://example.com/owner/project/pull/12
         assert!(outcome.title.starts_with("Committed "), "{outcome:?}");
         assert_eq!(outcome.detail.as_deref(), Some("Change one"));
         assert_eq!(steps, ["Committing..."]);
-        assert_eq!(place.git(&["log", "-1", "--format=%B"]), "Change one\n\nBecause");
+        assert_eq!(
+            place.git(&["log", "-1", "--format=%B"]),
+            "Change one\n\nBecause"
+        );
         assert_eq!(place.git(&["show", "--format=", "--name-only"]), "one.txt");
         assert_eq!(place.git(&["diff", "--cached", "--name-only"]), "two.txt");
     }
@@ -785,7 +793,11 @@ echo https://example.com/owner/project/pull/12
         assert!(outcome.title.ends_with(" to origin/main"), "{outcome:?}");
         assert_eq!(
             steps,
-            ["Generating commit message...", "Committing...", "Pushing..."]
+            [
+                "Generating commit message...",
+                "Committing...",
+                "Pushing..."
+            ]
         );
         assert_eq!(place.git(&["log", "-1", "--format=%s"]), "Stop the queue");
         assert_eq!(
@@ -825,7 +837,10 @@ echo https://example.com/owner/project/pull/12
         let bin = place.folder.path().join("bin");
         let args = fs::read_to_string(bin.join("gh-args")).unwrap();
         assert!(args.contains("--base main --head feature/stop-queue-2 --title Stop the queue"));
-        assert_eq!(fs::read_to_string(bin.join("gh-body")).unwrap(), "Body text");
+        assert_eq!(
+            fs::read_to_string(bin.join("gh-body")).unwrap(),
+            "Body text"
+        );
     }
 
     #[test]
@@ -841,7 +856,10 @@ echo https://example.com/owner/project/pull/12
             ..Request::new(Action::Commit)
         });
         assert_eq!(result.unwrap_err().to_string(), "Format your code");
-        assert_eq!(fs::read_to_string(place.root().join("one.txt")).unwrap(), "changed\n");
+        assert_eq!(
+            fs::read_to_string(place.root().join("one.txt")).unwrap(),
+            "changed\n"
+        );
         assert_eq!(place.git(&["log", "--format=%s"]), "Start");
     }
 
@@ -866,13 +884,19 @@ echo https://example.com/owner/project/pull/12
             ],
         );
         place.git_in(&other, &["push", "-q", "origin", "main"]);
-        assert_eq!(place.run(&Request::new(Action::Pull)).0.unwrap().title, "Pulled");
+        assert_eq!(
+            place.run(&Request::new(Action::Pull)).0.unwrap().title,
+            "Pulled"
+        );
         assert!(place.root().join("two.txt").exists());
     }
 
     #[test]
     fn branch_names_are_safe_and_free() {
-        assert_eq!(branch_name("Fix: the \"login\" page!"), "feature/fix-the-login-page");
+        assert_eq!(
+            branch_name("Fix: the \"login\" page!"),
+            "feature/fix-the-login-page"
+        );
         assert_eq!(branch_name("fix/Login Error"), "fix/login-error");
         assert_eq!(branch_name("..."), "feature/update");
         let taken = ["feature/a".to_owned(), "feature/a-2".to_owned()];

@@ -291,7 +291,11 @@ pub(crate) fn wait(child: &mut Child, limit: Duration) -> Option<bool> {
 }
 
 fn brief(first: &str, second: &str) -> String {
-    let text = if first.trim().is_empty() { second } else { first };
+    let text = if first.trim().is_empty() {
+        second
+    } else {
+        first
+    };
     let text = text.trim();
     if text.is_empty() {
         return "it gave no reason.".into();
@@ -498,7 +502,11 @@ printf '{"title":"\"Queue Shutdown Failure\""}' > "$out"
     #[test]
     fn a_failed_agent_reports_its_own_reason() {
         let folder = tempfile::tempdir().unwrap();
-        let programs = agent(folder.path(), "claude", "echo 'Please run /login' >&2; exit 1\n");
+        let programs = agent(
+            folder.path(),
+            "claude",
+            "echo 'Please run /login' >&2; exit 1\n",
+        );
         let writer = Writer::choose(&programs, [(Provider::Claude, None)]).unwrap();
         let error = writer.commit(folder.path(), CHANGES, false).unwrap_err();
         assert_eq!(

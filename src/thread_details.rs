@@ -456,7 +456,10 @@ pub struct LocalDetails {
     pub branch: Option<String>,
     pub open_review: Option<std::rc::Rc<dyn Fn()>>,
     pub changes: Option<std::rc::Rc<butler::git_action_state::ChangesTotals>>,
-    pub open_commit: Option<std::rc::Rc<dyn Fn()>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub git: Option<crate::git_controls::Row>,
+    /// Offered when the project folder is not a repository yet.
+    pub initialize_git: Option<std::rc::Rc<dyn Fn()>>,
 }
 
 impl LocalDetails {
@@ -702,18 +705,97 @@ impl LocalDetails {
         .into()
     }
 
-    fn commit_row(&self, open: Rc<dyn Fn()>, menu_available: bool) -> Widget {
-        let action = open.clone();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// The suggested Git step with its menu, or how the running one is doing.
+    fn git_row(&self, row: &crate::git_controls::Row) -> (Widget, f32) {
+        use crate::git_controls::{Note, action_icon, elapsed};
+        use butler::git_action_state::Quick;
+
+        let note = |icon_name: &str, tint, title: &str, detail: Option<&str>, end| {
+            let mut lines = vec![detail_label(title, strong_color(), 13.0)];
+            if let Some(detail) = detail {
+                lines.push(
+                    RawTooltip::new(detail, detail_label(detail, muted_color(), 11.0))
+                        .prefer_below(true)
+                        .into(),
+                );
+            }
+            let mut cells = vec![
+                icon(icon_name, 16.0, tint),
+                Expanded::new(
+                    Column::new(lines)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start),
+                )
+                .into(),
+            ];
+            cells.extend(end);
+            let tall = if detail.is_some() { 48.0 } else { 32.0 };
+            let line: Widget = Container::new()
+                .height(tall)
+                .padding(EdgeInsets::symmetric(10.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT)
+                .child(
+                    Row::new(cells)
+                        .spacing(10.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                )
+                .into();
+            (
+                line.semantics(ExplicitSemantics::new(SemanticRole::Status).label(title)),
+                tall,
+            )
+        };
+        match &row.note {
+            Some(Note::Running { status, since }) => {
+                let time = detail_label(&elapsed(*since), muted_color(), 11.0);
+                return note("loader-circle", muted_color(), status, None, Some(time));
+            }
+            Some(Note::Succeeded { outcome, .. }) => {
+                let view = outcome
+                    .url
+                    .clone()
+                    .map(|url| note_button("View PR", move || open_link(&url)));
+                return note(
+                    "check",
+                    crate::theme::rgba(0, 153, 102, 255),
+                    &outcome.title,
+                    outcome.detail.as_deref(),
+                    view,
+                );
+            }
+            Some(Note::Failed { title, reason }) => {
+                let dismiss = row.dismiss.clone();
+                return note(
+                    "circle-alert",
+                    crate::ui::destructive_color(),
+                    title,
+                    Some(reason),
+                    Some(note_button("Dismiss", move || dismiss())),
+                );
+            }
+            None => {}
+        }
+
+        let (label, action, reason) = match &row.quick {
+            Quick::Available { label, action } => (label.clone(), Some(*action), None),
+            Quick::Hint { label, reason } => ((*label).to_owned(), None, Some(reason.clone())),
+        };
+        let run = row.run.clone();
         let primary = Button::with_child(
-            "Commit",
+            &label,
             Row::new([
-                icon("git-commit-horizontal", 16.0, muted_color()),
-                crate::empty_workspace::label(
-                    "Commit",
+                icon(action_icon(action, &label), 16.0, muted_color()),
+                Expanded::new(detail_label(
+                    &label,
+                    if action.is_some() {
+                        strong_color()
+                    } else {
+                        muted_color()
+                    },
                     13.0,
-                    FontWeight::W500,
-                    crate::theme::rgba(24, 24, 27, 204),
-                ),
+                ))
+                .into(),
             ])
             .spacing(10.0)
             .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -726,10 +808,16 @@ impl LocalDetails {
                 .padding(EdgeInsets::symmetric(10.0, 0.0))
                 .alignment(Alignment::CENTER_LEFT),
         )
-        .on_click(move || action());
-        if !menu_available {
-            return primary.into();
-        }
+        .enabled(action.is_some())
+        .on_click(move || {
+            if let Some(action) = action {
+                run(action);
+            }
+        });
+        let primary: Widget = match reason {
+            Some(reason) => RawTooltip::new(reason, primary).prefer_below(true).into(),
+            None => primary.into(),
+        };
         let menu = self.visibility.commit_menu.clone();
         let toggle = menu.clone();
         let arrow = Button::with_child(
@@ -742,6 +830,7 @@ impl LocalDetails {
                 .padding(EdgeInsets::ZERO)
                 .fixed_size(Size::new(32.0, 32.0)),
         )
+        .enabled(!row.items.is_empty())
         .on_click(move || {
             if toggle.is_open() {
                 toggle.close();
@@ -757,30 +846,53 @@ impl LocalDetails {
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center);
         let row_close = menu.clone();
-        RawMenuAnchor::new(menu, move |_, layout| {
-            let open = open.clone();
-            let menu = row_close.clone();
-            let item = Button::with_child(
-                "Review local commit",
-                Row::new([
-                    icon("git-commit-horizontal", 16.0, muted_color()),
-                    crate::empty_workspace::label("Commit", 13.0, FontWeight::W500, muted_color()),
-                ])
-                .spacing(8.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .into(),
-            )
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Ghost)
-                    .height(28.0)
-                    .padding(EdgeInsets::symmetric(8.0, 0.0))
-                    .alignment(Alignment::CENTER_LEFT),
-            )
-            .on_click(move || {
-                menu.close();
-                open();
-            });
+        let (items, pick) = (row.items.clone(), row.pick.clone());
+        let anchor = RawMenuAnchor::new(menu, move |_, layout| {
+            let rows: Vec<Widget> = items
+                .iter()
+                .map(|(item, reason)| {
+                    let (menu, pick, action) = (row_close.clone(), pick.clone(), item.action);
+                    let button = Button::with_child(
+                        format!("Git action: {}", item.label),
+                        Row::new([
+                            icon(
+                                action_icon(Some(item.action), &item.label),
+                                16.0,
+                                muted_color(),
+                            ),
+                            detail_label(
+                                &item.label,
+                                if item.enabled {
+                                    strong_color()
+                                } else {
+                                    muted_color()
+                                },
+                                13.0,
+                            ),
+                        ])
+                        .spacing(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .into(),
+                    )
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .height(28.0)
+                            .padding(EdgeInsets::symmetric(8.0, 0.0))
+                            .alignment(Alignment::CENTER_LEFT),
+                    )
+                    .enabled(item.enabled)
+                    .on_click(move || {
+                        menu.close();
+                        pick(action);
+                    });
+                    match reason {
+                        Some(reason) => RawTooltip::new(reason, button).prefer_below(false).into(),
+                        None => button.into(),
+                    }
+                })
+                .collect();
+            let height = 8.0 + 28.0 * rows.len() as f32;
             let width = layout
                 .anchor_rect
                 .size
@@ -789,12 +901,12 @@ impl LocalDetails {
                 .max(0.0);
             let max_x = (layout.overlay_size.width - width - 4.0).max(4.0);
             let x = layout.anchor_rect.origin.x.clamp(4.0, max_x);
-            let max_y = (layout.overlay_size.height - 40.0).max(4.0);
+            let max_y = (layout.overlay_size.height - height - 4.0).max(4.0);
             let y = (layout.anchor_rect.origin.y + layout.anchor_rect.size.height + 4.0)
                 .clamp(4.0, max_y);
             let panel = Container::new()
                 .width(width)
-                .height(36.0)
+                .height(height)
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()
@@ -802,7 +914,7 @@ impl LocalDetails {
                         .border(Border::new(1.0, border_color()))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
-                .child(item);
+                .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch));
             let dismiss = row_close.clone();
             let body = TapRegion::new(panel)
                 .group_id(layout.tap_region_group_id.clone())
@@ -810,7 +922,8 @@ impl LocalDetails {
             Stack::new([Positioned::new(body).left(x).top(y).width(width)]).into()
         })
         .child(group)
-        .into()
+        .into();
+        (anchor, 32.0)
     }
 
     fn card_sections(&self, workspace: Widget, contextual_copy: bool) -> (Widget, f32) {
@@ -838,8 +951,32 @@ impl LocalDetails {
         }
         let mut content_height = if sections.len() == 1 { 52.0 } else { 103.0 };
         let mut git_rows = Vec::new();
-        if let Some(open) = &self.open_commit {
-            git_rows.push(self.commit_row(open.clone(), contextual_copy));
+        let mut git_height = 0.0;
+        if let Some(start) = &self.initialize_git {
+            let start = start.clone();
+            git_rows.push(detail_button(
+                "Initialize Git",
+                "git-branch-plus",
+                "Initialize Git",
+                move || start(),
+            ));
+            git_height += 32.0;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(row) = &self.git {
+            let (widget, height) = self.git_row(row);
+            git_rows.push(widget);
+            git_height += height;
+            if let Some(request) = &row.pull_request {
+                let url = request.url.clone();
+                git_rows.push(detail_button(
+                    &format!("View PR #{}", request.number),
+                    "git-pull-request-arrow",
+                    &format!("#{} {}", request.number, request.title),
+                    move || open_link(&url),
+                ));
+                git_height += 32.0;
+            }
         }
         if let Some(open) = &self.open_review {
             let open = open.clone();
@@ -936,9 +1073,10 @@ impl LocalDetails {
                 button
             };
             git_rows.push(button);
+            git_height += 32.0;
         }
         if !git_rows.is_empty() {
-            content_height += 18.0 + 32.0 * git_rows.len() as f32;
+            content_height += 18.0 + git_height;
             sections.push(section(
                 Column::new(git_rows)
                     .main_axis_size(MainAxisSize::Min)
@@ -986,6 +1124,73 @@ impl LocalDetails {
         )
         .semantics(ExplicitSemantics::new(SemanticRole::Text).label(format!("Branch: {branch}")))
     }
+}
+
+fn strong_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 204)
+}
+
+fn detail_label(text: &str, color: Color, size: f32) -> Widget {
+    Text::new(text)
+        .style(
+            typography::interface()
+                .font_size(size)
+                .font_weight(if size > 12.0 {
+                    FontWeight::W500
+                } else {
+                    FontWeight::W400
+                })
+                .line_height_absolute(size + 5.0)
+                .color(color),
+        )
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis)
+        .into()
+}
+
+fn detail_button(name: &str, icon_name: &str, text: &str, action: impl Fn() + 'static) -> Widget {
+    Button::with_child(
+        name,
+        Row::new([
+            icon(icon_name, 16.0, muted_color()),
+            Expanded::new(detail_label(text, strong_color(), 13.0)).into(),
+        ])
+        .spacing(10.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into(),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .height(32.0)
+            .padding(EdgeInsets::symmetric(10.0, 0.0))
+            .alignment(Alignment::CENTER_LEFT),
+    )
+    .on_click(action)
+    .into()
+}
+
+fn open_link(url: &str) {
+    if let Err(error) = open::that_detached(url) {
+        eprintln!("Butler: could not open the browser: {error}");
+    }
+}
+
+fn note_button(label: &str, action: impl Fn() + 'static) -> Widget {
+    Button::new(label)
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(24.0)
+                .padding(EdgeInsets::symmetric(6.0, 0.0))
+                .text_style(
+                    typography::interface()
+                        .font_size(12.0)
+                        .line_height_absolute(16.0),
+                ),
+        )
+        .on_click(action)
+        .into()
 }
 
 // T3 Base UI uses the trigger rectangle's edge (not its center point)

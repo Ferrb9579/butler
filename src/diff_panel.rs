@@ -14,6 +14,7 @@ use butler::{
     diff_metadata::DiffFileStat,
     diff_selection::{DiffSelection, DiffSelections},
     git_action_state::ChangesTotals,
+    git_actions::PullRequest,
     profile::Profile,
     review_context::{Reveal, RevealDirection, expanded_gaps},
     review_index::WorktreeSummary,
@@ -22,8 +23,8 @@ use butler::{
     threads::{Conversation, Workspace},
     workspace_branch::{
         CommitDiff, ComparisonRefs, GitActionFacts, ReviewCommitList, WorkingReview, WorkingScope,
-        WorkingTreeState, commit_file_patch, commit_file_patch_with_context, comparison_refs,
-        git_action_facts, review_commits, review_range, review_worktree_changes_with_whitespace,
+        commit_file_patch, commit_file_patch_with_context, comparison_refs, git_action_facts,
+        review_commits, review_range, review_worktree_changes_with_whitespace,
         working_review_patch_with_context, working_review_patch_with_whitespace,
     },
 };
@@ -725,7 +726,9 @@ pub struct Pane {
     patches: PatchQueue,
     worktree: Lookup<WorktreeKey, WorkingReview>,
     summary: Lookup<WorktreeKey, ChangesTotals>,
-    action_status: Lookup<crate::git_commit_session::Target, GitActionFacts>,
+    action_status: Lookup<(crate::git_commit_session::Target, u64), GitActionFacts>,
+    last_facts: Rc<RefCell<Option<((Uuid, PathBuf), Rc<GitActionFacts>)>>>,
+    pull_request: Lookup<(PathBuf, String, String), PullRequest>,
     scopes: MenuController,
     commit_scopes: MenuController,
     base_menu: BaseMenu,
@@ -782,6 +785,8 @@ impl Pane {
             worktree: Lookup::default(),
             summary: Lookup::default(),
             action_status: Lookup::default(),
+            last_facts: Rc::default(),
+            pull_request: Lookup::default(),
             scopes: MenuController::new(),
             commit_scopes: MenuController::new(),
             base_menu: BaseMenu::new(),
@@ -1426,17 +1431,45 @@ impl Pane {
         }
     }
 
-    pub fn can_preview_local_commit(
+    /// What Git says about the thread's checkout, read again after each
+    /// change to its files and each finished action.
+    pub fn action_facts(
         &self,
         cx: &BuildContext,
-        owner: Option<crate::git_commit_session::Target>,
-    ) -> bool {
-        let key = owner.clone();
+        owner: Option<(crate::git_commit_session::Target, u64)>,
+    ) -> Option<Rc<GitActionFacts>> {
+        let place = owner
+            .as_ref()
+            .map(|(target, _)| (target.thread, target.root.clone()));
+        let root = place.as_ref().map(|(_, root)| root.clone());
         let reader = self.services.action_facts.clone();
-        matches!(self.action_status.poll(cx, owner, move || reader(&key?.root)),
-            Query::Done(Some(facts)) if facts.branch.is_some()
-                && facts.primary_remote.is_none()
-                && facts.worktree == WorkingTreeState::Dirty)
+        match self.action_status.poll(cx, owner, move || reader(&root?)) {
+            Query::Done(Some(facts)) => {
+                *self.last_facts.borrow_mut() = place.map(|place| (place, facts.clone()));
+                Some(facts)
+            }
+            // Keep what was known while the same checkout is read again.
+            Query::Loading => self
+                .last_facts
+                .borrow()
+                .as_ref()
+                .filter(|(known, _)| Some(known) == place.as_ref())
+                .map(|(_, facts)| facts.clone()),
+            _ => None,
+        }
+    }
+
+    /// The branch's open pull request, looked up once for each commit on it.
+    pub fn pull_request(
+        &self,
+        cx: &BuildContext,
+        key: Option<(PathBuf, String, String)>,
+        read: impl FnOnce() -> Option<PullRequest> + Send + 'static,
+    ) -> Option<Rc<PullRequest>> {
+        match self.pull_request.poll(cx, key, read) {
+            Query::Done(found) => found,
+            _ => None,
+        }
     }
 
     pub fn tree_bridge(&self) -> RevealBridge {

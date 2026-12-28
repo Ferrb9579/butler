@@ -348,3 +348,65 @@ fn settings_pages_change_the_app_at_once_and_after_a_restart() {
     window.wait_for("Stop generation");
     theme::set_dark(false);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn details_commit_a_project_with_a_message_the_agent_wrote() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"[ "$1" = -p ] || exit 0
+cat > prompt
+echo '{"structured_output":{"subject":"Greet the reader","body":""}}'
+"##,
+    );
+    let root = window._folder.0.join("project");
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "Fixture"), ("user.email", "fixture@example.com"), ("commit.gpgsign", "false")] {
+        git(&["config", key, value]);
+    }
+    fs::write(root.join("notes.txt"), "old\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "Start"]);
+    fs::write(root.join("notes.txt"), "hello\n").unwrap();
+    if butler::workspace_branch::git_action_facts(&root).is_none() {
+        eprintln!("skipped: this machine's Git is not one Butler reads with");
+        return;
+    }
+    let project = LocalProjects::new(&window.state).open(&root).unwrap();
+    ThreadStore::new(&window.state)
+        .save(&Conversation {
+            id: uuid::Uuid::new_v4(),
+            workspace: Workspace::Local(project.root),
+            prompt: "Say hello".into(),
+            reply: "Done".into(),
+            follow_ups: Vec::new(),
+        })
+        .unwrap();
+    window.reopen();
+    window.wait_for("Open thread: Say hello");
+    window.act(|sim| sim.click("Open thread: Say hello").unwrap());
+    window.wait_for("Git action options");
+    window.act(|sim| sim.click("Git action options").unwrap());
+    window.wait_for("Git action: Commit");
+    window.act(|sim| sim.click("Git action: Commit").unwrap());
+    window.wait_for("Commit on new branch");
+    window.act(|sim| sim.click("Commit on new branch").unwrap());
+    let labels = window.wait("the new commit", |labels| {
+        labels.iter().any(|label| label.starts_with("Committed ") || label == "Action failed")
+    });
+    assert!(has(&labels, "Greet the reader"), "{labels:#?}");
+    assert_eq!(git(&["log", "-1", "--format=%s"]), "Greet the reader");
+    assert_eq!(git(&["branch", "--show-current"]), "feature/greet-the-reader");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    let prompt = fs::read_to_string(window._folder.0.join("prompt"));
+    assert!(prompt.is_ok_and(|prompt| prompt.contains("+hello")));
+    // The branch and the clean checkout are read again.
+    window.wait_for("Branch: feature/greet-the-reader");
+}
