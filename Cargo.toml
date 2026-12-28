@@ -20,6 +20,7 @@ notify = "=8.2.2"
 async-channel = "2.5"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 thiserror = "2.0.21"
+tempfile = "3"
 base64 = "0.22.1"
 which = "7.0.3"
 jiff = "0.2.46"

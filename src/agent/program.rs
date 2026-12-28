@@ -65,6 +65,13 @@ impl Programs {
         }
     }
 
+    /// Any other program on the same search path, such as `git` or `gh`.
+    pub fn locate(&self, name: &str) -> Option<PathBuf> {
+        which::which_in_global(name, Some(&self.search))
+            .ok()?
+            .next()
+    }
+
     /// `configured` is the binary path from provider settings, if any.
     pub fn find(
         &self,

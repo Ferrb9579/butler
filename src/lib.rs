@@ -16,6 +16,7 @@ pub mod file_markdown_clipboard;
 pub mod file_markdown_links;
 pub mod file_markdown_source;
 pub mod git_action_state;
+pub mod git_actions;
 pub mod git_commit_selection;
 pub mod git_partial_commit;
 pub mod keybinding_conditions;

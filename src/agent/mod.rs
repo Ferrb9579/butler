@@ -15,6 +15,7 @@ mod protocol;
 pub mod session;
 pub mod store;
 pub mod timeline;
+pub mod writer;
 
 pub use catalog::{Effort, Model, ModelChoice};
 pub use error::AgentError;
