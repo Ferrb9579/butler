@@ -76,6 +76,11 @@ impl Editor {
         self.target.set(Some(Target { id, place }));
     }
 
+    /// Begin naming a thread in its sidebar row.
+    pub fn rename_in_sidebar(&self, id: Uuid, title: &str) {
+        self.start(id, title, Place::Sidebar);
+    }
+
     pub fn sidebar_editor(
         &self,
         id: Uuid,

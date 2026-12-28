@@ -85,6 +85,8 @@ mod theme;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
+mod thread_list;
+mod thread_rows;
 mod thread_settings;
 mod thread_title;
 mod typography;
@@ -214,20 +216,8 @@ fn application_with_services(
             .and_then(|p| p.first())
             .cloned(),
     );
-    let history_workspace = active_project
-        .get()
-        .map_or(Workspace::Scratch, |p| Workspace::Local(p.root));
-    let initial_history = history_store
-        .as_ref()
-        .map(|store| store.history(&history_workspace))
-        .transpose();
-    let history_error = Signal::new(
-        initial_history
-            .as_ref()
-            .err()
-            .map(|e| format!("Could not read threads: {e}")),
-    );
-    let thread_history = Signal::new(initial_history.ok().flatten().unwrap_or_default());
+    let thread_history = thread_list::ThreadList::new(history_store.clone(), projects.clone());
+    let history_error = Signal::new(thread_history.refresh());
     let selected_thread = Signal::new(None::<Conversation>);
     let message_jump = Signal::new(None::<message_jump::Jump>);
     let posted_message_jump = Cell::new(None);
@@ -303,6 +293,7 @@ fn application_with_services(
     let remote_flow = RemoteFlow::new();
     let thread_projects = ThreadProjects::new();
     let sidebar_search = sidebar_search::Search::new();
+    let shelves = thread_rows::Shelves::default();
     let message_lookup = message_search::Lookup::default();
     let palette_message_lookup = message_search::Lookup::default();
     let project_icon_lookup = project_icon_view::Lookup::default();
@@ -310,28 +301,12 @@ fn application_with_services(
     let message_history_revision = Signal::new(0_u64);
     // Show a conversation's latest saved text wherever it is listed or open.
     let conversation_saved: Rc<dyn Fn(Conversation)> = {
-        let store = history_store.clone();
         let history = thread_history.clone();
         let error = history_error.clone();
         let revision = message_history_revision.clone();
-        let project = active_project.clone();
         let selected = selected_thread.clone();
-        Rc::new(move |turn| {
-            let listed = match project.get() {
-                Some(project) => turn.workspace == Workspace::Local(project.root),
-                None => turn.workspace == Workspace::Scratch,
-            };
-            if listed && let Some(store) = &store {
-                match store.history(&turn.workspace) {
-                    Ok(rows) => {
-                        error.set(None);
-                        history.set(rows);
-                    }
-                    Err(cause) => {
-                        error.set(Some(format!("Could not read threads: {cause}")));
-                    }
-                }
-            }
+        Rc::new(move |turn: Conversation| {
+            error.set(history.refresh());
             revision.set(revision.get().wrapping_add(1));
             if selected.get().is_some_and(|open| open.id == turn.id) {
                 selected.set(Some(turn));
@@ -915,22 +890,20 @@ fn application_with_services(
                 let after_send_history = thread_history.clone();
                 #[cfg(test)]
                 let after_send_error = history_error.clone();
-                #[cfg(test)]
-                let after_send_store = history_store.clone();
                 let target = project
                     .as_ref()
                     .map_or(Workspace::Scratch, |p| Workspace::Local(p.root.clone()));
-                let rename_workspace = target.clone();
                 let rename_store = history_store.clone();
-                let rename_project = active_project.clone();
-                let rename_scratch = scratch_open.clone();
+                let open_projects = projects.clone();
+                let open_active = active_project.clone();
+                let open_scratch = scratch_open.clone();
+                let open_icon = project_icon_revision.clone();
                 let rename_error = history_error.clone();
                 let rename_history = thread_history.clone();
                 let history = thread_history.get();
                 let messages = message_lookup.poll(
                     cx,
                     history_store.as_ref(),
-                    &target,
                     &history,
                     sidebar_search.observed_query(),
                     message_history_revision.get(),
@@ -1275,10 +1248,7 @@ fn application_with_services(
                     });
                     close
                 }));
-                let archive_workspace = target.clone();
                 let archive_store = history_store.clone();
-                let archive_project = active_project.clone();
-                let archive_scratch = scratch_open.clone();
                 let archive_history = thread_history.clone();
                 let archive_error = history_error.clone();
                 let archive_revision = message_history_revision.clone();
@@ -1288,13 +1258,9 @@ fn application_with_services(
                 let archive_offer = archive_undo.clone();
                 let archive_chat = chat.clone();
                 let archive_thread = move |id| {
-                    let actual = archive_project
-                        .get()
-                        .map(|project| Workspace::Local(project.root))
-                        .or_else(|| archive_scratch.get().then_some(Workspace::Scratch));
-                    if actual.as_ref() != Some(&archive_workspace) {
+                    let Some(archive_workspace) = archive_history.workspace(id) else {
                         return;
-                    }
+                    };
                     if archive_chat.running(id) {
                         archive_error
                             .set(Some("Cannot archive while the provider is active.".into()));
@@ -1324,16 +1290,28 @@ fn application_with_services(
                         receipt,
                         reopen_after_undo,
                     });
-                    archive_history.set(
-                        archive_history
-                            .get()
-                            .into_iter()
-                            .filter(|entry| entry.id != id)
-                            .collect(),
-                    );
+                    archive_history.remove(id);
                     archive_revision.set(archive_revision.get().wrapping_add(1));
                     archive_error.set(None);
                 };
+                let shown_threads = shelves.poll(
+                    cx,
+                    &history,
+                    current.as_ref().map(|turn| turn.id),
+                    thread_rows::Actions {
+                        arrange: {
+                            let (list, error) = (thread_history.clone(), history_error.clone());
+                            Rc::new(move |id, change| {
+                                error.set(list.arrange(id, change));
+                            })
+                        },
+                        archive: Rc::new(archive_thread),
+                        rename: {
+                            let titles = thread_title_editor.clone();
+                            Rc::new(move |id, title| titles.rename_in_sidebar(id, title))
+                        },
+                    },
+                );
                 let undo_activation: Rc<dyn Fn()> = {
                     let state = archive_undo.clone();
                     let store = history_store.clone();
@@ -1374,16 +1352,7 @@ fn application_with_services(
                                 }
                             }
                         }
-                        if let Some(scope) = scope {
-                            match store.history(&scope) {
-                                Ok(rows) => {
-                                    history.set(rows);
-                                }
-                                Err(cause) => {
-                                    fail = Some(format!("Could not read threads: {cause}"))
-                                }
-                            }
-                        }
+                        fail = history.refresh().or(fail);
                         error.set(fail);
                         candidates.set(candidates.get().wrapping_add(1));
                     })
@@ -1460,6 +1429,7 @@ fn application_with_services(
                     title,
                     project_icon,
                     history,
+                    shown_threads,
                     messages,
                     current,
                     jump,
@@ -1473,31 +1443,18 @@ fn application_with_services(
                     saved_input,
                     pane,
                     move |id, title| {
-                        let active_scope = rename_project
-                            .get()
-                            .map(|p| Workspace::Local(p.root))
-                            .or_else(|| rename_scratch.get().then_some(Workspace::Scratch));
-                        if active_scope.as_ref() != Some(&rename_workspace) {
+                        let Some(workspace) = rename_history.workspace(id) else {
                             return;
-                        }
+                        };
                         let result = rename_store
                             .as_ref()
                             .ok_or_else(|| std::io::Error::other("No local profile."))
-                            .and_then(|store| {
-                                store.rename(id, &rename_workspace, title)?;
-                                store.history(&rename_workspace)
-                            });
-                        match result {
-                            Ok(rows) => {
-                                rename_error.set(None);
-                                rename_history.set(rows);
-                            }
-                            Err(error) => {
-                                rename_error.set(Some(error.to_string()));
-                            }
-                        }
+                            .and_then(|store| store.rename(id, &workspace, title));
+                        rename_error.set(match result {
+                            Ok(()) => rename_history.refresh(),
+                            Err(error) => Some(error.to_string()),
+                        });
                     },
-                    archive_thread,
                     move || menu_find(),
                     history_error.get(),
                     sidebar_search.clone(),
@@ -1508,19 +1465,31 @@ fn application_with_services(
                             let store = store
                                 .as_ref()
                                 .ok_or_else(|| std::io::Error::other("No local profile."))?;
-                            let turn = store
-                                .load_active(id)?
-                                .filter(|turn| turn.workspace == target)
-                                .ok_or_else(|| {
-                                    std::io::Error::other("Thread is no longer available.")
-                                })?;
+                            let turn = store.load_active(id)?.ok_or_else(|| {
+                                std::io::Error::other("Thread is no longer available.")
+                            })?;
                             store.workspace_directory(&turn)?;
-                            Ok::<_, std::io::Error>(turn)
+                            let elsewhere = match &turn.workspace {
+                                same if same == &target => None,
+                                Workspace::Scratch => Some(None),
+                                Workspace::Local(root) => Some(Some(
+                                    open_projects
+                                        .as_ref()
+                                        .ok_or_else(|| std::io::Error::other("No local projects."))?
+                                        .open(root)?,
+                                )),
+                            };
+                            Ok::<_, std::io::Error>((turn, elsewhere))
                         })();
                         match outcome {
-                            Ok(turn) => {
+                            Ok((turn, elsewhere)) => {
                                 show_error.set(None);
                                 rename_on_open.clear();
+                                if let Some(project) = elsewhere {
+                                    open_scratch.set(project.is_none());
+                                    open_active.set(project);
+                                    open_icon.set(open_icon.get().wrapping_add(1));
+                                }
                                 let jump = seed.and_then(|(hit, query)| {
                                     message_jump::Jump::from_result(&turn, hit, &query)
                                 });
@@ -1561,19 +1530,7 @@ fn application_with_services(
                             project.map(|p| p.root),
                             selected_thread.get(),
                             move |turn| {
-                                let refreshed = after_send_store
-                                    .as_ref()
-                                    .map(|store| store.history(&turn.workspace))
-                                    .transpose();
-                                after_send_error.set(
-                                    refreshed
-                                        .as_ref()
-                                        .err()
-                                        .map(|e| format!("Could not read threads: {e}")),
-                                );
-                                if let Ok(Some(rows)) = refreshed {
-                                    after_send_history.set(rows);
-                                }
+                                after_send_error.set(after_send_history.refresh());
                                 message_history_after_send
                                     .set(message_history_after_send.get().wrapping_add(1));
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1757,32 +1714,14 @@ fn application_with_services(
                     }
                 }
             }));
-            let archive_active = active_project.clone();
-            let archive_scratch = scratch_open.clone();
             let archive_history = thread_history.clone();
             let archive_error = history_error.clone();
-            let archive_store = history_store.clone();
             let archive_revision = message_history_revision.clone();
             let invalidate_undo = archive_undo.clone();
             let refresh_archived_history = move |id, workspace: &Workspace| {
                 invalidate_undo.invalidate(id, workspace);
-                let scope = archive_active
-                    .get()
-                    .map(|project| Workspace::Local(project.root))
-                    .or_else(|| archive_scratch.get().then_some(Workspace::Scratch));
-                let Some((store, scope)) = archive_store.as_ref().zip(scope.as_ref()) else {
-                    return;
-                };
-                match store.history(scope) {
-                    Ok(rows) => {
-                        archive_error.set(None);
-                        archive_history.set(rows);
-                        archive_revision.set(archive_revision.get().wrapping_add(1));
-                    }
-                    Err(error) => {
-                        archive_error.set(Some(format!("Could not read threads: {error}")));
-                    }
-                }
+                archive_error.set(archive_history.refresh());
+                archive_revision.set(archive_revision.get().wrapping_add(1));
             };
             let active_project = active_project.clone();
             let menu_active_project = active_project.clone();
@@ -1793,7 +1732,6 @@ fn application_with_services(
             let step = picker.clone();
             let error = picker_error.clone();
             let projects = projects.clone();
-            let history_store = history_store.clone();
             let thread_history = thread_history.clone();
             let history_error = history_error.clone();
             let selected_thread = selected_thread.clone();
@@ -1808,24 +1746,11 @@ fn application_with_services(
                 match result {
                     Ok((project, warning)) => {
                         error.set(None);
-                        let refreshed = history_store
-                            .as_ref()
-                            .map(|store| store.history(&Workspace::Local(project.root.clone())))
-                            .transpose();
-                        history_error.set(
-                            refreshed
-                                .as_ref()
-                                .err()
-                                .map(|e| format!("Could not read threads: {e}"))
-                                .or_else(|| {
-                                    warning.map(|message| {
-                                        format!(
-                                            "Project created without an initial commit: {message}"
-                                        )
-                                    })
-                                }),
-                        );
-                        thread_history.set(refreshed.ok().flatten().unwrap_or_default());
+                        history_error.set(thread_history.refresh().or_else(|| {
+                            warning.map(|message| {
+                                format!("Project created without an initial commit: {message}")
+                            })
+                        }));
                         #[cfg(test)]
                         fixture_for_project.reset();
                         jump_for_project.set(None);
@@ -1908,22 +1833,11 @@ fn application_with_services(
                 let selected = menu_selection.clone();
                 let jump = message_jump.clone();
                 let rename = thread_title_editor.clone();
-                let store = menu_history_store.clone();
                 let rows = menu_thread_history.clone();
                 let error = menu_history_error.clone();
                 let sidebar = sidebar_search.clone();
                 Rc::new(move || {
-                    let history = store
-                        .as_ref()
-                        .map(|store| store.history(&Workspace::Scratch))
-                        .transpose();
-                    error.set(
-                        history
-                            .as_ref()
-                            .err()
-                            .map(|error| format!("Could not read scratch threads: {error}")),
-                    );
-                    rows.set(history.ok().flatten().unwrap_or_default());
+                    error.set(rows.refresh());
                     sidebar.reset();
                     rename.clear();
                     jump.set(None);
@@ -2162,7 +2076,6 @@ fn application_with_services(
                                         if let Some(thread) = &turn {
                                             store.workspace_directory(thread)?;
                                         }
-                                        let history = store.history(&workspace)?;
                                         let project = match &workspace {
                                             Workspace::Scratch => None,
                                             Workspace::Local(path) => {
@@ -2190,10 +2103,10 @@ fn application_with_services(
                                         if let Some(thread) = &turn {
                                             let _ = store.mark_opened(thread.id);
                                         }
-                                        Ok::<_, std::io::Error>((turn, project, history, workspace))
+                                        Ok::<_, std::io::Error>((turn, project, workspace))
                                     })();
                                     match opened {
-                                        Ok((turn, project, history, workspace)) => {
+                                        Ok((turn, project, workspace)) => {
                                             if menu_root.as_ref()
                                                 != project.as_ref().map(|row| &row.root)
                                             {
@@ -2224,8 +2137,7 @@ fn application_with_services(
                                             }
                                             menu_jump.set(jump);
                                             menu_rename.clear();
-                                            menu_error.set(None);
-                                            menu_history.set(history);
+                                            menu_error.set(menu_history.refresh());
                                             menu_scratch
                                                 .set(matches!(workspace, Workspace::Scratch));
                                             menu_project.set(project);
@@ -3762,6 +3674,74 @@ mod ui_tests {
     }
 
     #[test]
+    fn sidebar_lists_every_project_and_moves_threads_between_shelves() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let projects = LocalProjects::new(&state);
+        let store = ThreadStore::new(&state);
+        for name in ["Alpha", "Beta"] {
+            fs::create_dir(tmp.0.join(name)).unwrap();
+            let project = projects.open(&tmp.0.join(name)).unwrap();
+            store
+                .save(&Conversation {
+                    id: uuid::Uuid::new_v4(),
+                    workspace: Workspace::Local(project.root),
+                    prompt: format!("{name} work"),
+                    reply: format!("{name} reply"),
+                    follow_ups: Vec::new(),
+                })
+                .unwrap();
+        }
+        Profile::new(&state).complete_onboarding().unwrap();
+        let open =
+            || application(Some(state.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        fn open_menu(sim: &Simulation, row: &str) {
+            sim.focus(row).unwrap();
+            sim.press(Code::ContextMenu).unwrap();
+        }
+        fn menu(sim: &Simulation, row: &str, action: &str) {
+            open_menu(sim, row);
+            sim.click(action).unwrap();
+        }
+        let mut app = open();
+        interact(&mut app, move |sim| {
+            // Opening a row of another project switches to that project.
+            sim.focus("New thread in Beta").unwrap();
+            sim.click("Open thread: Alpha work").unwrap();
+            sim.focus("New thread in Alpha").unwrap();
+            sim.focus("Alpha reply").unwrap();
+
+            menu(&sim, "Open thread: Alpha work", "Settle thread");
+            assert!(sim.focus("Open thread: Alpha work").is_err());
+            sim.click("Settled threads: 1").unwrap();
+            menu(&sim, "Open thread: Alpha work", "Un-settle thread");
+            sim.focus("Settled threads: 0").unwrap();
+
+            open_menu(&sim, "Open thread: Beta work");
+            sim.click("Snooze").unwrap();
+            sim.click("Tomorrow").unwrap();
+            assert!(sim.focus("Open thread: Beta work").is_err());
+            sim.click("Snoozed threads: 1").unwrap();
+            menu(&sim, "Open thread: Beta work", "Wake thread");
+            assert!(sim.focus("Snoozed threads: 1").is_err());
+
+            menu(&sim, "Open thread: Beta work", "Pin thread");
+            menu(&sim, "Open thread: Beta work", "Filter by Beta");
+            assert!(sim.focus("Open thread: Alpha work").is_err());
+            sim.click("Filter threads by project: Beta").unwrap();
+            sim.click("Show All projects").unwrap();
+            sim.focus("Open thread: Alpha work").unwrap();
+        });
+        drop(app);
+        assert_eq!(store.places().unwrap().len(), 1, "only the pin is kept");
+        let mut app = open();
+        interact(&mut app, |sim| {
+            open_menu(&sim, "Open thread: Beta work");
+            sim.focus("Unpin thread").unwrap();
+        });
+    }
+
+    #[test]
     fn sidebar_search_finds_body_only_in_the_active_workspace() {
         let tmp = Fixture::new();
         let state = tmp.0.join("profile");
@@ -4286,8 +4266,10 @@ mod ui_tests {
             sim.type_text("alpha").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
             sim.focus("Open provider settings").unwrap();
+            sim.focus("New thread in Project Alpha").unwrap();
+            // Every project's threads stay listed.
             sim.focus("Open thread: Alpha memory").unwrap();
-            assert!(sim.focus("Open thread: Beta memory").is_err());
+            sim.focus("Open thread: Beta memory").unwrap();
         });
         assert_eq!(
             store
@@ -4325,7 +4307,16 @@ mod ui_tests {
         fs::write(with.join("favicon.png"), &source).unwrap();
         let store = LocalProjects::new(&profile);
         store.open(&without).unwrap();
-        store.open(&with).unwrap();
+        let project = store.open(&with).unwrap();
+        ThreadStore::new(&profile)
+            .save(&Conversation {
+                id: uuid::Uuid::new_v4(),
+                workspace: Workspace::Local(project.root),
+                prompt: "Listed thread".into(),
+                reply: "A saved reply.".into(),
+                follow_ups: Vec::new(),
+            })
+            .unwrap();
         Profile::new(&profile).complete_onboarding().unwrap();
         let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
         let window = app.active_window_ids()[0];
@@ -4390,9 +4381,13 @@ mod ui_tests {
             sim.press(Code::Enter).unwrap();
             sim.focus("New thread in Without icon").unwrap();
         });
-        assert!(
-            frame(&mut app).is_empty(),
-            "switching project must not show the old icon"
+        assert_eq!(
+            frame(&mut app)
+                .into_iter()
+                .map(|(size, _)| size)
+                .collect::<Vec<_>>(),
+            [Size::new(16.0, 8.0)],
+            "only the thread's own row still shows its project's icon"
         );
         assert_eq!(fs::read(with.join("favicon.png")).unwrap(), source);
         assert_eq!(fs::read_dir(without).unwrap().count(), 0);
@@ -7142,7 +7137,7 @@ mod ui_tests {
             sim.click("Open recent thread: Secondary integration notes")
                 .unwrap();
             sim.focus("Original secondary transcript.").unwrap();
-            sim.focus("Secondary Project").unwrap();
+            sim.focus("New thread in Secondary Project").unwrap();
             open();
             assert!(
                 sim.focus("Open recent thread: Secondary integration notes")
@@ -14533,7 +14528,7 @@ let preview_anchor = 73;
                 "rank-51 saved message must not be lost merely due to recency"
             );
             sim.press(Code::Enter).unwrap();
-            sim.focus("Archive Project").unwrap();
+            sim.focus("New thread in Archive Project").unwrap();
             sim.focus("1/1").unwrap();
         });
         assert_eq!(
@@ -14603,7 +14598,7 @@ let preview_anchor = 73;
                 "qualified local query should search saved messages in the second project"
             );
             sim.click(label).unwrap();
-            sim.focus("Secondary Project").unwrap();
+            sim.focus("New thread in Secondary Project").unwrap();
             sim.focus("1/1").unwrap();
             sim.focus("The sandstone prism matches this step.").unwrap();
         });

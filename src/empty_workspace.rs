@@ -64,7 +64,11 @@ pub fn view(
                     ink_color(),
                 ),
             )
-            .style(style(28.0, white_color(), ink_color()).fixed_size(Size::new(186.0, 28.0)))
+            .style(
+                style(28.0, white_color(), ink_color())
+                    .fixed_size(Size::new(186.0, 28.0))
+                    .padding(EdgeInsets::ZERO),
+            )
             .on_click(open_scratch)
             .into(),
         );
@@ -94,14 +98,35 @@ pub fn view(
     ])
     .main_axis_size(MainAxisSize::Min);
     let sidebar = if sidebar_open {
+        let empty = Column::new([
+            Container::new()
+                .height(16.0)
+                .alignment(Alignment::CENTER)
+                .child(label(
+                    "No projects yet",
+                    12.0,
+                    FontWeight::W400,
+                    muted_color(),
+                ))
+                .into(),
+            space(8.0),
+            Widget::from(
+                Container::new()
+                    .alignment(Alignment::CENTER)
+                    .child(sidebar_project_button(open_project)),
+            ),
+        ])
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch);
         sidebar(
-            None,
-            None,
-            Some(open_project),
-            None::<fn()>,
-            open_settings,
-            None,
             Vec::new(),
+            None,
+            Container::new()
+                .padding(EdgeInsets::symmetric(8.0, 24.0))
+                .alignment(Alignment::TOP_CENTER)
+                .child(empty)
+                .into(),
+            open_settings,
             None,
         )
     } else {
@@ -128,103 +153,37 @@ pub fn view(
     .into()
 }
 
+/// `controls` stand beside the search field; `body` fills the rest.
 pub(crate) fn sidebar(
-    project: Option<&str>,
-    project_icon: Option<incular::image::ImageHandle>,
-    open_project: Option<impl Fn() + 'static>,
-    new_thread: Option<impl Fn() + 'static>,
-    open_settings: impl Fn() + 'static,
+    controls: Vec<Widget>,
     search_input: Option<Widget>,
-    threads: Vec<Widget>,
+    body: Widget,
+    open_settings: impl Fn() + 'static,
     archive_notice: Option<Widget>,
 ) -> Widget {
-    let empty_caption = project.unwrap_or(if open_project.is_some() {
-        "No projects yet"
+    let search_field = if let Some(field) = search_input {
+        field
     } else {
-        if threads.is_empty() {
-            "No threads yet"
-        } else {
-            "Threads"
-        }
-    });
-    let project_caption = if let Some(title) = project {
-        let name: Widget = Text::new(title)
-            .style(
-                crate::typography::interface()
-                    .font_size(14.0)
-                    .font_weight(FontWeight::W500)
-                    .color(ink_color()),
-            )
-            .max_lines(Some(1))
-            .overflow(TextOverflow::Ellipsis)
-            .into();
         Container::new()
             .height(32.0)
-            .padding(EdgeInsets::symmetric(16.0, 0.0))
-            .child(
-                Row::new(vec![
-                    crate::project_icon_view::project_mark(title, project_icon.as_ref(), 16.0),
-                    Expanded::new(name).into(),
-                ])
-                .spacing(10.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            )
+            .padding(EdgeInsets::symmetric(8.0, 0.0))
+            .alignment(Alignment::CENTER_LEFT)
+            .child(icon_label("search", 16.0, "Search", 14.0, muted_color()))
             .into()
-    } else {
-        label(empty_caption, 12.0, FontWeight::W400, faint_color())
     };
-    let (action, header_add) = match open_project {
-        Some(callback) if new_thread.is_some() && project.is_some() => (
-            None,
-            Some(
-                Button::with_child("Add project", icon("folder-plus", 16.0, muted_color()))
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .fixed_size(Size::new(28.0, 28.0))
-                            .background(sidebar_color()),
-                    )
-                    .on_click(callback)
+    let search = Container::new()
+        .height(48.0)
+        .padding(EdgeInsets::symmetric(8.0, 0.0))
+        .child(
+            Row::new([
+                Widget::from(Expanded::new(search_field)),
+                SizedBox::new()
+                    .width(if controls.is_empty() { 0.0 } else { 4.0 })
                     .into(),
-            ),
-        ),
-        Some(callback) => (Some(sidebar_project_button(callback)), None),
-        None => (None, None),
-    };
-    let search_field = if let Some(field) = search_input {
-        Widget::from(
-            Container::new()
-                .height(48.0)
-                .alignment(Alignment::CENTER_LEFT)
-                .child(field),
-        )
-    } else {
-        line(
-            icon_label("search", 16.0, "Search", 14.0, muted_color()),
-            48.0,
-        )
-    };
-    let search = if let Some(callback) = new_thread {
-        let mut controls = vec![Widget::from(Expanded::new(search_field))];
-        controls.extend(header_add);
-        controls.extend([
-            Button::with_child("New thread", icon("square-pen", 16.0, muted_color()))
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .fixed_size(Size::new(28.0, 28.0))
-                        .background(sidebar_color()),
-                )
-                .on_click(callback)
-                .into(),
-            SizedBox::new().width(12.0).into(),
-        ]);
-        Row::new(controls)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .into()
-    } else {
-        search_field
-    };
+                Row::new(controls).main_axis_size(MainAxisSize::Min).into(),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        );
     let footer_notice = archive_notice.map_or_else(
         || Widget::from(SizedBox::shrink()),
         |notice| Widget::from(Expanded::new(notice)),
@@ -245,17 +204,8 @@ pub(crate) fn sidebar(
                 .into(),
                 40.0,
             ),
-            search,
-            space(24.0),
-            project_caption,
-            space(8.0),
-            action.unwrap_or_else(|| space(26.0)),
-            Expanded::new(SingleChildScrollView::new(
-                Column::new(threads)
-                    .main_axis_size(MainAxisSize::Min)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-            ))
-            .into(),
+            search.into(),
+            Expanded::new(body).into(),
             line(
                 Row::new(vec![
                     Button::with_child("Settings", icon("settings", 16.0, muted_color()))
@@ -313,10 +263,24 @@ fn project_button(
             } else {
                 ButtonVariant::Ghost
             })
-            .fixed_size(Size::new(width, height)),
+            .fixed_size(Size::new(width, height))
+            .padding(EdgeInsets::ZERO),
     )
     .on_click(click)
     .into()
+}
+
+/// A 28px icon control beside the sidebar's search field.
+pub(crate) fn sidebar_control(name: &str, glyph: &str, click: impl Fn() + 'static) -> Widget {
+    Button::with_child(name, icon(glyph, 16.0, muted_color()))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(28.0, 28.0))
+                .background(Color::TRANSPARENT),
+        )
+        .on_click(click)
+        .into()
 }
 
 // Sidebar.tsx:3336–3349: this is an intrinsically sized button, not
@@ -410,10 +374,7 @@ fn style(height: f32, background: Color, ink: Color) -> ButtonStyle {
         .background(background)
         .foreground(ink)
         .padding(EdgeInsets::symmetric(8.0, 0.0))
-        .text_style(
-            crate::typography::interface()
-                .font_size(14.0),
-        )
+        .text_style(crate::typography::interface().font_size(14.0))
         .border_radius(8.0)
 }
 

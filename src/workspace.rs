@@ -8,94 +8,25 @@ use crate::message_search::{MessageHit, MessageSource, Results};
 use crate::settings_icons::icon;
 use crate::sidebar_search::{self, Search};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
-use butler::threads::{Conversation, ThreadSummary};
-use incular::{
-    core::SECONDARY_POINTER_BUTTON,
-    prelude::*,
-    widgets::{HitTestBehavior, Listener, MenuController, RawMenuAnchor},
-};
+use crate::{thread_list, thread_rows};
+use butler::threads::Conversation;
+use incular::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
 use crate::empty_workspace::{
-    icon_label, ink_color, label, muted_color, page_color, rule_color, sidebar, space, white_color,
+    icon_label, ink_color, label, muted_color, page_color, rule_color, sidebar, sidebar_control,
+    space, white_color,
 };
 
 pub const SIDEBAR_AND_RULE_WIDTH: f32 = 256.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
 
-// Sidebar.tsx opens the thread context menu at the invocation point. This
-// local slice exposes Archive only; unsupported thread actions are not faked.
-fn thread_context_menu(id: uuid::Uuid, row: Widget, archive: impl Fn() + 'static) -> Widget {
-    let menu = MenuController::new();
-    let focus = FocusNode::new();
-    let dismiss = menu.clone();
-    let archive = Rc::new(archive);
-    let popup = RawMenuAnchor::new(menu, move |_, layout| {
-        let width = 168.0;
-        let height = 38.0;
-        let margin = 4.0;
-        let position = layout.position.unwrap_or(Offset::ZERO);
-        let x = (layout.anchor_rect.origin.x + position.x).clamp(
-            margin,
-            (layout.overlay_size.width - width - margin).max(margin),
-        );
-        let y = (layout.anchor_rect.origin.y + position.y).clamp(
-            margin,
-            (layout.overlay_size.height - height - margin).max(margin),
-        );
-        let choose = archive.clone();
-        let close = dismiss.clone();
-        let command = Button::new("Archive")
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Ghost)
-                    .fixed_size(Size::new(width - 10.0, 28.0))
-                    .padding(EdgeInsets::symmetric(8.0, 0.0))
-                    .border_radius(4.0)
-                    .alignment(Alignment::CENTER_LEFT),
-            )
-            .on_click(move || {
-                close.close();
-                choose();
-            });
-        let panel = Container::new()
-            .width(width)
-            .height(height)
-            .padding(EdgeInsets::all(4.0))
-            .decoration(
-                BoxDecoration::new()
-                    .color(white_color())
-                    .border(Border::new(1.0, rule_color()))
-                    .border_radius(BorderRadius::circular(8.0)),
-            )
-            .child(command);
-        let click_outside = dismiss.clone();
-        let panel = TapRegion::new(panel)
-            .group_id(layout.tap_region_group_id.clone())
-            .on_tap_outside(move |_| click_outside.close());
-        Stack::new([Positioned::new(panel).left(x).top(y).width(width)]).into()
-    })
-    .child(Focus::new(row).node(focus.clone()))
-    .child_focus_node(focus)
-    .builder(|_, menu, row| {
-        let menu = menu.clone();
-        Listener::new(row.expect("thread row"))
-            .behavior(HitTestBehavior::Opaque)
-            .on_pointer_down(move |event| {
-                if event.button == Some(SECONDARY_POINTER_BUTTON) {
-                    menu.open(Some(event.local_position));
-                }
-            })
-            .into()
-    });
-    Widget::from(popup).with_key(format!("thread-context-{id}").as_str())
-}
-
 pub fn draft(
     sidebar_open: bool,
     project: Option<String>,
     project_icon: Option<incular::image::ImageHandle>,
-    history: Vec<ThreadSummary>,
+    history: Rc<[thread_list::Row]>,
+    shelves: thread_rows::Shown,
     messages: Results,
     selected: Option<Conversation>,
     jump: Option<Jump>,
@@ -109,7 +40,6 @@ pub fn draft(
     saved_input: Option<crate::composer_drafts::Editor>,
     pane: Pane,
     rename: impl Fn(uuid::Uuid, &str) + 'static,
-    archive_thread: impl Fn(uuid::Uuid) + 'static,
     open_find: impl Fn() + 'static,
     history_error: Option<String>,
     search: Search,
@@ -128,13 +58,12 @@ pub fn draft(
     let start_here = Rc::new(start_here);
     let selected = selected.map(Rc::new);
     let rename = Rc::new(rename);
-    let archive = Rc::new(archive_thread);
     let header_rename = rename.clone();
     let saved_title = selected.as_ref().map(|turn| {
         history
             .iter()
-            .find(|row| row.id == turn.id)
-            .map(|row| row.title.clone())
+            .find(|row| row.id() == turn.id)
+            .map(|row| row.title().to_owned())
             .unwrap_or_else(|| {
                 turn.prompt
                     .trim()
@@ -162,29 +91,29 @@ pub fn draft(
     let rendered_query = search.query();
     let sidebar_settings = open_settings.clone();
     let agents = pane.chat.clone();
+    let selected_id = selected.as_ref().map(|turn| turn.id);
     let sidebar = Widget::stateful_builder(search.revision(), move |_| {
         let active = search.active();
-        let matching = if active {
-            sidebar_search::matching_threads(&history, &search.query())
+        let mut rows = if active {
+            sidebar_search::matching_threads(&history, thread_list::Row::title, &search.query())
         } else {
-            history.iter().collect::<Vec<_>>()
-        };
+            Vec::new()
+        }
+        .into_iter()
+        .map(|row| (row, None))
+        .collect::<Vec<_>>();
         let lookup = if rendered_query == search.query() {
             &messages
         } else {
             &Results::Idle
         };
-        let mut rows = matching
-            .into_iter()
-            .map(|row| (row, None))
-            .collect::<Vec<_>>();
-        let mut ids = rows.iter().map(|(thread, _)| thread.id).collect::<Vec<_>>();
+        let mut ids = rows.iter().map(|(row, _)| row.id()).collect::<Vec<_>>();
         if active && let Results::Ready(hits) = lookup {
             for hit in hits {
                 if !ids.contains(&hit.thread_id)
-                    && let Some(row) = history.iter().find(|row| row.id == hit.thread_id)
+                    && let Some(row) = history.iter().find(|row| row.id() == hit.thread_id)
                 {
-                    ids.push(row.id);
+                    ids.push(row.id());
                     rows.push((row, Some(hit)));
                 }
             }
@@ -196,155 +125,74 @@ pub fn draft(
         };
         let message_rows = rows
             .iter()
-            .filter_map(|(row, hit)| hit.map(|hit| (row.id, hit.clone())))
+            .filter_map(|(row, hit)| hit.map(|hit| (row.id(), hit.clone())))
             .collect::<std::collections::HashMap<_, _>>();
-        let mut threads = rows
-            .into_iter()
-            .map(|(thread, hit)| {
-                let id = thread.id;
-                if !active {
+        let body = if active {
+            search_results(
+                rows,
+                lookup,
+                highlighted,
+                &search,
+                &open_thread,
+                history_error.as_deref(),
+            )
+        } else {
+            let list = shelves.list(
+                &history,
+                |id| agents.activity(id),
+                |thread, content, height| {
+                    let id = thread.id();
                     let commit = rename.clone();
                     if let Some(input) =
                         title_editor.sidebar_editor(id, move |id, title| commit(id, title))
                     {
                         return input;
                     }
-                }
-                let open_thread = open_thread.clone();
-                let clear = search.clone();
-                let seed = hit.cloned().map(|hit| (hit, search.query()));
-                let content = if active {
-                    Widget::from(
-                        Text::new(&thread.title)
-                            .style(
-                                crate::typography::interface()
-                                    .font_size(14.0)
-                                    .color(ink_color()),
-                            )
-                            .max_lines(Some(1))
-                            .overflow(TextOverflow::Ellipsis),
-                    )
-                } else {
-                    Text::new(&thread.title)
-                        .style(
-                            crate::typography::interface()
-                                .font_size(13.0)
-                                .color(ink_color()),
-                        )
-                        .max_lines(Some(1))
-                        .overflow(TextOverflow::Ellipsis)
-                        .into()
-                };
-                let content = if let Some(hit) = hit {
-                    let speaker = match hit.source {
-                        MessageSource::User => "You",
-                        MessageSource::Assistant => "Agent",
+                    let open_thread = open_thread.clone();
+                    let status = agents.activity(id).map(|it| activity_style(it).0);
+                    let current = selected_id == Some(id);
+                    let button = Widget::from(
+                        Button::with_child(format!("Open thread: {}", thread.title()), content)
+                            .style(row_style(height, current))
+                            .on_click(move || open_thread(id, None)),
+                    );
+                    let button = match status {
+                        Some(status) => button.accessibility_description(status),
+                        None => button,
                     };
-                    Column::new(vec![
-                        content,
-                        Text::new(format!("{speaker}: {}", hit.snippet))
-                            .style(
-                                crate::typography::interface()
-                                    .font_size(12.0)
-                                    .color(muted_color()),
-                            )
-                            .max_lines(Some(1))
-                            .overflow(TextOverflow::Ellipsis)
-                            .into(),
-                    ])
-                    .main_axis_size(MainAxisSize::Min)
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .into()
-                } else {
-                    content
-                };
-                let activity = agents.activity(id);
-                let content = match activity {
-                    Some(activity) => Row::new([
-                        Widget::from(Expanded::new(content)),
-                        activity_mark(activity),
-                    ])
-                    .spacing(6.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .into(),
-                    None => content,
-                };
-                let button = Button::with_child(format!("Open thread: {}", thread.title), content)
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .height(if hit.is_some() {
-                                48.0
-                            } else if active {
-                                36.0
-                            } else {
-                                32.0
-                            })
-                            .border_radius(6.0)
-                            .background(if highlighted == Some(id) {
-                                crate::theme::rgba(236, 236, 239, 255)
-                            } else {
-                                page_color()
-                            })
-                            .padding(EdgeInsets::symmetric(if active { 10.0 } else { 16.0 }, 0.0))
-                            .alignment(Alignment::CENTER_LEFT),
-                    )
-                    .on_click(move || {
-                        clear.reset();
-                        open_thread(id, seed.clone());
-                    });
-                let button = match activity {
-                    Some(activity) => {
-                        Widget::from(button).accessibility_description(activity_style(activity).0)
-                    }
-                    None => button.into(),
-                };
-                if active {
-                    let hover = search.clone();
-                    incular::widgets::MouseRegion::new(button)
-                        .opaque(false)
-                        .on_enter(move |_| hover.highlight(id))
-                        .into()
-                } else {
-                    let archive = archive.clone();
-                    thread_context_menu(
-                        id,
-                        title_editor.sidebar_action(id, &thread.title, button),
-                        move || archive(id),
-                    )
-                }
-            })
-            .collect::<Vec<Widget>>();
-        if active && threads.is_empty() {
-            threads.push(
-                Container::new()
-                    .padding(EdgeInsets::symmetric(8.0, 24.0))
-                    .alignment(Alignment::CENTER)
-                    .child(label(
-                        match lookup {
-                            Results::Pending => "Searching thread messages…",
-                            Results::Failed => "Couldn't search thread messages",
-                            _ => "No threads found",
-                        },
-                        12.0,
-                        FontWeight::W400,
-                        muted_color(),
-                    ))
-                    .into(),
+                    title_editor.sidebar_action(id, thread.title(), button)
+                },
             );
-        }
-        if let Some(error) = &history_error {
-            threads.push(label(error, 12.0, FontWeight::W400, muted_color()));
-        }
+            match &history_error {
+                Some(error) => Column::new([
+                    Widget::from(
+                        Container::new()
+                            .padding(EdgeInsets::symmetric(18.0, 4.0))
+                            .child(crate::git_commit_dialog::paragraph(error, 12.0, false)),
+                    ),
+                    Expanded::new(list).into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into(),
+                None => list,
+            }
+        };
         let choose_thread = open_thread.clone();
         let search_title_editor = title_editor.clone();
         let query = search.query();
+        let mut controls = vec![shelves.filter_control(&history)];
+        controls.extend(
+            add_project
+                .clone()
+                .map(|add| sidebar_control("Add project", "folder-plus", add)),
+        );
+        controls.push(sidebar_control(
+            "New thread",
+            "square-pen",
+            new_thread.clone(),
+        ));
         sidebar(
-            project.as_deref(),
-            project_icon.clone(),
-            add_project.clone(),
-            Some(new_thread.clone()),
-            sidebar_settings.clone(),
+            controls,
             Some(sidebar_search::field(
                 search.clone(),
                 ids,
@@ -359,7 +207,8 @@ pub fn draft(
                     );
                 },
             )),
-            threads,
+            body,
+            sidebar_settings.clone(),
             archive_notice.clone(),
         )
     });
@@ -770,6 +619,124 @@ fn send_error(message: &str) -> Widget {
 }
 
 /// A dot and a word at the end of a sidebar row (resolveThreadStatusPill).
+fn row_style(height: f32, current: bool) -> ButtonStyle {
+    let style = ButtonStyle::new()
+        .variant(ButtonVariant::Ghost)
+        .height(height)
+        .border_radius(8.0)
+        .padding(EdgeInsets::symmetric(10.0, 0.0))
+        .alignment(Alignment::CENTER_LEFT);
+    if current {
+        style.background(white_color()).border_color(rule_color())
+    } else {
+        style.background(Color::TRANSPARENT)
+    }
+}
+
+/// Titles that match, then threads whose messages do.
+fn search_results(
+    rows: Vec<(&thread_list::Row, Option<&MessageHit>)>,
+    lookup: &Results,
+    highlighted: Option<uuid::Uuid>,
+    search: &Search,
+    open: &(impl Fn(uuid::Uuid, Option<(MessageHit, String)>) + Clone + 'static),
+    error: Option<&str>,
+) -> Widget {
+    let line = |words: String, size: f32, color: Color| {
+        Widget::from(
+            Text::new(words)
+                .style(crate::typography::interface().font_size(size).color(color))
+                .max_lines(Some(1))
+                .overflow(TextOverflow::Ellipsis),
+        )
+    };
+    let mut list = rows
+        .into_iter()
+        .map(|(row, hit)| {
+            let id = row.id();
+            let title = Row::new([
+                Widget::from(Expanded::new(line(
+                    row.title().to_owned(),
+                    14.0,
+                    ink_color(),
+                ))),
+                line(row.project.clone(), 12.0, muted_color()),
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center);
+            let content = match hit {
+                Some(hit) => {
+                    let speaker = match hit.source {
+                        MessageSource::User => "You",
+                        MessageSource::Assistant => "Agent",
+                    };
+                    Column::new([
+                        Widget::from(title),
+                        line(format!("{speaker}: {}", hit.snippet), 12.0, muted_color()),
+                    ])
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .into()
+                }
+                None => title.into(),
+            };
+            let seed = hit.cloned().map(|hit| (hit, search.query()));
+            let (open, clear, hover) = (open.clone(), search.clone(), search.clone());
+            let button = Button::with_child(format!("Open thread: {}", row.title()), content)
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(if hit.is_some() { 48.0 } else { 36.0 })
+                        .border_radius(8.0)
+                        .background(if highlighted == Some(id) {
+                            crate::theme::rgba(236, 236, 239, 255)
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .padding(EdgeInsets::symmetric(10.0, 0.0))
+                        .alignment(Alignment::CENTER_LEFT),
+                )
+                .on_click(move || {
+                    clear.reset();
+                    open(id, seed.clone());
+                });
+            incular::widgets::MouseRegion::new(button)
+                .opaque(false)
+                .on_enter(move |_| hover.highlight(id))
+                .into()
+        })
+        .collect::<Vec<Widget>>();
+    if list.is_empty() {
+        list.push(
+            Container::new()
+                .padding(EdgeInsets::symmetric(8.0, 24.0))
+                .alignment(Alignment::CENTER)
+                .child(label(
+                    match lookup {
+                        Results::Pending => "Searching thread messages…",
+                        Results::Failed => "Couldn't search thread messages",
+                        _ => "No threads found",
+                    },
+                    12.0,
+                    FontWeight::W400,
+                    muted_color(),
+                ))
+                .into(),
+        );
+    }
+    list.extend(error.map(|error| crate::git_commit_dialog::paragraph(error, 12.0, false)));
+    SingleChildScrollView::new(
+        Container::new()
+            .padding(EdgeInsets::symmetric(8.0, 0.0))
+            .child(
+                Column::new(list)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            ),
+    )
+    .into()
+}
+
 fn activity_style(activity: Activity) -> (&'static str, Color, Color) {
     match activity {
         Activity::PendingApproval => (
@@ -798,24 +765,6 @@ fn activity_style(activity: Activity) -> (&'static str, Color, Color) {
             crate::theme::rgba(251, 44, 54, 255),
         ),
     }
-}
-
-fn activity_mark(activity: Activity) -> Widget {
-    let (words, ink, dot) = activity_style(activity);
-    Row::new([
-        Widget::from(
-            Container::new().width(6.0).height(6.0).decoration(
-                BoxDecoration::new()
-                    .color(dot)
-                    .border_radius(BorderRadius::circular(3.0)),
-            ),
-        ),
-        label(words, 10.0, FontWeight::W400, ink),
-    ])
-    .spacing(4.0)
-    .main_axis_size(MainAxisSize::Min)
-    .cross_axis_alignment(CrossAxisAlignment::Center)
-    .into()
 }
 
 fn centered(text: &str, size: f32, weight: FontWeight) -> Widget {

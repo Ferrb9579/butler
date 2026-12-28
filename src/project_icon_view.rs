@@ -2,6 +2,7 @@
 use incular::{image::ImageHandle, prelude::*};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -68,6 +69,53 @@ impl Lookup {
             );
         }
         state.icon.clone()
+    }
+}
+
+/// The icons of every listed project, each looked up once.
+#[derive(Clone)]
+pub struct Icons {
+    found: Rc<RefCell<HashMap<PathBuf, Option<ImageHandle>>>>,
+    changed: Signal<u64>,
+}
+
+impl Default for Icons {
+    fn default() -> Self {
+        Self {
+            found: Default::default(),
+            changed: Signal::new(0),
+        }
+    }
+}
+
+impl Icons {
+    pub fn poll<'a>(
+        &self,
+        cx: &incular::runtime::BuildContext,
+        roots: impl Iterator<Item = &'a PathBuf>,
+    ) -> HashMap<PathBuf, ImageHandle> {
+        self.changed.get();
+        for root in roots {
+            if self.found.borrow().contains_key(root) {
+                continue;
+            }
+            self.found.borrow_mut().insert(root.clone(), None);
+            let (icons, root, read) = (self.clone(), root.clone(), root.clone());
+            cx.spawn_blocking(
+                move || crate::project_favicon::bitmap(&read),
+                move |result, _| {
+                    if let Some(icon) = result.ok().flatten() {
+                        icons.found.borrow_mut().insert(root, Some(icon));
+                        icons.changed.set(icons.changed.get().wrapping_add(1));
+                    }
+                },
+            );
+        }
+        self.found
+            .borrow()
+            .iter()
+            .filter_map(|(root, icon)| Some((root.clone(), icon.clone()?)))
+            .collect()
     }
 }
 

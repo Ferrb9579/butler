@@ -3097,10 +3097,7 @@ fn short_action(text: &str, click: impl Fn() + 'static) -> Widget {
                 .background(page_color())
                 .foreground(ink_color())
                 .variant(ButtonVariant::Ghost)
-                .text_style(
-                    crate::typography::interface()
-                        .font_size(14.0),
-                ),
+                .text_style(crate::typography::interface().font_size(14.0)),
         )
         .on_click(click)
         .into()

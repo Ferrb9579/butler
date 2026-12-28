@@ -737,8 +737,7 @@ impl Lookup {
         &self,
         cx: &incular::runtime::BuildContext,
         store: Option<&ThreadStore>,
-        workspace: &Workspace,
-        history: &[butler::threads::ThreadSummary],
+        history: &[crate::thread_list::Row],
         query: String,
         history_revision: u64,
     ) -> Results {
@@ -746,8 +745,8 @@ impl Lookup {
             .iter()
             .take(MAX_CANDIDATES)
             .map(|row| Candidate {
-                id: row.id,
-                workspace: workspace.clone(),
+                id: row.id(),
+                workspace: row.thread.workspace.clone(),
             })
             .collect();
         self.poll_candidates(cx, store, candidates, query, history_revision, None)

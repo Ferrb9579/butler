@@ -1,6 +1,6 @@
 //! Durable conversation records. The workspace binding is validated on reopen.
 
-use crate::scratch::ScratchWorkspaces;
+use crate::{places::Place, scratch::ScratchWorkspaces};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -84,6 +84,15 @@ pub struct ThreadSummary {
 pub struct RecentThread {
     pub summary: ThreadSummary,
     pub workspace: Workspace,
+}
+
+/// One thread as the sidebar shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListedThread {
+    pub summary: ThreadSummary,
+    pub workspace: Workspace,
+    pub changed_at_millis: u64,
+    pub place: Place,
 }
 
 /// Archive metadata and its binding, available without opening a project.
@@ -426,7 +435,11 @@ impl ThreadStore {
         Ok(stored.conversation)
     }
 
-    fn lock(&self, id: Uuid) -> io::Result<File> {
+    pub(crate) fn state(&self) -> &Path {
+        &self.state
+    }
+
+    pub(crate) fn lock(&self, id: Uuid) -> io::Result<File> {
         let folder = self.folder();
         fs::create_dir_all(&folder)?;
         let lock = OpenOptions::new()
@@ -578,6 +591,37 @@ impl ThreadStore {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
                 Err(e) => return Err(e),
+            }
+        }
+        Ok(list)
+    }
+
+    /// Every active thread of these workspaces, latest change first.
+    pub fn listed(&self, workspaces: &[Workspace]) -> io::Result<Vec<ListedThread>> {
+        // A damaged file loses the arrangement, never the threads.
+        let places = self.places().unwrap_or_default();
+        let mut files = self.listed_records()?;
+        files.sort_unstable_by(|a, b| b.cmp(a));
+        let mut list = Vec::new();
+        for (changed, id) in files {
+            match self.load_record(id) {
+                Ok(Some(stored))
+                    if stored.archived_at_millis.is_none()
+                        && workspaces.contains(&stored.conversation.workspace) =>
+                {
+                    list.push(ListedThread {
+                        summary: ThreadSummary {
+                            id,
+                            title: stored.display_title(),
+                        },
+                        workspace: stored.conversation.workspace,
+                        changed_at_millis: epoch_millis(changed)?,
+                        place: places.get(&id).copied().unwrap_or_default(),
+                    });
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(list)

@@ -6,7 +6,6 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::threads::ThreadSummary;
 use icu_normalizer::{
     ComposingNormalizer, DecomposingNormalizer, properties::CanonicalCombiningClassMap,
 };
@@ -142,7 +141,11 @@ fn wrapped_highlight(ids: &[Uuid], selected: Option<Uuid>, forward: bool) -> Opt
 /// Exact names outrank words/prefixes; weak interior hits use a four-character
 /// minimum. Equal matches retain the store's recent-first order. No content,
 /// branch/PR metadata, fuzzy typo pass, or usage learning is represented here.
-pub fn matching_threads<'a>(history: &'a [ThreadSummary], query: &str) -> Vec<&'a ThreadSummary> {
+pub fn matching_threads<'a, T>(
+    history: &'a [T],
+    title: impl Fn(&T) -> &str,
+    query: &str,
+) -> Vec<&'a T> {
     let query = fold_query(query);
     if query.is_empty() {
         return Vec::new();
@@ -155,7 +158,7 @@ pub fn matching_threads<'a>(history: &'a [ThreadSummary], query: &str) -> Vec<&'
     let mut rows: Vec<_> = history
         .iter()
         .filter_map(|thread| {
-            title_score(&thread.title, &query, &tokens, optional_fillers)
+            title_score(title(thread), &query, &tokens, optional_fillers)
                 .map(|score| (thread, score))
         })
         .collect();
@@ -472,6 +475,7 @@ pub fn field(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::threads::ThreadSummary;
 
     fn thread(id: u128, title: &str) -> ThreadSummary {
         ThreadSummary {
@@ -481,7 +485,7 @@ mod tests {
     }
 
     fn titles<'a>(records: &'a [ThreadSummary], query: &str) -> Vec<&'a str> {
-        matching_threads(records, query)
+        matching_threads(records, |thread| &thread.title, query)
             .into_iter()
             .map(|thread| thread.title.as_str())
             .collect()
