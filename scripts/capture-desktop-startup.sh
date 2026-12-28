@@ -113,7 +113,7 @@ capture_one() (
   elif [[ "$name" == butler-project-reopened ]]; then
     await_text "$window" "$out/$name-startup.png" 'Parity[[:space:]]*Fixture'
   elif [[ "$name" == butler-relative-create ]]; then
-    await_text "$window" "$out/$name-startup.png" 'Relative Root' '244x62+0+104'
+    await_text "$window" "$out/$name-startup.png" 'Relative Root' '420x40+256+0'
   elif [[ "$name" == butler-created-project-reopened ]]; then
     await_new_project_workspace "$window" "$out/$name-startup.png"
   elif [[ "$name" == butler-thread-chooser ]]; then
@@ -1514,7 +1514,7 @@ capture_butler_relative_create() {
   [[ "$(cat -- "$registry")" == "$root" && ! -e "$requested" ]] || return 1
   # Confirm the disposable project's sidebar before clicking its folder-plus
   # icon (the 28 px header action at x=208, y=64 at this fixed width).
-  await_project_phrase "$window" "$prefix-workspace.png" '244x62+0+104' 'Relative Root' 11 >/dev/null || return 1
+  await_project_phrase "$window" "$prefix-workspace.png" '420x40+256+0' 'Relative Root' 7 >/dev/null || return 1
   xdotool windowfocus "$window" mousemove --window "$window" 208 64 click 1 || return 1
   click_project_control "$window" "$prefix-sources.png" '574x320+353+120' 'Local folder' 11 || return 1
   await_project_phrase "$window" "$prefix-starting.png" '430x112+362+127' 'Directories' 11 >/dev/null || return 1
