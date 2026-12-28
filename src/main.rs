@@ -8,6 +8,7 @@ mod assistant_markdown;
 mod branch_lookup;
 mod chat_markdown_view;
 mod composer_drafts;
+mod composer_menu;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_base_refs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -49,6 +50,7 @@ mod large_file_pane;
 mod local_keybindings;
 mod message_jump;
 mod message_search;
+mod pictures;
 mod popover;
 mod project_favicon;
 mod project_icon_view;
@@ -186,7 +188,7 @@ fn application_with_services(
     let clipboard_for_chat = details_clipboard.clone();
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
     let chat = agent_chat::Chat::new(state.clone(), profile.clone());
-    let composer_menus = agent_composer::Menus::default();
+    let composer_menus = agent_composer::Menus::new(state.clone());
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let settings_navigation = provider_settings::Navigation::new(
@@ -534,11 +536,15 @@ fn application_with_services(
                     provider_names.enabled(),
                     current.as_ref().map(|turn| turn.id),
                 );
+                composer_menus.commands.poll(cx);
                 let pane = {
                     let view = match &current {
                         Some(turn) => chat.view(turn),
                         None => chat.draft_view(),
                     };
+                    composer_menus
+                        .pictures
+                        .poll(cx, view.turns.iter().flat_map(|turn| &turn.images));
                     let available = chat.available();
                     let usable = !available.is_empty()
                         && (!view.locked || available.contains(&view.options.model.provider));
@@ -578,12 +584,24 @@ fn application_with_services(
                                     return;
                                 }
                                 let text = text.trim();
-                                if text.is_empty() {
+                                let owner = current.as_ref().map(|turn| turn.id);
+                                if agent_composer::typed_command(&chat, owner, text) {
+                                    clear();
                                     return;
                                 }
+                                let images = menus.pictures.take(owner);
+                                if text.is_empty() && images.is_empty() {
+                                    return;
+                                }
+                                let text = if text.is_empty() {
+                                    agent_composer::PICTURES_ONLY
+                                } else {
+                                    text
+                                };
+                                let kept = images.clone();
                                 let sent = match &current {
-                                    Some(turn) => chat.send(turn, text),
-                                    None => chat.begin(root.clone(), text),
+                                    Some(turn) => chat.send(turn, text, images),
+                                    None => chat.begin(root.clone(), text, images),
                                 };
                                 match sent {
                                     Ok(turn) => {
@@ -598,6 +616,7 @@ fn application_with_services(
                                         saved(turn);
                                     }
                                     Err(cause) => {
+                                        menus.pictures.restore(owner, kept);
                                         error.set(Some(format!("Could not send: {cause}")));
                                     }
                                 }
@@ -609,6 +628,15 @@ fn application_with_services(
                             current.as_ref().map(|turn| turn.id),
                             &view,
                             &input,
+                            project.as_ref().map(|project| project.root.clone()),
+                            Rc::new({
+                                let editor = saved_input.clone();
+                                move |text: &str| {
+                                    if let Some(editor) = &editor {
+                                        editor.changed(text);
+                                    }
+                                }
+                            }),
                             submit,
                         )
                     });
@@ -1187,9 +1215,8 @@ fn application_with_services(
                         return;
                     }
                     if archive_chat.running(id) {
-                        archive_error.set(Some(
-                            "Cannot archive while the provider is active.".into(),
-                        ));
+                        archive_error
+                            .set(Some("Cannot archive while the provider is active.".into()));
                         return;
                     }
                     archive_chat.close(id);

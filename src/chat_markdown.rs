@@ -93,7 +93,10 @@ pub fn plain_text(spans: &[Span]) -> String {
 enum Open {
     Root,
     Quote(Option<Alert>),
-    List { start: Option<u64>, items: Vec<ListItem> },
+    List {
+        start: Option<u64>,
+        items: Vec<ListItem>,
+    },
     Item(Option<bool>),
 }
 
@@ -285,9 +288,11 @@ impl Tree {
             Tag::CodeBlock(kind) => {
                 self.flush();
                 let language = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        info.split_whitespace().next().unwrap_or_default().to_owned()
-                    }
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.code = Some((language, String::new()));
@@ -367,7 +372,10 @@ impl Tree {
         while self.frames.len() > 1 {
             self.close();
         }
-        self.frames.pop().map(|frame| frame.blocks).unwrap_or_default()
+        self.frames
+            .pop()
+            .map(|frame| frame.blocks)
+            .unwrap_or_default()
     }
 }
 
@@ -413,10 +421,14 @@ mod tests {
                 text: "fn a() {}".into()
             }
         );
-        assert!(matches!(&items[1].blocks[1], Block::List { start: None, items }
-            if items[0].checked == Some(true)));
-        assert!(matches!(&blocks[3], Block::Quote { alert: Some(Alert::Warning), blocks }
-            if blocks == &[Block::Paragraph(vec![text("Careful")])]));
+        assert!(
+            matches!(&items[1].blocks[1], Block::List { start: None, items }
+            if items[0].checked == Some(true))
+        );
+        assert!(
+            matches!(&blocks[3], Block::Quote { alert: Some(Alert::Warning), blocks }
+            if blocks == &[Block::Paragraph(vec![text("Careful")])])
+        );
         assert_eq!(blocks[4], Block::Rule);
     }
 

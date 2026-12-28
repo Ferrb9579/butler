@@ -73,7 +73,10 @@ impl AgentSession {
         process.process_group(0);
         let protocol: Box<dyn Protocol> = match provider {
             Provider::Claude => {
-                process.args(claude::arguments(&config, &uuid::Uuid::new_v4().to_string()));
+                process.args(claude::arguments(
+                    &config,
+                    &uuid::Uuid::new_v4().to_string(),
+                ));
                 process.env("CLAUDE_CODE_ENTRYPOINT", "sdk-rs");
                 process.env_remove("CLAUDECODE");
                 Box::new(Claude::default())

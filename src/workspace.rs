@@ -466,16 +466,12 @@ pub fn draft(
                                 let input = input.clone();
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 let geometry = input.geometry.clone();
-                                let menus = pane.menus.clone();
                                 let composer = crate::saved_composer::view(
                                     title,
                                     input.controller.clone(),
                                     Some(input.focus.clone()),
                                     pane.controls.clone(),
-                                    move |text| {
-                                        input.changed(text);
-                                        menus.typed();
-                                    },
+                                    move |text| input.changed(text),
                                 );
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 let composer = if measure_composer {
@@ -487,13 +483,11 @@ pub fn draft(
                                 if let Some(error) = &pane.error {
                                     parts.push(send_error(error));
                                 }
-                                parts.extend([
-                                    composer,
-                                    space(crate::saved_composer::BOTTOM_INSET),
-                                ]);
+                                parts
+                                    .extend([composer, space(crate::saved_composer::BOTTOM_INSET)]);
                                 Column::new(parts)
-                                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                                .into()
+                                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                    .into()
                             } else {
                                 body
                             };
@@ -671,7 +665,7 @@ fn composer(
             menus.draft.clone(),
             Some(menus.draft_focus.clone()),
             Some(controls.clone()),
-            move |_| menus.typed(),
+            |_| {},
         ));
         return Column::new(parts)
             .main_axis_size(MainAxisSize::Min)
@@ -727,12 +721,11 @@ fn send_error(message: &str) -> Widget {
     Container::new()
         .padding(EdgeInsets::only(4.0, 0.0, 4.0, 8.0))
         .child(
-            Text::new(message)
-                .style(
-                    crate::typography::interface()
-                        .font_size(13.0)
-                        .color(crate::ui::DESTRUCTIVE),
-                ),
+            Text::new(message).style(
+                crate::typography::interface()
+                    .font_size(13.0)
+                    .color(crate::ui::DESTRUCTIVE),
+            ),
         )
         .into()
 }
@@ -866,10 +859,14 @@ fn transcript(
                 assistant_message(body, active)
             }
         };
-        messages.extend([space(16.0), row(prompt.as_str(), MessageSource::User)]);
         let activity = index
             .checked_sub(pane.view.first_exchange)
             .and_then(|index| pane.view.turns.get(index));
+        messages.push(space(16.0));
+        if let Some(pictures) = activity.and_then(|turn| pane.menus.pictures.sent(&turn.images)) {
+            messages.extend([pictures, space(8.0)]);
+        }
+        messages.push(row(prompt.as_str(), MessageSource::User));
         // Find marks text in the saved reply, so its target is shown plain.
         let found = jump.is_some_and(|jump| {
             jump.target()
@@ -887,7 +884,8 @@ fn transcript(
                     root,
                     clipboard: &pane.clipboard,
                 };
-                let rows = crate::agent_timeline::rows(&context, activity, &pane.view, index == last);
+                let rows =
+                    crate::agent_timeline::rows(&context, activity, &pane.view, index == last);
                 for row in rows {
                     messages.extend([
                         space(12.0),
@@ -898,10 +896,7 @@ fn transcript(
                     ]);
                 }
             }
-            _ => messages.extend([
-                space(12.0),
-                row(reply.as_str(), MessageSource::Assistant),
-            ]),
+            _ => messages.extend([space(12.0), row(reply.as_str(), MessageSource::Assistant)]),
         }
     }
     messages.extend(

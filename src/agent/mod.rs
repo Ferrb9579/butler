@@ -4,10 +4,11 @@
 //! Agent Client Protocol. Behaviour follows the T3 Code v0.1.11 adapters in
 //! apps/server/src/orchestration-v2/Adapters.
 
+mod acp;
 pub mod catalog;
 mod claude;
 mod codex;
-mod acp;
+pub mod commands;
 pub mod error;
 pub mod program;
 mod protocol;

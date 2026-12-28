@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod archive_undo;
+pub mod attachments;
 pub mod changed_file_kind;
 pub mod chat_markdown;
 pub mod clone_runner;

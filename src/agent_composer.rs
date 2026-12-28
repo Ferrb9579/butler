@@ -5,7 +5,9 @@
 
 use crate::{
     agent_chat::{Asked, Chat, ThreadView},
+    composer_menu::{CommandMenu, Scope},
     empty_workspace::{INK, MUTED, RULE, WHITE},
+    pictures::Pictures,
     popover,
     settings_icons::{compose_send, icon, provider_brand},
     typography,
@@ -24,6 +26,7 @@ use incular::{
 };
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
 };
 use uuid::Uuid;
@@ -46,6 +49,8 @@ pub struct Menus {
     pub draft: TextEditingController,
     pub draft_focus: FocusNode,
     pub error: Signal<Option<String>>,
+    pub pictures: Pictures,
+    pub commands: CommandMenu,
     follow: Rc<RefCell<Option<(Uuid, Follow)>>>,
 }
 
@@ -113,6 +118,32 @@ pub struct Pane {
 }
 
 impl Menus {
+    pub fn new(profile: Option<PathBuf>) -> Self {
+        let error = Signal::new(None);
+        Self {
+            model: MenuController::new(),
+            access: MenuController::new(),
+            provider: Signal::new(None),
+            older: Signal::new(false),
+            search: TextEditingController::new(),
+            typed: Signal::new(0),
+            draft: TextEditingController::new(),
+            draft_focus: FocusNode::new(),
+            pictures: Pictures::new(profile, error.clone()),
+            commands: CommandMenu::default(),
+            error,
+            follow: Rc::default(),
+        }
+    }
+
+    fn open_models(&self) {
+        self.provider.set(None);
+        self.older.set(false);
+        self.search.clear();
+        self.typed();
+        self.model.open(None);
+    }
+
     /// The scroll position belongs to one thread; another starts at its end.
     pub fn follow(&self, thread: Option<Uuid>, jumping: bool) -> Follow {
         let Some(thread) = thread else {
@@ -140,31 +171,47 @@ impl Menus {
     }
 }
 
-impl Default for Menus {
-    fn default() -> Self {
-        Self {
-            model: MenuController::new(),
-            access: MenuController::new(),
-            provider: Signal::new(None),
-            older: Signal::new(false),
-            search: TextEditingController::new(),
-            typed: Signal::new(0),
-            draft: TextEditingController::new(),
-            draft_focus: FocusNode::new(),
-            error: Signal::new(None),
-            follow: Rc::default(),
-        }
-    }
-}
-
 /// What `saved_composer::view` needs to become a working composer.
 #[derive(Clone)]
 pub struct Controls {
     pub placeholder: &'static str,
-    pub banner: Option<Widget>,
+    /// Suggestions, questions and pictures over the message.
+    pub banner: Vec<Widget>,
     pub leading: Vec<Widget>,
     pub primary: Widget,
     pub submit: Rc<dyn Fn()>,
+    /// Sees each key first; `true` means that it was used.
+    pub keys: Rc<dyn Fn(&KeyboardEvent) -> bool>,
+    /// Runs after each edit of the text.
+    pub edited: Rc<dyn Fn()>,
+    pub pictures: Pictures,
+    pub owner: Option<Uuid>,
+}
+
+/// Sent in place of text when a message holds only pictures.
+pub const PICTURES_ONLY: &str = "Please look at the attached picture.";
+
+/// `/plan`, `/default` and `/clear` as the whole message change the thread
+/// instead of being sent.
+pub fn typed_command(chat: &Chat, thread: Option<Uuid>, text: &str) -> bool {
+    let interaction = match text {
+        "/plan" => InteractionMode::Plan,
+        "/default" => InteractionMode::Default,
+        "/clear" => {
+            return match thread {
+                Some(thread) if !chat.running(thread) => {
+                    chat.fresh_session(thread);
+                    true
+                }
+                _ => false,
+            };
+        }
+        _ => return false,
+    };
+    let mut options = chat.options(thread);
+    options.interaction = interaction;
+    chat.set_options(thread, options);
+    true
 }
 
 pub fn brand(provider: Provider) -> &'static str {
@@ -215,11 +262,91 @@ pub fn controls(
     thread: Option<Uuid>,
     view: &ThreadView,
     input: &TextEditingController,
+    root: Option<PathBuf>,
+    changed: Rc<dyn Fn(&str)>,
     submit: Rc<dyn Fn()>,
 ) -> Controls {
     let change: Rc<dyn Fn(TurnOptions)> = {
         let chat = chat.clone();
         Rc::new(move |options| chat.set_options(thread, options))
+    };
+    let scope = Scope {
+        input: input.clone(),
+        provider: view.options.model.provider,
+        root,
+        started: thread.is_some_and(|thread| !view.running && chat.has_session(thread)),
+        changed: {
+            let menus = menus.clone();
+            Rc::new(move |text| {
+                changed(text);
+                menus.typed();
+            })
+        },
+        pick_model: {
+            let menus = menus.clone();
+            Rc::new(move || menus.open_models())
+        },
+        fresh_session: {
+            let chat = chat.clone();
+            Rc::new(move || {
+                if let Some(thread) = thread {
+                    chat.fresh_session(thread);
+                }
+            })
+        },
+    };
+    let suggestions = {
+        let (menus, scope) = (menus.clone(), scope.clone());
+        Builder::new(move |_| {
+            menus.typed.get();
+            menus
+                .commands
+                .view(&scope)
+                .unwrap_or_else(|| SizedBox::shrink().into())
+        })
+    };
+    let mut banner: Vec<Widget> = vec![suggestions.into()];
+    banner.extend(
+        view.asked
+            .as_ref()
+            .zip(thread)
+            .map(|(asked, thread)| questions(chat, thread, asked)),
+    );
+    banner.extend(menus.pictures.strip(thread));
+    let edited = {
+        let (menus, scope) = (menus.clone(), scope.clone());
+        Rc::new(move || {
+            menus.commands.edited(&scope);
+            menus.typed();
+        })
+    };
+    let keys = {
+        let menus = menus.clone();
+        Rc::new(move |event: &KeyboardEvent| {
+            if !event.state.is_down() {
+                return false;
+            }
+            let command = if cfg!(target_os = "macos") {
+                event.modifiers.meta()
+            } else {
+                event.modifiers.ctrl()
+            };
+            if command && event.code == Code::KeyV {
+                menus.pictures.paste(thread);
+                return false;
+            }
+            menus.commands.key(&scope, &event.key)
+        })
+    };
+    let attach = {
+        let pictures = menus.pictures.clone();
+        chip(
+            "Attach pictures",
+            vec![icon("paperclip", 16.0, MUTED)],
+            move || {
+                pictures.pick(thread);
+            },
+        )
     };
     Controls {
         placeholder: if view.asked.is_some() {
@@ -227,17 +354,18 @@ pub fn controls(
         } else {
             "Ask anything..."
         },
-        banner: view
-            .asked
-            .as_ref()
-            .zip(thread)
-            .map(|(asked, thread)| questions(chat, thread, asked)),
+        banner,
         leading: vec![
+            attach,
             model_picker(chat, menus, view, change.clone()),
             access_picker(menus, &view.options, change),
         ],
         primary: primary(chat, menus, thread, view, input, submit.clone()),
         submit,
+        keys,
+        edited,
+        pictures: menus.pictures.clone(),
+        owner: thread,
     }
 }
 
@@ -267,13 +395,12 @@ fn model_picker(
         .join(", ");
     let anchor = {
         let menus = menus.clone();
-        let toggle = popover::toggle(&menus.model);
         chip(&label, trigger, move || {
-            menus.provider.set(None);
-            menus.older.set(false);
-            menus.search.clear();
-            menus.typed();
-            toggle();
+            if menus.model.is_open() {
+                menus.model.close();
+            } else {
+                menus.open_models();
+            }
         })
     };
     let options = view.options.clone();
@@ -283,33 +410,28 @@ fn model_picker(
         chat.available()
     };
     let state = menus.clone();
-    popover::above(
-        &menus.model,
-        Size::new(520.0, 412.0),
-        anchor,
-        move || {
-            let options = options.clone();
-            let providers = providers.clone();
-            let change = change.clone();
-            let state = state.clone();
-            Builder::new(move |_| {
-                let shown = state.provider.get().unwrap_or(options.model.provider);
-                Row::new([
-                    provider_rail(&providers, shown, &state),
-                    Container::new().width(1.0).color(RULE).into(),
-                    Expanded::new(model_list(shown, &options, &state, &change)).into(),
-                    Container::new().width(1.0).color(RULE).into(),
-                    SizedBox::new()
-                        .width(172.0)
-                        .child(traits(&options, &change))
-                        .into(),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .into()
-            })
+    popover::above(&menus.model, Size::new(520.0, 412.0), anchor, move || {
+        let options = options.clone();
+        let providers = providers.clone();
+        let change = change.clone();
+        let state = state.clone();
+        Builder::new(move |_| {
+            let shown = state.provider.get().unwrap_or(options.model.provider);
+            Row::new([
+                provider_rail(&providers, shown, &state),
+                Container::new().width(1.0).color(RULE).into(),
+                Expanded::new(model_list(shown, &options, &state, &change)).into(),
+                Container::new().width(1.0).color(RULE).into(),
+                SizedBox::new()
+                    .width(172.0)
+                    .child(traits(&options, &change))
+                    .into(),
+            ])
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
-        },
-    )
+        })
+        .into()
+    })
 }
 
 fn provider_rail(providers: &[Provider], shown: Provider, menus: &Menus) -> Widget {
@@ -367,12 +489,9 @@ fn model_list(
         .iter()
         .filter(|model| model.provider == provider && matches(model, &query));
     let row = |model: &'static Model| -> Widget {
-        let selected =
-            options.model.provider == model.provider && options.model.model == model.id;
+        let selected = options.model.provider == model.provider && options.model.model == model.id;
         let (options, change) = (options.clone(), change.clone());
-        let mut line = vec![
-            Expanded::new(text(model.name, 14.0, FontWeight::W400, INK)).into(),
-        ];
+        let mut line = vec![Expanded::new(text(model.name, 14.0, FontWeight::W400, INK)).into()];
         if selected {
             line.push(icon("check", 14.0, INK));
         }
@@ -457,12 +576,9 @@ fn model_list(
             .padding(EdgeInsets::symmetric(12.0, 0.0))
             .alignment(Alignment::CENTER_LEFT)
             .child(
-                Row::new([
-                    icon("search", 14.0, MUTED),
-                    Expanded::new(field).into(),
-                ])
-                .spacing(8.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
+                Row::new([icon("search", 14.0, MUTED), Expanded::new(field).into()])
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
             )
             .into(),
         Widget::from(Container::new().height(1.0).color(RULE)),
@@ -491,9 +607,7 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
     };
     let row = |label: &str, detail: Option<&str>, selected: bool, next: TurnOptions| -> Widget {
         let change = change.clone();
-        let mut line = vec![
-            Expanded::new(text(label, 13.0, FontWeight::W400, INK)).into(),
-        ];
+        let mut line = vec![Expanded::new(text(label, 13.0, FontWeight::W400, INK)).into()];
         if selected {
             line.push(icon("check", 14.0, INK));
         } else if let Some(detail) = detail {
@@ -563,11 +677,7 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
     .into()
 }
 
-fn access_picker(
-    menus: &Menus,
-    options: &TurnOptions,
-    change: Rc<dyn Fn(TurnOptions)>,
-) -> Widget {
+fn access_picker(menus: &Menus, options: &TurnOptions, change: Rc<dyn Fn(TurnOptions)>) -> Widget {
     let mode = options.runtime;
     let anchor = chip(
         &format!("Permissions: {}", mode.label()),
@@ -674,7 +784,11 @@ fn stop(chat: &Chat, thread: Uuid, stopping: bool) -> Widget {
     let chat = chat.clone();
     let press: Rc<dyn Fn()> = Rc::new(move || chat.stop(thread));
     round(
-        if stopping { "Stopping" } else { "Stop generation" },
+        if stopping {
+            "Stopping"
+        } else {
+            "Stop generation"
+        },
         Color {
             alpha: if stopping { 147 } else { 230 },
             ..DESTRUCTIVE
@@ -732,12 +846,14 @@ fn primary(
     }
     let (chat, input) = (chat.clone(), input.clone());
     let (running, stopping) = (view.running, view.stopping);
+    let pictures = menus.pictures.clone();
     let steers = view.options.model.provider == Provider::Codex;
     let typed = menus.typed.clone();
     Builder::new(move |_| {
         typed.get();
-        let filled = !input.text().trim().is_empty();
-        if running && !filled
+        let filled = !input.text().trim().is_empty() || !pictures.attached(thread).is_empty();
+        if running
+            && !filled
             && let Some(thread) = thread
         {
             return stop(&chat, thread, stopping);
@@ -862,12 +978,14 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
     }));
     Container::new()
         .padding(EdgeInsets::from_ltrb(16.0, 12.0, 16.0, 4.0))
-        .decoration(BoxDecoration::new().directional_border(BorderDirectional::only(
-            BorderSide::NONE,
-            BorderSide::NONE,
-            BorderSide::NONE,
-            BorderSide::solid(RULE, 1.0),
-        )))
+        .decoration(
+            BoxDecoration::new().directional_border(BorderDirectional::only(
+                BorderSide::NONE,
+                BorderSide::NONE,
+                BorderSide::NONE,
+                BorderSide::solid(RULE, 1.0),
+            )),
+        )
         .child(
             Column::new(rows)
                 .spacing(4.0)
@@ -883,7 +1001,10 @@ mod tests {
 
     #[test]
     fn model_search_needs_every_word_in_any_order() {
-        let opus = MODELS.iter().find(|model| model.id == "claude-opus-5-5").unwrap();
+        let opus = MODELS
+            .iter()
+            .find(|model| model.id == "claude-opus-5-5")
+            .unwrap();
         assert!(matches(opus, "5.5 opus"));
         assert!(matches(opus, ""));
         assert!(!matches(opus, "opus gpt"));

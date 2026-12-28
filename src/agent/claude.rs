@@ -620,7 +620,9 @@ impl Claude {
                     .chain(result.errors)
                     .find(|text| !text.trim().is_empty())
                     .unwrap_or_else(|| match result.subtype.as_str() {
-                        "error_max_turns" => "Claude reached its limit of steps for one turn.".into(),
+                        "error_max_turns" => {
+                            "Claude reached its limit of steps for one turn.".into()
+                        }
                         "error_max_budget_usd" => "Claude reached its spending limit.".into(),
                         _ => "Claude stopped because of an error.".into(),
                     }),
@@ -781,9 +783,7 @@ impl Protocol for Claude {
                             } else {
                                 ToolStatus::Completed
                             },
-                            output: Some(
-                                content.map(ResultContent::into_text).unwrap_or_default(),
-                            ),
+                            output: Some(content.map(ResultContent::into_text).unwrap_or_default()),
                         });
                     }
                 }
@@ -905,7 +905,11 @@ fn describe(name: &str, input: &Map<String, Value>) -> Described {
         "Read" => (ToolKind::Read, field("file_path")),
         "Grep" | "Glob" | "LS" => (ToolKind::CodeSearch, {
             let pattern = field("pattern");
-            if pattern.is_empty() { field("path") } else { pattern }
+            if pattern.is_empty() {
+                field("path")
+            } else {
+                pattern
+            }
         }),
         "WebSearch" => (ToolKind::WebSearch, field("query")),
         "WebFetch" => (ToolKind::WebSearch, field("url")),

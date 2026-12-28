@@ -223,3 +223,75 @@ read forever
     assert_eq!(saved.reply, "First part.");
     assert_eq!(saved.follow_ups[0].reply, "Second part.");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn suggestions_insert_commands_and_files_and_pictures_reach_the_agent() {
+    use butler::attachments::Attachments;
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"read open
+read turn
+echo "$turn" > first
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+read forever
+"##,
+    );
+    let root = window._folder.0.join("work");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join(".claude/skills/pdf")).unwrap();
+    fs::write(root.join("src/parser.rs"), "").unwrap();
+    fs::write(
+        root.join(".claude/skills/pdf/SKILL.md"),
+        "---\nname: pdf\ndescription: Read PDF files\n---\n",
+    )
+    .unwrap();
+    LocalProjects::new(&window.state).open(&root).unwrap();
+    window.reopen();
+    window.wait_for("Submit message");
+
+    window.act(|sim| {
+        sim.focus("Message New thread").unwrap();
+        sim.type_text("/pd").unwrap();
+    });
+    let labels = window.wait_for("/skill:pdf");
+    assert!(!has(&labels, "/model"));
+    window.act(|sim| {
+        sim.press(Code::Enter).unwrap();
+        sim.type_text("with @pars").unwrap();
+    });
+    window.wait_for("parser.rs");
+    window.act(|sim| {
+        sim.press(Code::Tab).unwrap();
+        sim.type_text("/nothing-like-this").unwrap();
+    });
+    window.wait_for("No matching command.");
+    window.act(|sim| {
+        for _ in 0.."/nothing-like-this".len() {
+            sim.press(Code::Backspace).unwrap();
+        }
+    });
+
+    // A copied screenshot arrives as pixels.
+    let picture = Attachments::new(&window.state).import_rgba(2, 2, &[9; 16]).unwrap();
+    let copied = picture.clone();
+    window.app.dispatch(move |runtime| {
+        runtime
+            .write_clipboard(incular::platform::DataTransfer::files([copied]))
+            .unwrap();
+    });
+    window.act(|sim| {
+        sim.key_down(Code::ControlLeft).unwrap();
+        sim.press_key(KeyboardKey::Character("v".into()), Code::KeyV).unwrap();
+        sim.key_up(Code::ControlLeft).unwrap();
+    });
+    window.wait_for("Remove picture 1");
+    window.act(|sim| sim.click("Submit message").unwrap());
+    let labels = window.wait_for("Open picture 1");
+    assert!(!has(&labels, "Remove picture 1"));
+    let sent = window._folder.0.join("first");
+    window.wait("the message", |_| sent.exists());
+    let sent = fs::read_to_string(sent).unwrap();
+    assert!(sent.contains("/pdf with [parser.rs](src/parser.rs)"), "{sent}");
+    assert!(sent.contains("image/png"), "{sent}");
+}

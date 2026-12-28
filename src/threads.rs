@@ -402,9 +402,8 @@ impl ThreadStore {
                 .get_mut(index)
                 .map(|exchange| &mut exchange.reply),
         };
-        let saved = saved.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "Message no longer exists.")
-        })?;
+        let saved = saved
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Message no longer exists."))?;
         if saved != reply {
             reply.clone_into(saved);
             self.write(&stored)?;

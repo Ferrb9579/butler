@@ -40,8 +40,7 @@ pub(crate) fn load(profile: &Path) -> io::Result<Settings> {
             "The settings file is too large.",
         ));
     }
-    serde_json::from_slice(&data)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    serde_json::from_slice(&data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 #[cfg(test)]
@@ -67,7 +66,11 @@ mod tests {
         let text = fs::read_to_string(folder.join(FILE)).unwrap();
         assert!(text.contains("fromTheFuture") && text.contains("/opt/codex"));
         fs::write(folder.join(FILE), "{").unwrap();
-        assert!(profile.update_settings(|settings| settings.composer = None).is_err());
+        assert!(
+            profile
+                .update_settings(|settings| settings.composer = None)
+                .is_err()
+        );
         assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), "{");
         fs::remove_dir_all(folder).unwrap();
     }

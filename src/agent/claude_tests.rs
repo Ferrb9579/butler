@@ -48,7 +48,9 @@ fn arguments_follow_the_access_mode_and_resume_the_saved_session() {
         program: None,
     };
     let args = arguments(&config, "new-id").join(" ");
-    assert!(args.contains("--permission-mode bypassPermissions --allow-dangerously-skip-permissions"));
+    assert!(
+        args.contains("--permission-mode bypassPermissions --allow-dangerously-skip-permissions")
+    );
     assert!(args.contains("--effort high"));
     assert!(args.ends_with("--session-id new-id"));
     config.options.runtime = RuntimeMode::ApprovalRequired;
@@ -76,9 +78,15 @@ fn a_streamed_turn_with_a_command_becomes_one_ordered_transcript() {
         &[
             json!({ "type": "system", "subtype": "init", "session_id": "s1", "model": "m", "tools": [] }),
             stream(json!({ "type": "message_start", "message": { "id": "m1" } })),
-            stream(json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
-            stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Loo" } })),
-            stream(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "king" } })),
+            stream(
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            ),
+            stream(
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Loo" } }),
+            ),
+            stream(
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "king" } }),
+            ),
             json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m1", "content": [{ "type": "text", "text": "Looking." }], "usage": { "input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5 } } }),
             json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "id": "m1", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } }] } }),
             // A subagent's messages must not leak into the reply.
@@ -89,7 +97,9 @@ fn a_streamed_turn_with_a_command_becomes_one_ordered_transcript() {
             json!({ "type": "result", "subtype": "success", "is_error": false, "result": "One folder.", "modelUsage": { "m": { "contextWindow": 200000 } } }),
         ],
     );
-    assert!(out.events.contains(&AgentEvent::SessionStarted { native_id: "s1".into() }));
+    assert!(out.events.contains(&AgentEvent::SessionStarted {
+        native_id: "s1".into()
+    }));
     assert!(out.events.contains(&AgentEvent::Usage(Usage {
         context_tokens: 105,
         context_window: Some(200_000),
@@ -100,7 +110,9 @@ fn a_streamed_turn_with_a_command_becomes_one_ordered_transcript() {
     }
     assert_eq!(turn.state, TurnState::Completed);
     assert_eq!(turn.items.len(), 3, "{:?}", turn.items);
-    assert!(matches!(&turn.items[0], crate::agent::Item::Assistant { text, .. } if text == "Looking."));
+    assert!(
+        matches!(&turn.items[0], crate::agent::Item::Assistant { text, .. } if text == "Looking.")
+    );
     assert!(matches!(&turn.items[1], crate::agent::Item::Tool(call)
         if call.kind == ToolKind::Command && call.detail == "ls" && call.output == "src"));
     assert_eq!(turn.answer(), "One folder.");
@@ -132,7 +144,9 @@ fn approvals_are_answered_with_the_original_input() {
         ("r3", Decision::Decline),
         ("r3", Decision::Approve),
     ] {
-        claude.decide(&RequestId::new(id), decision, &mut out).unwrap();
+        claude
+            .decide(&RequestId::new(id), decision, &mut out)
+            .unwrap();
     }
     let sent = sent(&out);
     assert_eq!(sent.len(), 3, "an answered request is not answered twice");
@@ -168,11 +182,18 @@ fn a_question_returns_the_picked_labels_and_a_plan_is_captured() {
     );
     assert!(matches!(&out.events[0], AgentEvent::QuestionsAsked(asked)
         if asked.questions[0].multiple && asked.questions[0].options.len() == 2));
-    assert!(matches!(&out.events[1], AgentEvent::Plan { markdown, .. } if markdown.starts_with("# Plan")));
-    assert_eq!(sent(&out)[0]["response"]["response"]["message"], PLAN_CAPTURED);
+    assert!(
+        matches!(&out.events[1], AgentEvent::Plan { markdown, .. } if markdown.starts_with("# Plan"))
+    );
+    assert_eq!(
+        sent(&out)[0]["response"]["response"]["message"],
+        PLAN_CAPTURED
+    );
     let mut out = Outbox::default();
     let answers = Answers::from([("Which?".into(), vec!["A".into(), "B".into()])]);
-    claude.answer(&RequestId::new("q"), answers, &mut out).unwrap();
+    claude
+        .answer(&RequestId::new("q"), answers, &mut out)
+        .unwrap();
     let input = &sent(&out)[0]["response"]["response"]["updatedInput"];
     assert_eq!(input["answers"], json!({ "Which?": "A, B" }));
     assert_eq!(input["questions"][0]["header"], "Pick");
@@ -191,9 +212,15 @@ fn stop_is_sent_once_and_reported_as_an_interruption() {
     assert_eq!(sent(&out)[1]["request"]["subtype"], "interrupt");
     let failed = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true });
     let out = feed(&mut claude, std::slice::from_ref(&failed));
-    assert_eq!(out.events, [AgentEvent::TurnFinished(TurnOutcome::Interrupted)]);
+    assert_eq!(
+        out.events,
+        [AgentEvent::TurnFinished(TurnOutcome::Interrupted)]
+    );
     let out = feed(&mut claude, &[failed]);
-    assert!(matches!(&out.events[0], AgentEvent::TurnFinished(TurnOutcome::Failed(_))));
+    assert!(matches!(
+        &out.events[0],
+        AgentEvent::TurnFinished(TurnOutcome::Failed(_))
+    ));
 }
 
 #[test]
@@ -201,8 +228,10 @@ fn a_sign_in_error_keeps_the_provider_wording() {
     let mut claude = Claude::default();
     let out = feed(
         &mut claude,
-        &[json!({ "type": "result", "subtype": "success", "is_error": true,
-            "result": "Not logged in · Please run /login" })],
+        &[
+            json!({ "type": "result", "subtype": "success", "is_error": true,
+            "result": "Not logged in · Please run /login" }),
+        ],
     );
     assert_eq!(
         out.events,

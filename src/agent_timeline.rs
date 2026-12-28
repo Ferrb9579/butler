@@ -50,7 +50,11 @@ pub fn rows(cx: &Context<'_>, turn: &Turn, view: &ThreadView, last: bool) -> Vec
                 && view.approvals.iter().any(|approval| approval.detail == call.detail))
         };
         let shown = turn.items.iter().rposition(|item| !waits(item));
-        rows.extend(items(cx, &turn.items[..shown.map_or(0, |last| last + 1)], true));
+        rows.extend(items(
+            cx,
+            &turn.items[..shown.map_or(0, |last| last + 1)],
+            true,
+        ));
         if turn.items.is_empty() || !busy(turn.items.last()) {
             rows.push(log_row("brain", "Thinking", MUTED, None));
         }
@@ -224,7 +228,10 @@ fn summary(entries: &[Item]) -> String {
     order.truncate(2);
     order.sort_unstable();
     let total = groups.iter().map(|(_, calls)| calls.len()).sum::<usize>();
-    let shown = order.iter().map(|&index| groups[index].1.len()).sum::<usize>();
+    let shown = order
+        .iter()
+        .map(|&index| groups[index].1.len())
+        .sum::<usize>();
     let mut clauses = order
         .iter()
         .map(|&index| clause(groups[index].0, &groups[index].1))
@@ -381,7 +388,11 @@ fn disclosure(
         trailing.push(icon("x", 12.0, DESTRUCTIVE));
     }
     trailing.push(icon(
-        if open { "chevron-down" } else { "chevron-right" },
+        if open {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        },
         14.0,
         MUTED,
     ));
@@ -396,14 +407,15 @@ fn disclosure(
                 .into(),
         ),
     );
-    let (chat, thread, exchange, key) =
-        (cx.chat.clone(), cx.thread, cx.exchange, key.to_owned());
+    let (chat, thread, exchange, key) = (cx.chat.clone(), cx.thread, cx.exchange, key.to_owned());
     let label = if failed {
         format!("{label}, tool call failed")
     } else {
         label.to_owned()
     };
-    pressable(&label, open, row, move || chat.toggle(thread, exchange, &key))
+    pressable(&label, open, row, move || {
+        chat.toggle(thread, exchange, &key)
+    })
 }
 
 fn tool_row(cx: &Context<'_>, call: &ToolCall) -> Widget {
@@ -448,8 +460,7 @@ fn tool_row(cx: &Context<'_>, call: &ToolCall) -> Widget {
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(SingleChildScrollView::new(
-                    Text::new(body)
-                        .style(css_text(12.0, 18.0).font_family(mono()).color(INK)),
+                    Text::new(body).style(css_text(12.0, 18.0).font_family(mono()).color(INK)),
                 )),
         );
     Column::new([row, detail.into()])
@@ -461,12 +472,14 @@ fn tool_row(cx: &Context<'_>, call: &ToolCall) -> Widget {
 fn ruled(child: Widget) -> Widget {
     Container::new()
         .padding(EdgeInsets::from_ltrb(4.0, 4.0, 4.0, 8.0))
-        .decoration(BoxDecoration::new().directional_border(BorderDirectional::only(
-            BorderSide::NONE,
-            BorderSide::NONE,
-            BorderSide::NONE,
-            BorderSide::solid(Color { alpha: 153, ..RULE }, 1.0),
-        )))
+        .decoration(
+            BoxDecoration::new().directional_border(BorderDirectional::only(
+                BorderSide::NONE,
+                BorderSide::NONE,
+                BorderSide::NONE,
+                BorderSide::solid(Color { alpha: 153, ..RULE }, 1.0),
+            )),
+        )
         .child(child)
         .into()
 }
@@ -479,7 +492,11 @@ fn fold(cx: &Context<'_>, label: &str, open: bool) -> Widget {
     let row = Row::new([
         row_text(label, MUTED),
         icon(
-            if open { "chevron-down" } else { "chevron-right" },
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
             14.0,
             MUTED,
         ),
@@ -515,17 +532,23 @@ fn error_banner(message: &str) -> Widget {
         .padding(EdgeInsets::symmetric(12.0, 10.0))
         .decoration(
             BoxDecoration::new()
-                .color(Color { alpha: 10, ..DESTRUCTIVE })
-                .border(Border::new(1.0, Color { alpha: 82, ..DESTRUCTIVE }))
+                .color(Color {
+                    alpha: 10,
+                    ..DESTRUCTIVE
+                })
+                .border(Border::new(
+                    1.0,
+                    Color {
+                        alpha: 82,
+                        ..DESTRUCTIVE
+                    },
+                ))
                 .border_radius(BorderRadius::circular(10.0)),
         )
         .child(
             Row::new([
                 icon("circle-alert", 16.0, DESTRUCTIVE),
-                Expanded::new(
-                    Text::new(message).style(css_text(14.0, 20.0).color(INK)),
-                )
-                .into(),
+                Expanded::new(Text::new(message).style(css_text(14.0, 20.0).color(INK))).into(),
             ])
             .spacing(8.0)
             .cross_axis_alignment(CrossAxisAlignment::Start),
@@ -558,7 +581,11 @@ fn todos(steps: &[Todo]) -> Widget {
         Row::new([
             icon("list-todo", 14.0, MUTED),
             Text::new(format!("{done} of {} done", steps.len()))
-                .style(css_text(12.0, 18.0).font_weight(FontWeight::W500).color(MUTED))
+                .style(
+                    css_text(12.0, 18.0)
+                        .font_weight(FontWeight::W500)
+                        .color(MUTED),
+                )
                 .into(),
         ])
         .spacing(6.0)
@@ -627,7 +654,10 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
     let expanded = cx.chat.toggled(cx.thread, cx.exchange, &key);
     let long = body.lines().count() > COLLAPSED_LINES;
     let shown = if long && !expanded {
-        body.lines().take(COLLAPSED_LINES).collect::<Vec<_>>().join("\n")
+        body.lines()
+            .take(COLLAPSED_LINES)
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         body.to_owned()
     };
@@ -639,8 +669,11 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
                 .border_radius(BorderRadius::circular(4.0)),
         )
         .child(
-            Text::new("Plan")
-                .style(css_text(12.0, 16.0).font_weight(FontWeight::W500).color(INK)),
+            Text::new("Plan").style(
+                css_text(12.0, 16.0)
+                    .font_weight(FontWeight::W500)
+                    .color(INK),
+            ),
         );
     let (clipboard, copied) = (cx.clipboard.clone(), markdown.to_owned());
     let mut rows = vec![
@@ -648,7 +681,11 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
             badge.into(),
             Expanded::new(
                 Text::new(title)
-                    .style(css_text(14.0, 20.0).font_weight(FontWeight::W500).color(INK))
+                    .style(
+                        css_text(14.0, 20.0)
+                            .font_weight(FontWeight::W500)
+                            .color(INK),
+                    )
                     .max_lines(Some(1))
                     .overflow(TextOverflow::Ellipsis),
             )
@@ -673,9 +710,13 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
         let (chat, thread, exchange) = (cx.chat.clone(), cx.thread, cx.exchange);
         rows.push(
             Center::new(
-                Button::new(if expanded { "Collapse plan" } else { "Expand plan" })
-                    .style(ButtonStyle::new().height(28.0))
-                    .on_click(move || chat.toggle(thread, exchange, &key)),
+                Button::new(if expanded {
+                    "Collapse plan"
+                } else {
+                    "Expand plan"
+                })
+                .style(ButtonStyle::new().height(28.0))
+                .on_click(move || chat.toggle(thread, exchange, &key)),
             )
             .height_factor(1.0)
             .into(),
@@ -721,13 +762,11 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
                     .padding(EdgeInsets::symmetric(6.0, 0.0))
                     .border_radius(6.0)
                     .foreground(if strong { INK } else { MUTED })
-                    .text_style(
-                        css_text(12.0, 16.0).font_weight(if strong {
-                            FontWeight::W600
-                        } else {
-                            FontWeight::W500
-                        }),
-                    ),
+                    .text_style(css_text(12.0, 16.0).font_weight(if strong {
+                        FontWeight::W600
+                    } else {
+                        FontWeight::W500
+                    })),
             )
             .on_click(move || chat.decide(thread, &request, decision))
             .into()
@@ -749,7 +788,11 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
                 )
                 .into(),
             action("Approve", Decision::Approve, true),
-            action("Always allow this session", Decision::ApproveForSession, false),
+            action(
+                "Always allow this session",
+                Decision::ApproveForSession,
+                false,
+            ),
             action("Decline", Decision::Decline, false),
             action("Cancel", Decision::Cancel, false),
         ])

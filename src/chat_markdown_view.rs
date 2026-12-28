@@ -82,9 +82,11 @@ pub fn view(source: &str, live: bool, clipboard: &ClipboardWriter) -> Widget {
     let blocks = if live {
         Rc::new(parse(source))
     } else {
-        cached(|caches| &mut caches.blocks, key(&[source]), || {
-            Rc::new(parse(source))
-        })
+        cached(
+            |caches| &mut caches.blocks,
+            key(&[source]),
+            || Rc::new(parse(source)),
+        )
     };
     flow(&blocks, clipboard)
 }
@@ -117,9 +119,7 @@ fn flow(blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
 
 fn block(block: &Block, clipboard: &ClipboardWriter) -> Widget {
     match block {
-        Block::Paragraph(spans) => {
-            inline(spans, css_text(14.0, 22.75).color(MARKDOWN_INK))
-        }
+        Block::Paragraph(spans) => inline(spans, css_text(14.0, 22.75).color(MARKDOWN_INK)),
         Block::Heading { level, spans } => {
             let size = match level {
                 1 => 20.0,
@@ -181,13 +181,13 @@ fn inline(spans: &[Span], base: TextStyle) -> Widget {
         }
         let piece = TextSpan::new(&span.text).style(style);
         match target {
-            Some(url) => piece.mouse_cursor(MouseCursor::Click).recognizer(
-                TextSpanGesture::new(TextSpanGestureKind::Tap, move || {
+            Some(url) => piece
+                .mouse_cursor(MouseCursor::Click)
+                .recognizer(TextSpanGesture::new(TextSpanGestureKind::Tap, move || {
                     if open::that_detached(&url).is_err() {
                         eprintln!("Butler could not open a link in the browser.");
                     }
-                }),
-            ),
+                })),
             None => piece,
         }
     });
@@ -202,9 +202,7 @@ fn external(link: &str) -> Option<String> {
 }
 
 fn list(start: Option<u64>, items: &[ListItem], clipboard: &ClipboardWriter) -> Widget {
-    let digits = start.map_or(0, |start| {
-        (start + items.len() as u64).to_string().len()
-    });
+    let digits = start.map_or(0, |start| (start + items.len() as u64).to_string().len());
     let gutter = if start.is_some() {
         12.0 + 8.0 * digits as f32
     } else {
@@ -304,12 +302,14 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
     rows.push(flow(blocks, clipboard));
     let body = Container::new()
         .padding(EdgeInsets::only(12.0, 0.0, 0.0, 0.0))
-        .decoration(BoxDecoration::new().directional_border(BorderDirectional::only(
-            BorderSide::NONE,
-            BorderSide::solid(line, 2.0),
-            BorderSide::NONE,
-            BorderSide::NONE,
-        )))
+        .decoration(
+            BoxDecoration::new().directional_border(BorderDirectional::only(
+                BorderSide::NONE,
+                BorderSide::solid(line, 2.0),
+                BorderSide::NONE,
+                BorderSide::NONE,
+            )),
+        )
         .child(
             Column::new(rows)
                 .spacing(6.0)
@@ -322,10 +322,17 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
 fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
     let id = key(&[language, text]);
     let wrapped = cached(|caches| &mut caches.wrap, id, || Signal::new(true));
-    let pieces = cached(|caches| &mut caches.code, id, || {
-        Rc::new(highlight(language, text))
-    });
-    let label = if language.is_empty() { "text" } else { language }.to_owned();
+    let pieces = cached(
+        |caches| &mut caches.code,
+        id,
+        || Rc::new(highlight(language, text)),
+    );
+    let label = if language.is_empty() {
+        "text"
+    } else {
+        language
+    }
+    .to_owned();
     let payload = text.to_owned();
     let clipboard = clipboard.clone();
     Builder::new(move |_| {
@@ -350,7 +357,11 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
                             .style(css_text(10.0, 13.75).font_family(mono()).color(MUTED)),
                     )),
                     button(
-                        if wrap { "Disable line wrap" } else { "Wrap lines" },
+                        if wrap {
+                            "Disable line wrap"
+                        } else {
+                            "Wrap lines"
+                        },
                         "text-wrap",
                         if wrap { RULE } else { Color::TRANSPARENT },
                     )
@@ -501,7 +512,12 @@ mod tests {
     fn only_web_and_mail_links_can_be_opened() {
         assert!(external("https://example.com/a").is_some());
         assert!(external("mailto:a@example.com").is_some());
-        for link in ["file:///etc/passwd", "javascript:alert(1)", "src/main.rs", "vscode://x"] {
+        for link in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "src/main.rs",
+            "vscode://x",
+        ] {
             assert_eq!(external(link), None, "{link}");
         }
     }
@@ -511,7 +527,10 @@ mod tests {
         let source = "fn main() {\n    let x = \"é\";\n}";
         for language in ["rust", "ts", "unknown-language", ""] {
             let pieces = highlight(language, source);
-            let text = pieces.iter().map(|(text, _)| text.as_str()).collect::<String>();
+            let text = pieces
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect::<String>();
             assert_eq!(text, source);
         }
         assert!(highlight("rust", source).len() > 2);
@@ -527,19 +546,27 @@ mod tests {
         );
         let clipboard = ClipboardWriter::default();
         let reply = view(&source, false, &clipboard);
-        let mut runtime =
-            Runtime::new(Directionality::new(TextDirection::Ltr, SingleChildScrollView::new(reply)).into())
-                .unwrap();
+        let mut runtime = Runtime::new(
+            Directionality::new(TextDirection::Ltr, SingleChildScrollView::new(reply)).into(),
+        )
+        .unwrap();
         let bounds = Constraints::tight(Size::new(600.0, 900.0));
         let (display, _) = runtime.run_frame(bounds).unwrap();
-        let widths = display.commands().iter().filter_map(|command| match command {
-            PaintCommand::RRect { rrect, .. } => Some(rrect.rect.size.width),
-            _ => None,
-        });
+        let widths = display
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                PaintCommand::RRect { rrect, .. } => Some(rrect.rect.size.width),
+                _ => None,
+            });
         assert!(widths.fold(0.0_f32, f32::max) <= 600.0);
 
         // Alone, the block starts at the origin, so its buttons are in reach.
-        let block = view(&format!("```rust\n{}\n```", "word ".repeat(60)), false, &clipboard);
+        let block = view(
+            &format!("```rust\n{}\n```", "word ".repeat(60)),
+            false,
+            &clipboard,
+        );
         let mut runtime = Runtime::new(
             Directionality::new(TextDirection::Ltr, SingleChildScrollView::new(block)).into(),
         )

@@ -99,14 +99,30 @@ pub enum NoticeLevel {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Item {
-    Assistant { id: ItemId, text: String },
-    Reasoning { id: ItemId, text: String },
+    Assistant {
+        id: ItemId,
+        text: String,
+    },
+    Reasoning {
+        id: ItemId,
+        text: String,
+    },
     Tool(ToolCall),
-    Plan { id: ItemId, markdown: String },
-    Todos { steps: Vec<Todo> },
+    Plan {
+        id: ItemId,
+        markdown: String,
+    },
+    Todos {
+        steps: Vec<Todo>,
+    },
     /// A message the user sent while the turn was already running.
-    Steer { text: String },
-    Notice { level: NoticeLevel, text: String },
+    Steer {
+        text: String,
+    },
+    Notice {
+        level: NoticeLevel,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -191,22 +207,45 @@ pub enum TurnOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentEvent {
     /// The provider's own conversation id, needed to resume after a restart.
-    SessionStarted { native_id: String },
-    AssistantDelta { id: ItemId, text: String },
-    AssistantText { id: ItemId, text: String },
-    ReasoningDelta { id: ItemId, text: String },
-    ReasoningText { id: ItemId, text: String },
+    SessionStarted {
+        native_id: String,
+    },
+    AssistantDelta {
+        id: ItemId,
+        text: String,
+    },
+    AssistantText {
+        id: ItemId,
+        text: String,
+    },
+    ReasoningDelta {
+        id: ItemId,
+        text: String,
+    },
+    ReasoningText {
+        id: ItemId,
+        text: String,
+    },
     ToolStarted(ToolCall),
-    ToolOutput { id: ItemId, text: String },
+    ToolOutput {
+        id: ItemId,
+        text: String,
+    },
     ToolFinished {
         id: ItemId,
         status: ToolStatus,
         /// Replaces streamed output when the provider reports the whole text.
         output: Option<String>,
     },
-    Plan { id: ItemId, markdown: String },
+    Plan {
+        id: ItemId,
+        markdown: String,
+    },
     Todos(Vec<Todo>),
-    Notice { level: NoticeLevel, text: String },
+    Notice {
+        level: NoticeLevel,
+        text: String,
+    },
     Usage(Usage),
     ApprovalRequested(Approval),
     QuestionsAsked(UserQuestions),
@@ -216,6 +255,9 @@ pub enum AgentEvent {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Turn {
+    /// Pictures that the user sent with this turn's message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<std::path::PathBuf>,
     #[serde(default)]
     pub items: Vec<Item>,
     #[serde(flatten)]
@@ -228,6 +270,7 @@ pub struct Turn {
 impl Turn {
     pub fn started(at_millis: u64) -> Self {
         Self {
+            images: Vec::new(),
             items: Vec::new(),
             state: TurnState::Running,
             started_at_millis: at_millis,
@@ -286,7 +329,10 @@ impl Turn {
             }
             AgentEvent::Plan { id, markdown } => {
                 let known = self.items.iter_mut().find_map(|item| match item {
-                    Item::Plan { id: other, markdown } if other == id => Some(markdown),
+                    Item::Plan {
+                        id: other,
+                        markdown,
+                    } if other == id => Some(markdown),
                     _ => None,
                 });
                 match known {
@@ -299,7 +345,8 @@ impl Turn {
             }
             AgentEvent::Todos(steps) => {
                 // The list is one live card, not a new row per update.
-                self.items.retain(|item| !matches!(item, Item::Todos { .. }));
+                self.items
+                    .retain(|item| !matches!(item, Item::Todos { .. }));
                 if !steps.is_empty() {
                     self.items.push(Item::Todos {
                         steps: steps.clone(),

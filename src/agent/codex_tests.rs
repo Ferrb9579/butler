@@ -54,21 +54,35 @@ fn started() -> Codex {
     codex.open(&mut out).unwrap();
     codex.send(request("Hello"), &mut out).unwrap();
     assert_eq!(out.lines.len(), 1, "the turn waits for the thread");
-    let out = feed(&mut codex, &[json!({ "id": 1, "result": { "userAgent": "codex/0.159.0" } })]);
+    let out = feed(
+        &mut codex,
+        &[json!({ "id": 1, "result": { "userAgent": "codex/0.159.0" } })],
+    );
     let messages = sent(&out);
     assert_eq!(messages[0], json!({ "method": "initialized" }));
     assert_eq!(messages[1]["method"], "thread/start");
-    let out = feed(&mut codex, &[json!({ "id": 2, "result": { "thread": { "id": "th" } } })]);
+    let out = feed(
+        &mut codex,
+        &[json!({ "id": 2, "result": { "thread": { "id": "th" } } })],
+    );
     assert_eq!(
         out.events,
-        [AgentEvent::SessionStarted { native_id: "th".into() }]
+        [AgentEvent::SessionStarted {
+            native_id: "th".into()
+        }]
     );
     let start = &sent(&out)[0];
     assert_eq!(start["method"], "turn/start");
     assert_eq!(start["params"]["approvalPolicy"], "untrusted");
-    assert_eq!(start["params"]["sandboxPolicy"], json!({ "type": "readOnly" }));
+    assert_eq!(
+        start["params"]["sandboxPolicy"],
+        json!({ "type": "readOnly" })
+    );
     assert_eq!(start["params"]["effort"], "high");
-    assert_eq!(start["params"]["input"], json!([{ "type": "text", "text": "Hello" }]));
+    assert_eq!(
+        start["params"]["input"],
+        json!([{ "type": "text", "text": "Hello" }])
+    );
     feed(
         &mut codex,
         &[
@@ -86,14 +100,26 @@ fn a_turn_streams_commands_edits_and_the_answer() {
     let out = feed(
         &mut codex,
         &[
-            item("item/started", json!({ "type": "commandExecution", "id": "c", "command": "/bin/bash -lc 'cargo test'", "commandActions": [{ "type": "unknown", "command": "cargo test" }], "cwd": "/work", "status": "inProgress" })),
+            item(
+                "item/started",
+                json!({ "type": "commandExecution", "id": "c", "command": "/bin/bash -lc 'cargo test'", "commandActions": [{ "type": "unknown", "command": "cargo test" }], "cwd": "/work", "status": "inProgress" }),
+            ),
             json!({ "method": "item/commandExecution/outputDelta", "params": { "threadId": "th", "itemId": "c", "delta": "ok" } }),
-            item("item/completed", json!({ "type": "commandExecution", "id": "c", "command": "/bin/bash -lc 'cargo test'", "commandActions": [], "status": "completed", "aggregatedOutput": "ok\n" })),
-            item("item/completed", json!({ "type": "fileChange", "id": "f", "status": "completed", "changes": [{ "path": "a.rs", "kind": { "type": "add" }, "diff": "+x" }] })),
+            item(
+                "item/completed",
+                json!({ "type": "commandExecution", "id": "c", "command": "/bin/bash -lc 'cargo test'", "commandActions": [], "status": "completed", "aggregatedOutput": "ok\n" }),
+            ),
+            item(
+                "item/completed",
+                json!({ "type": "fileChange", "id": "f", "status": "completed", "changes": [{ "path": "a.rs", "kind": { "type": "add" }, "diff": "+x" }] }),
+            ),
             item("item/started", json!({ "type": "somethingNew", "id": "n" })),
             json!({ "method": "item/agentMessage/delta", "params": { "threadId": "other", "itemId": "z", "delta": "hidden" } }),
             json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th", "itemId": "a", "delta": "Do" } }),
-            item("item/completed", json!({ "type": "agentMessage", "id": "a", "text": "Done." })),
+            item(
+                "item/completed",
+                json!({ "type": "agentMessage", "id": "a", "text": "Done." }),
+            ),
             json!({ "method": "turn/completed", "params": { "threadId": "th", "turn": { "id": "tu", "items": [], "status": "completed", "error": null } } }),
         ],
     );
@@ -126,8 +152,12 @@ fn approvals_reply_to_the_id_codex_used() {
     };
     assert_eq!(approval.detail, "git push");
     let mut out = Outbox::default();
-    codex.decide(&approval.request, Decision::ApproveForSession, &mut out).unwrap();
-    codex.decide(&RequestId::new("abc"), Decision::Decline, &mut out).unwrap();
+    codex
+        .decide(&approval.request, Decision::ApproveForSession, &mut out)
+        .unwrap();
+    codex
+        .decide(&RequestId::new("abc"), Decision::Decline, &mut out)
+        .unwrap();
     assert_eq!(
         sent(&out),
         [
@@ -147,7 +177,10 @@ fn a_message_during_a_turn_steers_it_and_stop_names_the_turn() {
     assert_eq!(messages[0]["method"], "turn/steer");
     assert_eq!(messages[0]["params"]["expectedTurnId"], "tu");
     assert_eq!(messages[1]["method"], "turn/interrupt");
-    assert_eq!(messages[1]["params"], json!({ "threadId": "th", "turnId": "tu" }));
+    assert_eq!(
+        messages[1]["params"],
+        json!({ "threadId": "th", "turnId": "tu" })
+    );
 }
 
 #[test]
@@ -157,7 +190,10 @@ fn stopping_before_the_thread_opens_drops_the_message() {
     codex.open(&mut out).unwrap();
     codex.send(request("Hello"), &mut out).unwrap();
     codex.interrupt(&mut out).unwrap();
-    assert_eq!(out.events, [AgentEvent::TurnFinished(TurnOutcome::Interrupted)]);
+    assert_eq!(
+        out.events,
+        [AgentEvent::TurnFinished(TurnOutcome::Interrupted)]
+    );
     let out = feed(
         &mut codex,
         &[
@@ -165,7 +201,11 @@ fn stopping_before_the_thread_opens_drops_the_message() {
             json!({ "id": 2, "result": { "thread": { "id": "th" } } }),
         ],
     );
-    assert!(!sent(&out).iter().any(|message| message["method"] == "turn/start"));
+    assert!(
+        !sent(&out)
+            .iter()
+            .any(|message| message["method"] == "turn/start")
+    );
 }
 
 #[test]
@@ -185,13 +225,18 @@ fn a_lost_session_continues_in_a_new_thread_and_says_so() {
     assert_eq!(messages[1]["method"], "thread/resume");
     assert_eq!(messages[1]["params"]["threadId"], "gone");
     assert_eq!(messages[2]["method"], "thread/start");
-    assert!(matches!(&out.events[0], AgentEvent::Notice { text, .. } if text.contains("no rollout found")));
+    assert!(
+        matches!(&out.events[0], AgentEvent::Notice { text, .. } if text.contains("no rollout found"))
+    );
 }
 
 #[test]
 fn shell_wrappers_are_removed_only_when_the_quoting_is_simple() {
     assert_eq!(unwrap_shell("/bin/bash -lc 'ls -a'"), "ls -a");
     assert_eq!(unwrap_shell("zsh -lc ls"), "ls");
-    assert_eq!(unwrap_shell("bash -lc 'echo '\\''x'\\'''"), "'echo '\\''x'\\'''");
+    assert_eq!(
+        unwrap_shell("bash -lc 'echo '\\''x'\\'''"),
+        "'echo '\\''x'\\'''"
+    );
     assert_eq!(unwrap_shell("python -lc 'x'"), "python -lc 'x'");
 }

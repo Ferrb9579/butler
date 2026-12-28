@@ -80,7 +80,10 @@ fn one_process_serves_several_turns_and_ends_with_its_session() {
     for _ in 0..2 {
         send(&session);
         assert!(matches!(next(&events), AgentEvent::AssistantText { text, .. } if text == "Hi"));
-        assert_eq!(next(&events), AgentEvent::TurnFinished(TurnOutcome::Completed));
+        assert_eq!(
+            next(&events),
+            AgentEvent::TurnFinished(TurnOutcome::Completed)
+        );
     }
     let pid = fs::read_to_string(fake.folder.join("pid")).unwrap();
     let process = Path::new("/proc").join(pid.trim());
@@ -93,13 +96,19 @@ fn one_process_serves_several_turns_and_ends_with_its_session() {
 
 #[test]
 fn an_agent_that_dies_mid_turn_fails_with_its_own_error() {
-    let fake = Fake::new("claude", "read open\nread turn\necho 'bad settings file' >&2\nexit 3");
+    let fake = Fake::new(
+        "claude",
+        "read open\nread turn\necho 'bad settings file' >&2\nexit 3",
+    );
     let (session, events) = fake.start();
     send(&session);
     let AgentEvent::TurnFinished(TurnOutcome::Failed(message)) = next(&events) else {
         panic!("the turn must fail")
     };
-    assert!(message.contains("Claude exited") && message.contains("bad settings file"), "{message}");
+    assert!(
+        message.contains("Claude exited") && message.contains("bad settings file"),
+        "{message}"
+    );
     assert!(events.recv_blocking().is_err());
     assert!(!session.is_open());
 }
@@ -119,5 +128,11 @@ fn a_missing_folder_or_program_is_reported_before_anything_starts() {
     assert!(matches!(error, AgentError::WorkspaceMissing(_)));
     config.options.model = catalog::default_choice(Provider::Codex);
     let error = AgentSession::start(&programs, config, (), send).unwrap_err();
-    assert!(matches!(error, AgentError::NotInstalled { provider: Provider::Codex, .. }));
+    assert!(matches!(
+        error,
+        AgentError::NotInstalled {
+            provider: Provider::Codex,
+            ..
+        }
+    ));
 }

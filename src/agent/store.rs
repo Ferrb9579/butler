@@ -1,7 +1,7 @@
 //! What a saved thread needs beyond its transcript text: the provider
 //! session to resume, the controls it uses, and each turn's activity.
 
-use super::{TurnOptions, TurnOutcome, Turn, Usage};
+use super::{Turn, TurnOptions, TurnOutcome, Usage};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},

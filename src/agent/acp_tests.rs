@@ -73,15 +73,21 @@ fn a_prompt_streams_thoughts_tools_and_text_then_ends() {
     let prompt = &sent(&out)[0];
     assert_eq!(prompt["method"], "session/prompt");
     assert_eq!(prompt["params"]["prompt"][0]["text"], "Hi");
-    let text = |kind: &str, text: &str| update(json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } }));
+    let text = |kind: &str, text: &str| {
+        update(json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } }))
+    };
     let out = feed(
         &mut agent,
         &[
             text("agent_thought_chunk", "Hmm"),
             text("agent_message_chunk", "Look"),
             text("agent_message_chunk", "ing"),
-            update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "`ls`", "kind": "execute", "status": "pending" })),
-            update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed", "content": [{ "type": "content", "content": { "type": "text", "text": "src" } }] })),
+            update(
+                json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "`ls`", "kind": "execute", "status": "pending" }),
+            ),
+            update(
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed", "content": [{ "type": "content", "content": { "type": "text", "text": "src" } }] }),
+            ),
             text("agent_message_chunk", "Done"),
             json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "end_turn" } }),
         ],
@@ -93,7 +99,9 @@ fn a_prompt_streams_thoughts_tools_and_text_then_ends() {
     assert_eq!(turn.state, TurnState::Completed);
     assert_eq!(turn.items.len(), 4, "{:?}", turn.items);
     assert!(matches!(&turn.items[1], Item::Assistant { text, .. } if text == "Looking"));
-    assert!(matches!(&turn.items[2], Item::Tool(call) if call.detail == "ls" && call.output == "src"));
+    assert!(
+        matches!(&turn.items[2], Item::Tool(call) if call.detail == "ls" && call.output == "src")
+    );
     assert_eq!(turn.answer(), "Done");
 }
 
@@ -135,10 +143,17 @@ fn resuming_loads_the_session_without_repeating_its_history() {
     let out = feed(
         &mut agent,
         &[
-            update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier" } })),
+            update(
+                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "earlier" } }),
+            ),
             json!({ "jsonrpc": "2.0", "id": 2, "result": {} }),
         ],
     );
-    assert_eq!(out.events, [AgentEvent::SessionStarted { native_id: "old".into() }]);
+    assert_eq!(
+        out.events,
+        [AgentEvent::SessionStarted {
+            native_id: "old".into()
+        }]
+    );
     assert_eq!(sent(&out)[0]["params"]["sessionId"], "old");
 }

@@ -1028,7 +1028,9 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[derive(
+    Clone, Copy, Debug, serde::Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Codex,

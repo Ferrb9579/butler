@@ -5,8 +5,8 @@
 use butler::{
     agent::{
         AgentError, AgentEvent, AgentSession, Approval, Command, Decision, Effort, RequestId,
-        RuntimeMode, SessionConfig, Turn, TurnOptions, TurnOutcome, TurnRequest,
-        UserQuestions, catalog,
+        RuntimeMode, SessionConfig, Turn, TurnOptions, TurnOutcome, TurnRequest, UserQuestions,
+        catalog,
         program::Programs,
         store::{AgentStore, AgentThread},
     },
@@ -163,7 +163,9 @@ impl Chat {
     }
 
     fn changed(&self) {
-        self.0.revision.update(|value| *value = value.wrapping_add(1));
+        self.0
+            .revision
+            .update(|value| *value = value.wrapping_add(1));
     }
 
     /// Runs on every build of the window. `enabled` follows Provider::ALL.
@@ -201,9 +203,7 @@ impl Chat {
                 },
             );
         }
-        let running = open.is_some_and(|id| {
-            self.running(id)
-        });
+        let running = open.is_some_and(|id| self.running(id));
         if running && !self.0.ticking.replace(true) {
             let chat = self.clone();
             cx.spawn_into(incular::runtime::sleep(TICK), move |_, _| {
@@ -221,7 +221,10 @@ impl Chat {
             .into_iter()
             .zip(enabled)
             .filter(|(provider, enabled)| {
-                *enabled && programs.find(*provider, self.binary(*provider).as_deref()).is_ok()
+                *enabled
+                    && programs
+                        .find(*provider, self.binary(*provider).as_deref())
+                        .is_ok()
             })
             .map(|(provider, _)| provider)
             .collect();
@@ -295,11 +298,7 @@ impl Chat {
     }
 
     pub fn running(&self, thread: Uuid) -> bool {
-        self.0
-            .live
-            .borrow()
-            .get(&thread)
-            .is_some_and(Live::running)
+        self.0.live.borrow().get(&thread).is_some_and(Live::running)
     }
 
     pub fn activity(&self, thread: Uuid) -> Option<Activity> {
@@ -312,14 +311,20 @@ impl Chat {
         } else if live.running() {
             Some(Activity::Working)
         } else if live.unseen {
-            Some(
-                match live.record.turns.last().map(|turn| &turn.state) {
-                    Some(butler::agent::TurnState::Failed { .. }) => Activity::Failed,
-                    _ => Activity::Completed,
-                },
-            )
+            Some(match live.record.turns.last().map(|turn| &turn.state) {
+                Some(butler::agent::TurnState::Failed { .. }) => Activity::Failed,
+                _ => Activity::Completed,
+            })
         } else {
             None
+        }
+    }
+
+    pub fn options(&self, thread: Option<Uuid>) -> TurnOptions {
+        let live = self.0.live.borrow();
+        match thread.and_then(|thread| live.get(&thread)) {
+            Some(live) => live.record.options.clone(),
+            None => self.draft_options(),
         }
     }
 
@@ -358,7 +363,8 @@ impl Chat {
             live.record.options = options.clone();
         }
         if let Some(profile) = &self.0.profile
-            && let Err(error) = profile.update_settings(|settings| settings.composer = Some(options.clone()))
+            && let Err(error) =
+                profile.update_settings(|settings| settings.composer = Some(options.clone()))
         {
             eprintln!("Butler: could not remember the composer controls: {error}");
         }
@@ -370,7 +376,12 @@ impl Chat {
     }
 
     /// Save a new conversation and start its first turn.
-    pub fn begin(&self, project: Option<PathBuf>, text: &str) -> io::Result<Conversation> {
+    pub fn begin(
+        &self,
+        project: Option<PathBuf>,
+        text: &str,
+        images: Vec<PathBuf>,
+    ) -> io::Result<Conversation> {
         let state = self.0.state.as_ref().ok_or_else(no_profile)?;
         let id = Uuid::new_v4();
         let workspace = match project {
@@ -391,26 +402,27 @@ impl Chat {
         ThreadStore::new(state).save(&conversation)?;
         let record = AgentThread::new(self.draft_options(), 0);
         self.0.live.borrow_mut().insert(id, Live::new(record));
-        self.start_turn(&conversation, self.request(id, text));
+        self.start_turn(&conversation, self.request(id, text, images));
         Ok(conversation)
     }
 
     /// Add a message to a saved conversation. While the agent is working,
     /// Codex takes it into the running turn; other agents get it next.
-    pub fn send(&self, conversation: &Conversation, text: &str) -> io::Result<Conversation> {
+    pub fn send(
+        &self,
+        conversation: &Conversation,
+        text: &str,
+        images: Vec<PathBuf>,
+    ) -> io::Result<Conversation> {
         self.load(conversation.id);
         let id = conversation.id;
-        self.0
-            .live
-            .borrow_mut()
-            .entry(id)
-            .or_insert_with(|| {
-                Live::new(AgentThread::new(
-                    self.draft_options(),
-                    exchanges(conversation),
-                ))
-            });
-        let request = self.request(id, text);
+        self.0.live.borrow_mut().entry(id).or_insert_with(|| {
+            Live::new(AgentThread::new(
+                self.draft_options(),
+                exchanges(conversation),
+            ))
+        });
+        let request = self.request(id, text, images);
         {
             let mut threads = self.0.live.borrow_mut();
             let live = threads.get_mut(&id).expect("inserted above");
@@ -450,11 +462,11 @@ impl Chat {
         Ok(updated)
     }
 
-    fn request(&self, thread: Uuid, text: &str) -> TurnRequest {
+    fn request(&self, thread: Uuid, text: &str, images: Vec<PathBuf>) -> TurnRequest {
         let live = self.0.live.borrow();
         TurnRequest {
             text: text.to_owned(),
-            images: Vec::new(),
+            images,
             options: live
                 .get(&thread)
                 .map(|live| live.record.options.clone())
@@ -472,13 +484,13 @@ impl Chat {
             };
             live.stopping = false;
             live.unseen = false;
-            live.record.turns.push(Turn::started(now()));
-            let reusable = live
-                .session
-                .as_ref()
-                .is_some_and(|(_, session, used)| {
-                    session.is_open() && continues(used, &request.options)
-                });
+            live.record.turns.push(Turn {
+                images: request.images.clone(),
+                ..Turn::started(now())
+            });
+            let reusable = live.session.as_ref().is_some_and(|(_, session, used)| {
+                session.is_open() && continues(used, &request.options)
+            });
             if !reusable {
                 live.session = None;
                 match self.open_session(conversation, live, &request.options) {
@@ -541,7 +553,11 @@ impl Chat {
                     continue;
                 };
                 // A replaced session can still have events in the queue.
-                if live.session.as_ref().is_none_or(|(id, ..)| *id != tag.session) {
+                if live
+                    .session
+                    .as_ref()
+                    .is_none_or(|(id, ..)| *id != tag.session)
+                {
                     continue;
                 }
                 match &event {
@@ -561,7 +577,8 @@ impl Chat {
                         });
                     }
                     AgentEvent::RequestWithdrawn(request) => {
-                        live.approvals.retain(|approval| &approval.request != request);
+                        live.approvals
+                            .retain(|approval| &approval.request != request);
                         if live
                             .asked
                             .as_ref()
@@ -595,7 +612,12 @@ impl Chat {
             let Some(live) = live.get_mut(&id) else {
                 return;
             };
-            let Some(turn) = live.record.turns.last_mut().filter(|turn| turn.is_running()) else {
+            let Some(turn) = live
+                .record
+                .turns
+                .last_mut()
+                .filter(|turn| turn.is_running())
+            else {
                 return;
             };
             turn.finish(&outcome, now());
@@ -643,6 +665,30 @@ impl Chat {
         self.changed();
     }
 
+    /// The next message starts a new session with the agent. Earlier
+    /// messages stay in the thread, but the agent no longer knows them.
+    pub fn fresh_session(&self, thread: Uuid) {
+        if self.running(thread) {
+            return;
+        }
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread) {
+            live.session = None;
+            live.record.native_id = None;
+            live.record.usage = None;
+        }
+        self.save(thread);
+        self.changed();
+    }
+
+    /// Whether the agent remembers earlier messages of this thread.
+    pub fn has_session(&self, thread: Uuid) -> bool {
+        self.0
+            .live
+            .borrow()
+            .get(&thread)
+            .is_some_and(|live| live.record.native_id.is_some())
+    }
+
     /// End the agent when its thread is archived or deleted.
     pub fn close(&self, thread: Uuid) {
         self.finish(thread, TurnOutcome::Interrupted);
@@ -651,7 +697,8 @@ impl Chat {
 
     pub fn decide(&self, thread: Uuid, request: &RequestId, decision: Decision) {
         if let Some(live) = self.0.live.borrow_mut().get_mut(&thread) {
-            live.approvals.retain(|approval| &approval.request != request);
+            live.approvals
+                .retain(|approval| &approval.request != request);
             if let Some((_, session, _)) = &live.session {
                 session.send(Command::Decide(request.clone(), decision));
             }

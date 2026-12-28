@@ -29,9 +29,16 @@ pub fn view(
     changed: impl Fn(&str) + 'static,
 ) -> Widget {
     let keys = controller.clone();
+    let edited = controls.as_ref().map(|controls| controls.edited.clone());
     let mut editor = EditableText::new(controller)
-        .on_changed(changed)
+        .on_changed(move |text: &str| {
+            changed(text);
+            if let Some(edited) = &edited {
+                edited();
+            }
+        })
         .input_formatter(DraftLength)
+        .autofocus(controls.is_some())
         .placeholder(
             controls
                 .as_ref()
@@ -53,7 +60,12 @@ pub fn view(
     if let Some(focus) = focus {
         editor = editor.focus_node(focus);
     }
-    let submit = controls.as_ref().map(|controls| controls.submit.clone());
+    let keyboard = controls
+        .as_ref()
+        .map(|controls| (controls.keys.clone(), controls.submit.clone()));
+    let drop = controls
+        .as_ref()
+        .map(|controls| (controls.pictures.clone(), controls.owner));
     let mut editor = Widget::from(editor)
         .accessibility_label(format!("Message {thread_title}"))
         .accessibility_description(if controls.is_some() {
@@ -61,10 +73,13 @@ pub fn view(
         } else {
             "Local draft. Sending is unavailable without a provider."
         });
-    if let Some(submit) = submit {
+    if let Some((shortcut, submit)) = keyboard {
         editor = KeyboardListener::new(editor)
             .include_semantics(false)
             .on_key(move |event| {
+                if keys.preedit().is_none() && shortcut(&event) {
+                    return true;
+                }
                 let sends = event.state.is_down()
                     && event.key == KeyboardKey::Named(NamedKey::Enter)
                     && !event.modifiers.shift()
@@ -88,7 +103,7 @@ pub fn view(
         );
     let (banner, mut footer, primary) = match controls {
         Some(controls) => (controls.banner, controls.leading, controls.primary),
-        None => (None, Vec::new(), disabled_send()),
+        None => (Vec::new(), Vec::new(), disabled_send()),
     };
     footer.extend([Spacer::new().into(), primary]);
     let footer = Container::new()
@@ -98,7 +113,7 @@ pub fn view(
                 .spacing(2.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
         );
-    let mut parts: Vec<Widget> = banner.into_iter().collect();
+    let mut parts = banner;
     parts.extend([body.into(), footer.into()]);
     let card = Container::new()
         .padding(EdgeInsets::all(1.0))
@@ -113,7 +128,7 @@ pub fn view(
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch),
         );
-    Container::new()
+    let dock: Widget = Container::new()
         .decoration(
             BoxDecoration::new()
                 .border_radius(BorderRadius::circular(RADIUS))
@@ -125,7 +140,11 @@ pub fn view(
                 )]),
         )
         .child(ClipRRect::new(RADIUS, BackdropFilter::blur(12.0, card)))
-        .into()
+        .into();
+    match drop {
+        Some((pictures, owner)) => pictures.drop_target(owner, dock),
+        None => dock,
+    }
 }
 
 fn disabled_send() -> Widget {
@@ -176,7 +195,13 @@ mod tests {
         Runtime::new(
             Directionality::new(
                 TextDirection::Ltr,
-                view("Release launch check", controller.clone(), None, None, |_| {}),
+                view(
+                    "Release launch check",
+                    controller.clone(),
+                    None,
+                    None,
+                    |_| {},
+                ),
             )
             .into(),
         )

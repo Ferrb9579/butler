@@ -407,7 +407,8 @@ impl Protocol for Acp {
             Call::Initialize,
             acp::AGENT_METHOD_NAMES.initialize,
             acp::InitializeRequest::new(ProtocolVersion::V1).client_info(
-                acp::Implementation::new("butler", env!("CARGO_PKG_VERSION")).title("Butler".to_owned()),
+                acp::Implementation::new("butler", env!("CARGO_PKG_VERSION"))
+                    .title("Butler".to_owned()),
             ),
             out,
         )

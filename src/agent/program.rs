@@ -120,9 +120,7 @@ impl Programs {
 fn version_word(text: &str) -> Option<String> {
     text.split_whitespace()
         .map(|word| word.trim_start_matches('v'))
-        .find(|word| {
-            word.contains('.') && word.chars().next().is_some_and(|c| c.is_ascii_digit())
-        })
+        .find(|word| word.contains('.') && word.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .map(str::to_owned)
 }
 
@@ -136,7 +134,10 @@ mod tests {
             version_word("2.1.301 (Claude Code)\n").as_deref(),
             Some("2.1.301")
         );
-        assert_eq!(version_word("codex-cli 0.159.0").as_deref(), Some("0.159.0"));
+        assert_eq!(
+            version_word("codex-cli 0.159.0").as_deref(),
+            Some("0.159.0")
+        );
         assert_eq!(version_word("no version"), None);
     }
 
