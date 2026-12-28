@@ -50,6 +50,8 @@ SETS = {
             "message-circle-question-mark",
             "minimize-2",
             "moon",
+            "panel-bottom",
+            "panel-right",
             "pin",
             "pin-off",
             "play",

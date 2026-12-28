@@ -487,6 +487,22 @@ impl ShellKeys {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn run_right_panel_toggle(&self) {
+        let action = self.actions.borrow().right_panel_toggle.clone();
+        if let Some(action) = action {
+            action();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn run_drawer_toggle(&self) {
+        let action = self.actions.borrow().drawer_toggle.clone();
+        if let Some(action) = action {
+            action();
+        }
+    }
+
     pub fn set_settings(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().settings = Some(Rc::new(action));
     }

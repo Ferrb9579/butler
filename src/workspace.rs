@@ -21,6 +21,46 @@ use crate::empty_workspace::{
 pub const SIDEBAR_AND_RULE_WIDTH: f32 = 256.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
 
+/// A header button that shows or hides a panel of the open thread.
+pub struct PanelToggle {
+    pub label: &'static str,
+    pub glyph: &'static str,
+    pub open: bool,
+    pub run: Rc<dyn Fn()>,
+}
+
+impl PanelToggle {
+    fn view(&self) -> Widget {
+        let run = self.run.clone();
+        Widget::from(
+            Button::with_child(
+                self.label,
+                icon(self.glyph, 16.0, crate::theme::rgba(24, 24, 27, 204)),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO)
+                    .background(if self.open {
+                        crate::theme::rgba(244, 244, 245, 255)
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .on_click(move || run()),
+        )
+        .semantics(
+            incular::widgets::internal::ExplicitSemantics::new(SemanticRole::Button)
+                .label(self.label)
+                .state(SemanticState {
+                    toggled: Some(self.open),
+                    ..SemanticState::default()
+                }),
+        )
+    }
+}
+
 pub fn draft(
     sidebar_open: bool,
     project: Option<String>,
@@ -34,6 +74,7 @@ pub fn draft(
     find_input: TextEditingController,
     title_editor: crate::thread_title::Editor,
     details: Option<crate::thread_details::LocalDetails>,
+    panel_toggles: Vec<PanelToggle>,
     file_panel: Option<Widget>,
     terminal_drawer: Option<Widget>,
     right_maximized: bool,
@@ -225,11 +266,9 @@ pub fn draft(
         .alignment(Alignment::CENTER_LEFT)
         .child(LayoutBuilder::new(move |_, constraints| {
             // Leave room for both gaps, a 40px title, and the optional toggle.
-            let reserved = if details_header.is_some() {
-                112.0
-            } else {
-                72.0
-            };
+            let reserved = 72.0
+                + if details_header.is_some() { 40.0 } else { 0.0 }
+                + 32.0 * panel_toggles.len() as f32;
             let maximum = (constraints.max_width() - reserved).max(0.0);
             let width = (20.0 + word_advance(&project_title)).min(maximum);
             let action = start_here.clone();
@@ -244,8 +283,16 @@ pub fn draft(
                 breadcrumb_text("/", muted_color()),
                 Expanded::new(active_header.clone()).into(),
             ];
-            if let Some(detail) = &details_header {
-                parts.push(detail.toggle_button());
+            let mut toggles = Vec::new();
+            toggles.extend(details_header.as_ref().map(|detail| detail.toggle_button()));
+            toggles.extend(panel_toggles.iter().map(PanelToggle::view));
+            if !toggles.is_empty() {
+                parts.push(
+                    Row::new(toggles)
+                        .spacing(4.0)
+                        .main_axis_size(MainAxisSize::Min)
+                        .into(),
+                );
             }
             Row::new(parts)
                 .spacing(12.0)

@@ -1664,6 +1664,28 @@ fn application_with_services(
                     let menus = composer_menus.clone();
                     move || menus.model.is_open()
                 });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let panel_toggles = if local_thread.is_some() {
+                    let (drawer, panel) = (shell_keys.clone(), shell_keys.clone());
+                    vec![
+                        workspace::PanelToggle {
+                            label: "Toggle terminal drawer",
+                            glyph: "panel-bottom",
+                            open: terminal_drawer.is_some(),
+                            run: Rc::new(move || drawer.run_drawer_toggle()),
+                        },
+                        workspace::PanelToggle {
+                            label: "Toggle right panel",
+                            glyph: "panel-right",
+                            open: file_panel.is_some(),
+                            run: Rc::new(move || panel.run_right_panel_toggle()),
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let panel_toggles = Vec::new();
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -1677,6 +1699,7 @@ fn application_with_services(
                     thread_find_input.clone(),
                     thread_title_editor.clone(),
                     details,
+                    panel_toggles,
                     file_panel,
                     terminal_drawer,
                     right_maximized,
@@ -3922,6 +3945,12 @@ mod ui_tests {
                 Code::BracketRight,
             );
             sim.focus("Alpha reply").unwrap();
+
+            // The header buttons do what their shortcuts do.
+            sim.click("Toggle right panel").unwrap();
+            sim.focus("Maximize panel").unwrap();
+            sim.click("Toggle right panel").unwrap();
+            assert!(sim.focus("Maximize panel").is_err());
 
             menu(&sim, "Open thread: Alpha work", "Settle thread");
             assert!(sim.focus("Open thread: Alpha work").is_err());
