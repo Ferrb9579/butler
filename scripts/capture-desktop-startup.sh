@@ -167,7 +167,7 @@ capture_one() (
       xdotool windowfocus "$window" mousemove --window "$window" 828 462 click 1
       xdotool mousemove 1390 890
       assert_provider_gate "$window" "$out/t3-scratch-draft.png"
-      xdotool windowfocus "$window" mousemove --window "$window" 800 424 click 1
+      xdotool windowfocus "$window" mousemove --window "$window" 990 421 click 1
       xdotool mousemove 1390 890
       if ! await_text "$window" "$out/t3-provider-settings.png" 'Add provider|Refresh provider status' ||
          ! assert_disabled_cursor "$window" "$out/t3-provider-settings.png"; then
@@ -215,7 +215,7 @@ capture_one() (
     verify_scratch_draft "$window" "$out/butler-after-welcome"
   elif [[ "$name" == butler-reopened ]]; then
     verify_scratch_draft "$window" "$out/butler-reopened"
-    xdotool windowfocus "$window" mousemove --window "$window" 800 424 click 1
+    xdotool windowfocus "$window" mousemove --window "$window" 990 421 click 1
     xdotool mousemove 1390 890
     await_text "$window" "$out/butler-provider-settings.png" 'Display[[:space:]]*name'
     assert_disabled_cursor "$window" "$out/butler-provider-settings.png"
@@ -1586,7 +1586,7 @@ capture_butler_project_base_settings() {
   [[ ! -e "$state/local-projects" ]] || return 1
   await_project_phrase "$window" "$prefix-workspace.png" '465x103+535+355' 'What should we work on' 11 >/dev/null || return 1
   # The fixed-width empty workspace footer shows the gear icon at this point.
-  xdotool windowfocus "$window" mousemove --window "$window" 36 776 click 1 || return 1
+  xdotool windowfocus "$window" mousemove --window "$window" 24 776 click 1 || return 1
   click_project_control "$window" "$prefix-provider.png" "$sidebar" 'Threads' 11 || return 1
   await_project_phrase "$window" "$prefix-threads.png" "$body" 'Add project starts in' 11 >/dev/null || return 1
   settings_phrase "$prefix-threads.png" "$body" 'Clone into host folders' 11 >/dev/null || return 1
