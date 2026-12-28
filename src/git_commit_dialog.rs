@@ -301,9 +301,15 @@ impl Dialog {
         let submit_button = |caption: &str, is_new: bool, variant: ButtonVariant| {
             let dialog = self.clone();
             let handler = submit.clone();
+            let style = match variant {
+                ButtonVariant::Primary => footer_style()
+                    .background(crate::theme::rgba(27, 78, 216, 255))
+                    .foreground(Color::WHITE),
+                _ => footer_style(),
+            };
             Widget::from(
                 Button::new(caption)
-                    .style(footer_style().variant(variant))
+                    .style(style.variant(variant))
                     .enabled(can_submit && (!is_new || allow_new_branch))
                     .on_click(move || {
                         if let Some(handler) = &handler
@@ -460,7 +466,10 @@ pub fn dialog_shell(
                     Container::new()
                         .color(crate::theme::rgba(252, 252, 252, 204))
                         .padding(EdgeInsets::all(24.0))
-                        .child(SingleChildScrollView::new(panel)),
+                        // Only as tall as its content, until that no longer fits.
+                        .child(incular::widgets::IntrinsicHeight::new(
+                            SingleChildScrollView::new(panel),
+                        )),
                 ),
             ));
         let close_button = {

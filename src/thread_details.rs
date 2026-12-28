@@ -759,10 +759,14 @@ impl LocalDetails {
                 return note("loader-circle", muted_color(), status, None, Some(time));
             }
             Some(Note::Succeeded { outcome, .. }) => {
-                let view = outcome
-                    .url
-                    .clone()
-                    .map(|url| note_button("View PR", move || open_link(&url)));
+                let view = outcome.url.clone().map(|url| {
+                    let label = if url.contains("/pull/") {
+                        "View PR"
+                    } else {
+                        "View"
+                    };
+                    note_button(label, move || open_link(&url))
+                });
                 return note(
                     "check",
                     crate::theme::rgba(0, 153, 102, 255),

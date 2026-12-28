@@ -30,6 +30,10 @@ pub enum ActionError {
     Detached,
     #[error("There are no changes to commit.")]
     NothingToCommit,
+    #[error(
+        "Enter a name of letters, digits, dots, dashes and underscores, with or without its owner: name or owner/name."
+    )]
+    RepositoryName,
     #[error("Cannot push because no git remote is configured for this repository.")]
     NoRemote,
     #[error("Choose another branch before opening a pull request: \"{0}\" is the base branch.")]
@@ -40,6 +44,30 @@ pub enum ActionError {
     Writer(#[from] WriterError),
     #[error("Could not prepare the commit: {0}")]
     Files(#[from] std::io::Error),
+}
+
+/// Who can see a repository that is published.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Visibility {
+    #[default]
+    Private,
+    Public,
+}
+
+/// Also keeps a name from reading as an option of `gh`.
+pub fn valid_repository_name(name: &str) -> bool {
+    let part = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && !part.starts_with(['-', '.'])
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    match name.split_once('/') {
+        Some((owner, name)) => part(owner) && part(name),
+        None => part(name),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,7 +96,7 @@ impl Request {
 pub struct Outcome {
     pub title: String,
     pub detail: Option<String>,
-    /// A pull request to open in the browser.
+    /// The page of a pull request or repository.
     pub url: Option<String>,
 }
 
@@ -408,6 +436,33 @@ impl Runner {
         serde_json::from_str::<PullRequest>(&found)
             .ok()
             .filter(|found| found.state == "OPEN" && found.url.starts_with("https://"))
+    }
+
+    /// Makes a GitHub repository of this one, named `origin`, and pushes the
+    /// branch to it.
+    pub fn publish(&self, name: &str, visibility: Visibility) -> Result<Outcome, ActionError> {
+        let name = name.trim();
+        if !valid_repository_name(name) {
+            return Err(ActionError::RepositoryName);
+        }
+        let visibility = match visibility {
+            Visibility::Private => "--private",
+            Visibility::Public => "--public",
+        };
+        let said = self.github(
+            &[
+                "repo", "create", name, visibility, "--source", ".", "--remote", "origin", "--push",
+            ],
+            None,
+        )?;
+        Ok(Outcome {
+            title: "Published repository".into(),
+            detail: Some(name.to_owned()),
+            url: said
+                .split_whitespace()
+                .find(|word| word.starts_with("https://"))
+                .map(str::to_owned),
+        })
     }
 
     /// Turns a plain folder into a repository.
@@ -914,5 +969,30 @@ echo https://example.com/owner/project/pull/12
             without_secrets("fatal: https://user:token@example.com/x"),
             "fatal: https://example.com/x"
         );
+    }
+
+    #[test]
+    fn publishing_creates_the_repository_with_the_chosen_name_and_visibility() {
+        for name in ["app", "me/my_app.rs"] {
+            assert!(valid_repository_name(name), "{name}");
+        }
+        for name in ["", "--push", "a/b/c", "my app", "me/", ".git"] {
+            assert!(!valid_repository_name(name), "{name}");
+        }
+        let place = Place::new();
+        let runner = Runner::new(&place.programs, &place.root(), None).unwrap();
+        let outcome = runner.publish(" me/app ", Visibility::Private).unwrap();
+        assert_eq!(outcome.detail.as_deref(), Some("me/app"));
+        assert!(outcome.url.unwrap().starts_with("https://"));
+        assert_eq!(
+            fs::read_to_string(place.folder.path().join("bin/gh-args"))
+                .unwrap()
+                .trim(),
+            "repo create me/app --private --source . --remote origin --push"
+        );
+        assert!(matches!(
+            runner.publish("--public", Visibility::Private),
+            Err(ActionError::RepositoryName)
+        ));
     }
 }

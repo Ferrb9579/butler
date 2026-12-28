@@ -14,7 +14,7 @@ use butler::{
         Action, ChangeRequest, MenuItem, Quick, Status, default_branch_prompt,
         feature_branch_disabled, menu, menu_disabled_reason, quick,
     },
-    git_actions::{ActionError, Outcome, PullRequest, Request, Runner},
+    git_actions::{ActionError, Outcome, PullRequest, Request, Runner, Visibility},
     workspace_branch::{GitActionFacts, WorkingTreeState},
 };
 use incular::{prelude::*, runtime::BuildContext};
@@ -46,6 +46,14 @@ struct Pending {
     dirty: bool,
 }
 
+/// The open "Publish repository" dialog.
+#[derive(Clone)]
+struct Publishing {
+    target: Target,
+    name: TextEditingController,
+    visibility: Signal<Visibility>,
+}
+
 /// A running action's messages, listened to one at a time.
 struct Channel {
     root: PathBuf,
@@ -73,6 +81,7 @@ struct Inner {
     waiting: RefCell<Vec<(PathBuf, &'static str, Job)>>,
     channels: RefCell<Vec<Rc<Channel>>>,
     pending: RefCell<Option<Pending>>,
+    publishing: RefCell<Option<Publishing>>,
     changed: Signal<u64>,
     finished: Cell<u64>,
     ticking: Cell<bool>,
@@ -121,6 +130,7 @@ impl GitControls {
             waiting: RefCell::default(),
             channels: RefCell::default(),
             pending: RefCell::default(),
+            publishing: RefCell::default(),
             changed: Signal::new(0),
             finished: Cell::new(0),
             ticking: Cell::new(false),
@@ -172,12 +182,47 @@ impl GitControls {
     }
 
     pub fn is_asking(&self) -> bool {
-        self.0.pending.borrow().is_some()
+        self.0.pending.borrow().is_some() || self.0.publishing.borrow().is_some()
     }
 
     pub fn cancel(&self) {
         self.0.pending.borrow_mut().take();
+        self.0.publishing.borrow_mut().take();
         self.change();
+    }
+
+    /// Asks for a name and who may see it.
+    fn ask_publish(&self, target: &Target) {
+        if self.running(&target.root) {
+            return;
+        }
+        let name = TextEditingController::new();
+        name.set_text(
+            target
+                .root
+                .file_name()
+                .map(|name| name.to_string_lossy().replace(' ', "-"))
+                .unwrap_or_default(),
+        );
+        *self.0.publishing.borrow_mut() = Some(Publishing {
+            target: target.clone(),
+            name,
+            visibility: Signal::new(Visibility::Private),
+        });
+        self.change();
+    }
+
+    fn publish(&self, ask: &Publishing) {
+        self.0.publishing.borrow_mut().take();
+        let (name, visibility) = (ask.name.text(), ask.visibility.get());
+        self.start_job(
+            ask.target.root.clone(),
+            "Publish failed",
+            Box::new(move |runner, progress| {
+                progress("Publishing repository...");
+                runner.publish(&name, visibility)
+            }),
+        );
     }
 
     /// Starts what the person picked, after asking when it would change the
@@ -416,7 +461,10 @@ impl GitControls {
         let state = status(&facts, pull_request.is_some());
         let run: Rc<dyn Fn(Action)> = {
             let (controls, target, facts) = (self.clone(), target.clone(), facts.clone());
-            Rc::new(move |action| controls.request(&target, Request::new(action), &facts))
+            Rc::new(move |action| match action {
+                Action::PublishRepository => controls.ask_publish(&target),
+                action => controls.request(&target, Request::new(action), &facts),
+            })
         };
         let pick: Rc<dyn Fn(Action)> = {
             let run = run.clone();
@@ -427,17 +475,7 @@ impl GitControls {
         };
         Row {
             branch: facts.branch.clone(),
-            quick: match quick(state, busy) {
-                // There is no publishing yet; say what to do instead.
-                Quick::Available {
-                    action: Action::PublishRepository,
-                    ..
-                } => Quick::Hint {
-                    label: "Push",
-                    reason: "Add an \"origin\" remote before pushing.".into(),
-                },
-                quick => quick,
-            },
+            quick: quick(state, busy),
             items: menu(state, busy)
                 .into_iter()
                 .map(|item| {
@@ -458,9 +496,105 @@ impl GitControls {
         }
     }
 
+    fn publish_dialog(&self, workspace: Widget, ask: Publishing) -> Widget {
+        let close = {
+            let controls = self.clone();
+            Rc::new(move || controls.cancel())
+        };
+        let (abort, controls) = (close.clone(), self.clone());
+        let shown = ask.visibility.get();
+        dialog_shell(
+            workspace,
+            "Publish repository",
+            480.0,
+            close,
+            move |compact| {
+                let shown = ask.visibility.get();
+                let choice = |visibility: Visibility, label: &str, detail: &str| {
+                    let select = ask.visibility.clone();
+                    let mut line = vec![Widget::from(Expanded::new(
+                        Column::new([
+                            paragraph(label, 14.0, false),
+                            paragraph(detail, 12.0, false),
+                        ])
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start),
+                    ))];
+                    if shown == visibility {
+                        line.push(crate::settings_icons::icon(
+                            "check",
+                            16.0,
+                            crate::empty_workspace::ink_color(),
+                        ));
+                    }
+                    Widget::from(
+                        Button::with_child(
+                            label,
+                            incular::prelude::Row::new(line)
+                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                .into(),
+                        )
+                        .style(
+                            ButtonStyle::new()
+                                .variant(ButtonVariant::Outline)
+                                .height(52.0)
+                                .padding(EdgeInsets::symmetric(12.0, 0.0)),
+                        )
+                        .on_click(move || {
+                            select.set(visibility);
+                        }),
+                    )
+                };
+                let (abort, controls, answer) = (abort.clone(), controls.clone(), ask.clone());
+                Column::new([
+                paragraph("Publish repository", 20.0, true),
+                paragraph(
+                    "Creates a repository on GitHub with your GitHub CLI sign-in, and pushes this branch to it.",
+                    14.0,
+                    false,
+                ),
+                crate::preferences::text_field(&ask.name, "name or owner/name", Rc::new(|| {})),
+                choice(
+                    Visibility::Private,
+                    "Private",
+                    "Only you and people you invite can see it.",
+                ),
+                choice(Visibility::Public, "Public", "Anyone on the internet can see it."),
+                incular::prelude::Row::new([
+                    Widget::from(
+                        Button::new("Cancel")
+                            .style(footer_style(compact))
+                            .on_click(move || abort()),
+                    ),
+                    Button::new("Publish")
+                        .style(primary_footer_style(compact))
+                        .on_click(move || controls.publish(&answer))
+                        .into(),
+                ])
+                .spacing(8.0)
+                .main_axis_alignment(MainAxisAlignment::End)
+                .into(),
+            ])
+            .spacing(12.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+            },
+        )
+    }
+
     /// Asks before committing to, pushing or proposing from the default branch.
     pub fn overlay(&self, workspace: Widget, current: Option<&Target>) -> Widget {
         self.0.changed.get();
+        let publishing = self.0.publishing.borrow().clone();
+        if let Some(ask) = publishing {
+            if current.is_some_and(|target| {
+                target.thread == ask.target.thread && target.root == ask.target.root
+            }) {
+                return self.publish_dialog(workspace, ask);
+            }
+            self.0.publishing.borrow_mut().take();
+        }
         // The answer belongs to the checkout that was asked about.
         let same = self.0.pending.borrow().as_ref().is_some_and(|pending| {
             current.is_some_and(|target| {
@@ -502,7 +636,10 @@ impl GitControls {
                 };
                 Widget::from(
                     Button::new(label)
-                        .style(footer_style(compact).variant(variant))
+                        .style(match variant {
+                            ButtonVariant::Primary => primary_footer_style(compact),
+                            variant => footer_style(compact).variant(variant),
+                        })
                         .enabled(on)
                         .on_click(move || {
                             controls.0.pending.borrow_mut().take();
@@ -549,6 +686,13 @@ fn footer_style(compact: bool) -> ButtonStyle {
     ButtonStyle::new()
         .height(if compact { 32.0 } else { 28.0 })
         .padding(EdgeInsets::symmetric(9.0, 0.0))
+}
+
+fn primary_footer_style(compact: bool) -> ButtonStyle {
+    footer_style(compact)
+        .variant(ButtonVariant::Primary)
+        .background(crate::theme::rgba(27, 78, 216, 255))
+        .foreground(Color::WHITE)
 }
 
 /// The icon for a step, as GitQuickActionIcon picks it.
