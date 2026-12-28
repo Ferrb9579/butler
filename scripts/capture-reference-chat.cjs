@@ -10,6 +10,36 @@ const [bundle, out, project, gate] = process.argv.slice(2);
 const { _electron } = require(path.join(bundle, "resources/app.asar/node_modules/playwright-core"));
 const notes = [];
 
+// One line for each visible piece of text and each control in the main area:
+// what it says, its box, its type and its color. The conversation is scripted,
+// so this holds no private text.
+function measure() {
+  const color = (value) => {
+    const context = document.createElement("canvas").getContext("2d");
+    context.fillStyle = value;
+    context.fillRect(0, 0, 1, 1);
+    return [...context.getImageData(0, 0, 1, 1).data].join(".");
+  };
+  const lines = [];
+  const surface = "[data-chat-composer-surface],[role=dialog],[role=menu],[role=listbox],[data-slot$=popup],pre,table,textarea,input";
+  for (const node of document.body.querySelectorAll("*")) {
+    const own = [...node.childNodes]
+      .filter((child) => child.nodeType === 3).map((child) => child.data.trim()).join(" ").trim();
+    const control = node.matches("button,[role=switch],[role=checkbox]") && !node.textContent.trim();
+    if (!own && !control && !node.matches(surface)) continue;
+    const { x, y, width, height } = node.getBoundingClientRect();
+    if (width < 1 || height < 1 || x >= innerWidth || y >= innerHeight || x + width <= 0 || y + height <= 0) continue;
+    const style = getComputedStyle(node);
+    if (style.visibility === "hidden" || style.opacity === "0") continue;
+    const name = own ? own.slice(0, 26) : `<${node.getAttribute("aria-label") ?? node.dataset.slot ?? node.tagName.toLowerCase()}>`;
+    const type = own ? ` ${parseFloat(style.fontSize)}/${parseFloat(style.lineHeight)}w${style.fontWeight} ${color(style.color)}` : "";
+    const fill = style.backgroundColor === "rgba(0, 0, 0, 0)" ? "" : ` bg${color(style.backgroundColor)}`;
+    const edge = !own && parseFloat(style.borderRadius) ? ` r${parseFloat(style.borderRadius)}` : "";
+    lines.push(`${name} ${[x, y, width, height].map(Math.round).join(",")}${type}${fill}${edge}`);
+  }
+  return lines;
+}
+
 (async () => {
   const env = { ...process.env, STAND_IN_GATE: gate };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -24,19 +54,8 @@ const notes = [];
   const shot = async (name) => {
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(out, `t3-${name}.png`) });
-    const boxes = await page.evaluate(() => [...document.querySelectorAll(
-      "[data-chat-composer-surface],[data-chat-composer-surface] button,[data-timeline-row-kind],[data-timeline-row-id],h1,h2,h3,pre,table",
-    )].slice(0, 120).map((node) => {
-      const { x, y, width, height } = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      return {
-        tag: node.tagName, label: node.getAttribute("aria-label"), kind: node.dataset.timelineRowKind,
-        text: node.textContent.slice(0, 60), box: [x, y, width, height].map(Math.round),
-        font: `${style.fontSize}/${style.lineHeight} ${style.fontWeight}`, color: style.color,
-        background: style.backgroundColor,
-      };
-    }));
-    fs.writeFileSync(path.join(out, `t3-${name}.json`), JSON.stringify(boxes, null, 1));
+    const rows = await page.evaluate(measure);
+    fs.writeFileSync(path.join(out, `t3-${name}.txt`), `${rows.join("\n")}\n`);
   };
   const attempt = async (name, run) => {
     try {
