@@ -136,11 +136,19 @@ pub fn view(
                 .constraints(Constraints::new(0.0, f32::INFINITY, 0.0, 200.0))
                 .child(editor),
         );
-    let (banner, mut footer, primary) = match controls {
-        Some(controls) => (controls.banner, controls.leading, controls.primary),
-        None => (Vec::new(), Vec::new(), disabled_send()),
+    let (banner, drawer, mut footer, trailing, primary) = match controls {
+        Some(controls) => (
+            controls.banner,
+            Some(controls.drawer),
+            controls.leading,
+            controls.trailing,
+            controls.primary,
+        ),
+        None => (Vec::new(), None, Vec::new(), Vec::new(), disabled_send()),
     };
-    footer.extend([Spacer::new().into(), primary]);
+    footer.push(Spacer::new().into());
+    footer.extend(trailing);
+    footer.extend([space_before_send(), primary]);
     let footer = Container::new()
         .padding(EdgeInsets::from_ltrb(8.0, 0.0, 8.0, 8.0))
         .child(
@@ -176,10 +184,45 @@ pub fn view(
         )
         .child(ClipRRect::new(RADIUS, BackdropFilter::blur(12.0, card)))
         .into();
+    let dock = match drawer {
+        Some(drawer) => with_drawer(dock, drawer),
+        None => dock,
+    };
     match drop {
         Some((pictures, owner)) => pictures.drop_target(owner, dock),
         None => dock,
     }
+}
+
+fn space_before_send() -> Widget {
+    SizedBox::new().width(6.0).into()
+}
+
+/// T3's --chat-composer-drawer-inset.
+const DRAWER_INSET: f32 = 22.0;
+
+/// Shows `drawer` above the box without moving the box. The drawer decides
+/// whether there is anything to see.
+fn with_drawer(dock: Widget, drawer: Widget) -> Widget {
+    incular::widgets::OverlayPortal::new(dock)
+        .role(incular::widgets::TransientRole::Popover)
+        .show(true)
+        .dismiss_policy(incular::widgets::TransientDismissPolicy {
+            outside_pointer: false,
+            escape: false,
+            focus_loss: false,
+            parent_deactivation: false,
+        })
+        .overlay_child_layout_builder(move |_, layout| {
+            let anchor = layout.anchor_rect;
+            let width = (anchor.size.width - 2.0 * DRAWER_INSET).max(0.0);
+            Stack::new([Positioned::new(drawer.clone())
+                .left(anchor.origin.x + DRAWER_INSET)
+                .bottom(layout.overlay_size.height - anchor.origin.y)
+                .width(width)])
+            .into()
+        })
+        .into()
 }
 
 fn disabled_send() -> Widget {

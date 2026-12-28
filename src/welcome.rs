@@ -352,7 +352,7 @@ fn actions(narrow: bool, complete: impl Fn() + 'static) -> Widget {
 fn text(value: impl Into<String>, size: f32, weight: FontWeight, color: Color) -> Widget {
     Text::new(value.into())
         .style(
-            TextStyle::new()
+            crate::typography::interface()
                 .font_size(size)
                 .font_weight(weight)
                 .color(color),
@@ -369,7 +369,11 @@ fn button_style(height: f32, background: Color, foreground: Color) -> ButtonStyl
             if height <= 24.0 { 7.0 } else { 12.0 },
             0.0,
         ))
-        .text_style(TextStyle::new().font_size(if height <= 24.0 { 12.0 } else { 14.0 }))
+        .text_style(crate::typography::interface().font_size(if height <= 24.0 {
+            12.0
+        } else {
+            14.0
+        }))
         .border_radius(8.0)
 }
 

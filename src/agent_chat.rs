@@ -469,11 +469,11 @@ impl Chat {
                 .into_iter()
                 .map(|provider| (provider, programs.chosen(provider))),
         );
-        let folder = self
-            .0
-            .state
-            .as_ref()
-            .and_then(|state| ThreadStore::new(state).workspace_directory(conversation).ok());
+        let folder = self.0.state.as_ref().and_then(|state| {
+            ThreadStore::new(state)
+                .workspace_directory(conversation)
+                .ok()
+        });
         let (Some(writer), Some(folder)) = (writer, folder) else {
             return;
         };

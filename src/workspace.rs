@@ -668,7 +668,7 @@ fn composer(
     if let Some(controls) = &pane.controls {
         let menus = pane.menus.clone();
         let mut parts = vec![
-            centered("What should we work on?", 32.0, FontWeight::W400),
+            centered("What should we work on?", 30.0, FontWeight::W400),
             space(10.0),
             centered(title, 14.0, FontWeight::W500),
             space(20.0),
@@ -683,7 +683,24 @@ fn composer(
             Some(controls.clone()),
             |_| {},
         ));
-        parts.extend(pane.strip.clone());
+        // Permissions stay beside the branch until the thread starts.
+        let access = crate::agent_composer::access_picker(&pane.chat, &menus, &pane.view.options);
+        parts.push(
+            Container::new()
+                .padding(EdgeInsets::symmetric(8.0, 6.0))
+                .child(
+                    Row::new([
+                        Widget::from(Expanded::new(
+                            pane.strip
+                                .clone()
+                                .unwrap_or_else(|| SizedBox::shrink().into()),
+                        )),
+                        access,
+                    ])
+                    .cross_axis_alignment(CrossAxisAlignment::Start),
+                )
+                .into(),
+        );
         return Column::new(parts)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -828,7 +845,11 @@ fn offline_composer(title: &str, draft: OfflineDraft) -> Widget {
     rows.extend([
         EditableText::new(draft.input)
             .placeholder("Ask anything")
-            .style(TextStyle::new().font_size(14.0).color(ink_color()))
+            .style(
+                crate::typography::interface()
+                    .font_size(14.0)
+                    .color(ink_color()),
+            )
             .into(),
         crate::provider_settings::action("Send", move || (draft.send)(control.text())),
     ]);
@@ -954,7 +975,11 @@ fn transcript(
         rows.extend([
             EditableText::new(draft.input)
                 .placeholder("Follow up")
-                .style(TextStyle::new().font_size(14.0).color(ink_color()))
+                .style(
+                    crate::typography::interface()
+                        .font_size(14.0)
+                        .color(ink_color()),
+                )
                 .into(),
             crate::provider_settings::action("Send follow-up", move || {
                 (draft.send)(control.text())

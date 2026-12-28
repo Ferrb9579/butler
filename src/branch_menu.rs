@@ -73,6 +73,7 @@ impl Branches {
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
+                    .background(Color::TRANSPARENT)
                     .height(24.0)
                     .padding(EdgeInsets::symmetric(7.0, 0.0)),
             )

@@ -51,6 +51,7 @@ pub struct Menus {
     provider: Signal<Option<Provider>>,
     older: Signal<bool>,
     search: TextEditingController,
+    choosing_access: Signal<bool>,
     /// Counts edits, so only what depends on the text is rebuilt.
     typed: Signal<u64>,
     /// The message of a thread that does not exist yet.
@@ -137,6 +138,7 @@ impl Menus {
             provider: Signal::new(None),
             older: Signal::new(false),
             search: TextEditingController::new(),
+            choosing_access: Signal::new(false),
             typed: Signal::new(0),
             draft: TextEditingController::new(),
             draft_focus: FocusNode::new(),
@@ -152,6 +154,7 @@ impl Menus {
         self.provider.set(None);
         self.older.set(false);
         self.search.clear();
+        self.choosing_access.set(false);
         self.typed();
         self.model.open(None);
     }
@@ -189,6 +192,10 @@ pub struct Controls {
     pub placeholder: &'static str,
     /// Suggestions, questions and pictures over the message.
     pub banner: Vec<Widget>,
+    /// Floats above the message box, attached to its top edge.
+    pub drawer: Widget,
+    /// Before the send button.
+    pub trailing: Vec<Widget>,
     pub leading: Vec<Widget>,
     pub primary: Widget,
     /// `true` asks for the other follow-up behavior for this one message.
@@ -320,7 +327,7 @@ pub fn controls(
                 .unwrap_or_else(|| SizedBox::shrink().into())
         })
     };
-    let mut banner: Vec<Widget> = vec![suggestions.into()];
+    let mut banner: Vec<Widget> = Vec::new();
     banner.extend(
         view.asked
             .as_ref()
@@ -367,14 +374,12 @@ pub fn controls(
         placeholder: if view.asked.is_some() {
             "Type your own answer, or leave this blank to use the selected option"
         } else {
-            "Ask anything..."
+            "Ask anything. @ files, $ skills, / commands"
         },
         banner,
-        leading: vec![
-            attach,
-            model_picker(chat, menus, view, change.clone()),
-            access_picker(menus, &view.options, change),
-        ],
+        drawer: suggestions.into(),
+        leading: vec![attach],
+        trailing: vec![model_picker(chat, menus, view, change)],
         primary: primary(chat, menus, thread, view, input, submit.clone()),
         submit,
         shortcut: menus.preferences.get().send_shortcut,
@@ -401,7 +406,13 @@ fn model_picker(
             ink_color(),
             crate::theme::is_dark(),
         ),
-        text(name, 14.0, FontWeight::W500, secondary_color()),
+        // The mark already says whose model it is.
+        text(
+            name.strip_prefix("Claude ").unwrap_or(name),
+            14.0,
+            FontWeight::W500,
+            secondary_color(),
+        ),
     ];
     if let Some(effort) = effort {
         trigger.push(text(effort, 14.0, FontWeight::W400, muted_color()));
@@ -431,22 +442,52 @@ fn model_picker(
         chat.available()
     };
     let state = menus.clone();
-    popover::panel(&menus.model, Size::new(520.0, 412.0), anchor, move || {
+    popover::panel(&menus.model, Size::new(554.0, 393.0), anchor, move || {
         let options = options.clone();
         let providers = providers.clone();
         let change = change.clone();
         let state = state.clone();
         Builder::new(move |_| {
             let shown = state.provider.get().unwrap_or(options.model.provider);
-            Row::new([
-                provider_rail(&providers, shown, &state),
-                Container::new().width(1.0).color(rule_color()).into(),
-                Expanded::new(model_list(shown, &options, &state, &change)).into(),
-                Container::new().width(1.0).color(rule_color()).into(),
-                SizedBox::new()
-                    .width(172.0)
-                    .child(traits(&options, &change))
-                    .into(),
+            let choosing_access = state.choosing_access.get();
+            let body: Widget = if choosing_access {
+                let done = state.choosing_access.clone();
+                access_list(
+                    &options,
+                    &change,
+                    Rc::new(move || {
+                        done.set(false);
+                    }),
+                )
+            } else {
+                Row::new([
+                    provider_rail(&providers, shown, &state),
+                    Container::new().width(1.0).color(rule_color()).into(),
+                    Expanded::new(model_list(shown, &options, &state, &change)).into(),
+                    Container::new().width(1.0).color(rule_color()).into(),
+                    SizedBox::new()
+                        .width(192.0)
+                        .child(traits(&options, &change))
+                        .into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+            };
+            let toggle = state.choosing_access.clone();
+            let access = access_chip(options.runtime, move || {
+                toggle.update(|open| *open = !*open);
+            });
+            let footer = Container::new()
+                .height(36.0)
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .child(
+                    Row::new([Widget::from(Spacer::new()), access])
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                );
+            Column::new([
+                Widget::from(Expanded::new(body)),
+                Container::new().height(1.0).color(rule_color()).into(),
+                footer.into(),
             ])
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
@@ -459,8 +500,8 @@ fn provider_rail(providers: &[Provider], shown: Provider, menus: &Menus) -> Widg
     let buttons = providers.iter().map(|&provider| {
         let select = menus.provider.clone();
         let mark = Container::new()
-            .width(32.0)
-            .height(32.0)
+            .width(36.0)
+            .height(36.0)
             .alignment(Alignment::CENTER)
             .child(provider_brand(
                 brand(provider),
@@ -535,7 +576,7 @@ fn model_list(
         .style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
-                .height(32.0)
+                .height(34.0)
                 .border_radius(6.0)
                 .background(if selected {
                     hover_color()
@@ -579,7 +620,7 @@ fn model_list(
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
-                        .height(32.0)
+                        .height(34.0)
                         .border_radius(6.0)
                         .padding(EdgeInsets::symmetric(8.0, 0.0))
                         .alignment(Alignment::CENTER_LEFT),
@@ -645,12 +686,12 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
     let heading = |label: &str| -> Widget {
         Container::new()
             .padding(EdgeInsets::from_ltrb(8.0, 6.0, 8.0, 4.0))
-            .child(text(label, 12.0, FontWeight::W500, muted_color()))
+            .child(text(label, 14.0, FontWeight::W400, muted_color()))
             .into()
     };
     let row = |label: &str, detail: Option<&str>, selected: bool, next: TurnOptions| -> Widget {
         let change = change.clone();
-        let mut line = vec![Expanded::new(text(label, 13.0, FontWeight::W400, ink_color())).into()];
+        let mut line = vec![Expanded::new(text(label, 14.0, FontWeight::W400, ink_color())).into()];
         if selected {
             line.push(icon("check", 14.0, ink_color()));
         } else if let Some(detail) = detail {
@@ -665,7 +706,7 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
         .style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
-                .height(28.0)
+                .height(34.0)
                 .border_radius(6.0)
                 .background(if selected {
                     hover_color()
@@ -724,79 +765,107 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
     .into()
 }
 
-fn access_picker(menus: &Menus, options: &TurnOptions, change: Rc<dyn Fn(TurnOptions)>) -> Widget {
-    let mode = options.runtime;
-    let anchor = chip(
-        &format!("Permissions: {}", mode.label()),
-        vec![
-            icon(mode.icon(), 16.0, muted_color()),
-            text(mode.label(), 14.0, FontWeight::W500, secondary_color()),
-        ],
-        popover::toggle(&menus.access),
-    );
-    let options = options.clone();
-    let menu = menus.access.clone();
+fn access_chip(mode: RuntimeMode, open: impl Fn() + 'static) -> Widget {
+    Button::with_child(
+        format!("Permissions: {}", mode.label()),
+        Row::new([
+            icon(mode.icon(), 12.0, muted_color()),
+            text(mode.label(), 12.0, FontWeight::W400, secondary_color()),
+        ])
+        .spacing(5.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into(),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .background(Color::TRANSPARENT)
+            .height(24.0)
+            .padding(EdgeInsets::symmetric(7.0, 0.0)),
+    )
+    .on_click(open)
+    .into()
+}
+
+/// The permissions of a thread that has not started, under its message box.
+pub fn access_picker(chat: &Chat, menus: &Menus, options: &TurnOptions) -> Widget {
+    let anchor = access_chip(options.runtime, popover::toggle(&menus.access));
+    let change: Rc<dyn Fn(TurnOptions)> = {
+        let chat = chat.clone();
+        Rc::new(move |options| chat.set_options(None, options))
+    };
+    let (options, menu) = (options.clone(), menus.access.clone());
     popover::panel(
         &menus.access,
         Size::new(288.0, 4.0 * 48.0 + 38.0),
         anchor,
         move || {
-            let mut rows: Vec<Widget> = vec![
-                Container::new()
-                    .padding(EdgeInsets::from_ltrb(8.0, 4.0, 8.0, 4.0))
-                    .child(text("Permissions", 12.0, FontWeight::W500, muted_color()))
-                    .into(),
-            ];
-            rows.extend(RuntimeMode::ALL.map(|mode| {
-                let (close, change) = (menu.clone(), change.clone());
-                let mut next = options.clone();
-                next.runtime = mode;
-                let mut line = vec![
-                    icon(mode.icon(), 16.0, muted_color()),
-                    Expanded::new(
-                        Column::new([
-                            text(mode.label(), 14.0, FontWeight::W500, ink_color()),
-                            text(mode.description(), 12.0, FontWeight::W400, muted_color()),
-                        ])
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(CrossAxisAlignment::Start),
-                    )
-                    .into(),
-                ];
-                if options.runtime == mode {
-                    line.push(icon("check", 14.0, ink_color()));
-                }
-                Button::with_child(
-                    mode.label(),
-                    Row::new(line)
-                        .spacing(10.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Center)
-                        .into(),
-                )
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .height(48.0)
-                        .border_radius(6.0)
-                        .padding(EdgeInsets::symmetric(8.0, 0.0))
-                        .alignment(Alignment::CENTER_LEFT),
-                )
-                .on_click(move || {
-                    close.close();
-                    change(next.clone());
-                })
-                .into()
-            }));
-            Container::new()
-                .padding(EdgeInsets::all(4.0))
-                .child(
-                    Column::new(rows)
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                )
-                .into()
+            let menu = menu.clone();
+            access_list(&options, &change, Rc::new(move || menu.close()))
         },
     )
+}
+
+fn access_list(
+    options: &TurnOptions,
+    change: &Rc<dyn Fn(TurnOptions)>,
+    done: Rc<dyn Fn()>,
+) -> Widget {
+    let mut rows: Vec<Widget> = vec![
+        Container::new()
+            .padding(EdgeInsets::from_ltrb(8.0, 4.0, 8.0, 4.0))
+            .child(text("Permissions", 12.0, FontWeight::W500, muted_color()))
+            .into(),
+    ];
+    rows.extend(RuntimeMode::ALL.map(|mode| {
+        let (done, change) = (done.clone(), change.clone());
+        let mut next = options.clone();
+        next.runtime = mode;
+        let mut line = vec![
+            icon(mode.icon(), 16.0, muted_color()),
+            Expanded::new(
+                Column::new([
+                    text(mode.label(), 14.0, FontWeight::W500, ink_color()),
+                    text(mode.description(), 12.0, FontWeight::W400, muted_color()),
+                ])
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Start),
+            )
+            .into(),
+        ];
+        if options.runtime == mode {
+            line.push(icon("check", 14.0, ink_color()));
+        }
+        Button::with_child(
+            mode.label(),
+            Row::new(line)
+                .spacing(10.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(48.0)
+                .border_radius(6.0)
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT),
+        )
+        .on_click(move || {
+            done();
+            change(next.clone());
+        })
+        .into()
+    }));
+    Container::new()
+        .padding(EdgeInsets::all(4.0))
+        .child(
+            Column::new(rows)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+        .into()
 }
 
 fn round(label: &str, fill: Color, child: Widget, press: Option<Rc<dyn Fn()>>) -> Widget {

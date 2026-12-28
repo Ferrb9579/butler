@@ -26,7 +26,7 @@ fn hover_color() -> Color {
     crate::theme::rgba(244, 244, 245, 255)
 }
 const FILE_LIMIT: usize = 50;
-const ROW: f32 = 32.0;
+const ROW: f32 = 28.0;
 const MAX_HEIGHT: f32 = 288.0;
 /// Files and commands are listed afresh when the menu has been closed a while.
 const FRESH: Duration = Duration::from_secs(10);
@@ -425,10 +425,10 @@ impl CommandMenu {
         .controller(self.scroll.clone());
         Some(framed(
             Container::new()
-                .padding(EdgeInsets::all(6.0))
+                .padding(EdgeInsets::all(8.0))
                 .child(list)
                 .into(),
-            height + 12.0,
+            height + 16.0,
         ))
     }
 }
@@ -479,18 +479,19 @@ fn words(value: &str, weight: FontWeight, color: Color) -> Widget {
         .into()
 }
 
+/// A drawer whose bottom edge meets the top of the message box.
 fn framed(child: Widget, height: f32) -> Widget {
+    let corner = Radius::circular(12.0);
+    let shape = BorderRadius::only(corner, corner, Radius::ZERO, Radius::ZERO);
     Container::new()
-        .height(height + 1.0)
+        .height(height + 2.0)
         .decoration(
-            BoxDecoration::new().directional_border(BorderDirectional::only(
-                BorderSide::NONE,
-                BorderSide::NONE,
-                BorderSide::NONE,
-                BorderSide::solid(rule_color(), 1.0),
-            )),
+            BoxDecoration::new()
+                .color(crate::empty_workspace::white_color())
+                .border(Border::new(1.0, rule_color()))
+                .border_radius(shape),
         )
-        .child(child)
+        .child(ClipRRect::new(shape, child))
         .into()
 }
 

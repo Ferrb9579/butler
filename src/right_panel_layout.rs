@@ -52,7 +52,7 @@ pub(crate) fn unavailable_tooltip(hint: &'static str, button: Widget) -> Widget 
                     .padding(EdgeInsets::symmetric(9.0, 5.0))
                     .child(
                         Text::new(hint).style(
-                            TextStyle::new()
+                            crate::typography::interface()
                                 .font_size(12.0)
                                 .color(crate::theme::rgba(24, 24, 27, 255)),
                         ),
@@ -355,7 +355,7 @@ impl Control {
         let width = self.width(normal_width);
         let row_width = (width - 49.0).clamp(1.0, 320.0);
         let heading = Text::new("Open a surface").style(
-            TextStyle::new()
+            crate::typography::interface()
                 .font_size(14.0)
                 .font_weight(FontWeight::W500)
                 .color(crate::theme::rgba(24, 24, 27, 255)),
@@ -367,11 +367,12 @@ impl Control {
                 crate::settings_icons::icon(icon, 16.0, color),
                 Widget::from(SizedBox::new().width(10.0)),
                 Expanded::new(
-                    Text::new(title).style(TextStyle::new().font_size(14.0).color(color)),
+                    Text::new(title)
+                        .style(crate::typography::interface().font_size(14.0).color(color)),
                 )
                 .into(),
                 Text::new(key)
-                    .style(TextStyle::new().font_size(12.0).color(color))
+                    .style(crate::typography::interface().font_size(12.0).color(color))
                     .into(),
             ])
             .cross_axis_alignment(CrossAxisAlignment::Center);
