@@ -411,8 +411,7 @@ fn style(height: f32, background: Color, ink: Color) -> ButtonStyle {
         .foreground(ink)
         .padding(EdgeInsets::symmetric(8.0, 0.0))
         .text_style(
-            TextStyle::new()
-                .font_family("Liberation Sans")
+            crate::typography::interface()
                 .font_size(14.0),
         )
         .border_radius(8.0)
@@ -421,8 +420,7 @@ fn style(height: f32, background: Color, ink: Color) -> ButtonStyle {
 pub(crate) fn label(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
     Text::new(text)
         .style(
-            TextStyle::new()
-                .font_family("Liberation Sans")
+            crate::typography::interface()
                 .font_size(size)
                 .font_weight(weight)
                 .color(color),

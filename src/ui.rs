@@ -60,8 +60,7 @@ impl ButtonStyle {
             radius: 8.0,
             variant: ButtonVariant::Outline,
             alignment: Alignment::CENTER,
-            text: TextStyle::new()
-                .font_family("Liberation Sans")
+            text: crate::typography::interface()
                 .font_size(14.0)
                 .line_height_absolute(20.0)
                 .font_weight(FontWeight::W500),

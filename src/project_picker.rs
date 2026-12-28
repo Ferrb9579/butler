@@ -3098,8 +3098,7 @@ fn short_action(text: &str, click: impl Fn() + 'static) -> Widget {
                 .foreground(ink_color())
                 .variant(ButtonVariant::Ghost)
                 .text_style(
-                    TextStyle::new()
-                        .font_family("Liberation Sans")
+                    crate::typography::interface()
                         .font_size(14.0),
                 ),
         )

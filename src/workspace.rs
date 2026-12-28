@@ -227,8 +227,7 @@ pub fn draft(
                 } else {
                     Text::new(&thread.title)
                         .style(
-                            TextStyle::new()
-                                .font_family("Liberation Sans")
+                            crate::typography::interface()
                                 .font_size(13.0)
                                 .color(ink_color()),
                         )

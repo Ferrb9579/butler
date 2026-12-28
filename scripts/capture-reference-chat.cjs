@@ -22,7 +22,10 @@ function measure() {
   };
   const lines = [];
   const surface = "[data-chat-composer-surface],[role=dialog],[role=menu],[role=listbox],[data-slot$=popup],pre,table,textarea,input";
-  for (const node of document.body.querySelectorAll("*")) {
+  // With settings open, only the settings are of interest.
+  const root = [...document.querySelectorAll("[role=dialog]")]
+    .filter((node) => node.getBoundingClientRect().width > 700).at(-1) ?? document.body;
+  for (const node of root.querySelectorAll("*")) {
     const own = [...node.childNodes]
       .filter((child) => child.nodeType === 3).map((child) => child.data.trim()).join(" ").trim();
     const control = node.matches("button,[role=switch],[role=checkbox]") && !node.textContent.trim();
