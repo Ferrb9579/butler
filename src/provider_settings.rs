@@ -248,6 +248,7 @@ enum Section {
     Worktrees,
     Projects,
     Diffs,
+    SourceControl,
     About,
     Archive,
     Keybindings,
@@ -265,6 +266,7 @@ impl Section {
             Self::Worktrees => "Worktrees",
             Self::Projects => "Projects",
             Self::Diffs => "Diffs & pull requests",
+            Self::SourceControl => "Source control & issues",
             Self::About => "About",
             Self::Archive => "Archive",
             Self::Keybindings => "Keybindings",
@@ -428,6 +430,8 @@ pub fn overlay(
             Section::General => Column::new([
                 navigation.preferences.notifications(compact),
                 navigation.terminal_close.section(compact),
+                navigation.preferences.display(compact),
+                navigation.preferences.background(compact),
             ])
             .spacing(32.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -452,6 +456,7 @@ pub fn overlay(
             Section::Threads => Column::new([
                 crate::thread_settings::view(project_base.clone(), compact),
                 navigation.preferences.new_threads(compact),
+                navigation.preferences.auto_settle(compact),
             ])
             .spacing(32.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -460,6 +465,7 @@ pub fn overlay(
             Section::Projects => navigation.projects.view(compact),
             Section::Worktrees => navigation.preferences.worktrees(compact),
             Section::Diffs => navigation.preferences.diffs(compact),
+            Section::SourceControl => navigation.preferences.source_control(compact),
             Section::Archive => navigation.archive.view(device.clone(), compact),
             Section::Keybindings => Column::new([
                 navigation
@@ -618,6 +624,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Worktrees" => Some(Section::Worktrees),
                 "Projects" => Some(Section::Projects),
                 "Diffs & pull requests" => Some(Section::Diffs),
+                "Source control & issues" => Some(Section::SourceControl),
                 "About" => Some(Section::About),
                 "Archive" => Some(Section::Archive),
                 "Keybindings" => Some(Section::Keybindings),

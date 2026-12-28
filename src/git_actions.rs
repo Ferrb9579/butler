@@ -115,6 +115,23 @@ pub struct Runner {
     path: OsString,
     root: PathBuf,
     writer: Option<Writer>,
+    style: Style,
+}
+
+/// How commit messages and pull requests are written.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum Style {
+    /// Like the repository's own recent commits and its notes for agents.
+    #[default]
+    Repository,
+    ConventionalCommits,
+    Custom(String),
+}
+
+#[derive(Clone, Copy)]
+enum Written {
+    Commit,
+    Request,
 }
 
 impl Runner {
@@ -129,7 +146,66 @@ impl Runner {
             path: programs.search_path().to_owned(),
             root: root.to_owned(),
             writer,
+            style: Style::default(),
         })
+    }
+
+    pub fn styled(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// What the writer is told beyond its usual rules, as T3 Code v0.1.11
+    /// TextGenerationPresets.ts and GitManager.ts put it.
+    fn instructions(&self, written: Written) -> String {
+        let (rule, examples) = match (&self.style, written) {
+            (Style::Custom(own), _) => (own.as_str(), false),
+            (Style::ConventionalCommits, Written::Commit) => (
+                "Use Conventional Commits when generating commit subjects. Prefer the narrowest accurate type and include a scope only when it is obvious from the diff. Start the description after the colon with a lowercase word, never a proper noun or acronym, because commitlint rejects a capitalized description.",
+                false,
+            ),
+            (Style::ConventionalCommits, Written::Request) => (
+                "Keep the change request title concise. Do not force Conventional Commit syntax into the title unless the repository already uses it.",
+                false,
+            ),
+            (Style::Repository, Written::Commit) => (
+                "Follow the repository's established commit message style when examples are available.",
+                true,
+            ),
+            (Style::Repository, Written::Request) => (
+                "Follow the repository's established change request title and body style when examples are available.",
+                true,
+            ),
+        };
+        let mut parts = vec![rule.to_owned()];
+        if examples {
+            let subjects = self
+                .git(["log", "-20", "--no-merges", "--format=%s"])
+                .unwrap_or_default();
+            if !subjects.is_empty() {
+                parts.push(format!(
+                    "Recent commit subjects from this repository:\n{subjects}"
+                ));
+            }
+            let read = |name: &str| {
+                let text = fs::read_to_string(self.root.join(name)).unwrap_or_default();
+                text.trim().chars().take(8_000).collect::<String>()
+            };
+            let agents = read("AGENTS.md");
+            let claude = if self.writer.as_ref().is_some_and(Writer::is_claude) {
+                read("CLAUDE.md")
+            } else {
+                String::new()
+            };
+            if !agents.is_empty() {
+                parts.push(format!("Local AGENTS.md:\n{agents}"));
+            }
+            // It is often a copy of the other one.
+            if !claude.is_empty() && claude != agents {
+                parts.push(format!("Local CLAUDE.md:\n{claude}"));
+            }
+        }
+        parts.join("\n\n")
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -269,6 +345,7 @@ impl Runner {
             branch,
             summary: &summary,
             patch: &patch,
+            instructions: &self.instructions(Written::Commit),
         };
         let writer = self.writer.as_ref().ok_or(WriterError::NoAgent)?;
         let mut text = writer.commit(&self.root, changes, with_branch)?;
@@ -386,6 +463,7 @@ impl Runner {
                 summary: &summary,
                 patch: &patch,
                 template: template.as_deref(),
+                instructions: &self.instructions(Written::Request),
             },
         )?;
         let title = text.title.trim().lines().next().unwrap_or_default().trim();
@@ -873,6 +951,30 @@ echo https://example.com/owner/project/pull/12
         );
         let (result, _) = place.run(&Request::new(Action::Commit));
         assert!(matches!(result, Err(ActionError::NothingToCommit)));
+    }
+
+    #[test]
+    fn the_writer_is_told_how_to_write() {
+        let place = Place::new();
+        place.write("AGENTS.md", "Say why, not what.");
+        place.write("one.txt", "two\n");
+        let writer = Writer::choose(&place.programs, [(Provider::Claude, None)]);
+        let runner = Runner::new(&place.programs, &place.root(), writer).unwrap();
+        let told = |style: Style| {
+            let runner = runner.clone().styled(style);
+            runner
+                .commit_text(&Request::new(Action::Commit), Some("main"), false)
+                .unwrap();
+            fs::read_to_string(place.folder.path().join("bin/prompt")).unwrap()
+        };
+        let prompt = told(Style::Repository);
+        assert!(prompt.contains("from this repository:\nStart"), "{prompt}");
+        assert!(prompt.contains("Local AGENTS.md:\nSay why, not what."));
+        assert!(told(Style::ConventionalCommits).contains("Use Conventional Commits"));
+        let prompt = told(Style::Custom("Write like a pirate".into()));
+        assert!(prompt.contains("Additional instructions:\nWrite like a pirate"));
+        assert!(!prompt.contains("from this repository"));
+        assert!(!told(Style::Custom(String::new())).contains("Additional"));
     }
 
     #[test]

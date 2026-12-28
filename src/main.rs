@@ -485,6 +485,7 @@ fn application_with_services(
         theme::set_dark(preferences.dark(cx.brightness()));
         theme::set_blue_orange(preferences.get().diff_colors == DiffColors::BlueOrange);
         chat_markdown_view::wrap_code(preferences.get().word_wrap);
+        theme::set_clock(preferences.get().time_format.clock());
         let command_route = route.clone();
         let command_settings = settings_open.clone();
         let command_picker = picker.clone();
@@ -1517,6 +1518,7 @@ fn application_with_services(
                             Rc::new(move |id, title| titles.rename_in_sidebar(id, title))
                         },
                     },
+                    preferences.get().auto_settle.millis(),
                 );
                 let undo_activation: Rc<dyn Fn()> = {
                     let state = archive_undo.clone();
@@ -4187,7 +4189,17 @@ mod ui_tests {
             sim.focus("Open thread: Alpha work").unwrap();
         });
         drop(app);
-        assert_eq!(store.places().unwrap().len(), 1, "only the pin is kept");
+        let kept = store.places().unwrap();
+        assert_eq!(
+            kept.values()
+                .filter(|place| place.pinned_at.is_some())
+                .count(),
+            1
+        );
+        assert!(
+            kept.values()
+                .all(|place| { place.settled_at.is_none() && place.snoozed_until.is_none() })
+        );
         let mut app = open();
         interact(&mut app, |sim| {
             open_menu(&sim, "Open thread: Beta work");

@@ -83,6 +83,8 @@ pub struct Shown {
     actions: Actions,
     current: Option<Uuid>,
     now: u64,
+    /// Without anything new for this long, threads settle themselves.
+    idle: Option<u64>,
 }
 
 impl Shelves {
@@ -93,6 +95,7 @@ impl Shelves {
         threads: &[Thread],
         current: Option<Uuid>,
         actions: Actions,
+        idle: Option<u64>,
     ) -> Shown {
         self.minute.get();
         if !threads.is_empty() && !self.ticking.replace(true) {
@@ -109,6 +112,7 @@ impl Shelves {
             actions,
             current,
             now: places::now_millis(),
+            idle,
         }
     }
 }
@@ -124,7 +128,7 @@ impl Shown {
                 .is_none_or(|root| thread.root() == root.as_ref())
         }) {
             let place = thread.thread.place;
-            match place.section(thread.thread.changed_at_millis, self.now) {
+            match place.section(thread.thread.changed_at_millis, self.now, self.idle) {
                 Section::Pinned => pinned.push((place.pinned_at, thread.id())),
                 Section::Active => active.push(thread.id()),
                 Section::Snoozed { .. } | Section::Settled { .. } => {}
@@ -154,10 +158,11 @@ impl Shown {
         let (mut pinned, mut active, mut snoozed, mut settled) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for thread in threads {
-            let section = thread
-                .thread
-                .place
-                .section(thread.thread.changed_at_millis, self.now);
+            let section =
+                thread
+                    .thread
+                    .place
+                    .section(thread.thread.changed_at_millis, self.now, self.idle);
             match section {
                 Section::Pinned => pinned.push(thread),
                 Section::Active => active.push(thread),
@@ -336,10 +341,11 @@ impl Shown {
         let menu = MenuController::new();
         let controls = {
             let (shown, menu, hovered) = (self.clone(), menu.clone(), self.shelves.hovered.clone());
-            let section = thread
-                .thread
-                .place
-                .section(thread.thread.changed_at_millis, self.now);
+            let section =
+                thread
+                    .thread
+                    .place
+                    .section(thread.thread.changed_at_millis, self.now, self.idle);
             Builder::new(move |_| {
                 if hovered.get() == Some(id) {
                     shown.controls(id, section, &menu)
@@ -495,10 +501,11 @@ impl Shown {
 
     fn main_page(&self, thread: &Thread, menu: &MenuController) -> Vec<(f32, Widget)> {
         let id = thread.id();
-        let section = thread
-            .thread
-            .place
-            .section(thread.thread.changed_at_millis, self.now);
+        let section =
+            thread
+                .thread
+                .place
+                .section(thread.thread.changed_at_millis, self.now, self.idle);
         let arrange = |label: &str, mark: &str, change: Move| {
             let (arrange, close) = (self.actions.arrange.clone(), menu.clone());
             entry(label, mark, None, move || {

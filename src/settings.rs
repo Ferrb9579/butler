@@ -4,6 +4,7 @@
 
 use crate::{
     agent::{TurnOptions, catalog::ExtraModel},
+    places::Clock,
     profile::Provider,
     project_actions::ProjectAction,
     review_patch::DiffLayout,
@@ -109,6 +110,85 @@ choice!(ToolCallVisibility {
     Zen => "Zen",
 });
 
+choice!(
+    /// "System" follows the usual clock of the computer's language.
+    TimeFormat {
+        #[default]
+        System => "System default",
+        Hours12 => "12-hour",
+        Hours24 => "24-hour",
+    }
+);
+
+impl TimeFormat {
+    pub fn clock(self) -> Clock {
+        match self {
+            Self::Hours12 => Clock::Hours12,
+            Self::Hours24 => Clock::Hours24,
+            Self::System => locale_clock(
+                ["LC_ALL", "LC_TIME", "LANG"]
+                    .iter()
+                    .filter_map(|name| std::env::var(name).ok())
+                    .find(|value| !value.is_empty())
+                    .as_deref(),
+            ),
+        }
+    }
+}
+
+/// Only a few countries write 9:12 PM. Without a language, so does T3 Code.
+fn locale_clock(locale: Option<&str>) -> Clock {
+    const TWELVE: [&str; 13] = [
+        "US", "CA", "AU", "NZ", "PH", "IN", "PK", "BD", "EG", "SA", "CO", "MY", "KR",
+    ];
+    let country = locale
+        .and_then(|locale| locale.split(['.', '@']).next())
+        .and_then(|locale| locale.split_once('_'));
+    match country {
+        Some((_, country)) if !TWELVE.contains(&country) => Clock::Hours24,
+        _ => Clock::Hours12,
+    }
+}
+
+choice!(
+    /// How long a thread may rest before it settles itself.
+    AutoSettle {
+        Never => "Never",
+        Day => "After 1 day",
+        Days3 => "After 3 days",
+        #[default]
+        Days7 => "After 7 days",
+        Days14 => "After 14 days",
+        Days30 => "After 30 days",
+        Days90 => "After 90 days",
+    }
+);
+
+impl AutoSettle {
+    pub fn millis(self) -> Option<u64> {
+        let days = match self {
+            Self::Never => return None,
+            Self::Day => 1,
+            Self::Days3 => 3,
+            Self::Days7 => 7,
+            Self::Days14 => 14,
+            Self::Days30 => 30,
+            Self::Days90 => 90,
+        };
+        Some(days * 86_400_000)
+    }
+}
+
+choice!(
+    /// What commit messages and pull request texts follow.
+    WritingStyle {
+        #[default]
+        Repository => "Repository conventions",
+        Conventional => "Conventional Commits",
+        Custom => "Custom instructions",
+    }
+);
+
 choice!(NotificationMode {
     #[default]
     Off => "Off",
@@ -174,6 +254,12 @@ pub struct Settings {
     pub follow_up_behavior: FollowUpBehavior,
     pub tool_call_visibility: ToolCallVisibility,
     pub notification_mode: NotificationMode,
+    pub time_format: TimeFormat,
+    pub auto_settle: AutoSettle,
+    #[serde(default = "yes")]
+    pub keep_awake: bool,
+    pub writing_style: WritingStyle,
+    pub writing_instructions: String,
     pub diff_layout: DiffLayout,
     #[serde(default = "yes")]
     pub hide_whitespace_changes: bool,
@@ -217,6 +303,11 @@ impl Default for Settings {
             follow_up_behavior: FollowUpBehavior::default(),
             tool_call_visibility: ToolCallVisibility::default(),
             notification_mode: NotificationMode::default(),
+            time_format: TimeFormat::default(),
+            auto_settle: AutoSettle::default(),
+            keep_awake: true,
+            writing_style: WritingStyle::default(),
+            writing_instructions: String::new(),
             diff_layout: DiffLayout::default(),
             hide_whitespace_changes: true,
             diff_files: DiffFiles::default(),
@@ -259,6 +350,19 @@ mod tests {
     use super::*;
     use crate::profile::Profile;
     use std::fs;
+
+    #[test]
+    fn the_system_clock_follows_the_country() {
+        for (locale, clock) in [
+            (None, Clock::Hours12),
+            (Some("C.UTF-8"), Clock::Hours12),
+            (Some("en_US.UTF-8"), Clock::Hours12),
+            (Some("en_IN"), Clock::Hours12),
+            (Some("de_DE.UTF-8@euro"), Clock::Hours24),
+        ] {
+            assert_eq!(locale_clock(locale), clock, "{locale:?}");
+        }
+    }
 
     #[test]
     fn edits_keep_other_fields_and_a_damaged_file_is_not_replaced() {

@@ -13,7 +13,7 @@ use crate::{
 use butler::{
     agent::catalog::{self, ExtraModel},
     profile::{Profile, Provider},
-    settings::{Choice, ColorScheme, Settings},
+    settings::{Choice, ColorScheme, Settings, WritingStyle},
 };
 use incular::{
     gestures::GestureCallbacks,
@@ -29,6 +29,7 @@ fn ink_color() -> Color {
 /// The settings that are typed keep their fields while the app runs.
 const LOCATION: &str = "Worktree location";
 const PREFIX: &str = "Branch prefix";
+const INSTRUCTIONS: &str = "Custom instructions";
 
 #[derive(Clone)]
 pub struct Preferences {
@@ -72,6 +73,7 @@ impl Preferences {
         let fields = HashMap::from([
             field(LOCATION, &current.worktree_location),
             field(PREFIX, &current.branch_prefix),
+            field(INSTRUCTIONS, &current.writing_instructions),
         ]);
         Self {
             profile,
@@ -327,6 +329,76 @@ impl Preferences {
                 )],
             )],
         )
+    }
+
+    pub fn display(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![(
+                "Display",
+                vec![self.select(
+                    "Time format",
+                    "System default follows your language's usual clock.",
+                    |settings| &mut settings.time_format,
+                )],
+            )],
+        )
+    }
+
+    pub fn background(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![(
+                "Background activity",
+                vec![self.switch(
+                    "Keep awake while agents work",
+                    "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+                    |settings| &mut settings.keep_awake,
+                )],
+            )],
+        )
+    }
+
+    pub fn auto_settle(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![(
+                "Auto-settle",
+                vec![self.select(
+                    "Auto-settle inactive threads",
+                    "Sidebar threads with no activity for this long settle automatically. Any new activity un-settles a thread.",
+                    |settings| &mut settings.auto_settle,
+                )],
+            )],
+        )
+    }
+
+    pub fn source_control(&self, compact: bool) -> Widget {
+        let style = self.get().writing_style;
+        let mut rows = vec![self.select(
+            "Commit and pull request writing",
+            match style {
+                WritingStyle::Repository => {
+                    "Commit messages and pull request titles and descriptions match each project's history."
+                }
+                WritingStyle::Conventional => {
+                    "Conventional Commit prefixes, with short pull request titles and descriptions."
+                }
+                WritingStyle::Custom => {
+                    "Your instructions shape commit messages and pull request titles and descriptions."
+                }
+            },
+            |settings| &mut settings.writing_style,
+        )];
+        if style == WritingStyle::Custom {
+            rows.push(self.text(
+                INSTRUCTIONS,
+                "Told to the agent that writes them.",
+                "Keep subjects under 50 characters",
+                |settings| &mut settings.writing_instructions,
+            ));
+        }
+        self.page(compact, vec![("Commits & pull requests", rows)])
     }
 
     fn page(&self, compact: bool, sections: Vec<(&str, Vec<SettingsRow>)>) -> Widget {

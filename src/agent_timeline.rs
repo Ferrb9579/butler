@@ -148,7 +148,7 @@ pub fn message_meta(
     };
     let copy = button("Copy message", "copy").on_click(move || clipboard.write(text.clone()));
     let time = at
-        .and_then(|at| butler::places::message_time(at, &jiff::Zoned::now()))
+        .and_then(|at| butler::places::message_time(at, &jiff::Zoned::now(), crate::theme::clock()))
         .map(|time| Widget::from(Text::new(time).style(css_text(12.0, 16.0).color(muted_color()))));
     let mut line = vec![Widget::from(copy)];
     line.extend(actions.iter().map(|action| {

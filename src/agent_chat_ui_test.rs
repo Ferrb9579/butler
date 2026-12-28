@@ -785,3 +785,34 @@ fn the_usage_page_opens_beside_settings_and_goes_back() {
     window.act(|sim| sim.click("Back to threads").unwrap());
     window.wait_for("Message New thread");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_for_the_clock_sleep_shelves_and_commit_texts_are_kept() {
+    use butler::settings::{AutoSettle, TimeFormat, WritingStyle};
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.act(|sim| sim.click("General").unwrap());
+    window.act(|sim| {
+        sim.click("Time format: System default").unwrap();
+        sim.click("24-hour").unwrap();
+    });
+    window.wait_for("Time format: 24-hour");
+    window.act(|sim| sim.click("Keep awake while agents work").unwrap());
+    window.act(|sim| sim.click("Threads").unwrap());
+    window.act(|sim| {
+        sim.click("Auto-settle inactive threads: After 7 days").unwrap();
+        sim.click("Never").unwrap();
+    });
+    window.act(|sim| sim.click("Source control & issues").unwrap());
+    window.act(|sim| {
+        sim.click("Commit and pull request writing: Repository conventions").unwrap();
+        sim.click("Custom instructions").unwrap();
+    });
+    window.wait_for("Commit and pull request writing: Custom instructions");
+    let saved = Profile::new(&window.state).settings().unwrap();
+    assert_eq!(saved.time_format, TimeFormat::Hours24);
+    assert_eq!(saved.auto_settle, AutoSettle::Never);
+    assert_eq!(saved.writing_style, WritingStyle::Custom);
+    assert!(!saved.keep_awake);
+}

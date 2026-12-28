@@ -148,7 +148,7 @@ impl GitControls {
                     .into_iter()
                     .map(|provider| (provider, programs.chosen(provider))),
             );
-            Runner::new(&programs.tools(), root, writer)
+            Runner::new(&programs.tools(), root, writer).map(|runner| runner.styled(chat.style()))
         })
     }
 

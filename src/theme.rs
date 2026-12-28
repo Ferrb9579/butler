@@ -8,6 +8,8 @@ use std::cell::Cell;
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
     static BLUE_ORANGE: Cell<bool> = const { Cell::new(false) };
+    static CLOCK: Cell<butler::places::Clock> =
+        const { Cell::new(butler::places::Clock::Hours12) };
 }
 
 /// Set while the window's root builds, before any color is read.
@@ -48,6 +50,15 @@ pub fn added(green: Color) -> Color {
 
 pub fn removed(red: Color) -> Color {
     change(red, ORANGE)
+}
+
+pub fn set_clock(clock: butler::places::Clock) {
+    CLOCK.set(clock);
+}
+
+/// How the window writes times of day.
+pub fn clock() -> butler::places::Clock {
+    CLOCK.get()
 }
 
 pub fn is_dark() -> bool {

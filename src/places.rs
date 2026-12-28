@@ -23,6 +23,9 @@ pub struct Place {
     pub settled_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<u64>,
+    /// When the user last took it off the Settled shelf.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,13 +48,23 @@ pub enum Move {
 
 impl Place {
     /// New activity brings a settled thread back, as sending does in T3 Code.
-    pub fn section(self, changed_at: u64, now: u64) -> Section {
+    /// After `idle` without anything new, an unpinned thread settles itself.
+    pub fn section(self, changed_at: u64, now: u64, idle: Option<u64>) -> Section {
         if let Some(until) = self.snoozed_until.filter(|until| *until > now) {
             Section::Snoozed { until }
         } else if let Some(at) = self.settled_at.filter(|at| changed_at <= *at) {
             Section::Settled { at }
         } else if self.pinned_at.is_some() {
             Section::Pinned
+        } else if let Some(at) = idle
+            .map(|idle| {
+                changed_at
+                    .max(self.kept_at.unwrap_or(0))
+                    .saturating_add(idle)
+            })
+            .filter(|at| *at <= now)
+        {
+            Section::Settled { at }
         } else {
             Section::Active
         }
@@ -77,7 +90,10 @@ impl Place {
                     ..Self::default()
                 };
             }
-            Move::Unsettle => self.settled_at = None,
+            Move::Unsettle => {
+                self.settled_at = None;
+                self.kept_at = Some(now);
+            }
             Move::Snooze { until } => {
                 self.snoozed_until = Some(until);
                 self.settled_at = None;
@@ -169,22 +185,33 @@ pub fn wakes_in(until: u64, now: u64) -> String {
     }
 }
 
+/// How times of day are written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Clock {
+    Hours12,
+    Hours24,
+}
+
 /// The local clock time of a message, such as "9:12 PM", with
 /// the day where it was not today.
-pub fn message_time(at: u64, now: &Zoned) -> Option<String> {
+pub fn message_time(at: u64, now: &Zoned, clock: Clock) -> Option<String> {
     let at = Timestamp::from_millisecond(i64::try_from(at).ok()?)
         .ok()?
         .to_zoned(now.time_zone().clone());
-    let format = if at.date() >= now.date() {
-        "%-I:%M %p"
+    let day = if at.date() >= now.date() {
+        ""
     } else if at.date().tomorrow().ok() == Some(now.date()) {
-        "yesterday at %-I:%M %p"
+        "yesterday at "
     } else if at.year() == now.year() {
-        "%-m/%-d %-I:%M %p"
+        "%-m/%-d "
     } else {
-        "%-m/%-d/%Y %-I:%M %p"
+        "%-m/%-d/%Y "
     };
-    Some(at.strftime(format).to_string())
+    let time = match clock {
+        Clock::Hours12 => "%-I:%M %p",
+        Clock::Hours24 => "%H:%M",
+    };
+    Some(at.strftime(&format!("{day}{time}")).to_string())
 }
 
 pub fn now_millis() -> u64 {
@@ -256,16 +283,28 @@ mod tests {
             snoozed_until: Some(100),
             pinned_at: Some(1),
             settled_at: None,
+            kept_at: None,
         };
-        assert_eq!(snoozed.section(10, 99), Section::Snoozed { until: 100 });
-        assert_eq!(snoozed.section(10, 100), Section::Pinned);
+        assert_eq!(
+            snoozed.section(10, 99, None),
+            Section::Snoozed { until: 100 }
+        );
+        assert_eq!(snoozed.section(10, 100, None), Section::Pinned);
         assert!(snoozed.woke(100) && !snoozed.woke(99));
         let settled = Place {
             settled_at: Some(50),
             ..Place::default()
         };
-        assert_eq!(settled.section(50, 99), Section::Settled { at: 50 });
-        assert_eq!(settled.section(51, 99), Section::Active);
+        assert_eq!(settled.section(50, 99, None), Section::Settled { at: 50 });
+        assert_eq!(settled.section(51, 99, None), Section::Active);
+
+        let mut idle = Place::default();
+        assert_eq!(idle.section(10, 59, Some(50)), Section::Active);
+        assert_eq!(idle.section(10, 60, Some(50)), Section::Settled { at: 60 });
+        idle.apply(Move::Unsettle, 60);
+        assert_eq!(idle.section(10, 61, Some(50)), Section::Active);
+        idle.apply(Move::Pin, 60);
+        assert_eq!(idle.section(10, 999, Some(50)), Section::Pinned);
     }
 
     #[test]
@@ -308,13 +347,14 @@ mod tests {
         assert_eq!(wakes_in(3_660_000, 0), "2h");
         let now: Zoned = "2026-03-06T14:20:00[UTC]".parse().unwrap();
         let at = u64::try_from(now.timestamp().as_millisecond()).unwrap();
-        assert_eq!(message_time(at, &now).unwrap(), "2:20 PM");
+        assert_eq!(message_time(at, &now, Clock::Hours12).unwrap(), "2:20 PM");
+        assert_eq!(message_time(at, &now, Clock::Hours24).unwrap(), "14:20");
         assert_eq!(
-            message_time(at - 86_400_000, &now).unwrap(),
+            message_time(at - 86_400_000, &now, Clock::Hours12).unwrap(),
             "yesterday at 2:20 PM"
         );
         assert_eq!(
-            message_time(at - 86_400_000 * 2, &now).unwrap(),
+            message_time(at - 86_400_000 * 2, &now, Clock::Hours12).unwrap(),
             "3/4 2:20 PM"
         );
     }
@@ -330,6 +370,11 @@ mod tests {
         let place = store.places().unwrap()[&id];
         assert!(place.settled_at.is_some() && place.pinned_at.is_none());
         store.place(id, Move::Unsettle).unwrap();
-        assert!(store.places().unwrap().is_empty());
+        let place = store.places().unwrap()[&id];
+        assert!(place.settled_at.is_none() && place.kept_at.is_some());
+        let other = Uuid::new_v4();
+        store.place(other, Move::Pin).unwrap();
+        store.place(other, Move::Unpin).unwrap();
+        assert!(!store.places().unwrap().contains_key(&other));
     }
 }

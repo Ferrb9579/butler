@@ -12,10 +12,12 @@ use butler::{
         store::{AgentStore, AgentThread},
         writer::Writer,
     },
+    awake::Awake,
     git_actions::Runner,
+    git_actions::Style,
     profile::Provider,
     scratch::ScratchWorkspaces,
-    settings::{FollowUpBehavior, NotificationMode},
+    settings::{FollowUpBehavior, NotificationMode, WritingStyle},
     threads::{Conversation, Exchange, ThreadStore, Workspace},
 };
 use incular::{platform::NotificationPresentation, prelude::*};
@@ -119,6 +121,8 @@ type Title = (Conversation, String);
 type Saved = Rc<dyn Fn(Conversation)>;
 
 struct Inner {
+    /// Set while a turn runs and the computer should stay awake.
+    awake: RefCell<Option<Option<Awake>>>,
     state: Option<PathBuf>,
     preferences: Preferences,
     programs: ProviderPrograms,
@@ -150,6 +154,7 @@ impl Chat {
     pub fn new(state: Option<PathBuf>, preferences: Preferences) -> Self {
         let (send, receive) = async_channel::unbounded();
         Self(Rc::new(Inner {
+            awake: RefCell::default(),
             state,
             programs: ProviderPrograms::new(installed(), preferences.clone()),
             preferences,
@@ -188,6 +193,7 @@ impl Chat {
     /// Runs on every build of the window. `enabled` follows Provider::ALL.
     pub fn poll(&self, cx: &BuildContext, enabled: [bool; 3], open: Option<Uuid>) {
         self.0.revision.get();
+        self.stay_awake();
         let binaries = self.0.preferences.get().provider_binaries.clone();
         if self.0.enabled.get() != Some(enabled) || *self.0.binaries.borrow() != binaries {
             *self.0.binaries.borrow_mut() = binaries;
@@ -346,6 +352,29 @@ impl Chat {
             running: false,
             stopping: false,
             locked: false,
+        }
+    }
+
+    /// How the user wants commits and pull requests written.
+    pub fn style(&self) -> Style {
+        let settings = self.0.preferences.get();
+        match settings.writing_style {
+            WritingStyle::Repository => Style::Repository,
+            WritingStyle::Conventional => Style::ConventionalCommits,
+            WritingStyle::Custom => Style::Custom(settings.writing_instructions.clone()),
+        }
+    }
+
+    /// Holds the computer awake from the first running turn to the last.
+    fn stay_awake(&self) {
+        let working = self.0.preferences.get().keep_awake
+            && !cfg!(test)
+            && self.0.live.borrow().values().any(Live::running);
+        let mut awake = self.0.awake.borrow_mut();
+        if working != awake.is_some() {
+            // The inner value is empty where the system cannot do it, so it
+            // is tried once per run.
+            *awake = working.then(Awake::hold);
         }
     }
 

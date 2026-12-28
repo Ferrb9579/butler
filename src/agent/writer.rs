@@ -56,6 +56,8 @@ pub struct CommitChanges<'a> {
     pub branch: Option<&'a str>,
     pub summary: &'a str,
     pub patch: &'a str,
+    /// How the user or the repository wants it written.
+    pub instructions: &'a str,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +68,7 @@ pub struct RequestChanges<'a> {
     pub summary: &'a str,
     pub patch: &'a str,
     pub template: Option<&'a str>,
+    pub instructions: &'a str,
 }
 
 /// An installed agent that can write short texts.
@@ -88,6 +91,10 @@ impl Writer {
                 let program = programs.find(provider, chosen.as_deref()).ok()?;
                 Some(Self { provider, program })
             })
+    }
+
+    pub fn is_claude(&self) -> bool {
+        self.provider == Provider::Claude
     }
 
     pub fn commit(
@@ -315,6 +322,18 @@ fn section(text: &str, limit: usize) -> String {
     format!("{}\n\n[truncated]", &text[..end])
 }
 
+fn additional(instructions: &str) -> Vec<String> {
+    let instructions = instructions.trim();
+    if instructions.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        String::new(),
+        "Additional instructions:".into(),
+        section(instructions, 20_000),
+    ]
+}
+
 fn commit_prompt(changes: CommitChanges<'_>, with_branch: bool) -> String {
     let mut lines = vec![
         "You write concise git commit messages.".to_owned(),
@@ -330,8 +349,9 @@ fn commit_prompt(changes: CommitChanges<'_>, with_branch: bool) -> String {
     if with_branch {
         lines.push("- branch must be a short semantic git branch fragment for this change".into());
     }
+    lines.push("- capture the primary user-visible or developer-visible change".into());
+    lines.extend(additional(changes.instructions));
     lines.extend([
-        "- capture the primary user-visible or developer-visible change".into(),
         String::new(),
         format!("Branch: {}", changes.branch.unwrap_or("(detached)")),
         String::new(),
@@ -375,6 +395,7 @@ fn request_prompt(changes: RequestChanges<'_>) -> String {
             section(template, 8_000),
         ]);
     }
+    lines.extend(additional(changes.instructions));
     lines.extend([
         String::new(),
         format!("Base branch: {}", changes.base),
@@ -454,6 +475,7 @@ mod tests {
         branch: Some("main"),
         summary: "M\tsrc/queue.rs",
         patch: "+    break;",
+        instructions: "",
     };
 
     #[test]

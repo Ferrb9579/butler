@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod archive_undo;
 pub mod attachments;
+pub mod awake;
 pub mod branches;
 pub mod changed_file_kind;
 pub mod chat_markdown;
