@@ -14,12 +14,22 @@ const FIELD: &str = "Find in thread";
 const HEIGHT: f32 = 36.0;
 const RADIUS: f32 = 16.0;
 const MAX_WIDTH: f32 = 280.0;
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const DESTRUCTIVE: Color = Color::rgba(239, 68, 68, 255);
-const BORDER: Color = Color::rgba(24, 24, 27, 26);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn destructive_color() -> Color {
+    crate::theme::rgba(239, 68, 68, 255)
+}
+fn border_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 26)
+}
 // The original dropdown-glass mixes 18% of the opaque surface into 80% glass.
-const GLASS: Color = Color::rgba(255, 255, 255, 213);
+fn glass_color() -> Color {
+    crate::theme::rgba(255, 255, 255, 213)
+}
 
 /// Builds a 36px bar at the given available width (up to 280px). The caller
 /// positions it in the pane and owns its controller, query, and active hit.
@@ -41,14 +51,14 @@ pub fn view(
             .size(Size::new(0.0, 26.0))
             .content_padding(EdgeInsets::from_ltrb(9.0, 0.0, 6.0, 0.0))
             .placeholder(FIELD)
-            .placeholder_color(MUTED)
-            .cursor_color(INK)
+            .placeholder_color(muted_color())
+            .cursor_color(ink_color())
             .style(
                 typography::interface()
                     .font_size(14.0)
                     .line_height_absolute(20.0)
                     .font_weight(FontWeight::W400)
-                    .color(INK),
+                    .color(ink_color()),
             )
             .input_formatter(FindLengthLimit)
             // Step is navigation, not form submission that would unfocus the input.
@@ -77,7 +87,11 @@ pub fn view(
             live_region: true,
             ..SemanticState::default()
         });
-    let count_color = if count == "0/0" { DESTRUCTIVE } else { MUTED };
+    let count_color = if count == "0/0" {
+        destructive_color()
+    } else {
+        muted_color()
+    };
     let count = Widget::from(
         Container::new()
             .constraints(Constraints::new(40.0, f32::INFINITY, 0.0, f32::INFINITY))
@@ -117,8 +131,8 @@ pub fn view(
         .padding(EdgeInsets::from_ltrb(0.0, 0.0, 4.0, 0.0))
         .decoration(
             BoxDecoration::new()
-                .color(GLASS)
-                .border(Border::new(1.0, BORDER))
+                .color(glass_color())
+                .border(Border::new(1.0, border_color()))
                 .border_radius(BorderRadius::circular(RADIUS)),
         )
         .child(
@@ -151,7 +165,7 @@ fn control(
     enabled: bool,
     click: impl Fn() + 'static,
 ) -> Widget {
-    Button::with_child(label, icon(glyph, 16.0, MUTED))
+    Button::with_child(label, icon(glyph, 16.0, muted_color()))
         .style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)

@@ -295,3 +295,56 @@ read forever
     assert!(sent.contains("/pdf with [parser.rs](src/parser.rs)"), "{sent}");
     assert!(sent.contains("image/png"), "{sent}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_pages_change_the_app_at_once_and_after_a_restart() {
+    use butler::settings::{ColorScheme, SendShortcut};
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        "if [ \"$1\" = --version ]; then echo '2.1.358 (Claude Code)'; exit 0; fi\nread forever\n",
+    );
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.wait_for("Select Claude");
+    window.act(|sim| sim.click("Select Claude").unwrap());
+    window.wait_for("Installed · v2.1.358");
+    window.wait_for("Binary path");
+    window.act(|sim| sim.click("Appearance").unwrap());
+    window.wait_for("Color scheme: System");
+    assert!(!theme::is_dark());
+    window.act(|sim| sim.click("Color scheme: System").unwrap());
+    window.wait_for("Dark");
+    window.act(|sim| sim.click("Dark").unwrap());
+    window.wait_for("Reset color scheme to default");
+    assert!(theme::is_dark());
+
+    window.act(|sim| sim.click("Chat").unwrap());
+    window.wait_for("Send shortcut: Enter");
+    window.act(|sim| sim.click("Send shortcut: Enter").unwrap());
+    window.wait_for("Ctrl + Enter always");
+    window.act(|sim| sim.click("Ctrl + Enter always").unwrap());
+    window.wait_for("Send shortcut: Ctrl + Enter always");
+    let saved = Profile::new(&window.state).settings().unwrap();
+    assert_eq!(saved.color_scheme, ColorScheme::Dark);
+    assert_eq!(saved.send_shortcut, SendShortcut::ModEnter);
+    assert_eq!(saved.provider_binaries.len(), 1, "other settings are kept");
+
+    theme::set_dark(false);
+    window.reopen();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    assert!(theme::is_dark());
+    // Enter alone now adds a line.
+    window.send("Message New thread", "First");
+    assert!(ThreadStore::new(&window.state)
+        .history(&Workspace::Scratch)
+        .unwrap()
+        .is_empty());
+    window.act(|sim| {
+        sim.key_down(Code::ControlLeft).unwrap();
+        sim.press(Code::Enter).unwrap();
+        sim.key_up(Code::ControlLeft).unwrap();
+    });
+    window.wait_for("Stop generation");
+    theme::set_dark(false);
+}

@@ -23,16 +23,26 @@ use std::{
     rc::Rc,
 };
 
-use crate::empty_workspace::{INK, MUTED, PAGE, RULE, label, space};
+use crate::empty_workspace::{ink_color, label, muted_color, page_color, rule_color, space};
 
 // T3's light CommandFooter mixes zinc-900 into its surface at these opacities.
-const FOOTER_RULE: Color = Color::rgba(24, 24, 27, 18);
-const FOOTER_FILL: Color = Color::rgba(24, 24, 27, 6);
-const FOOTER_KEY: Color = Color::rgba(24, 24, 27, 20);
-const FOOTER_INK: Color = Color::rgba(24, 24, 27, 255);
+fn footer_rule_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 18)
+}
+fn footer_fill_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 6)
+}
+fn footer_key_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 20)
+}
+fn footer_ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
 const NEW_EXISTING: &str = "Add existing project";
 const NEW_EXISTING_DESCRIPTION: &str = "Open a folder or clone a repository";
-const NEW_HIGHLIGHT: Color = Color::rgba(24, 24, 27, 23);
+fn new_highlight_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 23)
+}
 const BROWSE_ROW_HEIGHT: f32 = 32.0;
 const BROWSE_LIST_MAX_HEIGHT: f32 = 224.0;
 
@@ -1340,7 +1350,7 @@ impl RemoteFlow {
         let content = row(
             32.0,
             Row::new(vec![
-                icon(glyph, 16.0, MUTED),
+                icon(glyph, 16.0, muted_color()),
                 Expanded::new(
                     Text::new(if glyph == "corner-left-up" {
                         ".."
@@ -1351,7 +1361,7 @@ impl RemoteFlow {
                         crate::typography::interface()
                             .font_size(14.0)
                             .line_height_absolute(20.0)
-                            .color(FOOTER_INK),
+                            .color(footer_ink_color()),
                     )
                     .max_lines(Some(1))
                     .overflow(TextOverflow::Ellipsis),
@@ -1366,7 +1376,7 @@ impl RemoteFlow {
                 .decoration(
                     BoxDecoration::new()
                         .color(if selected {
-                            NEW_HIGHLIGHT
+                            new_highlight_color()
                         } else {
                             Color::TRANSPARENT
                         })
@@ -1377,7 +1387,7 @@ impl RemoteFlow {
         .label(name)
         .enabled(!busy)
         .size(Size::new(574.0, 32.0))
-        .hover_color(Color::rgba(241, 241, 244, 255));
+        .hover_color(crate::theme::rgba(241, 241, 244, 255));
         if busy {
             surface.into()
         } else {
@@ -1578,10 +1588,10 @@ pub fn overlay(
                             .font_size(12.0)
                             .line_height_absolute(16.0)
                             .font_weight(FontWeight::W500)
-                            .color(FOOTER_INK),
+                            .color(footer_ink_color()),
                     )
                     .into(),
-                shortcut_cap(label(key, 12.0, FontWeight::W500, MUTED)),
+                shortcut_cap(label(key, 12.0, FontWeight::W500, muted_color())),
             ])
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1626,17 +1636,17 @@ pub fn overlay(
         Button::with_child(
             format!("Create ({label_key})"),
             Row::new(vec![
-                label(text, 12.0, FontWeight::W500, INK),
+                label(text, 12.0, FontWeight::W500, ink_color()),
                 Container::new()
                     .height(16.0)
                     .padding(EdgeInsets::symmetric(4.0, 0.0))
                     .alignment(Alignment::CENTER)
                     .decoration(
                         BoxDecoration::new()
-                            .color(Color::rgba(24, 24, 27, 18))
+                            .color(crate::theme::rgba(24, 24, 27, 18))
                             .border_radius(BorderRadius::all(Radius::circular(4.0))),
                     )
-                    .child(label(label_key, 10.0, FontWeight::W400, MUTED))
+                    .child(label(label_key, 10.0, FontWeight::W400, muted_color()))
                     .into(),
             ])
             .main_axis_size(MainAxisSize::Min)
@@ -1672,9 +1682,9 @@ pub fn overlay(
         },
         Row::new(vec![
             if current == Picker::Root {
-                icon("search", 16.0, MUTED)
+                icon("search", 16.0, muted_color())
             } else {
-                Button::with_child("Back", icon("arrow-left", 16.0, MUTED))
+                Button::with_child("Back", icon("arrow-left", 16.0, muted_color()))
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
@@ -1721,12 +1731,12 @@ pub fn overlay(
                             .focus_node(root.focus.clone())
                             .autofocus(true)
                             .placeholder("Search commands, projects, and threads...")
-                            .placeholder_color(MUTED)
+                            .placeholder_color(muted_color())
                             .style(
                                 crate::typography::interface()
                                     .font_size(14.0)
                                     .line_height_absolute(20.0)
-                                    .color(FOOTER_INK),
+                                    .color(footer_ink_color()),
                             )
                             .on_changed(move |value| changed.changed(value)),
                     )
@@ -1780,8 +1790,12 @@ pub fn overlay(
                         .focus_node(thread_projects.focus.clone())
                         .autofocus(true)
                         .placeholder("New thread in...")
-                        .placeholder_color(MUTED)
-                        .style(crate::typography::interface().font_size(15.0).color(INK))
+                        .placeholder_color(muted_color())
+                        .style(
+                            crate::typography::interface()
+                                .font_size(15.0)
+                                .color(ink_color()),
+                        )
                         .on_changed(move |value| {
                             edit.filter.set(value.to_owned());
                         })
@@ -1802,8 +1816,12 @@ pub fn overlay(
                 Expanded::new(
                     EditableText::new(remote.url.clone())
                         .placeholder("Enter Git clone URL")
-                        .placeholder_color(MUTED)
-                        .style(crate::typography::interface().font_size(15.0).color(INK))
+                        .placeholder_color(muted_color())
+                        .style(
+                            crate::typography::interface()
+                                .font_size(15.0)
+                                .color(ink_color()),
+                        )
                         .on_changed(move |value| {
                             edit.url_text.set(value.to_owned());
                             edit.error.set(None);
@@ -1833,9 +1851,13 @@ pub fn overlay(
                             .focus_node(remote.destination_focus.clone())
                             .autofocus(true)
                             .placeholder("Enter path (e.g. ~/projects/my-app)")
-                            .placeholder_color(MUTED)
+                            .placeholder_color(muted_color())
                             .read_only(creating)
-                            .style(crate::typography::interface().font_size(15.0).color(INK))
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(15.0)
+                                    .color(ink_color()),
+                            )
                             .on_changed(move |value| edit.edited_destination(value)),
                     )
                     .include_semantics(false)
@@ -1857,8 +1879,12 @@ pub fn overlay(
                         EditableText::new(new_project.editor.clone())
                             .placeholder("Project name")
                             .read_only(creating)
-                            .placeholder_color(MUTED)
-                            .style(crate::typography::interface().font_size(15.0).color(INK))
+                            .placeholder_color(muted_color())
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(15.0)
+                                    .color(ink_color()),
+                            )
                             .on_changed(move |value| {
                                 edit.existing_selected.set(false);
                                 edit.preview.set(value.to_owned());
@@ -1899,12 +1925,12 @@ pub fn overlay(
                             .focus_node(local_browse.focus.clone())
                             .autofocus(true)
                             .placeholder("Absolute folder path")
-                            .placeholder_color(MUTED)
+                            .placeholder_color(muted_color())
                             .style(
                                 crate::typography::interface()
                                     .font_size(14.0)
                                     .line_height_absolute(20.0)
-                                    .color(FOOTER_INK),
+                                    .color(footer_ink_color()),
                             )
                             .on_changed(move |value| {
                                 edit.user_edited(value, &changed_path, &changed_step);
@@ -1920,7 +1946,7 @@ pub fn overlay(
                 )
                 .into()
             } else {
-                label("Search...", 14.0, FontWeight::W400, MUTED)
+                label("Search...", 14.0, FontWeight::W400, muted_color())
             },
             header_create,
         ])
@@ -1947,7 +1973,7 @@ pub fn overlay(
                                 crate::typography::interface()
                                     .font_size(14.0)
                                     .line_height_absolute(20.0)
-                                    .color(MUTED),
+                                    .color(muted_color()),
                             ),
                         ))
                         .into(),
@@ -1984,7 +2010,7 @@ pub fn overlay(
                             crate::typography::interface()
                                 .font_size(14.0)
                                 .line_height_absolute(20.0)
-                                .color(FOOTER_INK),
+                                .color(footer_ink_color()),
                         );
                     let text: Widget = if let Some(subtitle) = &entry.subtitle {
                         let hit = match (entry.action, &palette_messages) {
@@ -2004,7 +2030,7 @@ pub fn overlay(
                                     crate::typography::interface()
                                         .font_size(12.0)
                                         .line_height_absolute(16.0)
-                                        .color(MUTED),
+                                        .color(muted_color()),
                                 )
                                 .into()
                         };
@@ -2018,12 +2044,12 @@ pub fn overlay(
                     let glyph = if group == 2 {
                         crate::project_icon_view::project_mark(&entry.title, None, 16.0)
                     } else {
-                        icon(entry.icon, 16.0, MUTED)
+                        icon(entry.icon, 16.0, muted_color())
                     };
                     let mut content = vec![glyph, Expanded::new(text).into()];
                     match action {
                         root_palette::Action::ChooseThread => {
-                            content.push(icon("chevron-right", 16.0, MUTED));
+                            content.push(icon("chevron-right", 16.0, muted_color()));
                         }
                         root_palette::Action::ThreadHere => {
                             content.push(label(
@@ -2034,7 +2060,7 @@ pub fn overlay(
                                 },
                                 12.0,
                                 FontWeight::W500,
-                                MUTED,
+                                muted_color(),
                             ));
                         }
                         root_palette::Action::FindCurrent => {
@@ -2046,7 +2072,7 @@ pub fn overlay(
                                 },
                                 12.0,
                                 FontWeight::W500,
-                                MUTED,
+                                muted_color(),
                             ));
                         }
                         root_palette::Action::GoToFile => {
@@ -2058,7 +2084,7 @@ pub fn overlay(
                                 },
                                 12.0,
                                 FontWeight::W500,
-                                MUTED,
+                                muted_color(),
                             ));
                         }
                         root_palette::Action::SearchContents => {
@@ -2070,7 +2096,7 @@ pub fn overlay(
                                 },
                                 12.0,
                                 FontWeight::W500,
-                                MUTED,
+                                muted_color(),
                             ));
                         }
                         root_palette::Action::Scratch => {
@@ -2082,7 +2108,7 @@ pub fn overlay(
                                 },
                                 12.0,
                                 FontWeight::W500,
-                                MUTED,
+                                muted_color(),
                             ));
                         }
                         _ => {}
@@ -2100,7 +2126,7 @@ pub fn overlay(
                             .decoration(
                                 BoxDecoration::new()
                                     .color(if selected == Some(index) {
-                                        Color::rgba(244, 244, 245, 255)
+                                        crate::theme::rgba(244, 244, 245, 255)
                                     } else {
                                         Color::TRANSPARENT
                                     })
@@ -2118,7 +2144,7 @@ pub fn overlay(
                         3 => format!("Open setting: {}", entry.title),
                         _ => entry.title.clone(),
                     })
-                    .hover_color(Color::rgba(241, 241, 244, 255))
+                    .hover_color(crate::theme::rgba(241, 241, 244, 255))
                     .on_press(move || run(ProjectRequest::RootAction(action)));
                     options.push(
                         Container::new()
@@ -2151,13 +2177,16 @@ pub fn overlay(
                         &message,
                         13.0,
                         FontWeight::W400,
-                        Color::rgba(161, 38, 38, 255),
+                        crate::theme::rgba(161, 38, 38, 255),
                     ),
                 ));
             }
         }
         Picker::Sources => {
-            rows.push(row(28.0, label("Sources", 12.0, FontWeight::W500, MUTED)));
+            rows.push(row(
+                28.0,
+                label("Sources", 12.0, FontWeight::W500, muted_color()),
+            ));
             let create_source = row(
                 48.0,
                 source(
@@ -2174,7 +2203,7 @@ pub fn overlay(
                     ActionSurface::with_child(create_source)
                         .label("New project")
                         .size(Size::new(574.0, 48.0))
-                        .hover_color(Color::rgba(241, 241, 244, 255))
+                        .hover_color(crate::theme::rgba(241, 241, 244, 255))
                         .on_press(move || {
                             new_project.reset();
                             step.set(Picker::New);
@@ -2196,7 +2225,7 @@ pub fn overlay(
                 ))
                 .label("Local folder")
                 .size(Size::new(574.0, 48.0))
-                .hover_color(Color::rgba(241, 241, 244, 255))
+                .hover_color(crate::theme::rgba(241, 241, 244, 255))
                 .on_press({
                     let local_browse = local_browse.clone();
                     let local_editor = path.clone();
@@ -2234,7 +2263,7 @@ pub fn overlay(
                     ActionSurface::with_child(git_source)
                         .label("Git URL")
                         .size(Size::new(574.0, 48.0))
-                        .hover_color(Color::rgba(241, 241, 244, 255))
+                        .hover_color(crate::theme::rgba(241, 241, 244, 255))
                         .on_press(move || {
                             remote.reset();
                             git_step.set(Picker::RemoteUrl);
@@ -2266,7 +2295,7 @@ pub fn overlay(
                             crate::typography::interface()
                                 .font_size(14.0)
                                 .line_height_absolute(20.0)
-                                .color(MUTED),
+                                .color(muted_color()),
                         ),
                     ))
                     .into(),
@@ -2318,7 +2347,7 @@ pub fn overlay(
                         &message,
                         13.0,
                         FontWeight::W400,
-                        Color::rgba(161, 38, 38, 255),
+                        crate::theme::rgba(161, 38, 38, 255),
                     ),
                 ));
             }
@@ -2376,7 +2405,7 @@ pub fn overlay(
                         .decoration(
                             BoxDecoration::new()
                                 .color(if new_existing_selected {
-                                    NEW_HIGHLIGHT
+                                    new_highlight_color()
                                 } else {
                                     Color::TRANSPARENT
                                 })
@@ -2394,7 +2423,7 @@ pub fn overlay(
                     ActionSurface::with_child(existing_row)
                         .label(NEW_EXISTING)
                         .size(Size::new(574.0, 48.0))
-                        .hover_color(Color::rgba(241, 241, 244, 255))
+                        .hover_color(crate::theme::rgba(241, 241, 244, 255))
                         .enabled(!creating)
                         .on_press(move || {
                             if !creating && existing.get() == Picker::New {
@@ -2427,7 +2456,7 @@ pub fn overlay(
                         &message,
                         13.0,
                         FontWeight::W400,
-                        Color::rgba(161, 38, 38, 255),
+                        crate::theme::rgba(161, 38, 38, 255),
                     ),
                 ));
             }
@@ -2444,7 +2473,7 @@ pub fn overlay(
                             crate::typography::interface()
                                 .font_size(14.0)
                                 .line_height_absolute(20.0)
-                                .color(MUTED),
+                                .color(muted_color()),
                         ),
                     )
                     .into(),
@@ -2456,7 +2485,7 @@ pub fn overlay(
                         &error,
                         13.0,
                         FontWeight::W400,
-                        Color::rgba(161, 38, 38, 255),
+                        crate::theme::rgba(161, 38, 38, 255),
                     ),
                 ));
             }
@@ -2498,7 +2527,10 @@ pub fn overlay(
             }
             rows.push(space(8.0));
             if let Some(message) = remote.browse_error.get() {
-                rows.push(row(30.0, label(&message, 13.0, FontWeight::W400, MUTED)));
+                rows.push(row(
+                    30.0,
+                    label(&message, 13.0, FontWeight::W400, muted_color()),
+                ));
             }
             if !has_choices {
                 rows.push(row(
@@ -2507,7 +2539,7 @@ pub fn overlay(
                         "Choose a destination path and select Create & Clone.",
                         14.0,
                         FontWeight::W400,
-                        MUTED,
+                        muted_color(),
                     ),
                 ));
             }
@@ -2518,18 +2550,21 @@ pub fn overlay(
                         &error,
                         13.0,
                         FontWeight::W400,
-                        Color::rgba(161, 38, 38, 255),
+                        crate::theme::rgba(161, 38, 38, 255),
                     ),
                 ));
             }
         }
         Picker::ThreadProjects => {
-            rows.push(row(28.0, label("Projects", 12.0, FontWeight::W500, MUTED)));
+            rows.push(row(
+                28.0,
+                label("Projects", 12.0, FontWeight::W500, muted_color()),
+            ));
             let matches = thread_projects.matching(&thread_projects.filter.get());
             if matches.is_empty() {
                 rows.push(row(
                     48.0,
-                    label("No projects found", 14.0, FontWeight::W400, MUTED),
+                    label("No projects found", 14.0, FontWeight::W400, muted_color()),
                 ));
             } else {
                 let options = matches
@@ -2550,7 +2585,7 @@ pub fn overlay(
                         ))
                         .label(format!("New thread in {title}"))
                         .size(Size::new(574.0, 48.0))
-                        .hover_color(Color::rgba(241, 241, 244, 255))
+                        .hover_color(crate::theme::rgba(241, 241, 244, 255))
                         .on_press(move || submit(ProjectRequest::StartThread(project.root.clone())))
                         .into()
                     })
@@ -2573,7 +2608,7 @@ pub fn overlay(
                         &message,
                         13.0,
                         FontWeight::W400,
-                        Color::rgba(161, 38, 38, 255),
+                        crate::theme::rgba(161, 38, 38, 255),
                     ),
                 ));
             }
@@ -2606,7 +2641,7 @@ pub fn overlay(
             Widget::from(
                 Row::new(vec![
                     shortcut_key(key),
-                    label(sentence, 14.0, FontWeight::W400, MUTED),
+                    label(sentence, 14.0, FontWeight::W400, muted_color()),
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .spacing(4.0)
@@ -2617,9 +2652,9 @@ pub fn overlay(
             40.0,
             Row::new(vec![
                 Row::new(vec![
-                    shortcut_cap(icon("arrow-up", 12.0, MUTED)),
-                    shortcut_cap(icon("arrow-down", 12.0, MUTED)),
-                    label("Navigate", 14.0, FontWeight::W400, MUTED),
+                    shortcut_cap(icon("arrow-up", 12.0, muted_color())),
+                    shortcut_cap(icon("arrow-down", 12.0, muted_color())),
+                    label("Navigate", 14.0, FontWeight::W400, muted_color()),
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .spacing(4.0)
@@ -2638,7 +2673,7 @@ pub fn overlay(
                     "Close",
                     Row::new(vec![
                         shortcut_key("Esc"),
-                        label("Close", 14.0, FontWeight::W400, MUTED),
+                        label("Close", 14.0, FontWeight::W400, muted_color()),
                     ])
                     .main_axis_size(MainAxisSize::Min)
                     .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2679,7 +2714,7 @@ pub fn overlay(
         current,
         Picker::RemoteUrl | Picker::Local | Picker::CloneDestination
     ) {
-        rows.push(Container::new().height(1.0).color(RULE).into());
+        rows.push(Container::new().height(1.0).color(rule_color()).into());
     }
     rows.push(footer);
 
@@ -2688,8 +2723,8 @@ pub fn overlay(
         .margin(EdgeInsets::only(0.0, 80.0, 0.0, 0.0))
         .decoration(
             BoxDecoration::new()
-                .color(PAGE)
-                .border(Border::new(1.0, RULE))
+                .color(page_color())
+                .border(Border::new(1.0, rule_color()))
                 .box_shadow([BoxShadow::new(
                     Color::rgba(18, 18, 24, 79),
                     Offset::new(0.0, 18.0),
@@ -2773,7 +2808,7 @@ fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 's
                     .font_size(14.0)
                     .line_height_absolute(20.0)
                     .font_weight(FontWeight::W500)
-                    .color(MUTED),
+                    .color(muted_color()),
             )
             .into()
     };
@@ -2791,7 +2826,7 @@ fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 's
             .alignment(Alignment::CENTER)
             .decoration(
                 BoxDecoration::new()
-                    .color(FOOTER_KEY)
+                    .color(footer_key_color())
                     .border_radius(BorderRadius::circular(4.0)),
             )
             .child(content)
@@ -2803,14 +2838,14 @@ fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 's
                 crate::typography::interface()
                     .font_size(12.0)
                     .font_weight(FontWeight::W500)
-                    .color(FOOTER_INK),
+                    .color(footer_ink_color()),
             )
             .into())
     };
     let mut hints: Vec<Widget> = vec![
         group(vec![
-            key(icon("arrow-up", 12.0, FOOTER_INK)),
-            key(icon("arrow-down", 12.0, FOOTER_INK)),
+            key(icon("arrow-up", 12.0, footer_ink_color())),
+            key(icon("arrow-down", 12.0, footer_ink_color())),
             text("Navigate"),
         ])
         .into(),
@@ -2830,12 +2865,15 @@ fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 's
     Container::new()
         .decoration(
             BoxDecoration::new()
-                .color(FOOTER_FILL)
+                .color(footer_fill_color())
                 .border_radius(BorderRadius::vertical(Radius::ZERO, Radius::circular(15.0))),
         )
         .child(
             Column::new(vec![
-                Container::new().height(1.0).color(FOOTER_RULE).into(),
+                Container::new()
+                    .height(1.0)
+                    .color(footer_rule_color())
+                    .into(),
                 row(
                     40.0,
                     Row::new(hints)
@@ -2863,7 +2901,7 @@ fn remote_url_footer(close: impl Fn() + 'static) -> Widget {
                 .alignment(Alignment::CENTER)
                 .decoration(
                     BoxDecoration::new()
-                        .color(FOOTER_KEY)
+                        .color(footer_key_color())
                         .border_radius(BorderRadius::all(Radius::circular(4.0))),
                 )
                 .child(
@@ -2872,7 +2910,7 @@ fn remote_url_footer(close: impl Fn() + 'static) -> Widget {
                             .font_size(12.0)
                             .line_height_absolute(16.0)
                             .font_weight(FontWeight::W500)
-                            .color(FOOTER_INK),
+                            .color(footer_ink_color()),
                     ),
                 )
                 .into(),
@@ -2882,7 +2920,7 @@ fn remote_url_footer(close: impl Fn() + 'static) -> Widget {
                         .font_size(14.0)
                         .line_height_absolute(20.0)
                         .font_weight(FontWeight::W500)
-                        .color(MUTED),
+                        .color(muted_color()),
                 )
                 .into(),
         ];
@@ -2906,12 +2944,15 @@ fn remote_url_footer(close: impl Fn() + 'static) -> Widget {
     Container::new()
         .decoration(
             BoxDecoration::new()
-                .color(FOOTER_FILL)
+                .color(footer_fill_color())
                 .border_radius(BorderRadius::vertical(Radius::ZERO, Radius::circular(15.0))),
         )
         .child(
             Column::new(vec![
-                Container::new().height(1.0).color(FOOTER_RULE).into(),
+                Container::new()
+                    .height(1.0)
+                    .color(footer_rule_color())
+                    .into(),
                 row(40.0, items),
             ])
             .main_axis_size(MainAxisSize::Min)
@@ -2931,15 +2972,15 @@ fn source(icon_text: &str, title: &str, description: &str, ready: bool) -> Widge
     };
     let mut items = vec![
         if icon_text.starts_with("palette-") {
-            icon(icon_text, 16.0, MUTED)
+            icon(icon_text, 16.0, muted_color())
         } else {
-            label(icon_text, 16.0, FontWeight::W400, MUTED)
+            label(icon_text, 16.0, FontWeight::W400, muted_color())
         },
         SizedBox::new().width(8.0).into(),
         Expanded::new(
             Column::new(vec![
-                line(title, 14.0, if ready { INK } else { MUTED }),
-                line(description, 12.0, MUTED),
+                line(title, 14.0, if ready { ink_color() } else { muted_color() }),
+                line(description, 12.0, muted_color()),
             ])
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Start),
@@ -2947,7 +2988,7 @@ fn source(icon_text: &str, title: &str, description: &str, ready: bool) -> Widge
         .into(),
     ];
     if title == "Add existing project" {
-        items.push(icon("chevron-right", 16.0, MUTED));
+        items.push(icon("chevron-right", 16.0, muted_color()));
     }
     Row::new(items)
         .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -2977,7 +3018,7 @@ fn palette_submit_with_key(
     enabled: bool,
     click: impl Fn() + 'static,
 ) -> Widget {
-    let mut children = vec![label(text, 12.0, FontWeight::W500, INK)];
+    let mut children = vec![label(text, 12.0, FontWeight::W500, ink_color())];
     if let Some(key) = key {
         children.push(shortcut_key(key));
     }
@@ -3001,7 +3042,7 @@ fn palette_submit_with_key(
 }
 
 fn shortcut_key(text: &str) -> Widget {
-    shortcut_cap(label(text, 12.0, FontWeight::W400, INK))
+    shortcut_cap(label(text, 12.0, FontWeight::W400, ink_color()))
 }
 
 fn shortcut_cap(child: Widget) -> Widget {
@@ -3011,7 +3052,7 @@ fn shortcut_cap(child: Widget) -> Widget {
         .alignment(Alignment::CENTER)
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(24, 24, 27, 18))
+                .color(crate::theme::rgba(24, 24, 27, 18))
                 .border_radius(BorderRadius::all(Radius::circular(4.0))),
         )
         .child(child)
@@ -3026,7 +3067,7 @@ fn folder_group_heading(title: &str) -> Widget {
                 .font_size(12.0)
                 .line_height_absolute(16.0)
                 .font_weight(FontWeight::W500)
-                .color(MUTED),
+                .color(muted_color()),
         ),
     )
 }
@@ -3053,8 +3094,8 @@ fn short_action(text: &str, click: impl Fn() + 'static) -> Widget {
         .style(
             ButtonStyle::new()
                 .height(26.0)
-                .background(PAGE)
-                .foreground(INK)
+                .background(page_color())
+                .foreground(ink_color())
                 .variant(ButtonVariant::Ghost)
                 .text_style(
                     TextStyle::new()
@@ -3077,14 +3118,14 @@ fn browse_action(
     let content = row(
         BROWSE_ROW_HEIGHT,
         Row::new(vec![
-            icon(glyph, 16.0, MUTED),
+            icon(glyph, 16.0, muted_color()),
             Expanded::new(
                 Text::new(name)
                     .style(
                         crate::typography::interface()
                             .font_size(14.0)
                             .line_height_absolute(20.0)
-                            .color(FOOTER_INK),
+                            .color(footer_ink_color()),
                     )
                     .max_lines(Some(1))
                     .overflow(TextOverflow::Ellipsis),
@@ -3099,7 +3140,7 @@ fn browse_action(
             .decoration(
                 BoxDecoration::new()
                     .color(if highlighted {
-                        NEW_HIGHLIGHT
+                        new_highlight_color()
                     } else {
                         Color::TRANSPARENT
                     })
@@ -3113,7 +3154,7 @@ fn browse_action(
     } else {
         name
     })
-    .hover_color(Color::rgba(241, 241, 244, 255))
+    .hover_color(crate::theme::rgba(241, 241, 244, 255))
     .on_press(move || {
         browse.browse_to(&target, &path);
     })

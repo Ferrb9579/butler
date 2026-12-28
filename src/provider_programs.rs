@@ -1,0 +1,155 @@
+//! Which agents are installed, for the Providers settings page and the
+//! composer. Version checks run in the background and never sign in.
+
+use crate::preferences::Preferences;
+use butler::{agent::program::Programs, profile::Provider};
+use incular::{prelude::*, runtime::BuildContext};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq)]
+enum State {
+    Checking,
+    Missing,
+    Installed { version: Option<String> },
+}
+
+struct Inner {
+    programs: Programs,
+    preferences: Preferences,
+    known: RefCell<HashMap<(Provider, Option<PathBuf>), State>>,
+    changed: Signal<u64>,
+    inputs: [TextEditingController; 3],
+}
+
+#[derive(Clone)]
+pub struct ProviderPrograms(Rc<Inner>);
+
+impl ProviderPrograms {
+    pub fn new(programs: Programs, preferences: Preferences) -> Self {
+        let inputs = Provider::ALL.map(|provider| {
+            let input = TextEditingController::new();
+            if let Some(path) = preferences.get().provider_binaries.get(&provider) {
+                input.set_text(path.display().to_string());
+            }
+            input
+        });
+        Self(Rc::new(Inner {
+            programs,
+            preferences,
+            known: RefCell::default(),
+            changed: Signal::new(0),
+            inputs,
+        }))
+    }
+
+    pub fn programs(&self) -> &Programs {
+        &self.0.programs
+    }
+
+    /// The program chosen in settings, if the user chose one.
+    pub fn chosen(&self, provider: Provider) -> Option<PathBuf> {
+        self.0
+            .preferences
+            .get()
+            .provider_binaries
+            .get(&provider)
+            .cloned()
+    }
+
+    pub fn installed(&self, provider: Provider) -> bool {
+        self.0
+            .programs
+            .find(provider, self.chosen(provider).as_deref())
+            .is_ok()
+    }
+
+    /// Look again the next time the page is open.
+    pub fn forget(&self) {
+        self.0
+            .known
+            .borrow_mut()
+            .retain(|_, state| *state == State::Checking);
+    }
+
+    /// Runs while the settings page builds.
+    pub fn check(&self, cx: &BuildContext) {
+        self.0.changed.get();
+        for provider in Provider::ALL {
+            let key = (provider, self.chosen(provider));
+            if self.0.known.borrow().contains_key(&key) {
+                continue;
+            }
+            self.0
+                .known
+                .borrow_mut()
+                .insert(key.clone(), State::Checking);
+            let (programs, status) = (self.0.programs.clone(), self.clone());
+            let _ = cx.spawn_blocking(
+                {
+                    let chosen = key.1.clone();
+                    move || match programs.find(provider, chosen.as_deref()) {
+                        Ok(path) => State::Installed {
+                            version: programs.version(&path),
+                        },
+                        Err(_) => State::Missing,
+                    }
+                },
+                move |found, _| {
+                    let found = found.unwrap_or(State::Missing);
+                    status.0.known.borrow_mut().insert(key, found);
+                    status
+                        .0
+                        .changed
+                        .update(|count| *count = count.wrapping_add(1));
+                },
+            );
+        }
+    }
+
+    pub fn status(&self, provider: Provider) -> String {
+        let known = self.0.known.borrow();
+        match known.get(&(provider, self.chosen(provider))) {
+            None | Some(State::Checking) => "Checking...".into(),
+            Some(State::Missing) => "Not installed".into(),
+            Some(State::Installed { version: None }) => "Installed".into(),
+            Some(State::Installed {
+                version: Some(version),
+            }) => format!("Installed · v{}", version.trim_start_matches('v')),
+        }
+    }
+
+    pub fn input(&self, provider: Provider) -> TextEditingController {
+        self.0.inputs[index(provider)].clone()
+    }
+
+    /// An empty field goes back to finding the program on PATH.
+    pub fn save(&self, provider: Provider) {
+        let text = self.0.inputs[index(provider)].text();
+        let path = Some(text.trim()).filter(|text| !text.is_empty());
+        if path.map(PathBuf::from) == self.chosen(provider) {
+            return;
+        }
+        self.0.preferences.update(|settings| {
+            match path {
+                Some(path) => settings.provider_binaries.insert(provider, path.into()),
+                None => settings.provider_binaries.remove(&provider),
+            };
+        });
+    }
+
+    /// What to run in a terminal to sign in. Butler never handles passwords.
+    pub fn sign_in(provider: Provider) -> &'static str {
+        match provider {
+            Provider::Codex => "codex login",
+            Provider::Claude => "claude auth login",
+            Provider::Cursor => "cursor-agent login",
+        }
+    }
+}
+
+fn index(provider: Provider) -> usize {
+    Provider::ALL
+        .iter()
+        .position(|other| *other == provider)
+        .unwrap_or_default()
+}

@@ -1,7 +1,7 @@
-//! A floating panel anchored to a control. It prefers the space above, since
-//! Butler's controls sit in the composer at the bottom of the window.
+//! A floating panel anchored to a control: below it where that fits, above it
+//! otherwise.
 
-use crate::empty_workspace::{RULE, WHITE};
+use crate::empty_workspace::{rule_color, white_color};
 use incular::{
     prelude::*,
     widgets::{MenuController, RawMenuAnchor},
@@ -11,7 +11,7 @@ const GAP: f32 = 6.0;
 const MARGIN: f32 = 8.0;
 
 /// `size` is the panel's fixed size; the content fills it.
-pub fn above(
+pub fn panel(
     menu: &MenuController,
     size: Size,
     anchor: Widget,
@@ -27,21 +27,25 @@ pub fn above(
             .x
             .min(info.overlay_size.width - width - MARGIN)
             .max(MARGIN);
-        let over = anchor.origin.y - GAP - height;
-        let y = if over >= MARGIN {
-            over
+        let below = anchor.origin.y + anchor.size.height + GAP;
+        let lowest = info.overlay_size.height - height - MARGIN;
+        let y = if below <= lowest {
+            below
         } else {
-            (anchor.origin.y + anchor.size.height + GAP)
-                .min(info.overlay_size.height - height - MARGIN)
-                .max(MARGIN)
+            let above = anchor.origin.y - GAP - height;
+            if above >= MARGIN {
+                above
+            } else {
+                lowest.max(MARGIN)
+            }
         };
         let panel = Container::new()
             .width(width)
             .height(height)
             .decoration(
                 BoxDecoration::new()
-                    .color(WHITE)
-                    .border(Border::new(1.0, RULE))
+                    .color(white_color())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(10.0))
                     .box_shadow([BoxShadow::new(
                         Color::rgba(0, 0, 0, 26),

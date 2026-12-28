@@ -1,7 +1,7 @@
 //! Compact path navigator for the diff view. Selection opens and reveals
 //! a diff header, not a file editor or a workspace write.
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE},
+    empty_workspace::{ink_color, muted_color, page_color},
     settings_icons::{file_tree_chevron, file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -280,10 +280,14 @@ impl TreePanel {
             .map(|row| row.prefix)
             .collect();
         let mut controls: Vec<Widget> = vec![
-            crate::empty_workspace::label("Files", 12.0, FontWeight::W500, INK),
+            crate::empty_workspace::label("Files", 12.0, FontWeight::W500, ink_color()),
             Expanded::new(SizedBox::shrink()).into(),
             Text::new(entries.len().to_string())
-                .style(crate::typography::interface().font_size(12.0).color(MUTED))
+                .style(
+                    crate::typography::interface()
+                        .font_size(12.0)
+                        .color(muted_color()),
+                )
                 .into(),
         ];
         if !directories.is_empty() {
@@ -305,7 +309,7 @@ impl TreePanel {
                             "chevrons-up-down"
                         },
                         14.0,
-                        MUTED,
+                        muted_color(),
                     ),
                 )
                 .style(
@@ -363,12 +367,12 @@ impl TreePanel {
             let name = String::from_utf8_lossy(&path);
             let open = !folded.contains(&path);
             let color = match row.file.and_then(|entry| entry.change) {
-                Some(ChangeType::New) => Color::rgba(4, 120, 87, 255),
-                Some(ChangeType::Deleted) => Color::rgba(185, 28, 28, 255),
+                Some(ChangeType::New) => crate::theme::rgba(4, 120, 87, 255),
+                Some(ChangeType::Deleted) => crate::theme::rgba(185, 28, 28, 255),
                 Some(ChangeType::Change | ChangeType::RenameChanged | ChangeType::RenamePure) => {
-                    Color::rgba(113, 113, 122, 255)
+                    crate::theme::rgba(113, 113, 122, 255)
                 }
-                _ => INK,
+                _ => ink_color(),
             };
             let action = if row.file.is_some() {
                 format!("Reveal {name} in diff")
@@ -379,9 +383,9 @@ impl TreePanel {
                 )
             };
             let leading = if row.file.is_some() {
-                file_tree_file(Path::new(label.as_ref()), 16.0, MUTED)
+                file_tree_file(Path::new(label.as_ref()), 16.0, muted_color())
             } else {
-                file_tree_chevron(open, 16.0, MUTED)
+                file_tree_chevron(open, 16.0, muted_color())
             };
             let aligned = Container::new()
                 .padding(EdgeInsets::only(
@@ -438,14 +442,14 @@ impl TreePanel {
                 .decoration(
                     BoxDecoration::new()
                         .color(if is_selected {
-                            Color::rgba(24, 24, 27, 31)
+                            crate::theme::rgba(24, 24, 27, 31)
                         } else if hover {
-                            Color::rgba(24, 24, 27, 18)
+                            crate::theme::rgba(24, 24, 27, 18)
                         } else {
                             Color::TRANSPARENT
                         })
                         .border(if focused {
-                            Border::new(1.0, Color::rgba(0, 159, 255, 255))
+                            Border::new(1.0, crate::theme::rgba(0, 159, 255, 255))
                         } else {
                             Border::new(1.0, Color::TRANSPARENT)
                         })
@@ -536,7 +540,7 @@ impl TreePanel {
         }
         Container::new()
             .width(width)
-            .color(PAGE)
+            .color(page_color())
             .child(
                 Column::new([
                     Widget::from(header),

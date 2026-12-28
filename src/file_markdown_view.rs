@@ -1,6 +1,6 @@
 //! Opt-in file Markdown surface built from the supported complete projection.
 use crate::{
-    empty_workspace::{INK, MUTED, RULE},
+    empty_workspace::{ink_color, muted_color, rule_color},
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -23,7 +23,9 @@ use std::{
 
 // Default light ChatMarkdown paints the foreground at 90% over the
 // observed #fcfcfc file-preview surface. Headings retain full contrast.
-pub(crate) const MARKDOWN_INK: Color = Color::rgba(47, 47, 49, 255);
+pub(crate) fn markdown_ink_color() -> Color {
+    crate::theme::rgba(47, 47, 49, 255)
+}
 
 pub fn supported_extension(path: &std::path::Path) -> bool {
     path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
@@ -253,7 +255,7 @@ pub fn view(
                 previous = 0.0;
                 return Container::new()
                     .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
-                    .child(Container::new().height(1.0).color(RULE))
+                    .child(Container::new().height(1.0).color(rule_color()))
                     .into();
             }
             if let PreviewBlock::Quote { alert, paragraphs } = block {
@@ -305,7 +307,7 @@ pub fn view(
                     14.0,
                     22.75,
                     FontWeight::W400,
-                    MARKDOWN_INK,
+                    markdown_ink_color(),
                     10.4,
                     10.4,
                     false,
@@ -323,9 +325,9 @@ pub fn view(
                         size * 1.3,
                         FontWeight::W600,
                         if *level == 6 {
-                            MUTED
+                            muted_color()
                         } else {
-                            Color::rgba(24, 24, 27, 255)
+                            crate::theme::rgba(24, 24, 27, 255)
                         },
                         20.0,
                         8.0,
@@ -469,7 +471,10 @@ fn markdown_table(
     };
     let columns = source.alignment.len();
     let flow = std::iter::once(&source.header).chain(&source.rows);
-    let side = BorderSide::solid(Color::rgba(RULE.red, RULE.green, RULE.blue, 153), 1.0);
+    let side = BorderSide::solid(
+        crate::theme::rgba(rule_color().red, rule_color().green, rule_color().blue, 153),
+        1.0,
+    );
     let border = TableBorder {
         bottom: side,
         horizontal_inside: side,
@@ -490,7 +495,7 @@ fn markdown_table(
                     // T3's default light foreground at 90% opacity on
                     // the #fcfcfc file surface (#2f2f31 in the native capture).
                     let style = css_text(14.0, 22.75)
-                        .color(MARKDOWN_INK)
+                        .color(markdown_ink_color())
                         .font_weight(if header {
                             FontWeight::W600
                         } else {
@@ -560,7 +565,12 @@ fn markdown_table(
             bar.set_style(RawScrollbarStyle {
                 thickness: 6.0,
                 radius: Some(Radius::circular(999.0)),
-                thumb_color: Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 153),
+                thumb_color: crate::theme::rgba(
+                    muted_color().red,
+                    muted_color().green,
+                    muted_color().blue,
+                    153,
+                ),
                 thumb_visibility: Some(true),
                 orientation: RawScrollbarOrientation::Bottom,
                 ..Default::default()
@@ -615,7 +625,7 @@ fn table_copy_menu(
         let initial = initial.clone();
         Button::with_child(
             if copied { "Copied" } else { "Copy table" },
-            crate::settings_icons::icon(if copied { "check" } else { "copy" }, 12.0, MUTED),
+            crate::settings_icons::icon(if copied { "check" } else { "copy" }, 12.0, muted_color()),
         )
         .style(
             ButtonStyle::new()
@@ -644,8 +654,8 @@ fn table_copy_menu(
                 .padding(EdgeInsets::symmetric(8.0, 4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::WHITE)
-                        .border(Border::new(1.0, RULE))
+                        .color(crate::theme::white())
+                        .border(Border::new(1.0, rule_color()))
                         .border_radius(BorderRadius::circular(6.0))
                         .box_shadow([BoxShadow::new(
                             Color::rgba(0, 0, 0, 13),
@@ -656,7 +666,7 @@ fn table_copy_menu(
                 )
                 .child(
                     Text::new(label)
-                        .style(css_text(12.0, 16.5).color(Color::rgba(24, 24, 27, 255))),
+                        .style(css_text(12.0, 16.5).color(crate::theme::rgba(24, 24, 27, 255))),
                 )
                 .into()
         })
@@ -724,7 +734,7 @@ fn table_copy_menu(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
                             .background(if focused.get() {
-                                Color::rgba(244, 244, 245, 255)
+                                crate::theme::rgba(244, 244, 245, 255)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -777,8 +787,8 @@ fn table_copy_menu(
             .padding(EdgeInsets::all(4.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(255, 255, 255, 213))
-                    .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                    .color(crate::theme::rgba(255, 255, 255, 213))
+                    .border(Border::new(1.0, crate::theme::rgba(24, 24, 27, 26)))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(Column::new([
@@ -857,10 +867,10 @@ fn plain_code(
             } else {
                 "Wrap lines"
             },
-            crate::settings_icons::icon("text-wrap", 12.0, MUTED),
+            crate::settings_icons::icon("text-wrap", 12.0, muted_color()),
         )
         .style(button_style().background(if wrap {
-            Color::rgba(228, 228, 231, 255)
+            crate::theme::rgba(228, 228, 231, 255)
         } else {
             Color::TRANSPARENT
         }))
@@ -869,7 +879,7 @@ fn plain_code(
         let action = clipboard.clone();
         let copy = Button::with_child(
             "Copy code",
-            crate::settings_icons::icon("copy", 12.0, MUTED),
+            crate::settings_icons::icon("copy", 12.0, muted_color()),
         )
         .style(button_style())
         .on_click(move || action.write(copy_payload.clone()));
@@ -878,7 +888,7 @@ fn plain_code(
             .child(
                 Row::new([
                     Widget::from(Expanded::new(SelectionContainer::disabled(
-                        Text::new(language.clone()).style(mono(10.0).color(MUTED)),
+                        Text::new(language.clone()).style(mono(10.0).color(muted_color())),
                     ))),
                     wrap_control.into(),
                     SizedBox::new().width(2.0).into(),
@@ -888,7 +898,7 @@ fn plain_code(
             );
         let text = Text::new(payload.clone())
             .soft_wrap(wrap)
-            .style(mono(13.0).color(INK));
+            .style(mono(13.0).color(ink_color()));
         let content = if wrap {
             Widget::from(text)
         } else {
@@ -899,8 +909,8 @@ fn plain_code(
         Container::new()
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(244, 244, 245, 255))
-                    .border(Border::new(1.0, Color::rgba(228, 228, 231, 179)))
+                    .color(crate::theme::rgba(244, 244, 245, 255))
+                    .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 179)))
                     .border_radius(BorderRadius::all(Radius::circular(8.0))),
             )
             .child(
@@ -928,7 +938,7 @@ pub(crate) fn css_text(size: f32, line: f32) -> TextStyle {
 }
 
 fn quote(alert: Option<AlertKind>, paragraphs: &[Vec<InlineRun>], links: &LinkContext) -> Widget {
-    let body = css_text(14.0, 22.75).color(MARKDOWN_INK);
+    let body = css_text(14.0, 22.75).color(markdown_ink_color());
     let mut paragraphs = paragraphs
         .iter()
         .map(|runs| inline_text(runs, body.clone(), links))
@@ -943,7 +953,7 @@ fn quote(alert: Option<AlertKind>, paragraphs: &[Vec<InlineRun>], links: &LinkCo
             AlertKind::Warning => ("triangle-alert", [254, 154, 0], [225, 113, 0]),
             AlertKind::Caution => ("octagon-alert", [251, 44, 54], [231, 0, 11]),
         };
-        let title = Color::rgba(tr, tg, tb, 255);
+        let title = crate::theme::rgba(tr, tg, tb, 255);
         let label = Row::new([
             crate::settings_icons::icon(icon, 14.0, title),
             SizedBox::new().width(6.0).into(),
@@ -953,10 +963,15 @@ fn quote(alert: Option<AlertKind>, paragraphs: &[Vec<InlineRun>], links: &LinkCo
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center);
         paragraphs.insert(0, SelectionContainer::disabled(label).into());
-        (Color::rgba(r, g, b, 179), 12.0)
+        (crate::theme::rgba(r, g, b, 179), 12.0)
     } else {
         (
-            Color::rgba(MARKDOWN_INK.red, MARKDOWN_INK.green, MARKDOWN_INK.blue, 89),
+            crate::theme::rgba(
+                markdown_ink_color().red,
+                markdown_ink_color().green,
+                markdown_ink_color().blue,
+                89,
+            ),
             12.8,
         )
     };
@@ -1096,7 +1111,7 @@ fn markdown_list(
     depths: (u8, u8),
     links: &LinkContext,
 ) -> Widget {
-    let body = css_text(14.0, 22.75).color(MARKDOWN_INK);
+    let body = css_text(14.0, 22.75).color(markdown_ink_color());
     let marker_style = body.clone().font_features("\"tnum\" 1");
     let (zero, sample, space) = list_metrics();
     let gutter = marker_gutter(start, items.len(), zero, sample);
@@ -1203,11 +1218,11 @@ fn markdown_list(
 
 fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>, focus: TaskFocus) -> Widget {
     let enabled = toggle.is_some();
-    let blue = Color::rgba(0, 117, 255, 255);
+    let blue = crate::theme::rgba(0, 117, 255, 255);
     let border = if marker.checked {
         blue
     } else {
-        Color::rgba(118, 118, 118, 255)
+        crate::theme::rgba(118, 118, 118, 255)
     };
     // T3 uses a real HTML checkbox. Geometry here is still subject to matched
     // native capture and platform themes, not a claim about Chromium painting.
@@ -1222,7 +1237,11 @@ fn task_checkbox(marker: TaskMarker, toggle: Option<TaskToggle>, focus: TaskFocu
         .alignment(Alignment::CENTER)
         .decoration(
             BoxDecoration::new()
-                .color(if marker.checked { blue } else { Color::WHITE })
+                .color(if marker.checked {
+                    blue
+                } else {
+                    crate::theme::white()
+                })
                 .border(Border::new(1.0, border))
                 .border_radius(BorderRadius::all(Radius::circular(2.0))),
         )
@@ -1452,8 +1471,8 @@ fn run_style(run: &InlineRun, base_size: f32) -> TextStyle {
         style = style
             .font_family(family)
             .font_size(base_size * 0.85)
-            .color(Color::rgba(24, 24, 27, 255))
-            .background_color(Color::rgba(229, 229, 230, 255));
+            .color(crate::theme::rgba(24, 24, 27, 255))
+            .background_color(crate::theme::rgba(229, 229, 230, 255));
     }
     style
 }
@@ -1495,7 +1514,7 @@ mod tests {
             panic!("expected paragraph");
         };
         let base = css_text(14.0, 22.75);
-        let ink = base.clone().color(INK);
+        let ink = base.clone().color(ink_color());
         let painted = inline_span(runs, ink).flatten(&TextStyle::new());
         let span = |text| painted.iter().find(|run| run.text == text).unwrap();
         assert_eq!(span("Bold ").style.weight, FontWeight::W700);
@@ -1515,7 +1534,7 @@ mod tests {
                 run.style.leading_distribution,
                 Some(TextLeadingDistribution::Even)
             );
-            assert_eq!(run.style.color, INK);
+            assert_eq!(run.style.color, ink_color());
         }
     }
 }

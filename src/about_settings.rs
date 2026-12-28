@@ -12,13 +12,27 @@ use incular::{
 };
 use std::{cell::Cell, rc::Rc};
 
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const RULE: Color = Color::rgba(228, 228, 231, 153);
-const NOTICE_INK: Color = Color::rgba(24, 24, 27, 204);
-const PAGE: Color = Color::rgba(252, 252, 253, 255);
-const INPUT: Color = Color::rgba(212, 212, 216, 255);
-const RING: Color = Color::rgba(27, 78, 216, 255);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn rule_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 153)
+}
+fn notice_ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 204)
+}
+fn page_color() -> Color {
+    crate::theme::rgba(252, 252, 253, 255)
+}
+fn input_color() -> Color {
+    crate::theme::rgba(212, 212, 216, 255)
+}
+fn ring_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
 const SEARCH_LABEL: &str = "Search open-source licenses";
 // 76ch at 12px, using Liberation Mono's 0.6em digit advance.
 const NOTICE_MAX_WIDTH: f32 = 76.0 * 12.0 * 0.6;
@@ -73,9 +87,9 @@ const NOTICES: [Notice; 5] = [
 pub fn about(compact: bool, open_licenses: impl Fn() + 'static) -> Widget {
     let x = inset(compact);
     let version_title = Row::new([
-        label("Version", 14.0, 20.0, FontWeight::W500, INK),
+        label("Version", 14.0, 20.0, FontWeight::W500, ink_color()),
         Text::new(env!("CARGO_PKG_VERSION"))
-            .style(mono(11.0, 16.0, FontWeight::W500, MUTED))
+            .style(mono(11.0, 16.0, FontWeight::W500, muted_color()))
             .into(),
     ])
     .spacing(8.0)
@@ -96,13 +110,19 @@ pub fn about(compact: bool, open_licenses: impl Fn() + 'static) -> Widget {
                     if compact { 16.0 } else { 14.0 },
                     if compact { 24.0 } else { 20.0 },
                     FontWeight::W500,
-                    INK,
+                    ink_color(),
                 )),
         )
         .on_click(open_licenses);
     let legal = setting_row(
         x,
-        label("Open source licenses", 14.0, 20.0, FontWeight::W500, INK),
+        label(
+            "Open source licenses",
+            14.0,
+            20.0,
+            FontWeight::W500,
+            ink_color(),
+        ),
         "Notices for third-party code and assets bundled with Butler.",
         Some(action.into()),
     );
@@ -190,7 +210,13 @@ fn license_contents(
         .child(
             Wrap::new([
                 header_item(
-                    label("Third-party notices", 16.0, 24.0, FontWeight::W600, INK),
+                    label(
+                        "Third-party notices",
+                        16.0,
+                        24.0,
+                        FontWeight::W600,
+                        ink_color(),
+                    ),
                     28.0,
                 ),
                 search_action(search.clone(), search_open, compact, &count),
@@ -206,7 +232,7 @@ fn license_contents(
             12.0,
             18.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         ))
         .into();
     let mut rows = vec![summary];
@@ -221,7 +247,7 @@ fn license_contents(
                     14.0,
                     24.0,
                     FontWeight::W400,
-                    MUTED,
+                    muted_color(),
                 ))
                 .into(),
         );
@@ -241,7 +267,7 @@ fn license_contents(
                     .child(ConstrainedBox::new(
                         Constraints::new(0.0, NOTICE_MAX_WIDTH, 0.0, f32::INFINITY),
                         Text::new(notice.text)
-                            .style(mono(12.0, 20.0, FontWeight::W400, NOTICE_INK))
+                            .style(mono(12.0, 20.0, FontWeight::W400, notice_ink_color()))
                             .soft_wrap(true),
                     ))
                     .into(),
@@ -305,7 +331,7 @@ fn header_item(child: Widget, height: f32) -> Widget {
 fn search_action(search: LicenseSearch, open: bool, compact: bool, count: &str) -> Widget {
     let mut children = Vec::new();
     if !open || !compact {
-        children.push(label(count, 12.0, 16.0, FontWeight::W400, MUTED));
+        children.push(label(count, 12.0, 16.0, FontWeight::W400, muted_color()));
     }
     let height = if open && compact { 32.0 } else { 28.0 };
     children.push(if open {
@@ -313,7 +339,7 @@ fn search_action(search: LicenseSearch, open: bool, compact: bool, count: &str) 
     } else {
         RawTooltip::new(
             "Search licenses",
-            Button::with_child(SEARCH_LABEL, icon("search", 12.0, MUTED))
+            Button::with_child(SEARCH_LABEL, icon("search", 12.0, muted_color()))
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
@@ -349,15 +375,15 @@ fn search_field(search: LicenseSearch, compact: bool, height: f32) -> Widget {
         .size(Size::new(width, height))
         .content_padding(EdgeInsets::from_ltrb(25.0, 0.0, 9.0, 0.0))
         .placeholder("Search licenses")
-        .placeholder_color(MUTED)
-        .cursor_color(INK)
+        .placeholder_color(muted_color())
+        .cursor_color(ink_color())
         .style(interface(
             if compact { 16.0 } else { 14.0 },
             if compact { 30.0 } else { 26.0 },
             FontWeight::W400,
-            INK,
+            ink_color(),
         ))
-        .focused_border(Border::new(1.0, RING), 8.0)
+        .focused_border(Border::new(1.0, ring_color()), 8.0)
         // HTML search Enter does not vacate the field or submit a form here.
         .on_editing_complete(|| {})
         .on_changed(move |_| on_change.invalidate())
@@ -369,12 +395,12 @@ fn search_field(search: LicenseSearch, compact: bool, height: f32) -> Widget {
         .height(height)
         .decoration(
             BoxDecoration::new()
-                .color(PAGE)
-                .border(Border::new(1.0, INPUT))
+                .color(page_color())
+                .border(Border::new(1.0, input_color()))
                 .border_radius(BorderRadius::circular(8.0)),
         )
         .child(Stack::new([
-            Positioned::new(icon("search", 12.0, Color::rgba(24, 24, 27, 204)))
+            Positioned::new(icon("search", 12.0, crate::theme::rgba(24, 24, 27, 204)))
                 .left(8.0)
                 .top((height - 12.0) / 2.0),
             Positioned::fill(editor),
@@ -410,7 +436,7 @@ fn notice_row(notice: &Notice, compact: bool, open: bool, click: impl Fn() + 'st
                     size,
                     if compact { 24.0 } else { 20.0 },
                     FontWeight::W500,
-                    INK,
+                    ink_color(),
                 ))
                 .max_lines(Some(1))
                 .overflow(TextOverflow::Ellipsis),
@@ -420,14 +446,14 @@ fn notice_row(notice: &Notice, compact: bool, open: bool, click: impl Fn() + 'st
     if let Some(version) = notice.version {
         name.push(
             Text::new(version)
-                .style(mono(12.0, 16.0, FontWeight::W400, MUTED))
+                .style(mono(12.0, 16.0, FontWeight::W400, muted_color()))
                 .into(),
         );
     }
     let name = Row::new(name)
         .spacing(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Center);
-    let chevron = icon("chevron-down", 14.0, MUTED);
+    let chevron = icon("chevron-down", 14.0, muted_color());
     let chevron = if open {
         chevron
     } else {
@@ -437,7 +463,7 @@ fn notice_row(notice: &Notice, compact: bool, open: bool, click: impl Fn() + 'st
         chevron,
         Expanded::new(name).into(),
         Text::new(format!("{} · {}", notice.license, notice.bundle))
-            .style(interface(12.0, 16.0, FontWeight::W400, MUTED))
+            .style(interface(12.0, 16.0, FontWeight::W400, muted_color()))
             .max_lines(Some(1))
             .overflow(TextOverflow::Ellipsis)
             .into(),
@@ -479,7 +505,7 @@ fn section(title: &str, x: f32, content: Widget) -> Widget {
         .height(28.0)
         .padding(EdgeInsets::symmetric(x, 0.0))
         .alignment(Alignment::CENTER_LEFT)
-        .child(label(title, 16.0, 24.0, FontWeight::W600, INK));
+        .child(label(title, 16.0, 24.0, FontWeight::W600, ink_color()));
     Column::new([heading.into(), content])
         .spacing(10.0)
         .main_axis_size(MainAxisSize::Min)
@@ -492,8 +518,8 @@ fn grouped(child: Widget) -> Widget {
     Container::new()
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(255, 255, 255, 102))
-                .border(Border::new(1.0, RULE))
+                .color(crate::theme::rgba(255, 255, 255, 102))
+                .border(Border::new(1.0, rule_color()))
                 .border_radius(radius)
                 .box_shadow([BoxShadow::new(
                     Color::rgba(0, 0, 0, 13),
@@ -514,7 +540,7 @@ fn setting_row(
 ) -> Widget {
     let descriptions: Widget = Column::new([
         title,
-        label(description, 12.0, 18.0, FontWeight::W400, MUTED),
+        label(description, 12.0, 18.0, FontWeight::W400, muted_color()),
     ])
     .spacing(4.0)
     .main_axis_size(MainAxisSize::Min)
@@ -542,7 +568,7 @@ fn setting_row(
 fn divider() -> Widget {
     Container::new()
         .height(1.0)
-        .color(Color::rgba(228, 228, 231, 128))
+        .color(crate::theme::rgba(228, 228, 231, 128))
         .into()
 }
 

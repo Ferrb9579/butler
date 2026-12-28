@@ -2,6 +2,7 @@
 //! the UI thread; agents run in the background and post events to a queue
 //! that is drained in small batches.
 
+use crate::{preferences::Preferences, provider_programs::ProviderPrograms};
 use butler::{
     agent::{
         AgentError, AgentEvent, AgentSession, Approval, Command, Decision, Effort, RequestId,
@@ -10,11 +11,12 @@ use butler::{
         program::Programs,
         store::{AgentStore, AgentThread},
     },
-    profile::{Profile, Provider},
+    profile::Provider,
     scratch::ScratchWorkspaces,
+    settings::{FollowUpBehavior, NotificationMode},
     threads::{Conversation, Exchange, ThreadStore, Workspace},
 };
-use incular::prelude::*;
+use incular::{platform::NotificationPresentation, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -114,8 +116,8 @@ type Saved = Rc<dyn Fn(Conversation)>;
 
 struct Inner {
     state: Option<PathBuf>,
-    profile: Option<Profile>,
-    programs: Programs,
+    preferences: Preferences,
+    programs: ProviderPrograms,
     available: RefCell<Vec<Provider>>,
     enabled: Cell<Option<[bool; 3]>>,
     live: RefCell<HashMap<Uuid, Live>>,
@@ -129,18 +131,22 @@ struct Inner {
     open_thread: Cell<Option<Uuid>>,
     saved: RefCell<Option<Saved>>,
     folded: RefCell<HashSet<(Uuid, usize, String)>>,
+    alerts: RefCell<Vec<(Uuid, &'static str)>>,
+    /// Dropping a notification takes it off the screen.
+    shown: RefCell<HashMap<Uuid, NotificationHandle>>,
+    binaries: RefCell<BTreeMap<Provider, PathBuf>>,
 }
 
 #[derive(Clone)]
 pub struct Chat(Rc<Inner>);
 
 impl Chat {
-    pub fn new(state: Option<PathBuf>, profile: Option<Profile>) -> Self {
+    pub fn new(state: Option<PathBuf>, preferences: Preferences) -> Self {
         let (send, receive) = async_channel::unbounded();
         Self(Rc::new(Inner {
             state,
-            profile,
-            programs: installed(),
+            programs: ProviderPrograms::new(installed(), preferences.clone()),
+            preferences,
             available: RefCell::default(),
             enabled: Cell::new(None),
             live: RefCell::default(),
@@ -154,6 +160,9 @@ impl Chat {
             open_thread: Cell::new(None),
             saved: RefCell::new(None),
             folded: RefCell::default(),
+            alerts: RefCell::default(),
+            shown: RefCell::default(),
+            binaries: RefCell::default(),
         }))
     }
 
@@ -171,7 +180,9 @@ impl Chat {
     /// Runs on every build of the window. `enabled` follows Provider::ALL.
     pub fn poll(&self, cx: &BuildContext, enabled: [bool; 3], open: Option<Uuid>) {
         self.0.revision.get();
-        if self.0.enabled.get() != Some(enabled) {
+        let binaries = self.0.preferences.get().provider_binaries.clone();
+        if self.0.enabled.get() != Some(enabled) || *self.0.binaries.borrow() != binaries {
+            *self.0.binaries.borrow_mut() = binaries;
             self.0.enabled.set(Some(enabled));
             self.refresh_providers();
         }
@@ -181,6 +192,7 @@ impl Chat {
         {
             live.unseen = false;
         }
+        self.alert(cx);
         if !self.0.listening.replace(true) {
             let receive = self.0.receive.clone();
             let chat = self.clone();
@@ -213,6 +225,34 @@ impl Chat {
         }
     }
 
+    /// Tell the user through the system when Butler is not in front.
+    fn alert(&self, cx: &BuildContext) {
+        let alerts = self.0.alerts.take();
+        if alerts.is_empty()
+            || self.0.preferences.get().notification_mode == NotificationMode::Off
+            || cx.window_focused()
+        {
+            return;
+        }
+        let (Some(shell), Some(state)) = (cx.application_shell(), &self.0.state) else {
+            return;
+        };
+        for (thread, news) in alerts {
+            let title = ThreadStore::new(state)
+                .load_active(thread)
+                .ok()
+                .flatten()
+                .and_then(|thread| thread.prompt.trim().lines().next().map(str::to_owned))
+                .unwrap_or_else(|| "Butler".into());
+            match shell.show_notification(NotificationPresentation::new(title, news)) {
+                Ok(notification) => {
+                    self.0.shown.borrow_mut().insert(thread, notification);
+                }
+                Err(error) => eprintln!("Butler: could not show a notification: {error}"),
+            }
+        }
+    }
+
     /// Look for installed agents again, for example after settings close.
     pub fn refresh_providers(&self) {
         let enabled = self.0.enabled.get().unwrap_or_default();
@@ -220,19 +260,13 @@ impl Chat {
         *self.0.available.borrow_mut() = Provider::ALL
             .into_iter()
             .zip(enabled)
-            .filter(|(provider, enabled)| {
-                *enabled
-                    && programs
-                        .find(*provider, self.binary(*provider).as_deref())
-                        .is_ok()
-            })
+            .filter(|(provider, enabled)| *enabled && programs.installed(*provider))
             .map(|(provider, _)| provider)
             .collect();
     }
 
-    fn binary(&self, provider: Provider) -> Option<PathBuf> {
-        let settings = self.0.profile.as_ref()?.settings().ok()?;
-        settings.provider_binaries.get(&provider).cloned()
+    pub fn programs(&self) -> &ProviderPrograms {
+        &self.0.programs
     }
 
     /// Enabled providers whose program is installed.
@@ -334,9 +368,10 @@ impl Chat {
         let mut draft = self.0.draft.borrow_mut();
         let options = draft.get_or_insert_with(|| {
             self.0
-                .profile
-                .as_ref()
-                .and_then(|profile| profile.settings().ok()?.composer)
+                .preferences
+                .get()
+                .composer
+                .clone()
                 .unwrap_or_else(|| TurnOptions {
                     model: catalog::default_choice(
                         available.first().copied().unwrap_or(Provider::Codex),
@@ -362,12 +397,9 @@ impl Chat {
         {
             live.record.options = options.clone();
         }
-        if let Some(profile) = &self.0.profile
-            && let Err(error) =
-                profile.update_settings(|settings| settings.composer = Some(options.clone()))
-        {
-            eprintln!("Butler: could not remember the composer controls: {error}");
-        }
+        self.0
+            .preferences
+            .update(|settings| settings.composer = Some(options.clone()));
         *self.0.draft.borrow_mut() = Some(options);
         if let Some(id) = thread {
             self.save(id);
@@ -413,6 +445,7 @@ impl Chat {
         conversation: &Conversation,
         text: &str,
         images: Vec<PathBuf>,
+        opposite: bool,
     ) -> io::Result<Conversation> {
         self.load(conversation.id);
         let id = conversation.id;
@@ -427,7 +460,8 @@ impl Chat {
             let mut threads = self.0.live.borrow_mut();
             let live = threads.get_mut(&id).expect("inserted above");
             if live.running() {
-                let steers = request.options.model.provider == Provider::Codex;
+                let steers = self.steers(request.options.model.provider) != opposite
+                    && request.options.model.provider == Provider::Codex;
                 match (&live.session, live.record.turns.last_mut()) {
                     (Some((_, session, _)), Some(turn)) if steers && !live.stopping => {
                         turn.items.push(butler::agent::Item::Steer {
@@ -443,6 +477,13 @@ impl Chat {
             }
         }
         self.append(conversation, request)
+    }
+
+    /// Whether a message sent while this agent works joins the running turn.
+    /// Only Codex can take one; the others get it as their next turn.
+    pub fn steers(&self, provider: Provider) -> bool {
+        provider == Provider::Codex
+            && self.0.preferences.get().follow_up_behavior == FollowUpBehavior::Steer
     }
 
     fn append(
@@ -527,12 +568,12 @@ impl Chat {
         let session = self.0.sessions.get() + 1;
         self.0.sessions.set(session);
         let started = AgentSession::start(
-            &self.0.programs,
+            self.0.programs.programs(),
             SessionConfig {
                 cwd: folder,
                 resume: live.record.native_id.clone(),
                 options: options.clone(),
-                program: self.binary(options.model.provider),
+                program: self.0.programs.chosen(options.model.provider),
             },
             Tag {
                 thread: conversation.id,
@@ -567,9 +608,17 @@ impl Chat {
                     }
                     AgentEvent::Usage(usage) => live.record.usage = Some(*usage),
                     AgentEvent::ApprovalRequested(approval) => {
+                        self.0
+                            .alerts
+                            .borrow_mut()
+                            .push((tag.thread, "Needs approval"));
                         live.approvals.push(approval.clone());
                     }
                     AgentEvent::QuestionsAsked(request) if !request.questions.is_empty() => {
+                        self.0
+                            .alerts
+                            .borrow_mut()
+                            .push((tag.thread, "Needs your input"));
                         live.asked = Some(Asked {
                             request: request.clone(),
                             index: 0,
@@ -626,6 +675,14 @@ impl Chat {
             live.asked = None;
             live.stopping = false;
             live.unseen = self.0.open_thread.get() != Some(id);
+            let news = match (&outcome, live.queue.is_empty()) {
+                (TurnOutcome::Failed(_), _) => Some("Failed"),
+                (TurnOutcome::Completed, true) => Some("Finished"),
+                _ => None,
+            };
+            if let Some(news) = news {
+                self.0.alerts.borrow_mut().push((id, news));
+            }
             let next = (outcome == TurnOutcome::Completed && !live.queue.is_empty())
                 .then(|| live.queue.remove(0));
             let exchange = live.record.first_exchange + live.record.turns.len() - 1;

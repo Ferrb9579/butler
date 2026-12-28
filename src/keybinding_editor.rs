@@ -1,6 +1,6 @@
 //! Inline Add Keybinding form. The grant is supplied by the environment
 //! boundary, never inferred from the existence of a local config file.
-use super::{INK, MUTED, icon, label};
+use super::{icon, ink_color, label, muted_color};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
     keybinding_config::Entry,
@@ -37,7 +37,9 @@ use scroll_arrows::{Direction, LIST_PADDING, ScrollArrows};
 mod typeahead;
 use typeahead::Typeahead;
 
-const SAVE_FILL: Color = Color::rgba(27, 78, 216, 255);
+fn save_fill_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
 
 // T3 Button variant=default, size=sm: primary fill/foreground remain
 // present when disabled; the whole control is painted at 64% opacity.
@@ -45,7 +47,7 @@ fn save_style(compact: bool) -> ButtonStyle {
     ButtonStyle::new()
         .variant(ButtonVariant::Primary)
         .height(if compact { 32.0 } else { 28.0 })
-        .background(SAVE_FILL)
+        .background(save_fill_color())
         .foreground(Color::WHITE)
         .padding(EdgeInsets::symmetric(9.0, 0.0))
         .border_radius(8.0)
@@ -388,7 +390,7 @@ impl Editor {
                                 ButtonStyle::new()
                                     .variant(ButtonVariant::Ghost)
                                     .background(if (highlight && index == i) || is_committed {
-                                        Color::rgba(244, 244, 245, 255)
+                                        crate::theme::rgba(244, 244, 245, 255)
                                     } else {
                                         Color::TRANSPARENT
                                     })
@@ -435,8 +437,8 @@ impl Editor {
                 let close = selection.commands.clone();
                 let background = Container::new().decoration(
                     BoxDecoration::new()
-                        .color(Color::WHITE)
-                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
+                        .color(crate::theme::white())
+                        .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 255)))
                         .border_radius(BorderRadius::circular(8.0)),
                 );
                 let mut layers = vec![
@@ -492,10 +494,14 @@ impl Editor {
                 if compact { 16.0 } else { 14.0 },
                 20.0,
                 FontWeight::W400,
-                if caption == "Command" { MUTED } else { INK },
+                if caption == "Command" {
+                    muted_color()
+                } else {
+                    ink_color()
+                },
             ))
             .into(),
-            icon("chevron-down", 14.0, MUTED),
+            icon("chevron-down", 14.0, muted_color()),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .spacing(6.0);
@@ -504,7 +510,7 @@ impl Editor {
             .style(
                 ButtonStyle::new()
                     .fixed_size(Size::new(224.0, item_height))
-                    .background(Color::rgba(252, 252, 252, 255))
+                    .background(crate::theme::rgba(252, 252, 252, 255))
                     .padding(EdgeInsets::symmetric(9.0, 0.0)),
             )
             .on_click(move || {
@@ -689,7 +695,11 @@ impl Editor {
                     .width(20.0)
                     .height(20.0)
                     .alignment(Alignment::CENTER)
-                    .child(icon("triangle-alert", 14.0, Color::rgba(254, 154, 0, 255))),
+                    .child(icon(
+                        "triangle-alert",
+                        14.0,
+                        crate::theme::rgba(254, 154, 0, 255),
+                    )),
             )
             .accessibility_label(warning.clone());
             controls.push(RawTooltip::new(
@@ -704,7 +714,7 @@ impl Editor {
                 .enabled(!saving && draft.save_request().is_some())
                 .on_click(move || save_action.save())
                 .into(),
-            Button::with_child("Cancel new keybinding", icon("x", 14.0, MUTED))
+            Button::with_child("Cancel new keybinding", icon("x", 14.0, muted_color()))
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
@@ -717,7 +727,7 @@ impl Editor {
                 .into(),
         ]);
         let headings = Column::new([
-            label("New keybinding", 14.0, 20.0, FontWeight::W500, INK),
+            label("New keybinding", 14.0, 20.0, FontWeight::W500, ink_color()),
             self.condition
                 .view("Edit when clause for new keybinding".into()),
         ])
@@ -746,12 +756,12 @@ impl Editor {
                 12.0,
                 18.0,
                 FontWeight::W400,
-                crate::ui::DESTRUCTIVE,
+                crate::ui::destructive_color(),
             ));
         }
         Container::new()
             .padding(EdgeInsets::symmetric(inset, 12.0))
-            .color(Color::rgba(250, 250, 250, 38))
+            .color(crate::theme::rgba(250, 250, 250, 38))
             .child(
                 Column::new(body)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1296,7 +1306,7 @@ mod appearance_tests {
                     .unwrap();
                 assert!(display.commands().iter().any(|draw| matches!(draw,
                     PaintCommand::RRect {rrect,brush:Brush::Solid(color)}
-                      if *color==SAVE_FILL && rrect.rect.size.height==height-1.0)));
+                      if *color==save_fill_color() && rrect.rect.size.height==height-1.0)));
                 // Incular lowers Flutter's opacity through the nearest
                 // 8-bit alpha. Allow half a step of quantization.
                 let faded = display.commands().iter().any(|draw| {

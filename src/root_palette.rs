@@ -194,14 +194,14 @@ pub fn message_excerpt(hit: &crate::message_search::MessageHit, query: &str) -> 
     let base = crate::typography::interface()
         .font_size(12.0)
         .line_height_absolute(16.0)
-        .color(Color::rgba(113, 113, 123, 255));
+        .color(crate::theme::rgba(113, 113, 123, 255));
     let emphasized = base
         .clone()
         .font_weight(FontWeight::W600)
-        .color(Color::rgba(24, 24, 27, 255));
+        .color(crate::theme::rgba(24, 24, 27, 255));
     let (caption, color) = match hit.source {
-        MessageSource::User => ("You: ", Color::rgba(20, 71, 230, 255)),
-        MessageSource::Assistant => ("Agent: ", Color::rgba(0, 122, 85, 255)),
+        MessageSource::User => ("You: ", crate::theme::rgba(20, 71, 230, 255)),
+        MessageSource::Assistant => ("Agent: ", crate::theme::rgba(0, 122, 85, 255)),
     };
     let mut ranges = query
         .split_whitespace()

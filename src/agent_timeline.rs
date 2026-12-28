@@ -6,16 +6,17 @@
 use crate::{
     agent_chat::{Chat, ThreadView, now},
     chat_markdown_view::{self, checkbox, mono},
-    empty_workspace::{INK, MUTED, RULE, WHITE},
+    empty_workspace::{ink_color, muted_color, rule_color, white_color},
     file_markdown_view::css_text,
     settings_icons::icon,
     thread_details::ClipboardWriter,
-    ui::{Button, ButtonStyle, ButtonVariant, DESTRUCTIVE},
+    ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::agent::{
     Approval, ApprovalKind, Decision, Item, NoticeLevel, Todo, TodoState, ToolCall, ToolKind,
     ToolStatus, Turn, TurnState,
 };
+use butler::settings::ToolCallVisibility;
 use incular::{
     prelude::*,
     widgets::internal::{ActionInteractionController, ActionPolicy, ActionSurface},
@@ -24,8 +25,12 @@ use std::path::Path;
 use uuid::Uuid;
 
 /// text-secondary-label
-const SECONDARY: Color = Color::rgba(82, 82, 92, 255);
-const WARNING: Color = Color::rgba(187, 77, 0, 255);
+fn secondary_color() -> Color {
+    crate::theme::rgba(82, 82, 92, 255)
+}
+fn warning_color() -> Color {
+    crate::theme::rgba(187, 77, 0, 255)
+}
 
 pub struct Context<'a> {
     pub chat: &'a Chat,
@@ -33,6 +38,7 @@ pub struct Context<'a> {
     pub exchange: usize,
     pub root: Option<&'a Path>,
     pub clipboard: &'a ClipboardWriter,
+    pub tools: ToolCallVisibility,
 }
 
 /// The rows between the user's message and the reply, and after it. `None`
@@ -56,10 +62,13 @@ pub fn rows(cx: &Context<'_>, turn: &Turn, view: &ThreadView, last: bool) -> Vec
             true,
         ));
         if turn.items.is_empty() || !busy(turn.items.last()) {
-            rows.push(log_row("brain", "Thinking", MUTED, None));
+            rows.push(log_row("brain", "Thinking", muted_color(), None));
         }
     } else {
-        if split > 0 {
+        let work = turn.items[..split]
+            .iter()
+            .any(|item| !hidden(cx, item, false));
+        if work && cx.tools != ToolCallVisibility::Zen {
             let label = match (&turn.state, last) {
                 (TurnState::Interrupted, true) => format!("You stopped after {elapsed}"),
                 _ => format!("Worked for {elapsed}"),
@@ -104,7 +113,35 @@ fn busy(item: Option<&Item>) -> bool {
     }
 }
 
+/// Whether the Tool calls in chat setting leaves an entry out. Work that is
+/// still running shows, so a long command does not look like a stall.
+fn hidden(cx: &Context<'_>, item: &Item, live: bool) -> bool {
+    match (item, cx.tools) {
+        (_, ToolCallVisibility::ShowAll) => false,
+        (Item::Tool(call), ToolCallVisibility::HideSuccessful) => {
+            call.status == ToolStatus::Completed
+        }
+        (Item::Reasoning { .. }, ToolCallVisibility::HideSuccessful) => !live,
+        (Item::Tool(_) | Item::Reasoning { .. }, _) => true,
+        // Zen keeps the answer, which is drawn apart from the work before it.
+        (Item::Assistant { .. }, ToolCallVisibility::Zen) => live,
+        _ => false,
+    }
+}
+
 fn items(cx: &Context<'_>, items: &[Item], live: bool) -> Vec<Widget> {
+    if cx.tools == ToolCallVisibility::ShowAll {
+        return visible_items(cx, items, live);
+    }
+    let shown = items
+        .iter()
+        .filter(|item| !hidden(cx, item, live))
+        .cloned()
+        .collect::<Vec<_>>();
+    visible_items(cx, &shown, live)
+}
+
+fn visible_items(cx: &Context<'_>, items: &[Item], live: bool) -> Vec<Widget> {
     let mut rows = Vec::new();
     let mut index = 0;
     while index < items.len() {
@@ -157,7 +194,7 @@ fn group(cx: &Context<'_>, entries: &[Item], live: bool) -> Vec<Widget> {
             let row = match entry {
                 Item::Tool(call) => tool_row(cx, call),
                 Item::Reasoning { text, .. } => Text::new(text.trim())
-                    .style(css_text(13.0, 20.0).color(MUTED))
+                    .style(css_text(13.0, 20.0).color(muted_color()))
                     .into(),
                 _ => unreachable!("a group holds tools and thoughts"),
             };
@@ -337,7 +374,7 @@ fn log_row(glyph: &str, label: &str, color: Color, trailing: Option<Widget>) -> 
         SizedBox::new()
             .width(24.0)
             .height(24.0)
-            .child(Center::new(icon(glyph, 16.0, MUTED)))
+            .child(Center::new(icon(glyph, 16.0, muted_color())))
             .into(),
         Flexible::new(row_text(label, color)).into(),
     ];
@@ -385,7 +422,7 @@ fn disclosure(
 ) -> Widget {
     let mut trailing = Vec::new();
     if failed {
-        trailing.push(icon("x", 12.0, DESTRUCTIVE));
+        trailing.push(icon("x", 12.0, destructive_color()));
     }
     trailing.push(icon(
         if open {
@@ -394,12 +431,12 @@ fn disclosure(
             "chevron-right"
         },
         14.0,
-        MUTED,
+        muted_color(),
     ));
     let row = log_row(
         glyph,
         label,
-        SECONDARY,
+        secondary_color(),
         Some(
             Row::new(trailing)
                 .spacing(4.0)
@@ -456,12 +493,12 @@ fn tool_row(cx: &Context<'_>, call: &ToolCall) -> Widget {
                 .padding(EdgeInsets::all(10.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(244, 244, 245, 255))
+                        .color(crate::theme::rgba(244, 244, 245, 255))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
-                .child(SingleChildScrollView::new(
-                    Text::new(body).style(css_text(12.0, 18.0).font_family(mono()).color(INK)),
-                )),
+                .child(SingleChildScrollView::new(Text::new(body).style(
+                    css_text(12.0, 18.0).font_family(mono()).color(ink_color()),
+                ))),
         );
     Column::new([row, detail.into()])
         .main_axis_size(MainAxisSize::Min)
@@ -477,7 +514,13 @@ fn ruled(child: Widget) -> Widget {
                 BorderSide::NONE,
                 BorderSide::NONE,
                 BorderSide::NONE,
-                BorderSide::solid(Color { alpha: 153, ..RULE }, 1.0),
+                BorderSide::solid(
+                    Color {
+                        alpha: 153,
+                        ..rule_color()
+                    },
+                    1.0,
+                ),
             )),
         )
         .child(child)
@@ -485,12 +528,12 @@ fn ruled(child: Widget) -> Widget {
 }
 
 fn status_line(label: &str) -> Widget {
-    ruled(row_text(label, MUTED))
+    ruled(row_text(label, muted_color()))
 }
 
 fn fold(cx: &Context<'_>, label: &str, open: bool) -> Widget {
     let row = Row::new([
-        row_text(label, MUTED),
+        row_text(label, muted_color()),
         icon(
             if open {
                 "chevron-down"
@@ -498,7 +541,7 @@ fn fold(cx: &Context<'_>, label: &str, open: bool) -> Widget {
                 "chevron-right"
             },
             14.0,
-            MUTED,
+            muted_color(),
         ),
     ])
     .spacing(4.0)
@@ -520,9 +563,9 @@ pub fn duration(millis: u64) -> String {
 
 fn notice(level: NoticeLevel, text: &str) -> Widget {
     let (glyph, color) = match level {
-        NoticeLevel::Info => ("zap", MUTED),
-        NoticeLevel::Warning => ("circle-alert", WARNING),
-        NoticeLevel::Error => ("circle-alert", DESTRUCTIVE),
+        NoticeLevel::Info => ("zap", muted_color()),
+        NoticeLevel::Warning => ("circle-alert", warning_color()),
+        NoticeLevel::Error => ("circle-alert", destructive_color()),
     };
     log_row(glyph, &one_line(text, ""), color, None)
 }
@@ -534,21 +577,22 @@ fn error_banner(message: &str) -> Widget {
             BoxDecoration::new()
                 .color(Color {
                     alpha: 10,
-                    ..DESTRUCTIVE
+                    ..destructive_color()
                 })
                 .border(Border::new(
                     1.0,
                     Color {
                         alpha: 82,
-                        ..DESTRUCTIVE
+                        ..destructive_color()
                     },
                 ))
                 .border_radius(BorderRadius::circular(10.0)),
         )
         .child(
             Row::new([
-                icon("circle-alert", 16.0, DESTRUCTIVE),
-                Expanded::new(Text::new(message).style(css_text(14.0, 20.0).color(INK))).into(),
+                icon("circle-alert", 16.0, destructive_color()),
+                Expanded::new(Text::new(message).style(css_text(14.0, 20.0).color(ink_color())))
+                    .into(),
             ])
             .spacing(8.0)
             .cross_axis_alignment(CrossAxisAlignment::Start),
@@ -563,10 +607,10 @@ fn steer(text: &str) -> Widget {
             .padding(EdgeInsets::symmetric(12.0, 8.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(244, 244, 245, 255))
+                    .color(crate::theme::rgba(244, 244, 245, 255))
                     .border_radius(BorderRadius::circular(16.0)),
             )
-            .child(Text::new(text).style(css_text(14.0, 22.75).color(INK))),
+            .child(Text::new(text).style(css_text(14.0, 22.75).color(ink_color()))),
     )
     .height_factor(1.0)
     .into()
@@ -579,12 +623,12 @@ fn todos(steps: &[Todo]) -> Widget {
         .count();
     let mut rows = vec![
         Row::new([
-            icon("list-todo", 14.0, MUTED),
+            icon("list-todo", 14.0, muted_color()),
             Text::new(format!("{done} of {} done", steps.len()))
                 .style(
                     css_text(12.0, 18.0)
                         .font_weight(FontWeight::W500)
-                        .color(MUTED),
+                        .color(muted_color()),
                 )
                 .into(),
         ])
@@ -594,8 +638,8 @@ fn todos(steps: &[Todo]) -> Widget {
     ];
     rows.extend(steps.iter().map(|step| {
         let mut style = css_text(14.0, 20.0).color(match step.state {
-            TodoState::Completed => MUTED,
-            _ => INK,
+            TodoState::Completed => muted_color(),
+            _ => ink_color(),
         });
         if step.state == TodoState::InProgress {
             style = style.font_weight(FontWeight::W500);
@@ -622,8 +666,14 @@ fn card(rows: Vec<Widget>, padding: f32) -> Widget {
         .padding(EdgeInsets::all(padding))
         .decoration(
             BoxDecoration::new()
-                .color(WHITE)
-                .border(Border::new(1.0, Color { alpha: 204, ..RULE }))
+                .color(white_color())
+                .border(Border::new(
+                    1.0,
+                    Color {
+                        alpha: 204,
+                        ..rule_color()
+                    },
+                ))
                 .border_radius(BorderRadius::circular(16.0)),
         )
         .child(
@@ -665,14 +715,14 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
         .padding(EdgeInsets::symmetric(6.0, 1.0))
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(244, 244, 245, 255))
+                .color(crate::theme::rgba(244, 244, 245, 255))
                 .border_radius(BorderRadius::circular(4.0)),
         )
         .child(
             Text::new("Plan").style(
                 css_text(12.0, 16.0)
                     .font_weight(FontWeight::W500)
-                    .color(INK),
+                    .color(ink_color()),
             ),
         );
     let (clipboard, copied) = (cx.clipboard.clone(), markdown.to_owned());
@@ -684,14 +734,14 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
                     .style(
                         css_text(14.0, 20.0)
                             .font_weight(FontWeight::W500)
-                            .color(INK),
+                            .color(ink_color()),
                     )
                     .max_lines(Some(1))
                     .overflow(TextOverflow::Ellipsis),
             )
             .into(),
             Widget::from(
-                Button::with_child("Copy to clipboard", icon("copy", 14.0, MUTED))
+                Button::with_child("Copy to clipboard", icon("copy", 14.0, muted_color()))
                     .style(
                         ButtonStyle::new()
                             .fixed_size(Size::new(24.0, 24.0))
@@ -739,7 +789,7 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
     };
     let mut body: Vec<Widget> = vec![
         Text::new(detail)
-            .style(css_text(12.0, 20.0).font_family(mono()).color(INK))
+            .style(css_text(12.0, 20.0).font_family(mono()).color(ink_color()))
             .max_lines(Some(8))
             .overflow(TextOverflow::Ellipsis)
             .into(),
@@ -747,7 +797,7 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
     if let Some(reason) = &approval.reason {
         body.push(
             Text::new(reason)
-                .style(css_text(12.0, 18.0).color(MUTED))
+                .style(css_text(12.0, 18.0).color(muted_color()))
                 .into(),
         );
     }
@@ -761,7 +811,7 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
                     .height(24.0)
                     .padding(EdgeInsets::symmetric(6.0, 0.0))
                     .border_radius(6.0)
-                    .foreground(if strong { INK } else { MUTED })
+                    .foreground(if strong { ink_color() } else { muted_color() })
                     .text_style(css_text(12.0, 16.0).font_weight(if strong {
                         FontWeight::W600
                     } else {
@@ -777,9 +827,9 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
                 .height(24.0)
                 .child(
                     Row::new([
-                        icon("shield", 12.0, WARNING),
+                        icon("shield", 12.0, warning_color()),
                         Text::new("Waiting for approval")
-                            .style(css_text(12.0, 16.0).color(WARNING))
+                            .style(css_text(12.0, 16.0).color(warning_color()))
                             .into(),
                     ])
                     .spacing(4.0)
@@ -804,7 +854,7 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
         SizedBox::new()
             .width(24.0)
             .height(20.0)
-            .child(Center::new(icon(glyph, 16.0, MUTED)))
+            .child(Center::new(icon(glyph, 16.0, muted_color())))
             .into(),
         Widget::from(Expanded::new(
             Column::new(body)

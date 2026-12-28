@@ -138,9 +138,9 @@ impl<Key: Clone + PartialEq + 'static> Separator<Key> {
     ) -> Widget {
         let selected = self.preview.get().is_some() || self.focus.has_primary_focus();
         let line = if selected {
-            Color::rgba(27, 78, 216, 153)
+            crate::theme::rgba(27, 78, 216, 153)
         } else if self.hover.get() {
-            crate::empty_workspace::RULE
+            crate::empty_workspace::rule_color()
         } else {
             Color::TRANSPARENT
         };

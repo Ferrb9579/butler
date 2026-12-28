@@ -25,12 +25,22 @@ mod open_config;
 mod row_menu;
 use editor::{Editor, Scope};
 
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const CARD_BORDER: Color = Color::rgba(228, 228, 231, 153);
-const RULE: Color = Color::rgba(228, 228, 231, 128);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn card_border_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 153)
+}
+fn rule_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 128)
+}
 const ROW_GRID_MIN: f32 = 512.0;
-const INPUT: Color = Color::rgba(212, 212, 216, 255);
+fn input_color() -> Color {
+    crate::theme::rgba(212, 212, 216, 255)
+}
 
 fn catalog(query: &str) -> impl Iterator<Item = &'static RowData> {
     let query = query.trim().to_lowercase();
@@ -235,7 +245,7 @@ impl Keybindings {
                     12.0,
                     16.0,
                     FontWeight::W400,
-                    MUTED,
+                    muted_color(),
                 ));
             } else if editor_active {
                 let rows = if let Some(local) = &local {
@@ -252,7 +262,7 @@ impl Keybindings {
                     12.0,
                     18.0,
                     FontWeight::W400,
-                    crate::ui::DESTRUCTIVE,
+                    crate::ui::destructive_color(),
                 ));
             }
             if let Some(error) = search.open_config.error() {
@@ -261,7 +271,7 @@ impl Keybindings {
                     12.0,
                     18.0,
                     FontWeight::W400,
-                    crate::ui::DESTRUCTIVE,
+                    crate::ui::destructive_color(),
                 ));
             }
             let query = search.query.get();
@@ -335,7 +345,7 @@ impl Keybindings {
                             14.0,
                             20.0,
                             FontWeight::W400,
-                            MUTED,
+                            muted_color(),
                         ))
                         .into(),
                 ]));
@@ -380,13 +390,13 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
     let input = EditableText::new(search.input.clone())
         .focus_node(search.focus.clone())
         .placeholder("Search keybindings")
-        .placeholder_color(MUTED)
+        .placeholder_color(muted_color())
         .content_padding(EdgeInsets::from_ltrb(27.0, 0.0, 9.0, 0.0))
         .style(
             typography::interface()
                 .font_size(if compact { 16.0 } else { 14.0 })
                 .line_height_absolute(if compact { 30.0 } else { 26.0 })
-                .color(INK),
+                .color(ink_color()),
         )
         .on_changed(move |query| {
             edit.query.set(query.to_owned());
@@ -413,8 +423,8 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
         .height(height)
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(252, 252, 252, 255))
-                .border(Border::new(1.0, INPUT))
+                .color(crate::theme::rgba(252, 252, 252, 255))
+                .border(Border::new(1.0, input_color()))
                 .border_radius(BorderRadius::circular(8.0)),
         )
         .child(
@@ -423,7 +433,7 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
                 Positioned::new(IgnorePointer::new(icon(
                     "search",
                     14.0,
-                    Color::rgba(24, 24, 27, 204),
+                    crate::theme::rgba(24, 24, 27, 204),
                 )))
                 .left(9.0)
                 .top((input_height - 14.0) * 0.5)
@@ -474,7 +484,7 @@ mod search_appearance_tests {
                         transforms.pop();
                     }
                     PaintCommand::GlyphRun { run, color }
-                        if *color == MUTED && run.font_size == size =>
+                        if *color == muted_color() && run.font_size == size =>
                     {
                         if let Some(glyph) = run.glyphs.first() {
                             placeholder = Some(
@@ -503,13 +513,13 @@ fn action_buttons(
 ) -> Widget {
     let height = if compact { 36.0 } else { 32.0 };
     let add = Row::new([
-        icon("plus", 16.0, INK),
+        icon("plus", 16.0, ink_color()),
         label(
             "Add keybinding",
             if compact { 16.0 } else { 14.0 },
             20.0,
             FontWeight::W500,
-            INK,
+            ink_color(),
         ),
     ])
     .spacing(8.0)
@@ -528,7 +538,7 @@ fn action_buttons(
         ),
         RawTooltip::new(
             "Open keybindings.json",
-            Button::with_child("Open keybindings.json", artwork::file_json(INK))
+            Button::with_child("Open keybindings.json", artwork::file_json(ink_color()))
                 .style(
                     ButtonStyle::new()
                         .fixed_size(Size::new(height, height))
@@ -552,7 +562,7 @@ fn section(title: &str, rows: Vec<Widget>, inset: f32) -> Widget {
                 .height(28.0)
                 .padding(EdgeInsets::symmetric(inset, 0.0))
                 .alignment(Alignment::CENTER_LEFT)
-                .child(label(title, 16.0, 24.0, FontWeight::W600, INK)),
+                .child(label(title, 16.0, 24.0, FontWeight::W600, ink_color())),
         ),
         group(rows),
     ])
@@ -566,15 +576,15 @@ fn group(rows: Vec<Widget>) -> Widget {
     let mut items = Vec::new();
     for (i, row) in rows.into_iter().enumerate() {
         if i > 0 {
-            items.push(Container::new().height(1.0).color(RULE).into());
+            items.push(Container::new().height(1.0).color(rule_color()).into());
         }
         items.push(row);
     }
     Container::new()
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(255, 255, 255, 102))
-                .border(Border::new(1.0, CARD_BORDER))
+                .color(crate::theme::rgba(255, 255, 255, 102))
+                .border(Border::new(1.0, card_border_color()))
                 .border_radius(BorderRadius::circular(12.0)),
         )
         .child(
@@ -610,14 +620,14 @@ fn source_badge(source: Source, compact: bool) -> Widget {
         .padding(EdgeInsets::symmetric(4.0, 0.0))
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(252, 252, 252, 255))
-                .border(Border::new(1.0, INPUT))
+                .color(crate::theme::rgba(252, 252, 252, 255))
+                .border(Border::new(1.0, input_color()))
                 .border_radius(BorderRadius::circular(4.0)),
         )
         .child(
             Align::new(
                 Alignment::CENTER,
-                label(source.label(), size, size, FontWeight::W500, INK),
+                label(source.label(), size, size, FontWeight::W500, ink_color()),
             )
             .width_factor(1.0),
         )
@@ -641,7 +651,7 @@ fn catalog_row_widgets(
     // SettingsRow's container query uses its content width (after the
     // responsive horizontal padding), not the viewport's sm breakpoint.
     let layout = LayoutBuilder::new(move |_, constraints| {
-        let title = label(row.title, 14.0, 20.0, FontWeight::W500, INK);
+        let title = label(row.title, 14.0, 20.0, FontWeight::W500, ink_color());
         let title: Widget = if row.source == Source::Default {
             title
         } else {
@@ -656,7 +666,7 @@ fn catalog_row_widgets(
                 12.0,
                 18.0,
                 FontWeight::W400,
-                MUTED,
+                muted_color(),
             )
         };
         let description = if let Some((edit, _)) = &editable {
@@ -676,7 +686,7 @@ fn catalog_row_widgets(
             6.0
         };
         let pill = if row.unassigned {
-            label("Unassigned", 14.0, 20.0, FontWeight::W400, MUTED)
+            label("Unassigned", 14.0, 20.0, FontWeight::W400, muted_color())
         } else {
             badges(&row.key)
         };
@@ -745,7 +755,7 @@ fn when_clause(expression: &str) -> Widget {
                 .font_size(11.0)
                 .line_height_absolute(16.0)
                 .font_weight(FontWeight::W500)
-                .color(if always { MUTED } else { INK }),
+                .color(if always { muted_color() } else { ink_color() }),
         )
         .max_lines(Some(1))
         .overflow(TextOverflow::Ellipsis);
@@ -755,7 +765,7 @@ fn when_clause(expression: &str) -> Widget {
         .child(
             Row::new([
                 Widget::from(Flexible::new(text)),
-                icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 153)),
+                icon("chevron-down", 14.0, crate::theme::rgba(113, 113, 123, 153)),
             ])
             // The Button's svg horizontal margins are -2px on both sides.
             .spacing(2.0)
@@ -771,7 +781,7 @@ fn when_clause(expression: &str) -> Widget {
                     12.0,
                     12.0,
                     FontWeight::W400,
-                    Color::rgba(113, 113, 123, 179),
+                    crate::theme::rgba(113, 113, 123, 179),
                 ),
                 Flexible::new(trigger).into(),
             ])
@@ -812,13 +822,13 @@ fn badges(value: &str) -> Widget {
                 .padding(EdgeInsets::symmetric(4.0, 0.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(24, 24, 27, 18))
+                        .color(crate::theme::rgba(24, 24, 27, 18))
                         .border_radius(BorderRadius::circular(4.0)),
                 )
                 .child(
                     Align::new(
                         Alignment::CENTER,
-                        label(caption, 12.0, 16.0, FontWeight::W500, MUTED),
+                        label(caption, 12.0, 16.0, FontWeight::W500, muted_color()),
                     )
                     .width_factor(1.0),
                 )

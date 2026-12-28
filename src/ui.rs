@@ -10,11 +10,19 @@ use incular::{
 };
 use std::{rc::Rc, sync::Arc, time::Duration};
 
-const ACCENT: Color = Color::rgba(244, 244, 245, 255);
-const PRIMARY: Color = Color::rgba(27, 78, 216, 255);
-const INPUT: Color = Color::rgba(212, 212, 216, 255);
+fn accent_color() -> Color {
+    crate::theme::rgba(244, 244, 245, 255)
+}
+fn primary_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
+fn input_color() -> Color {
+    crate::theme::rgba(212, 212, 216, 255)
+}
 // Light-mode --destructive resolves to Tailwind red-500.
-pub(crate) const DESTRUCTIVE: Color = Color::rgba(251, 44, 54, 255);
+pub(crate) fn destructive_color() -> Color {
+    crate::theme::rgba(251, 44, 54, 255)
+}
 
 #[derive(Clone, Copy, Default)]
 pub enum ButtonVariant {
@@ -43,8 +51,8 @@ pub struct ButtonStyle {
 impl ButtonStyle {
     pub fn new() -> Self {
         Self {
-            background: Color::rgba(255, 255, 255, 255),
-            foreground: Color::rgba(24, 24, 27, 255),
+            background: crate::theme::rgba(255, 255, 255, 255),
+            foreground: crate::theme::rgba(24, 24, 27, 255),
             border_color: None,
             padding: EdgeInsets::symmetric(12.0, 0.0),
             height: 32.0,
@@ -163,15 +171,15 @@ impl From<Button> for Widget {
                 let (fill, border) = match style.variant {
                     ButtonVariant::Outline => (
                         if s.hovered || s.pressed {
-                            Color::rgba(249, 249, 250, 255)
+                            crate::theme::rgba(249, 249, 250, 255)
                         } else {
                             style.background
                         },
-                        INPUT,
+                        input_color(),
                     ),
                     ButtonVariant::Ghost => (
                         if s.hovered || s.pressed {
-                            ACCENT
+                            accent_color()
                         } else {
                             style.background
                         },
@@ -179,11 +187,11 @@ impl From<Button> for Widget {
                     ),
                     ButtonVariant::Primary => (
                         if s.hovered || s.pressed {
-                            Color::rgba(50, 96, 220, 255)
+                            crate::theme::rgba(50, 96, 220, 255)
                         } else {
                             style.background
                         },
-                        PRIMARY,
+                        primary_color(),
                     ),
                     ButtonVariant::Destructive => (
                         if s.hovered || s.pressed {
@@ -203,22 +211,22 @@ impl From<Button> for Widget {
                             (
                                 Color {
                                     alpha: 10,
-                                    ..DESTRUCTIVE
+                                    ..destructive_color()
                                 },
                                 Color {
                                     alpha: 82,
-                                    ..DESTRUCTIVE
+                                    ..destructive_color()
                                 },
                             )
                         } else {
-                            (style.background, INPUT)
+                            (style.background, input_color())
                         }
                     }
                 };
                 let decoration = BoxDecoration::new()
                     .color(fill)
                     .border(if s.focused && active {
-                        Border::new(2.0, PRIMARY)
+                        Border::new(2.0, primary_color())
                     } else {
                         Border::new(1.0, style.border_color.unwrap_or(border))
                     })
@@ -344,15 +352,15 @@ mod tests {
                 ButtonVariant::DestructiveOutline,
                 Color::WHITE,
                 Color::rgba(251, 44, 54, 10),
-                INPUT,
+                input_color(),
                 Color::rgba(251, 44, 54, 82),
             ),
             (
                 ButtonVariant::Destructive,
-                DESTRUCTIVE,
+                destructive_color(),
                 Color::rgba(251, 44, 54, 230),
-                DESTRUCTIVE,
-                DESTRUCTIVE,
+                destructive_color(),
+                destructive_color(),
             ),
         ] {
             let button = Button::new("Act")

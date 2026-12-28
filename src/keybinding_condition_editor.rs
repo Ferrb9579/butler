@@ -1,5 +1,5 @@
 //! Shared anchored When expression editor for Add and existing shortcuts.
-use super::{INK, MUTED, icon, label};
+use super::{icon, ink_color, label, muted_color};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::{
     keybinding_conditions::{Change, ConditionBuilder},
@@ -51,8 +51,8 @@ impl ConditionEditor {
         let trigger = Button::with_child(
             trigger_name,
             Row::new([
-                label(title, 11.0, 16.0, FontWeight::W500, MUTED),
-                icon("chevron-down", 14.0, MUTED),
+                label(title, 11.0, 16.0, FontWeight::W500, muted_color()),
+                icon("chevron-down", 14.0, muted_color()),
             ])
             .spacing(2.0)
             .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -97,8 +97,8 @@ impl ConditionEditor {
                     .padding(EdgeInsets::all(16.0))
                     .decoration(
                         BoxDecoration::new()
-                            .color(Color::WHITE)
-                            .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
+                            .color(crate::theme::white())
+                            .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 255)))
                             .border_radius(BorderRadius::circular(8.0)),
                     )
                     .child(SingleChildScrollView::new(panel.condition_panel()));
@@ -120,7 +120,7 @@ impl ConditionEditor {
             .alignment(Alignment::CENTER_LEFT)
             .child(
                 Row::new([
-                    label("When", 12.0, 12.0, FontWeight::W400, MUTED),
+                    label("When", 12.0, 12.0, FontWeight::W400, muted_color()),
                     trigger.into(),
                 ])
                 .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -140,7 +140,7 @@ impl ConditionEditor {
                 .into()
         };
         let controls = Row::new([
-            label("When", 14.0, 20.0, FontWeight::W500, INK),
+            label("When", 14.0, 20.0, FontWeight::W500, ink_color()),
             button(
                 "Condition",
                 Rc::new(move || add.edit_condition(Some(false))),
@@ -169,8 +169,8 @@ impl ConditionEditor {
             .padding(EdgeInsets::symmetric(8.0, 2.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::WHITE)
-                    .border(Border::new(1.0, Color::rgba(212, 212, 216, 255)))
+                    .color(crate::theme::white())
+                    .border(Border::new(1.0, crate::theme::rgba(212, 212, 216, 255)))
                     .border_radius(BorderRadius::circular(6.0)),
             )
             .child(Widget::from(input).accessibility_label("When expression"));
@@ -182,7 +182,7 @@ impl ConditionEditor {
                 12.0,
                 16.0,
                 FontWeight::W400,
-                crate::ui::DESTRUCTIVE,
+                crate::ui::destructive_color(),
             ));
         } else if !condition.unknown_names().is_empty() {
             items.push(label(
@@ -193,7 +193,7 @@ impl ConditionEditor {
                 12.0,
                 16.0,
                 FontWeight::W400,
-                MUTED,
+                muted_color(),
             ));
         }
         if let Some(value) = condition.value() {
@@ -213,8 +213,8 @@ impl ConditionEditor {
                     .padding(EdgeInsets::all(12.0))
                     .decoration(
                         BoxDecoration::new()
-                            .color(Color::rgba(244, 244, 245, 38))
-                            .border(Border::new(1.0, Color::rgba(228, 228, 231, 204)))
+                            .color(crate::theme::rgba(244, 244, 245, 38))
+                            .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 204)))
                             .border_radius(BorderRadius::circular(6.0)),
                     )
                     .child(
@@ -237,7 +237,7 @@ impl ConditionEditor {
                 12.0,
                 16.0,
                 FontWeight::W400,
-                crate::ui::DESTRUCTIVE,
+                crate::ui::destructive_color(),
             ));
         }
         Column::new(items)

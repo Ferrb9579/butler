@@ -2,7 +2,7 @@
 //! intent handler after an action has been reviewed and explicitly confirmed.
 
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE},
+    empty_workspace::{ink_color, muted_color, page_color},
     settings_icons::icon,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant, OutsideDialog},
@@ -17,11 +17,19 @@ use incular::{
 };
 use std::rc::Rc;
 
-const BORDER: Color = Color::rgba(0, 0, 0, 13);
+fn border_color() -> Color {
+    crate::theme::rgba(0, 0, 0, 13)
+}
 // main-C7LLcwbG.css: zinc-25, emerald-500 (success), red-500 (error).
-const SURFACE: Color = Color::rgba(252, 252, 252, 255);
-const ADD: Color = Color::rgba(0, 188, 125, 255);
-const REMOVE: Color = Color::rgba(251, 44, 54, 255);
+fn surface_color() -> Color {
+    crate::theme::rgba(252, 252, 252, 255)
+}
+fn add_color() -> Color {
+    crate::theme::rgba(0, 188, 125, 255)
+}
+fn remove_color() -> Color {
+    crate::theme::rgba(251, 44, 54, 255)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Intent {
@@ -106,14 +114,14 @@ impl Dialog {
         let selection = self.selection.get();
         let branch = self.branch.as_deref().unwrap_or("(detached HEAD)");
         let mut branch_cells = vec![
-            text("Branch", 14.0, MUTED, FontWeight::W400),
-            Expanded::new(text(branch, 14.0, INK, FontWeight::W500)).into(),
+            text("Branch", 14.0, muted_color(), FontWeight::W400),
+            Expanded::new(text(branch, 14.0, ink_color(), FontWeight::W500)).into(),
         ];
         if self.default_branch {
             branch_cells.push(text(
                 "Default branch",
                 14.0,
-                Color::rgba(161, 98, 7, 255),
+                crate::theme::rgba(161, 98, 7, 255),
                 FontWeight::W400,
             ));
         }
@@ -124,12 +132,12 @@ impl Dialog {
                 all.update(Selection::toggle_all);
             }));
         }
-        files_label.push(text("Files", 14.0, MUTED, FontWeight::W400));
+        files_label.push(text("Files", 14.0, muted_color(), FontWeight::W400));
         if let Some((selected, total)) = selection.counts() {
             files_label.push(text(
                 &format!("({selected} of {total})"),
                 14.0,
-                MUTED,
+                muted_color(),
                 FontWeight::W400,
             ));
         }
@@ -167,7 +175,7 @@ impl Dialog {
                 .into(),
         ];
         if selection.files().is_empty() {
-            grid.push(text("none", 14.0, INK, FontWeight::W500));
+            grid.push(text("none", 14.0, ink_color(), FontWeight::W500));
         } else {
             let rows = selection
                 .files()
@@ -195,12 +203,15 @@ impl Dialog {
                         ));
                     }
                     let open = open_file.clone();
-                    let name = start_path(display.clone(), if included { INK } else { MUTED });
+                    let name = start_path(
+                        display.clone(),
+                        if included { ink_color() } else { muted_color() },
+                    );
                     let detail = if included {
                         line_count_pair(file.additions, file.deletions)
                     } else {
                         Text::new("Excluded")
-                            .style(mono(MUTED))
+                            .style(mono(muted_color()))
                             .soft_wrap(false)
                             .into()
                     };
@@ -248,7 +259,7 @@ impl Dialog {
                 Container::new()
                     .height(176.0)
                     .padding(EdgeInsets::all(4.0))
-                    .decoration(card(PAGE, 8.0))
+                    .decoration(card(page_color(), 8.0))
                     .child(SingleChildScrollView::new(
                         Column::new(rows)
                             .spacing(4.0)
@@ -266,7 +277,7 @@ impl Dialog {
         }
         let summary = Container::new()
             .padding(EdgeInsets::all(12.0))
-            .decoration(card(SURFACE, 12.0))
+            .decoration(card(surface_color(), 12.0))
             .child(
                 Column::new(grid)
                     .spacing(8.0)
@@ -302,7 +313,7 @@ impl Dialog {
         };
         let field = Container::new()
             .padding(EdgeInsets::all(8.0))
-            .decoration(card(PAGE, 8.0))
+            .decoration(card(page_color(), 8.0))
             .child(
                 EditableText::new(self.message.clone())
                     .placeholder("Leave empty to auto-generate")
@@ -332,15 +343,20 @@ impl Dialog {
                 .into()
         };
         Column::new(vec![
-            text("Commit changes", 20.0, INK, FontWeight::W600),
+            text("Commit changes", 20.0, ink_color(), FontWeight::W600),
             text(
                 "Review and confirm your commit. Leave the message blank to auto-generate one.",
                 14.0,
-                MUTED,
+                muted_color(),
                 FontWeight::W400,
             ),
             summary.into(),
-            text("Commit message (optional)", 14.0, INK, FontWeight::W500),
+            text(
+                "Commit message (optional)",
+                14.0,
+                ink_color(),
+                FontWeight::W500,
+            ),
             field.into(),
             footer,
         ])
@@ -384,8 +400,8 @@ pub fn preview_overlay(
                     "Could not verify a complete list of local changes."
                 };
                 Column::new([
-                    text("Commit changes", 20.0, INK, FontWeight::W600),
-                    text(message, 14.0, MUTED, FontWeight::W400),
+                    text("Commit changes", 20.0, ink_color(), FontWeight::W600),
+                    text(message, 14.0, muted_color(), FontWeight::W400),
                     Button::new("Cancel").on_click(move || cancel()).into(),
                 ])
                 .spacing(12.0)
@@ -399,7 +415,7 @@ pub fn preview_overlay(
             text(
                 "Preview only. No Git changes will be made.",
                 12.0,
-                MUTED,
+                muted_color(),
                 FontWeight::W400,
             ),
         ])
@@ -408,12 +424,13 @@ pub fn preview_overlay(
         .cross_axis_alignment(CrossAxisAlignment::Stretch);
         let width = (constraints.max_width() - 32.0).clamp(0.0, 512.0);
         let available_height = (constraints.max_height() - 32.0).max(0.0);
-        let scrim = GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 153)))
-            .behavior(incular::widgets::HitTestBehavior::Opaque)
-            .on_tap({
-                let close = pointer_close.clone();
-                move || close()
-            });
+        let scrim =
+            GestureDetector::new(Container::new().color(crate::theme::rgba(252, 252, 252, 153)))
+                .behavior(incular::widgets::HitTestBehavior::Opaque)
+                .on_tap({
+                    let close = pointer_close.clone();
+                    move || close()
+                });
         // Light dialog-glass source: 16 px radius, 10% contrast border,
         // 80% background and a 0/24/64/-24 px black shadow at 65%.
         let compact = constraints.max_width() < 640.0;
@@ -423,7 +440,7 @@ pub fn preview_overlay(
             .constraints(Constraints::new(0.0, width, 0.0, available_height))
             .decoration(
                 BoxDecoration::new()
-                    .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                    .border(Border::new(1.0, crate::theme::rgba(24, 24, 27, 26)))
                     .border_radius(radius),
             )
             .child(ClipRRect::new(
@@ -431,7 +448,7 @@ pub fn preview_overlay(
                 incular::widgets::BackdropFilter::blur(
                     12.0,
                     Container::new()
-                        .color(Color::rgba(252, 252, 252, 204))
+                        .color(crate::theme::rgba(252, 252, 252, 204))
                         .padding(EdgeInsets::all(24.0))
                         .child(SingleChildScrollView::new(panel)),
                 ),
@@ -439,15 +456,18 @@ pub fn preview_overlay(
         let close_button = {
             let icon_close = icon_close.clone();
             let dimension = if compact { 36.0 } else { 32.0 };
-            Button::with_child("Close", icon("x", if compact { 18.0 } else { 16.0 }, MUTED))
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .background(Color::TRANSPARENT)
-                        .padding(EdgeInsets::ZERO)
-                        .fixed_size(Size::new(dimension, dimension)),
-                )
-                .on_click(move || icon_close())
+            Button::with_child(
+                "Close",
+                icon("x", if compact { 18.0 } else { 16.0 }, muted_color()),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .background(Color::TRANSPARENT)
+                    .padding(EdgeInsets::ZERO)
+                    .fixed_size(Size::new(dimension, dimension)),
+            )
+            .on_click(move || icon_close())
         };
         let shadow =
             Container::new().decoration(BoxDecoration::new().border_radius(radius).box_shadow([
@@ -501,7 +521,7 @@ pub fn preview_overlay(
 fn card(color: Color, radius: f32) -> BoxDecoration {
     BoxDecoration::new()
         .color(color)
-        .border(Border::new(1.0, BORDER))
+        .border(Border::new(1.0, border_color()))
         .border_radius(BorderRadius::circular(radius))
 }
 
@@ -529,9 +549,9 @@ fn mono(color: Color) -> TextStyle {
 fn line_count_pair(additions: u64, deletions: u64) -> Widget {
     let span = |text, color| TextSpan::new(text).style(mono(color));
     RichText::new(TextSpan::empty().children([
-        span(format!("+{}", format_count(additions)), ADD),
-        span(" / ".to_owned(), MUTED),
-        span(format!("-{}", format_count(deletions)), REMOVE),
+        span(format!("+{}", format_count(additions)), add_color()),
+        span(" / ".to_owned(), muted_color()),
+        span(format!("-{}", format_count(deletions)), remove_color()),
     ]))
     .soft_wrap(false)
     .max_lines(Some(1))
@@ -618,15 +638,15 @@ fn tick(label: &str, state: AllFiles, action: impl Fn() + 'static) -> Widget {
         .alignment(Alignment::CENTER)
         .decoration(card(
             if symbol.is_some() {
-                Color::rgba(27, 78, 216, 255)
+                crate::theme::rgba(27, 78, 216, 255)
             } else {
-                PAGE
+                page_color()
             },
             4.0,
         ))
         .child(
             symbol
-                .map(|name| icon(name, 12.0, PAGE))
+                .map(|name| icon(name, 12.0, page_color()))
                 .unwrap_or_else(|| SizedBox::shrink().into()),
         );
     let button = Button::with_child(label, mark.into())
@@ -728,7 +748,7 @@ mod tests {
     #[test]
     fn start_truncation_keeps_the_file_name_and_whole_graphemes() {
         crate::typography::register();
-        let style = mono(INK);
+        let style = mono(ink_color());
         let size = |text| {
             incular::text::TextPainter::compute_max_intrinsic_width(
                 TextSpan::new(text).style(style.clone()),

@@ -2,6 +2,7 @@
 //! ComposerSurface.tsx, ChatComposer.tsx and ComposerPrimaryActions.tsx.
 
 use crate::{agent_composer::Controls, settings_icons::compose_send, typography};
+use butler::settings::SendShortcut;
 use incular::{
     prelude::*,
     widgets::{BackdropFilter, TextInputFormatter, internal::ActionSurface},
@@ -11,11 +12,21 @@ pub const BOTTOM_INSET: f32 = 20.0;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub const MIN_RESERVATION: f32 = 2.0 + 24.0 + 2.0 * 22.75 + 32.0 + BOTTOM_INSET;
 const PLACEHOLDER: &str = "Enable a provider in Settings to send a message";
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const SURFACE: Color = Color::rgba(255, 255, 255, 204);
-const DISABLED_ACTION: Color = Color::rgba(24, 24, 27, 31);
-const OUTLINE: Color = Color::rgba(0, 0, 0, 20);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn surface_color() -> Color {
+    crate::theme::rgba(255, 255, 255, 204)
+}
+fn disabled_action_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 31)
+}
+fn outline_color() -> Color {
+    crate::theme::rgba(0, 0, 0, 20)
+}
 const RADIUS: f32 = 16.0;
 
 /// The caller owns this thread's unsent text controller and places the dock in
@@ -44,8 +55,8 @@ pub fn view(
                 .as_ref()
                 .map_or(PLACEHOLDER, |controls| controls.placeholder),
         )
-        .placeholder_color(MUTED)
-        .cursor_color(INK)
+        .placeholder_color(muted_color())
+        .cursor_color(ink_color())
         .input_type(TextInputTypeHint::Multiline)
         .input_action(TextInputActionHint::Newline)
         .min_lines(Some(2))
@@ -55,14 +66,18 @@ pub fn view(
                 .font_size(14.0)
                 .line_height_absolute(22.75)
                 .font_weight(FontWeight::W400)
-                .color(INK),
+                .color(ink_color()),
         );
     if let Some(focus) = focus {
         editor = editor.focus_node(focus);
     }
-    let keyboard = controls
-        .as_ref()
-        .map(|controls| (controls.keys.clone(), controls.submit.clone()));
+    let keyboard = controls.as_ref().map(|controls| {
+        (
+            controls.keys.clone(),
+            controls.submit.clone(),
+            controls.shortcut,
+        )
+    });
     let drop = controls
         .as_ref()
         .map(|controls| (controls.pictures.clone(), controls.owner));
@@ -73,21 +88,41 @@ pub fn view(
         } else {
             "Local draft. Sending is unavailable without a provider."
         });
-    if let Some((shortcut, submit)) = keyboard {
+    if let Some((menu, submit, shortcut)) = keyboard {
         editor = KeyboardListener::new(editor)
             .include_semantics(false)
             .on_key(move |event| {
-                if keys.preedit().is_none() && shortcut(&event) {
+                if keys.preedit().is_none() && menu(&event) {
                     return true;
                 }
-                let sends = event.state.is_down()
+                let enter = event.state.is_down()
                     && event.key == KeyboardKey::Named(NamedKey::Enter)
-                    && !event.modifiers.shift()
                     && !event.modifiers.alt()
                     && keys.preedit().is_none()
                     && keys.composing().is_none();
+                if !enter {
+                    return false;
+                }
+                let command = if cfg!(target_os = "macos") {
+                    event.modifiers.meta()
+                } else {
+                    event.modifiers.ctrl()
+                };
+                let shift = event.modifiers.shift();
+                let needs_command = match shortcut {
+                    SendShortcut::Enter => false,
+                    SendShortcut::ModEnterMultiline => keys.text().contains('\n'),
+                    SendShortcut::ModEnter => true,
+                };
+                // With Shift as well, the message takes the other follow-up
+                // behavior. Shift alone always adds a line.
+                let sends = if needs_command {
+                    command
+                } else {
+                    command || !shift
+                };
                 if sends {
-                    submit();
+                    submit(command && (shift || !needs_command));
                 }
                 sends
             })
@@ -119,8 +154,8 @@ pub fn view(
         .padding(EdgeInsets::all(1.0))
         .decoration(
             BoxDecoration::new()
-                .color(SURFACE)
-                .border(Border::new(1.0, OUTLINE))
+                .color(surface_color())
+                .border(Border::new(1.0, outline_color()))
                 .border_radius(BorderRadius::circular(RADIUS)),
         )
         .child(
@@ -154,10 +189,10 @@ fn disabled_send() -> Widget {
         .alignment(Alignment::CENTER)
         .decoration(
             BoxDecoration::new()
-                .color(DISABLED_ACTION)
+                .color(disabled_action_color())
                 .border_radius(BorderRadius::circular(16.0)),
         )
-        .child(compose_send(MUTED));
+        .child(compose_send(muted_color()));
     let send: Widget = ActionSurface::with_child(send)
         .label("Send message")
         .size(Size::new(32.0, 32.0))

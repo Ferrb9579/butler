@@ -1,6 +1,6 @@
 //! Title action and inline editor for an already-saved local thread.
 use crate::{
-    empty_workspace::{INK, MUTED, RULE, WHITE},
+    empty_workspace::{ink_color, muted_color, rule_color, white_color},
     settings_icons::icon,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -11,10 +11,18 @@ use uuid::Uuid;
 
 // Pinned T3 light theme: text-sm (14px/20px), rounded-sm (4px),
 // zinc-900 foreground, zinc-300 input ring, and --ring (primary in sRGB).
-const TITLE_INK: Color = Color::rgba(24, 24, 27, 255);
-const INPUT_RING: Color = Color::rgba(212, 212, 216, 255);
-const HEADER_RING: Color = Color::rgba(27, 78, 216, 255);
-const HEADER_RING_REST: Color = Color::rgba(27, 78, 216, 128);
+fn title_ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn input_ring_color() -> Color {
+    crate::theme::rgba(212, 212, 216, 255)
+}
+fn header_ring_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
+fn header_ring_rest_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 128)
+}
 const TITLE_RADIUS: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,7 +141,7 @@ impl Editor {
                     typography::interface()
                         .font_size(14.0)
                         .font_weight(FontWeight::W500)
-                        .color(INK),
+                        .color(ink_color()),
                 )
                 .max_lines(Some(1))
                 .overflow(TextOverflow::Ellipsis),
@@ -164,8 +172,8 @@ impl Editor {
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(WHITE)
-                        .border(Border::new(1.0, RULE))
+                        .color(white_color())
+                        .border(Border::new(1.0, rule_color()))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(Column::new(vec![find, rename]).main_axis_size(MainAxisSize::Min));
@@ -199,9 +207,14 @@ impl Editor {
         let guard = Rc::new(commit);
         let (background, idle_ring, focus_ring, padding) = match target.place {
             // ChatHeader.tsx: transparent, ring-ring/50, focus:ring-ring, no px.
-            Place::Header => (Color::TRANSPARENT, HEADER_RING_REST, HEADER_RING, 0.0),
+            Place::Header => (
+                Color::TRANSPARENT,
+                header_ring_rest_color(),
+                header_ring_color(),
+                0.0,
+            ),
             // SidebarThreadRow.tsx: bg-card, ring-input, focus:ring-foreground, px-1.
-            Place::Sidebar => (WHITE, INPUT_RING, TITLE_INK, 4.0),
+            Place::Sidebar => (white_color(), input_ring_color(), title_ink_color(), 4.0),
         };
         let input = EditableText::new(self.input.clone())
             .size(Size::new(0.0, 20.0))
@@ -210,9 +223,9 @@ impl Editor {
                 typography::interface()
                     .font_size(14.0)
                     .font_weight(FontWeight::W500)
-                    .color(TITLE_INK),
+                    .color(title_ink_color()),
             )
-            .cursor_color(TITLE_INK)
+            .cursor_color(title_ink_color())
             .focused_border(Border::new(1.0, focus_ring), TITLE_RADIUS)
             .on_editing_complete(|| {});
         let field = Widget::from(input).semantics(
@@ -277,9 +290,9 @@ impl Editor {
 
 fn menu_row(label: &str, slug: &str, activate: impl Fn() + 'static) -> Widget {
     let row = Row::new(vec![
-        icon(slug, 16.0, MUTED),
+        icon(slug, 16.0, muted_color()),
         Text::new(label)
-            .style(typography::interface().font_size(14.0).color(INK))
+            .style(typography::interface().font_size(14.0).color(ink_color()))
             .into(),
     ])
     .spacing(8.0)
@@ -294,7 +307,7 @@ fn menu_row(label: &str, slug: &str, activate: impl Fn() + 'static) -> Widget {
     .style(
         ButtonStyle::new()
             .variant(ButtonVariant::Ghost)
-            .background(WHITE)
+            .background(white_color())
             .border_radius(6.0)
             .alignment(Alignment::CENTER_LEFT)
             .fixed_size(Size::new(160.0, 28.0))

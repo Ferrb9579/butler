@@ -1,7 +1,7 @@
 //! File explorer state for T3 v0.1.11 FileBrowserPanel and FileExplorerPane.
 //! Listings are lazy: opening a folder reads only its direct children.
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE, label},
+    empty_workspace::{ink_color, label, muted_color, page_color},
     settings_icons::{file_tree_chevron, file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -80,7 +80,7 @@ fn tree_label_style() -> TextStyle {
     crate::typography::interface()
         .font_size(12.0)
         .line_height_absolute(20.0)
-        .color(Color::rgba(24, 24, 27, 255))
+        .color(crate::theme::rgba(24, 24, 27, 255))
 }
 
 fn tree_label_width(text: &str, style: &TextStyle) -> f32 {
@@ -512,7 +512,7 @@ impl Explorer {
                         "chevrons-up-down"
                     },
                     14.0,
-                    MUTED,
+                    muted_color(),
                 ),
             )
             .style(
@@ -535,12 +535,12 @@ impl Explorer {
                 EditableText::new(self.query_field.clone())
                     .focus_node(self.query_focus.clone())
                     .placeholder("Search files")
-                    .placeholder_color(MUTED)
+                    .placeholder_color(muted_color())
                     .style(
                         crate::typography::interface()
                             .font_size(14.0)
                             .line_height_absolute(20.0)
-                            .color(INK),
+                            .color(ink_color()),
                     )
                     .on_changed(move |text| editor.set_query(text)),
             )
@@ -562,8 +562,8 @@ impl Explorer {
         let decoration_state = query_focused.clone();
         let search = Builder::new(move |_| {
             let focused = decoration_state.get();
-            let stroke = Color::rgba(27, 78, 216, 255);
-            let ring = Color::rgba(27, 78, 216, 61);
+            let stroke = crate::theme::rgba(27, 78, 216, 255);
+            let ring = crate::theme::rgba(27, 78, 216, 61);
             DecoratedBox::new(
                 Container::new().padding(EdgeInsets::all(1.0)).child(
                     DecoratedBox::new(
@@ -584,7 +584,11 @@ impl Explorer {
             )
             .decoration(
                 BoxDecoration::new()
-                    .color(if focused { PAGE } else { Color::TRANSPARENT })
+                    .color(if focused {
+                        page_color()
+                    } else {
+                        Color::TRANSPARENT
+                    })
                     .border(Border::new(
                         1.0,
                         if focused { stroke } else { Color::TRANSPARENT },
@@ -604,15 +608,18 @@ impl Explorer {
             .padding(EdgeInsets::symmetric(8.0, 0.0))
             .child(
                 Row::new(Vec::<Widget>::from([
-                    Button::with_child("Refresh workspace files", icon("refresh-cw", 14.0, MUTED))
-                        .style(
-                            ButtonStyle::new()
-                                .variant(ButtonVariant::Ghost)
-                                .fixed_size(Size::new(24.0, 24.0))
-                                .padding(EdgeInsets::ZERO),
-                        )
-                        .on_click(move || refresh.refresh())
-                        .into(),
+                    Button::with_child(
+                        "Refresh workspace files",
+                        icon("refresh-cw", 14.0, muted_color()),
+                    )
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(24.0, 24.0))
+                            .padding(EdgeInsets::ZERO),
+                    )
+                    .on_click(move || refresh.refresh())
+                    .into(),
                     Expanded::new(search).into(),
                     bulk_toggle,
                 ]))
@@ -639,9 +646,9 @@ impl Explorer {
             let is_expanded = searching || expanded.contains(&entry.path);
             let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
             let graphic = if entry.directory {
-                file_tree_chevron(is_expanded, TREE_ICON_WIDTH, MUTED)
+                file_tree_chevron(is_expanded, TREE_ICON_WIDTH, muted_color())
             } else {
-                file_tree_file(&entry.path, TREE_ICON_WIDTH, MUTED)
+                file_tree_file(&entry.path, TREE_ICON_WIDTH, muted_color())
             };
             let row = Row::new(vec![
                 graphic,
@@ -685,7 +692,7 @@ impl Explorer {
                                 .padding(EdgeInsets::symmetric(TREE_ROW_PADDING - 1.0, 0.0))
                                 .alignment(Alignment::CENTER_LEFT)
                                 .background(if is_selected {
-                                    Color::rgba(224, 224, 224, 255)
+                                    crate::theme::rgba(224, 224, 224, 255)
                                 } else {
                                     Color::TRANSPARENT
                                 }),
@@ -712,13 +719,13 @@ impl Explorer {
             body.push(
                 Container::new()
                     .padding(EdgeInsets::symmetric(12.0, 4.0))
-                    .child(label(&message, 12.0, FontWeight::W400, MUTED))
+                    .child(label(&message, 12.0, FontWeight::W400, muted_color()))
                     .into(),
             );
         }
         body.push(Expanded::new(list).into());
         Container::new()
-            .color(PAGE)
+            .color(page_color())
             .child(Column::new(body).cross_axis_alignment(CrossAxisAlignment::Stretch))
             .into()
     }

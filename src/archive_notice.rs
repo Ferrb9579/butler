@@ -1,6 +1,6 @@
 //! Scoped native view and scheduler for T3's sidebar Archive Undo notice.
 use crate::{
-    empty_workspace::{MUTED, SIDEBAR},
+    empty_workspace::{muted_color, sidebar_color},
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -95,7 +95,7 @@ impl Undo {
             let style = typography::interface()
                 .font_size(11.0)
                 .line_height_absolute(24.0)
-                .color(MUTED);
+                .color(muted_color());
             let label = if cfg!(target_os = "macos") {
                 "⌘Z to undo"
             } else {
@@ -113,7 +113,7 @@ impl Undo {
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
-                            .background(SIDEBAR)
+                            .background(sidebar_color())
                             .height(24.0)
                             .padding(EdgeInsets::ZERO),
                     )

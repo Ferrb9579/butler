@@ -3,7 +3,7 @@
 //! ComposerCommandMenu.tsx and useComposerMenuItems.ts.
 
 use crate::{
-    empty_workspace::{INK, MUTED, RULE},
+    empty_workspace::{ink_color, muted_color, rule_color},
     settings_icons::{file_tree_file, icon},
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -22,7 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HOVER: Color = Color::rgba(244, 244, 245, 255);
+fn hover_color() -> Color {
+    crate::theme::rgba(244, 244, 245, 255)
+}
 const FILE_LIMIT: usize = 50;
 const ROW: f32 = 32.0;
 const MAX_HEIGHT: f32 = 288.0;
@@ -107,6 +109,7 @@ pub struct Scope {
     pub provider: Provider,
     /// The project folder; a thread without a project has no files to name.
     pub root: Option<PathBuf>,
+    pub skills_in_slash: bool,
     /// Whether there is a session that `/clear` can end.
     pub started: bool,
     pub changed: Rc<dyn Fn(&str)>,
@@ -202,7 +205,8 @@ impl CommandMenu {
                 .iter()
                 .filter(|command| match found.kind {
                     Kind::Skill => command.kind == CommandKind::Skill,
-                    _ => command.kind == CommandKind::Skill || at_start,
+                    _ if command.kind == CommandKind::Skill => scope.skills_in_slash,
+                    _ => at_start,
                 })
                 .map(|command| Suggestion {
                     label: match (found.kind, command.kind) {
@@ -361,7 +365,7 @@ impl CommandMenu {
             return Some(framed(
                 Container::new()
                     .padding(EdgeInsets::symmetric(20.0, 14.0))
-                    .child(words(message, FontWeight::W400, MUTED))
+                    .child(words(message, FontWeight::W400, muted_color()))
                     .into(),
                 46.0,
             ));
@@ -373,16 +377,16 @@ impl CommandMenu {
             let hover = self.highlighted.clone();
             let mut line: Vec<Widget> = Vec::new();
             if let Some(file) = &item.file {
-                line.push(file_tree_file(file, 16.0, MUTED));
+                line.push(file_tree_file(file, 16.0, muted_color()));
             } else if item.label.starts_with("/skill:") || found.kind == Kind::Skill {
-                line.push(icon("zap", 14.0, MUTED));
+                line.push(icon("zap", 14.0, muted_color()));
             }
             line.extend([
                 Container::new()
                     .constraints(Constraints::new(0.0, 280.0, 0.0, ROW))
-                    .child(words(&item.label, FontWeight::W500, INK))
+                    .child(words(&item.label, FontWeight::W500, ink_color()))
                     .into(),
-                Expanded::new(words(&item.description, FontWeight::W400, MUTED)).into(),
+                Expanded::new(words(&item.description, FontWeight::W400, muted_color())).into(),
             ]);
             let label = item.label.clone();
             let button = Button::with_child(
@@ -398,7 +402,7 @@ impl CommandMenu {
                     .height(ROW)
                     .border_radius(8.0)
                     .background(if index == highlighted {
-                        HOVER
+                        hover_color()
                     } else {
                         Color::TRANSPARENT
                     })
@@ -483,7 +487,7 @@ fn framed(child: Widget, height: f32) -> Widget {
                 BorderSide::NONE,
                 BorderSide::NONE,
                 BorderSide::NONE,
-                BorderSide::solid(RULE, 1.0),
+                BorderSide::solid(rule_color(), 1.0),
             )),
         )
         .child(child)

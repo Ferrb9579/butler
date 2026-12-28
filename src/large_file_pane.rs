@@ -1,7 +1,7 @@
 //! Read-only source pages on Incular's virtual list. No editable buffer is
 //! installed for a large file, and page reads run off the UI thread.
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE, RULE, label},
+    empty_workspace::{ink_color, label, muted_color, page_color, rule_color},
     settings_icons::icon,
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -167,7 +167,7 @@ impl Pane {
                     "copy"
                 },
                 14.0,
-                MUTED,
+                muted_color(),
             ),
         )
         .style(
@@ -200,7 +200,7 @@ impl Pane {
                                 },
                                 12.0,
                                 FontWeight::W400,
-                                MUTED,
+                                muted_color(),
                             ))
                             .into(),
                             button,
@@ -566,7 +566,7 @@ pub(crate) fn first_screen_view(lines: Vec<String>, scroll: ScrollController) ->
                 .height(32.0)
                 .alignment(Alignment::CENTER_LEFT)
                 .padding(EdgeInsets::symmetric(12.0, 0.0))
-                .child(label("Full file", 12.0, FontWeight::W400, MUTED)),
+                .child(label("Full file", 12.0, FontWeight::W400, muted_color())),
         ),
         source_status(provisional_rows, None),
         Expanded::new(list).into(),
@@ -581,14 +581,14 @@ fn source_status(rows: usize, bytes: Option<u64>) -> Widget {
         .alignment(Alignment::CENTER_LEFT)
         .padding(EdgeInsets::symmetric(12.0, 0.0))
         .decoration(BoxDecoration::new().border(Border {
-            bottom: BorderSide::solid(Color::rgba(228, 228, 231, 153), 1.0),
+            bottom: BorderSide::solid(crate::theme::rgba(228, 228, 231, 153), 1.0),
             ..Border::default()
         }))
         .child(label(
             &source_status_text(rows, bytes),
             12.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         ))
         .into()
 }
@@ -620,7 +620,7 @@ fn source_status_text(rows: usize, bytes: Option<u64>) -> String {
 fn wrapped_row_height(text: &str, width: f32) -> f32 {
     use incular::text::TextPainter;
     let mut painter = TextPainter::with_span(
-        TextSpan::new(text).style(source_style(INK)),
+        TextSpan::new(text).style(source_style(ink_color())),
         TextDirection::Ltr,
     );
     if painter.layout(0.0, width).is_ok()
@@ -649,7 +649,7 @@ fn source_row_with_height(
         .height(height)
         // Resolved bg-primary/10 on the pinned light source viewport.
         .color(if highlighted {
-            Color::rgba(229, 234, 248, 255)
+            crate::theme::rgba(229, 234, 248, 255)
         } else {
             Color::TRANSPARENT
         })
@@ -665,7 +665,7 @@ fn source_row_with_height(
                                 .soft_wrap(wrap)
                                 .max_lines(if wrap { None } else { Some(1) })
                                 .overflow(TextOverflow::Clip)
-                                .style(source_style(INK)),
+                                .style(source_style(ink_color())),
                         ),
                 )
                 .into(),
@@ -677,7 +677,7 @@ fn source_row_with_height(
 
 fn source_width(text: &str) -> f32 {
     incular::text::TextPainter::compute_max_intrinsic_width(
-        TextSpan::new(text).style(source_style(INK)),
+        TextSpan::new(text).style(source_style(ink_color())),
         TextDirection::Ltr,
         0.0,
         f32::INFINITY,
@@ -691,11 +691,11 @@ fn number_gutter(number: usize, height: f32) -> Widget {
         .height(height)
         .alignment(Alignment::TOP_RIGHT)
         .padding(EdgeInsets::only(8.0, 6.0, 8.0, 0.0))
-        .decoration(BoxDecoration::new().color(PAGE).border(Border {
-            right: BorderSide::solid(RULE, 1.0),
+        .decoration(BoxDecoration::new().color(page_color()).border(Border {
+            right: BorderSide::solid(rule_color(), 1.0),
             ..Border::default()
         }))
-        .child(Text::new(number.to_string()).style(source_style(MUTED)))
+        .child(Text::new(number.to_string()).style(source_style(muted_color())))
         .into()
 }
 
@@ -711,7 +711,7 @@ pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widg
     Container::new()
         .height(20.0)
         .color(if highlighted {
-            Color::rgba(254, 249, 195, 255)
+            crate::theme::rgba(254, 249, 195, 255)
         } else {
             Color::TRANSPARENT
         })
@@ -727,7 +727,7 @@ pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widg
                                 TextStyle::new()
                                     .font_family("Liberation Mono")
                                     .font_size(12.0)
-                                    .color(MUTED),
+                                    .color(muted_color()),
                             ),
                         ),
                 ),
@@ -740,7 +740,7 @@ pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widg
                                 .font_family("Liberation Mono")
                                 .font_size(13.0)
                                 .line_height_absolute(20.0)
-                                .color(INK),
+                                .color(ink_color()),
                         ),
                 )
                 .into(),

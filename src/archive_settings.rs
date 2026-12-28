@@ -2,7 +2,7 @@
 use crate::{
     settings_icons::icon,
     typography,
-    ui::{Button, ButtonStyle, ButtonVariant, DESTRUCTIVE},
+    ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
     projects::{LocalProject, LocalProjects},
@@ -28,11 +28,21 @@ use std::{
     rc::Rc,
 };
 
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const BORDER: Color = Color::rgba(228, 228, 231, 153);
-const DIVIDER: Color = Color::rgba(228, 228, 231, 128);
-const RED: Color = Color::rgba(231, 0, 11, 255);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn border_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 153)
+}
+fn divider_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 128)
+}
+fn red_color() -> Color {
+    crate::theme::rgba(231, 0, 11, 255)
+}
 
 #[derive(Clone, Eq, PartialEq)]
 struct Group {
@@ -542,7 +552,7 @@ impl Archive {
                 label.clone(),
                 // destructive-outline uses light-mode --destructive-foreground,
                 // which is Tailwind red-700, and an input-colored idle border.
-                icon("trash-2", 14.0, Color::rgba(193, 0, 7, 255)),
+                icon("trash-2", 14.0, crate::theme::rgba(193, 0, 7, 255)),
             )
             .enabled(enabled)
             .style(action_style(compact).variant(ButtonVariant::DestructiveOutline))
@@ -642,18 +652,21 @@ impl Archive {
                     };
                     let description = error.as_deref().unwrap_or(default);
                     let glyph = if loading {
-                        icon("loader-circle", 14.0, MUTED)
+                        icon("loader-circle", 14.0, muted_color())
                             .animate()
                             .ms(1000)
                             .rotate(0.0, 1.0)
                             .repeat(AnimateRepeat::Loop)
                             .into()
                     } else {
-                        icon("archive", 14.0, MUTED)
+                        icon("archive", 14.0, muted_color())
                     };
-                    let heading = Row::new([glyph, text(title, 14.0, 20.0, FontWeight::W500, INK)])
-                        .spacing(8.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Center);
+                    let heading = Row::new([
+                        glyph,
+                        text(title, 14.0, 20.0, FontWeight::W500, ink_color()),
+                    ])
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center);
                     sections.push(section(
                         "Archived threads",
                         None,
@@ -664,14 +677,14 @@ impl Archive {
                 if !groups.is_empty()
                     && let Some(error) = error.as_deref()
                 {
-                    sections.push(text(error, 13.0, 18.0, FontWeight::W400, RED));
+                    sections.push(text(error, 13.0, 18.0, FontWeight::W400, red_color()));
                 }
                 let return_to = source.delete_return.borrow_mut().take();
                 for group in &groups {
                     let mut rows = Vec::new();
                     for (index, thread) in group.rows.iter().enumerate() {
                         if index != 0 {
-                            rows.push(Container::new().height(1.0).color(DIVIDER).into());
+                            rows.push(Container::new().height(1.0).color(divider_color()).into());
                         }
                         let title = &thread.thread.summary.title;
                         let mut description =
@@ -684,7 +697,7 @@ impl Archive {
                         let archive = source.clone();
                         let enabled = !pending.contains(&thread.thread.summary.id);
                         let restore =
-                            Button::with_child(restore_label, icon("archive-x", 14.0, INK))
+                            Button::with_child(restore_label, icon("archive-x", 14.0, ink_color()))
                                 .enabled(enabled)
                                 .style(action_style(compact))
                                 .on_click(move || {
@@ -704,7 +717,7 @@ impl Archive {
                         .spacing(8.0)
                         .main_axis_size(MainAxisSize::Min);
                         rows.push(row(
-                            text(title, 14.0, 20.0, FontWeight::W500, INK),
+                            text(title, 14.0, 20.0, FontWeight::W500, ink_color()),
                             &description,
                             Some(controls.into()),
                             width,
@@ -717,7 +730,7 @@ impl Archive {
                             marks.get(root),
                             16.0,
                         ),
-                        Workspace::Scratch => icon("folder", 16.0, MUTED),
+                        Workspace::Scratch => icon("folder", 16.0, muted_color()),
                     };
                     sections.push(section(&group.title, Some(mark), rows, pad));
                 }
@@ -827,7 +840,13 @@ pub(crate) fn destructive_confirmation_overlay(
         let confirm_by_key = confirm.clone();
         let cancel = Button::with_child(
             "Cancel",
-            text("Cancel", button_size, button_line, FontWeight::W500, INK),
+            text(
+                "Cancel",
+                button_size,
+                button_line,
+                FontWeight::W500,
+                ink_color(),
+            ),
         )
         .style(
             ButtonStyle::new()
@@ -880,7 +899,7 @@ pub(crate) fn destructive_confirmation_overlay(
             ButtonStyle::new()
                 .variant(ButtonVariant::Destructive)
                 // Light mode --destructive maps to Tailwind red-500.
-                .background(DESTRUCTIVE)
+                .background(destructive_color())
                 .height(button_height)
                 .padding(EdgeInsets::symmetric(11.0, 0.0)),
         )
@@ -943,14 +962,17 @@ pub(crate) fn destructive_confirmation_overlay(
             .padding(EdgeInsets::symmetric(24.0, 16.0))
             .child(buttons);
         let footer = Container::new()
-            .color(Color::rgba(250, 250, 250, 184))
+            .color(crate::theme::rgba(250, 250, 250, 184))
             .child(
                 Column::new([
                     // AlertDialogFooter uses the full light --border, not
                     // the lower-contrast Archive group divider.
-                    Widget::from(SizedBox::new().height(1.0).child(
-                        ColoredBox::empty(Color::rgba(228, 228, 231, 255)).is_anti_alias(false),
-                    )),
+                    Widget::from(
+                        SizedBox::new().height(1.0).child(
+                            ColoredBox::empty(crate::theme::rgba(228, 228, 231, 255))
+                                .is_anti_alias(false),
+                        ),
+                    ),
                     Widget::from(footer_body),
                 ])
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -965,8 +987,9 @@ pub(crate) fn destructive_confirmation_overlay(
             ))
             .child(
                 Column::new([
-                    styled_text(&copy, 20.0, 27.5, FontWeight::W600, INK).align(heading_alignment),
-                    styled_text(&description, 14.0, 20.0, FontWeight::W400, MUTED)
+                    styled_text(&copy, 20.0, 27.5, FontWeight::W600, ink_color())
+                        .align(heading_alignment),
+                    styled_text(&description, 14.0, 20.0, FontWeight::W400, muted_color())
                         .align(heading_alignment),
                 ])
                 .spacing(8.0)
@@ -986,7 +1009,7 @@ pub(crate) fn destructive_confirmation_overlay(
                 ImageFilter::blur(12.0, 12.0),
             ),
             Container::new()
-                .color(Color::rgba(252, 252, 252, 204))
+                .color(crate::theme::rgba(252, 252, 252, 204))
                 .padding(border_insets)
                 .child(
                     Column::new([Widget::from(header), Widget::from(footer)])
@@ -995,7 +1018,7 @@ pub(crate) fn destructive_confirmation_overlay(
                 ),
         )
         .expect("supported reference dialog effects");
-        let edge = BorderSide::solid(Color::rgba(24, 24, 27, 26), 1.0);
+        let edge = BorderSide::solid(crate::theme::rgba(24, 24, 27, 26), 1.0);
         let border = if narrow {
             // DIALOG_MOBILE_SHEET_CLASS drops the lateral and bottom borders.
             Border::only(edge, BorderSide::NONE, BorderSide::NONE, BorderSide::NONE)
@@ -1043,8 +1066,9 @@ pub(crate) fn destructive_confirmation_overlay(
             .role(SemanticRole::AlertDialog)
             .label(copy.clone())
             .hint(description.clone());
-        let scrim = GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 153)))
-            .behavior(HitTestBehavior::Opaque);
+        let scrim =
+            GestureDetector::new(Container::new().color(crate::theme::rgba(252, 252, 252, 153)))
+                .behavior(HitTestBehavior::Opaque);
         Stack::new([
             Widget::from(
                 Focus::new(underneath.clone())
@@ -1111,8 +1135,8 @@ fn confirmation_focus_ring(button: Button, focused: Signal<bool>, action: &'stat
             .into()
         };
         Stack::new([
-            stroke(1.0, 7.0, 1.0, Color::rgba(252, 252, 252, 255)),
-            stroke(2.0, 6.0, 2.0, Color::rgba(27, 78, 216, 255)),
+            stroke(1.0, 7.0, 1.0, crate::theme::rgba(252, 252, 252, 255)),
+            stroke(2.0, 6.0, 2.0, crate::theme::rgba(27, 78, 216, 255)),
         ])
         .fit(StackFit::Expand)
         .into()
@@ -1126,11 +1150,14 @@ fn confirmation_focus_ring(button: Button, focused: Signal<bool>, action: &'stat
 }
 
 fn scope_row(prefix: &str, trigger: Widget) -> Widget {
-    Row::new([text(prefix, 14.0, 20.0, FontWeight::W400, MUTED), trigger])
-        .main_axis_size(MainAxisSize::Min)
-        .spacing(6.0)
-        .cross_axis_alignment(CrossAxisAlignment::Center)
-        .into()
+    Row::new([
+        text(prefix, 14.0, 20.0, FontWeight::W400, muted_color()),
+        trigger,
+    ])
+    .main_axis_size(MainAxisSize::Min)
+    .spacing(6.0)
+    .cross_axis_alignment(CrossAxisAlignment::Center)
+    .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1200,13 +1227,13 @@ fn scope_header(
                 title: "All environments".into(),
                 secondary: None,
                 search_key: String::new(),
-                icon: Some(icon("layers", 14.0, MUTED)),
+                icon: Some(icon("layers", 14.0, muted_color())),
             },
             ScopeOption {
                 title: device.into(),
                 secondary: None,
                 search_key: String::new(),
-                icon: Some(icon("monitor", 14.0, MUTED)),
+                icon: Some(icon("monitor", 14.0, muted_color())),
             },
         ],
         Some(usize::from(local_only)),
@@ -1417,9 +1444,13 @@ fn scope_menu(
         if compact { 16.0 } else { 14.0 },
         20.0,
         FontWeight::W500,
-        INK,
+        ink_color(),
     ));
-    items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
+    items.push(icon(
+        "chevron-down",
+        14.0,
+        crate::theme::rgba(113, 113, 123, 179),
+    ));
     let searchable = options.len().saturating_sub(1) > 6;
     // Archive's relative time and refresh can rebuild the scope header
     // while a popup is open. Do not replace its focus state on such builds.
@@ -1581,10 +1612,10 @@ fn scope_menu(
                 if compact { 16.0 } else { 14.0 },
                 20.0,
                 FontWeight::W400,
-                INK,
+                ink_color(),
             )];
             if let Some(secondary) = &option.secondary {
-                label.push(text(secondary, 12.0, 16.0, FontWeight::W400, MUTED));
+                label.push(text(secondary, 12.0, 16.0, FontWeight::W400, muted_color()));
             }
             let mut items = Vec::new();
             items.extend(option.icon.clone());
@@ -1597,7 +1628,7 @@ fn scope_menu(
                 .into(),
             );
             if selected == Some(index) {
-                items.push(icon("check", 14.0, INK));
+                items.push(icon("check", 14.0, ink_color()));
             }
             let accessible = option.secondary.as_ref().map_or_else(
                 || option.title.clone(),
@@ -1616,13 +1647,13 @@ fn scope_menu(
                     .variant(ButtonVariant::Ghost)
                     .background(if highlighted {
                         if searchable {
-                            Color::rgba(24, 24, 27, 23)
+                            crate::theme::rgba(24, 24, 27, 23)
                         } else {
-                            Color::rgba(244, 244, 245, 255)
+                            crate::theme::rgba(244, 244, 245, 255)
                         }
                     } else if selected_item {
                         // MenuRadioItem uses 8% ink; ComboboxItem uses 6%.
-                        Color::rgba(24, 24, 27, if searchable { 15 } else { 20 })
+                        crate::theme::rgba(24, 24, 27, if searchable { 15 } else { 20 })
                     } else {
                         Color::TRANSPARENT
                     })
@@ -1706,7 +1737,7 @@ fn scope_menu(
                         .child(
                             Container::new()
                                 .height(1.0)
-                                .color(Color::rgba(228, 228, 231, 255)),
+                                .color(crate::theme::rgba(228, 228, 231, 255)),
                         )
                         .into(),
                 );
@@ -1724,7 +1755,7 @@ fn scope_menu(
                         if compact { 16.0 } else { 14.0 },
                         20.0,
                         FontWeight::W400,
-                        MUTED,
+                        muted_color(),
                     ))
                     .into(),
             );
@@ -1767,11 +1798,11 @@ fn scope_menu(
                     typography::interface()
                         .font_size(14.0)
                         .line_height_absolute(SEARCH_INPUT)
-                        .color(INK),
+                        .color(ink_color()),
                 )
                 .content_padding(EdgeInsets::from_ltrb(20.0, 0.0, 0.0, 0.0))
                 .placeholder(search_label)
-                .placeholder_color(MUTED)
+                .placeholder_color(muted_color())
                 .autofocus(true)
                 .on_changed(move |value| {
                     changed.query.set(value.to_owned());
@@ -1829,7 +1860,7 @@ fn scope_menu(
                 .height(SEARCH_HEADER)
                 .padding(EdgeInsets::from_ltrb(8.0, 9.0, 8.0, 1.0))
                 .child(Stack::new([
-                    Positioned::new(icon("search", 16.0, Color::rgba(113, 113, 123, 140)))
+                    Positioned::new(icon("search", 16.0, crate::theme::rgba(113, 113, 123, 140)))
                         .left(0.0)
                         .top(6.0),
                     Positioned::new(search)
@@ -1840,7 +1871,7 @@ fn scope_menu(
                     Positioned::new(
                         Container::new()
                             .height(1.0)
-                            .color(Color::rgba(228, 228, 231, 179)),
+                            .color(crate::theme::rgba(228, 228, 231, 179)),
                     )
                     .left(0.0)
                     .right(0.0)
@@ -1858,8 +1889,8 @@ fn scope_menu(
             .padding(EdgeInsets::all(4.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(255, 255, 255, 213))
-                    .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                    .color(crate::theme::rgba(255, 255, 255, 213))
+                    .border(Border::new(1.0, crate::theme::rgba(24, 24, 27, 26)))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(plate_body);
@@ -2008,7 +2039,7 @@ fn action_style(compact: bool) -> ButtonStyle {
 fn section(title: &str, mark: Option<Widget>, rows: Vec<Widget>, pad: f32) -> Widget {
     let mut heading = Vec::new();
     heading.extend(mark);
-    heading.push(text(title, 16.0, 24.0, FontWeight::W600, INK));
+    heading.push(text(title, 16.0, 24.0, FontWeight::W600, ink_color()));
     let rows: [Widget; 2] = [
         Container::new()
             .height(28.0)
@@ -2022,8 +2053,8 @@ fn section(title: &str, mark: Option<Widget>, rows: Vec<Widget>, pad: f32) -> Wi
         Container::new()
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(255, 255, 255, 102))
-                    .border(Border::new(1.0, BORDER))
+                    .color(crate::theme::rgba(255, 255, 255, 102))
+                    .border(Border::new(1.0, border_color()))
                     .border_radius(BorderRadius::circular(12.0)),
             )
             .child(
@@ -2041,7 +2072,7 @@ fn section(title: &str, mark: Option<Widget>, rows: Vec<Widget>, pad: f32) -> Wi
 }
 
 fn row(title: Widget, description: &str, controls: Option<Widget>, width: f32, pad: f32) -> Widget {
-    let description = text(description, 14.0, 20.0, FontWeight::W400, MUTED);
+    let description = text(description, 14.0, 20.0, FontWeight::W400, muted_color());
     let body = Column::new([title, description])
         .spacing(4.0)
         .cross_axis_alignment(CrossAxisAlignment::Start)
@@ -2478,7 +2509,7 @@ mod tests {
                 matches!(
                     command,
                     incular::rendering::PaintCommand::Border { border, .. }
-                        if border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
+                        if border.width == 2.0 && border.color == crate::theme::rgba(27, 78, 216, 255)
                 )
             });
             if scheduled_focus_ring {
@@ -2506,7 +2537,7 @@ mod tests {
                     command,
                     PaintCommand::HardEdgeRect { rect, color }
                         if rect.size == Size::new(510.0, 1.0)
-                            && *color == Color::rgba(228, 228, 231, 255)
+                            && *color == crate::theme::rgba(228, 228, 231, 255)
                 )
             })
             .expect("the opaque 1px footer rule must not spread antialiasing to both rows");
@@ -2524,12 +2555,15 @@ mod tests {
             .iter()
             .position(|command| match command {
                 PaintCommand::Rect { rect, color } | PaintCommand::HardEdgeRect { rect, color } => {
-                    rect.size.width == 512.0 && *color == Color::rgba(252, 252, 252, 204)
+                    rect.size.width == 512.0 && *color == crate::theme::rgba(252, 252, 252, 204)
                 }
                 PaintCommand::RRect {
                     rrect,
                     brush: incular::rendering::Brush::Solid(color),
-                } => rrect.rect.size.width == 512.0 && *color == Color::rgba(252, 252, 252, 204),
+                } => {
+                    rrect.rect.size.width == 512.0
+                        && *color == crate::theme::rgba(252, 252, 252, 204)
+                }
                 _ => false,
             })
             .expect("the glass must extend across the whole 512px border box");
@@ -2543,7 +2577,7 @@ mod tests {
             .position(|command| {
                 matches!(command, PaintCommand::FillPath {
                     path, brush: incular::rendering::Brush::Solid(color), ..
-                } if *color == Color::rgba(24, 24, 27, 26)
+                } if *color == crate::theme::rgba(24, 24, 27, 26)
                     && path.bounds().is_some_and(|rect| rect.size.width == 512.0))
             })
             .expect("the source popup border must paint on the 512px box");

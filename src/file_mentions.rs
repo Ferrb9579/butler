@@ -46,7 +46,7 @@ pub fn append(text: &str, mention: &str, max_bytes: usize) -> Option<String> {
 
 use crate::{
     composer_drafts::{self, Editor},
-    empty_workspace::{PAGE, RULE},
+    empty_workspace::{page_color, rule_color},
     thread_details::ClipboardWriter,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -148,8 +148,8 @@ impl Actions {
                 .padding(EdgeInsets::all(PADDING))
                 .decoration(
                     BoxDecoration::new()
-                        .color(PAGE)
-                        .border(Border::new(BORDER, RULE))
+                        .color(page_color())
+                        .border(Border::new(BORDER, rule_color()))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(

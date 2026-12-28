@@ -14,9 +14,120 @@ use std::{
 pub(crate) const FILE: &str = "settings.json";
 const LIMIT: u64 = 1024 * 1024;
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+/// A setting that is one of a few named values.
+pub trait Choice: Copy + Default + PartialEq + 'static {
+    const ALL: &'static [Self];
+    fn label(self) -> &'static str;
+}
+
+macro_rules! choice {
+    ($(#[$docs:meta])* $name:ident { $($(#[$attribute:meta])* $value:ident => $label:expr),+ $(,)? }) => {
+        $(#[$docs])*
+        #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum $name {
+            $($(#[$attribute])* $value),+
+        }
+
+        impl Choice for $name {
+            const ALL: &'static [Self] = &[$(Self::$value),+];
+
+            fn label(self) -> &'static str {
+                match self {
+                    $(Self::$value => $label),+
+                }
+            }
+        }
+    };
+}
+
+choice!(ColorScheme {
+    #[default]
+    System => "System",
+    Light => "Light",
+    Dark => "Dark",
+});
+
+choice!(ChatWidth {
+    #[default]
+    Comfortable => "Comfortable",
+    Wide => "Wide",
+    Full => "Full",
+});
+
+impl ChatWidth {
+    /// The widest that messages and the composer grow (--chat-content-max-width).
+    pub fn limit(self) -> f32 {
+        match self {
+            Self::Comfortable => 736.0,
+            Self::Wide => 1152.0,
+            Self::Full => f32::INFINITY,
+        }
+    }
+}
+
+const MODIFIED_MULTILINE: &str = if cfg!(target_os = "macos") {
+    "⌘ + Enter for multiline prompts"
+} else {
+    "Ctrl + Enter for multiline prompts"
+};
+const MODIFIED: &str = if cfg!(target_os = "macos") {
+    "⌘ + Enter always"
+} else {
+    "Ctrl + Enter always"
+};
+
+choice!(
+    /// Which key sends a message; the others add a line.
+    SendShortcut {
+        #[default]
+        Enter => "Enter",
+        ModEnterMultiline => MODIFIED_MULTILINE,
+        ModEnter => MODIFIED,
+    }
+);
+
+choice!(
+    /// What a message does while the agent works.
+    FollowUpBehavior {
+        Queue => "Queue",
+        #[default]
+        Steer => "Steer",
+    }
+);
+
+choice!(ToolCallVisibility {
+    #[default]
+    ShowAll => "Show all",
+    HideSuccessful => "Hide successful",
+    HideAll => "Hide all",
+    Zen => "Zen",
+});
+
+choice!(NotificationMode {
+    #[default]
+    Off => "Off",
+    Notifications => "Notifications",
+});
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub color_scheme: ColorScheme,
+    pub chat_width: ChatWidth,
+    /// Long lines in code blocks wrap instead of scrolling.
+    #[serde(default = "yes")]
+    pub word_wrap: bool,
+    pub send_shortcut: SendShortcut,
+    #[serde(default = "yes")]
+    pub show_skills_in_slash_menu: bool,
+    pub follow_up_behavior: FollowUpBehavior,
+    pub tool_call_visibility: ToolCallVisibility,
+    pub notification_mode: NotificationMode,
     /// The model and access controls last used, for new threads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer: Option<TurnOptions>,
@@ -24,6 +135,24 @@ pub struct Settings {
     pub provider_binaries: BTreeMap<Provider, PathBuf>,
     #[serde(flatten)]
     unknown: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::default(),
+            chat_width: ChatWidth::default(),
+            word_wrap: true,
+            send_shortcut: SendShortcut::default(),
+            show_skills_in_slash_menu: true,
+            follow_up_behavior: FollowUpBehavior::default(),
+            tool_call_visibility: ToolCallVisibility::default(),
+            notification_mode: NotificationMode::default(),
+            composer: None,
+            provider_binaries: BTreeMap::new(),
+            unknown: BTreeMap::new(),
+        }
+    }
 }
 
 pub(crate) fn load(profile: &Path) -> io::Result<Settings> {
@@ -65,6 +194,10 @@ mod tests {
             .unwrap();
         let text = fs::read_to_string(folder.join(FILE)).unwrap();
         assert!(text.contains("fromTheFuture") && text.contains("/opt/codex"));
+        assert!(
+            profile.settings().unwrap().word_wrap,
+            "a missing value is its default"
+        );
         fs::write(folder.join(FILE), "{").unwrap();
         assert!(
             profile

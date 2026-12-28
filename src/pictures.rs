@@ -3,7 +3,7 @@
 //! ComposerAttachmentStrip.tsx.
 
 use crate::{
-    empty_workspace::{MUTED, RULE, WHITE},
+    empty_workspace::{muted_color, rule_color, white_color},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -286,15 +286,15 @@ impl Pictures {
                 .height(height)
                 .fit(fit)
                 .into(),
-            _ => Center::new(icon("image", 16.0, MUTED)).into(),
+            _ => Center::new(icon("image", 16.0, muted_color())).into(),
         };
         Container::new()
             .width(width)
             .height(height)
             .decoration(
                 BoxDecoration::new()
-                    .color(WHITE)
-                    .border(Border::new(1.0, RULE))
+                    .color(white_color())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(ClipRRect::new(8.0, child))
@@ -311,12 +311,12 @@ impl Pictures {
             let (pictures, file) = (self.clone(), path.clone());
             let remove = Button::with_child(
                 format!("Remove picture {}", index + 1),
-                icon("x", 12.0, MUTED),
+                icon("x", 12.0, muted_color()),
             )
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
-                    .background(WHITE)
+                    .background(white_color())
                     .fixed_size(Size::new(18.0, 18.0))
                     .padding(EdgeInsets::ZERO)
                     .border_radius(9.0),

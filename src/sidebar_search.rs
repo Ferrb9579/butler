@@ -18,11 +18,21 @@ use incular::{
 use std::{cell::Cell, rc::Rc};
 use uuid::Uuid;
 
-const BACKGROUND_HOVER: Color = Color::rgba(252, 252, 252, 255);
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const ICON: Color = Color::rgba(133, 133, 142, 255);
-const RING: Color = Color::rgba(27, 78, 216, 179);
+fn background_hover_color() -> Color {
+    crate::theme::rgba(252, 252, 252, 255)
+}
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn icon_color() -> Color {
+    crate::theme::rgba(133, 133, 142, 255)
+}
+fn ring_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 179)
+}
 const HEIGHT: f32 = 32.0;
 const FIELD_LABEL: &str = "Search threads";
 
@@ -348,16 +358,16 @@ pub fn field(
                 0.0,
             ))
             .placeholder("Search")
-            .placeholder_color(MUTED)
-            .cursor_color(INK)
+            .placeholder_color(muted_color())
+            .cursor_color(ink_color())
             .style(
                 typography::interface()
                     .font_size(14.0)
                     .line_height_absolute(20.0)
                     .font_weight(FontWeight::W500)
-                    .color(INK),
+                    .color(ink_color()),
             )
-            .focused_border(Border::new(1.0, RING), 6.0)
+            .focused_border(Border::new(1.0, ring_color()), 6.0)
             // Enter is an explicit list action, not a form completion.
             .on_editing_complete(|| {})
             .on_changed(move |_| {
@@ -400,14 +410,14 @@ pub fn field(
             true
         });
     let mut layers = vec![
-        Positioned::new(icon("search", 16.0, ICON))
+        Positioned::new(icon("search", 16.0, icon_color()))
             .left(8.0)
             .top(8.0),
         Positioned::fill(editor),
     ];
     if active {
         let clear = search.clone();
-        let button = Button::with_child("Clear thread search", icon("close", 12.0, MUTED))
+        let button = Button::with_child("Clear thread search", icon("close", 12.0, muted_color()))
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
@@ -420,7 +430,7 @@ pub fn field(
         layers.push(Positioned::new(button).right(6.0).top(6.0));
     }
     let background = if search.hovered.get() || search.focused.get() {
-        BACKGROUND_HOVER
+        background_hover_color()
     } else {
         Color::TRANSPARENT
     };

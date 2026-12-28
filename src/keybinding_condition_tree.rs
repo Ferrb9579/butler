@@ -15,10 +15,18 @@ use incular::{
 };
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 123, 255);
-const BORDER: Color = Color::rgba(228, 228, 231, 179);
-const PALE: Color = Color::rgba(244, 244, 245, 26);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn border_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 179)
+}
+fn pale_color() -> Color {
+    crate::theme::rgba(244, 244, 245, 26)
+}
 const HEIGHT: f32 = 28.0;
 type Edit = Rc<dyn Fn(&[usize], Change)>;
 
@@ -49,7 +57,7 @@ fn label(value: impl Into<String>) -> Widget {
             typography::interface()
                 .font_size(12.0)
                 .line_height_absolute(16.0)
-                .color(INK),
+                .color(ink_color()),
         )
         .max_lines(Some(1))
         .overflow(TextOverflow::Ellipsis)
@@ -62,7 +70,7 @@ fn decorated(child: impl Into<Widget>, background: Color, corner: f32) -> Contai
         .decoration(
             BoxDecoration::new()
                 .color(background)
-                .border(Border::new(1.0, BORDER))
+                .border(Border::new(1.0, border_color()))
                 .border_radius(BorderRadius::circular(corner)),
         )
         .child(child)
@@ -78,9 +86,9 @@ fn action(
 ) -> Widget {
     let display = if let Some(symbol) = symbol {
         let items = if tooltip.is_some() {
-            vec![icon(symbol, 14.0, MUTED)]
+            vec![icon(symbol, 14.0, muted_color())]
         } else {
-            vec![icon(symbol, 14.0, INK), self::label(label)]
+            vec![icon(symbol, 14.0, ink_color()), self::label(label)]
         };
         Some(
             Row::new(items)
@@ -110,11 +118,11 @@ fn action(
                 .padding(EdgeInsets::symmetric(8.0, 0.0))
                 .border_radius(6.0)
                 .background(if selected {
-                    Color::rgba(244, 244, 245, 255)
+                    crate::theme::rgba(244, 244, 245, 255)
                 } else if tooltip.is_some() {
                     Color::TRANSPARENT
                 } else {
-                    Color::WHITE
+                    crate::theme::white()
                 })
                 .text_style(
                     typography::interface()
@@ -180,7 +188,7 @@ impl Tree {
                 Row::new([negate, Expanded::new(select).into(), remove])
                     .cross_axis_alignment(CrossAxisAlignment::Center)
                     .spacing(8.0),
-                Color::rgba(255, 255, 255, 153),
+                crate::theme::rgba(255, 255, 255, 153),
                 6.0,
             )
             .into();
@@ -234,7 +242,7 @@ impl Tree {
                     .main_axis_size(MainAxisSize::Min)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .spacing(8.0),
-                PALE,
+                pale_color(),
                 8.0,
             )
             .into();
@@ -264,7 +272,7 @@ impl Tree {
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .spacing(8.0),
-                PALE,
+                pale_color(),
                 8.0,
             )
             .into();
@@ -279,15 +287,20 @@ impl Tree {
                     .padding(EdgeInsets::only(16.0, 0.0, 0.0, 0.0))
                     .child(child),
             ),
-            Positioned::new(Container::new().width(1.0).color(BORDER))
+            Positioned::new(Container::new().width(1.0).color(border_color()))
                 .left(6.0)
                 .top(0.0)
                 .bottom(0.0)
                 .into(),
-            Positioned::new(Container::new().height(1.0).width(10.0).color(BORDER))
-                .left(6.0)
-                .top(16.0)
-                .into(),
+            Positioned::new(
+                Container::new()
+                    .height(1.0)
+                    .width(10.0)
+                    .color(border_color()),
+            )
+            .left(6.0)
+            .top(16.0)
+            .into(),
         ])
         .into()
     }
@@ -333,7 +346,7 @@ impl Tree {
         let trigger = select.clone();
         let caption = Row::new([
             Expanded::new(label(caption)).into(),
-            icon("chevron-down", 14.0, MUTED),
+            icon("chevron-down", 14.0, muted_color()),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .spacing(4.0);
@@ -449,7 +462,7 @@ impl Tree {
                                 .height(HEIGHT)
                                 .alignment(Alignment::CENTER_LEFT)
                                 .background(if index == current {
-                                    Color::rgba(244, 244, 245, 255)
+                                    crate::theme::rgba(244, 244, 245, 255)
                                 } else {
                                     Color::TRANSPARENT
                                 })
@@ -468,7 +481,7 @@ impl Tree {
                             .cross_axis_alignment(CrossAxisAlignment::Stretch),
                     )
                     .controller(menu.scroll.clone()),
-                    Color::WHITE,
+                    crate::theme::white(),
                     8.0,
                 )
                 .height(h)

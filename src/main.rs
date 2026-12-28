@@ -52,10 +52,12 @@ mod message_jump;
 mod message_search;
 mod pictures;
 mod popover;
+mod preferences;
 mod project_favicon;
 mod project_icon_view;
 mod project_identity;
 mod project_picker;
+mod provider_programs;
 mod provider_settings;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_word_marks;
@@ -75,6 +77,7 @@ mod terminal_keys;
 mod terminal_panel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_paste;
+mod theme;
 mod thread_details;
 mod thread_find;
 mod thread_find_bar;
@@ -187,14 +190,16 @@ fn application_with_services(
     let clipboard_for_rows = details_clipboard.clone();
     let clipboard_for_chat = details_clipboard.clone();
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
-    let chat = agent_chat::Chat::new(state.clone(), profile.clone());
-    let composer_menus = agent_composer::Menus::new(state.clone());
+    let preferences = preferences::Preferences::new(profile.clone());
+    let chat = agent_chat::Chat::new(state.clone(), preferences.clone());
+    let composer_menus = agent_composer::Menus::new(state.clone(), preferences.clone());
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let settings_navigation = provider_settings::Navigation::new(
         archive_settings::Archive::new(history_store.clone(), projects.clone()),
         local_keys.clone(),
         terminal_close.clone(),
+        preferences.clone(),
     );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
@@ -408,6 +413,8 @@ fn application_with_services(
         ..options
     };
     let app = Application::new_with_options(options, move |cx| {
+        theme::set_dark(preferences.dark(cx.brightness()));
+        chat_markdown_view::wrap_code(preferences.get().word_wrap);
         let command_route = route.clone();
         let command_settings = settings_open.clone();
         let command_picker = picker.clone();
@@ -557,7 +564,7 @@ fn application_with_services(
                         message_jump.get().is_some(),
                     );
                     let controls = usable.then(|| {
-                        let submit: Rc<dyn Fn()> = Rc::new({
+                        let submit: Rc<dyn Fn(bool)> = Rc::new({
                             let (chat, input) = (chat.clone(), input.clone());
                             let (editor, current) = (saved_input.clone(), current.clone());
                             let root = project.as_ref().map(|project| project.root.clone());
@@ -569,7 +576,7 @@ fn application_with_services(
                             let asking = view.asked.is_some();
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let hydrate = hydrate_right_panel.clone();
-                            move || {
+                            move |opposite| {
                                 let text = input.text();
                                 let clear = || {
                                     input.clear();
@@ -600,7 +607,7 @@ fn application_with_services(
                                 };
                                 let kept = images.clone();
                                 let sent = match &current {
-                                    Some(turn) => chat.send(turn, text, images),
+                                    Some(turn) => chat.send(turn, text, images, opposite),
                                     None => chat.begin(root.clone(), text, images),
                                 };
                                 match sent {
@@ -1601,7 +1608,7 @@ fn application_with_services(
                         "panel-left"
                     },
                     16.0,
-                    empty_workspace::MUTED,
+                    empty_workspace::muted_color(),
                 ),
             )
             .style(
@@ -2306,15 +2313,23 @@ fn application_with_services(
             settings_navigation.poll(cx, show_settings, refresh_archived_history);
             if show_settings {
                 let settings_open = settings_open.clone();
+                chat.programs().check(cx);
                 provider_settings::overlay(
                     desktop,
                     &device,
                     settings_navigation.clone(),
                     settings_provider.clone(),
                     provider_names.clone(),
+                    chat.programs().clone(),
                     project_base.clone(),
-                    move || {
-                        settings_open.set(false);
+                    {
+                        let chat = chat.clone();
+                        move || {
+                            settings_open.set(false);
+                            // An agent may have been installed meanwhile.
+                            chat.programs().forget();
+                            chat.refresh_providers();
+                        }
                     },
                     #[cfg(test)]
                     fixture_enabled.clone(),
@@ -2855,11 +2870,15 @@ mod ui_tests {
                         transforms.pop();
                         continue;
                     }
-                    PaintCommand::Rect { rect, color } if *color == empty_workspace::RULE => rect,
+                    PaintCommand::Rect { rect, color }
+                        if *color == empty_workspace::rule_color() =>
+                    {
+                        rect
+                    }
                     PaintCommand::RRect {
                         rrect,
                         brush: Brush::Solid(color),
-                    } if *color == empty_workspace::RULE => &rrect.rect,
+                    } if *color == empty_workspace::rule_color() => &rrect.rect,
                     _ => continue,
                 };
                 if rect.size == Size::new(574.0, 1.0) {
@@ -4783,7 +4802,7 @@ mod ui_tests {
                             &patch.hunks,
                             butler::review_patch::DiffLayout::Split,
                             1,
-                            diff_panel_view::DiffPalette::LIGHT,
+                            diff_panel_view::DiffPalette::current(),
                         ),
                     ),
                 ),
@@ -11860,7 +11879,7 @@ mod ui_tests {
                     .unwrap();
                 sim.key_up(primary).unwrap();
                 sim.click("Select Claude").unwrap();
-                sim.click("Sign-in for Claude isn't available in this build.")
+                sim.click("Claude keeps its own sign-in. To sign in, run \"claude auth login\" in a terminal.")
                     .unwrap();
                 sim.click("Enable offline test provider").unwrap();
                 sim.click("Back to workspace").unwrap();
@@ -13509,7 +13528,7 @@ mod ui_tests {
                         {
                             nearby.push((at, *color, run.font_size));
                         }
-                        if *color == crate::file_markdown_view::MARKDOWN_INK
+                        if *color == crate::file_markdown_view::markdown_ink_color()
                             && run.font_size == 14.0
                             && (bounds_chip.origin.y - 3.0
                                 ..bounds_chip.origin.y + bounds_chip.size.height + 3.0)
@@ -15075,7 +15094,7 @@ let preview_anchor = 73;
             sim.press("Enter".parse().unwrap()).unwrap();
             sim.focus("Providers").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
-            sim.click("Sign-in for Claude isn't available in this build.")
+            sim.click("Claude keeps its own sign-in. To sign in, run \"claude auth login\" in a terminal.")
                 .unwrap();
             sim.click("Back to workspace").unwrap();
             sim.focus("Open provider settings").unwrap();
@@ -15121,7 +15140,7 @@ let preview_anchor = 73;
             sim.click("Start without a project").unwrap();
             sim.click("Open provider settings").unwrap();
             sim.click("Enable Claude").unwrap();
-            sim.click("Sign-in for Cursor isn't available in this build.")
+            sim.click("Cursor keeps its own sign-in. To sign in, run \"cursor-agent login\" in a terminal.")
                 .unwrap();
             sim.focus("Enable Cursor").unwrap();
             sim.press("Space".parse().unwrap()).unwrap();
@@ -15153,7 +15172,7 @@ let preview_anchor = 73;
             sim.click("Open provider settings").unwrap();
             sim.focus("Select Claude").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
-            sim.click("Sign-in for Claude isn't available in this build.")
+            sim.click("Claude keeps its own sign-in. To sign in, run \"claude auth login\" in a terminal.")
                 .unwrap();
             sim.click("Enable offline test provider").unwrap();
             sim.click("Back to workspace").unwrap();

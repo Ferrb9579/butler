@@ -2,8 +2,8 @@
 //! the `.chat-markdown` rules in T3 Code v0.1.11's index.css (light theme).
 
 use crate::{
-    empty_workspace::{INK, MUTED, RULE},
-    file_markdown_view::{MARKDOWN_INK, css_text},
+    empty_workspace::{ink_color, muted_color, rule_color},
+    file_markdown_view::{css_text, markdown_ink_color},
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -13,7 +13,7 @@ use incular::{
     text::{TextSpanGesture, TextSpanGestureKind},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
@@ -21,10 +21,18 @@ use std::{
 };
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
-const LINK: Color = Color::rgba(27, 78, 216, 255);
-const CODE_FILL: Color = Color::rgba(244, 244, 245, 255);
-const CODE_RULE: Color = Color::rgba(228, 228, 231, 179);
-const INLINE_CODE: Color = Color::rgba(229, 229, 230, 255);
+fn link_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
+fn code_fill_color() -> Color {
+    crate::theme::rgba(244, 244, 245, 255)
+}
+fn code_rule_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 179)
+}
+fn inline_code_color() -> Color {
+    crate::theme::rgba(229, 229, 230, 255)
+}
 /// Highlighting a very long block would stall the frame it appears in.
 const HIGHLIGHT_LIMIT: usize = 100 * 1024;
 const CACHE_LIMIT: usize = 256;
@@ -49,6 +57,7 @@ struct Caches {
 }
 
 thread_local! {
+    static WRAP: Cell<bool> = const { Cell::new(true) };
     static CACHES: RefCell<Caches> = RefCell::default();
 }
 
@@ -75,6 +84,13 @@ fn cached<T: Clone>(
         map.insert(key, made.clone());
     });
     made
+}
+
+/// Whether code blocks start wrapped. A change applies to all of them.
+pub fn wrap_code(wrap: bool) {
+    if WRAP.replace(wrap) != wrap {
+        CACHES.with_borrow_mut(|caches| caches.wrap.clear());
+    }
 }
 
 /// `live` text changes with every delta, so it is not worth remembering.
@@ -119,7 +135,7 @@ fn flow(blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
 
 fn block(block: &Block, clipboard: &ClipboardWriter) -> Widget {
     match block {
-        Block::Paragraph(spans) => inline(spans, css_text(14.0, 22.75).color(MARKDOWN_INK)),
+        Block::Paragraph(spans) => inline(spans, css_text(14.0, 22.75).color(markdown_ink_color())),
         Block::Heading { level, spans } => {
             let size = match level {
                 1 => 20.0,
@@ -131,7 +147,11 @@ fn block(block: &Block, clipboard: &ClipboardWriter) -> Widget {
                 spans,
                 css_text(size, size * 1.3)
                     .font_weight(FontWeight::W600)
-                    .color(if *level == 6 { MUTED } else { INK }),
+                    .color(if *level == 6 {
+                        muted_color()
+                    } else {
+                        ink_color()
+                    }),
             )
             .semantics(incular::widgets::internal::ExplicitSemantics::new(
                 SemanticRole::Heading,
@@ -145,7 +165,7 @@ fn block(block: &Block, clipboard: &ClipboardWriter) -> Widget {
             header,
             rows,
         } => table(align, header, rows),
-        Block::Rule => Container::new().height(1.0).color(RULE).into(),
+        Block::Rule => Container::new().height(1.0).color(rule_color()).into(),
     }
 }
 
@@ -172,12 +192,12 @@ fn inline(spans: &[Span], base: TextStyle) -> Widget {
             style = style
                 .font_family(mono())
                 .font_size(size * 0.85)
-                .color(INK)
-                .background_color(INLINE_CODE);
+                .color(ink_color())
+                .background_color(inline_code_color());
         }
         let target = span.link.as_deref().and_then(external);
         if target.is_some() {
-            style = style.color(LINK);
+            style = style.color(link_color());
         }
         let piece = TextSpan::new(&span.text).style(style);
         match target {
@@ -215,10 +235,10 @@ fn list(start: Option<u64>, items: &[ListItem], clipboard: &ClipboardWriter) -> 
                 .child(checkbox(done))
                 .into(),
             (None, Some(start)) => Text::new(format!("{}.", start + index as u64))
-                .style(css_text(14.0, 22.75).color(MUTED))
+                .style(css_text(14.0, 22.75).color(muted_color()))
                 .into(),
             (None, None) => Text::new("•")
-                .style(css_text(14.0, 22.75).color(MUTED))
+                .style(css_text(14.0, 22.75).color(muted_color()))
                 .into(),
         };
         Row::new([
@@ -242,13 +262,17 @@ pub(crate) fn checkbox(done: bool) -> Widget {
         .alignment(Alignment::CENTER)
         .decoration(
             BoxDecoration::new()
-                .color(if done { LINK } else { Color::TRANSPARENT })
+                .color(if done {
+                    link_color()
+                } else {
+                    Color::TRANSPARENT
+                })
                 .border(Border::new(
                     1.0,
                     if done {
-                        LINK
+                        link_color()
                     } else {
-                        Color::rgba(212, 212, 216, 255)
+                        crate::theme::rgba(212, 212, 216, 255)
                     },
                 ))
                 .border_radius(BorderRadius::circular(4.0)),
@@ -257,7 +281,7 @@ pub(crate) fn checkbox(done: bool) -> Widget {
         face = face.child(crate::settings_icons::icon(
             "check",
             10.0,
-            Color::rgba(255, 255, 255, 255),
+            crate::theme::rgba(255, 255, 255, 255),
         ));
     }
     face.into()
@@ -266,7 +290,7 @@ pub(crate) fn checkbox(done: bool) -> Widget {
 fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
     let mut rows = Vec::new();
     let line = match alert {
-        None => Color::rgba(47, 47, 49, 89),
+        None => crate::theme::rgba(47, 47, 49, 89),
         Some(kind) => {
             let (label, icon, [r, g, b], title) = match kind {
                 Alert::Note => ("Note", "info", [43, 127, 255], [21, 93, 252]),
@@ -280,7 +304,7 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
                 Alert::Warning => ("Warning", "triangle-alert", [254, 154, 0], [225, 113, 0]),
                 Alert::Caution => ("Caution", "octagon-alert", [251, 44, 54], [231, 0, 11]),
             };
-            let title = Color::rgba(title[0], title[1], title[2], 255);
+            let title = crate::theme::rgba(title[0], title[1], title[2], 255);
             rows.push(
                 Row::new([
                     crate::settings_icons::icon(icon, 14.0, title),
@@ -296,7 +320,7 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .into(),
             );
-            Color::rgba(r, g, b, 179)
+            crate::theme::rgba(r, g, b, 179)
         }
     };
     rows.push(flow(blocks, clipboard));
@@ -320,8 +344,13 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
 }
 
 fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
-    let id = key(&[language, text]);
-    let wrapped = cached(|caches| &mut caches.wrap, id, || Signal::new(true));
+    let scheme = if crate::theme::is_dark() {
+        "dark"
+    } else {
+        "light"
+    };
+    let id = key(&[language, text, scheme]);
+    let wrapped = cached(|caches| &mut caches.wrap, id, || Signal::new(WRAP.get()));
     let pieces = cached(
         |caches| &mut caches.code,
         id,
@@ -339,7 +368,11 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
         let wrap = wrapped.get();
         let toggle = wrapped.clone();
         let button = |label: &str, name: &str, fill: Color| {
-            Button::with_child(label, crate::settings_icons::icon(name, 12.0, MUTED)).style(
+            Button::with_child(
+                label,
+                crate::settings_icons::icon(name, 12.0, muted_color()),
+            )
+            .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
                     .fixed_size(Size::new(24.0, 24.0))
@@ -353,8 +386,11 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
             .child(
                 Row::new([
                     Widget::from(Expanded::new(
-                        Text::new(&label)
-                            .style(css_text(10.0, 13.75).font_family(mono()).color(MUTED)),
+                        Text::new(&label).style(
+                            css_text(10.0, 13.75)
+                                .font_family(mono())
+                                .color(muted_color()),
+                        ),
                     )),
                     button(
                         if wrap {
@@ -363,7 +399,11 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
                             "Wrap lines"
                         },
                         "text-wrap",
-                        if wrap { RULE } else { Color::TRANSPARENT },
+                        if wrap {
+                            rule_color()
+                        } else {
+                            Color::TRANSPARENT
+                        },
                     )
                     .on_click(move || toggle.update(|wrap| *wrap = !*wrap))
                     .into(),
@@ -379,7 +419,11 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
             .map(|(text, color)| TextSpan::new(text).style(TextStyle::new().color(*color)));
         let text = RichText::new(
             TextSpan::empty()
-                .style(css_text(13.0, 17.875).font_family(mono()).color(INK))
+                .style(
+                    css_text(13.0, 17.875)
+                        .font_family(mono())
+                        .color(ink_color()),
+                )
                 .children(spans),
         )
         .soft_wrap(wrap);
@@ -393,8 +437,8 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
         Container::new()
             .decoration(
                 BoxDecoration::new()
-                    .color(CODE_FILL)
-                    .border(Border::new(1.0, CODE_RULE))
+                    .color(code_fill_color())
+                    .border(Border::new(1.0, code_rule_color()))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(
@@ -416,7 +460,7 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
 fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
     static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
     static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
-    let plain = || vec![(text.to_owned(), INK)];
+    let plain = || vec![(text.to_owned(), ink_color())];
     if language.is_empty() || text.len() > HIGHLIGHT_LIMIT {
         return plain();
     }
@@ -430,7 +474,14 @@ fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
     let Some(syntax) = SYNTAXES.find_syntax_by_token(&token) else {
         return plain();
     };
-    let mut lines = HighlightLines::new(syntax, &THEMES.themes["InspiredGitHub"]);
+    let mut lines = HighlightLines::new(
+        syntax,
+        &THEMES.themes[if crate::theme::is_dark() {
+            "base16-ocean.dark"
+        } else {
+            "InspiredGitHub"
+        }],
+    );
     let mut pieces: Vec<(String, Color)> = Vec::new();
     for line in syntect::util::LinesWithEndings::from(text) {
         let Ok(ranges) = lines.highlight_line(line, &SYNTAXES) else {
@@ -452,7 +503,9 @@ fn table(align: &[ColumnAlign], header: &[Vec<Span>], rows: &[Vec<Vec<Span>>]) -
     let cell = |spans: &[Span], column: usize, weight: FontWeight| -> Widget {
         let text = inline(
             spans,
-            css_text(13.0, 20.0).font_weight(weight).color(MARKDOWN_INK),
+            css_text(13.0, 20.0)
+                .font_weight(weight)
+                .color(markdown_ink_color()),
         );
         Expanded::new(
             Container::new()
@@ -476,18 +529,18 @@ fn table(align: &[ColumnAlign], header: &[Vec<Span>], rows: &[Vec<Vec<Span>>]) -
     };
     let mut body = vec![
         Container::new()
-            .color(CODE_FILL)
+            .color(code_fill_color())
             .child(line(header, FontWeight::W600))
             .into(),
     ];
     for row in rows {
-        body.push(Container::new().height(1.0).color(RULE).into());
+        body.push(Container::new().height(1.0).color(rule_color()).into());
         body.push(line(row, FontWeight::W400));
     }
     Container::new()
         .decoration(
             BoxDecoration::new()
-                .border(Border::new(1.0, RULE))
+                .border(Border::new(1.0, rule_color()))
                 .border_radius(BorderRadius::circular(8.0)),
         )
         .child(ClipRRect::new(

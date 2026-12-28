@@ -6,7 +6,7 @@ use crate::diff_find::Find;
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, DiffPalette, PreparedMarks};
 use crate::diff_test_paths::is_test_or_mock;
-use crate::empty_workspace::{INK, MUTED, PAGE, WHITE};
+use crate::empty_workspace::{ink_color, muted_color, page_color, white_color};
 use crate::file_resize::{Bounds, Separator};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
@@ -309,7 +309,7 @@ fn header_budget(
 fn review_toolbar(left: Vec<Widget>, controls: Vec<Widget>, right_gap: f32) -> Widget {
     Container::new()
         .height(28.0)
-        .color(PAGE)
+        .color(page_color())
         .padding(EdgeInsets::symmetric(HEADER_INSET, 0.0))
         .child(
             Row::new([
@@ -356,7 +356,7 @@ fn scope_style() -> TextStyle {
         .font_size(12.0)
         .font_weight(FontWeight::W500)
         .line_height_absolute(16.0)
-        .color(Color::rgba(39, 39, 42, 255))
+        .color(crate::theme::rgba(39, 39, 42, 255))
 }
 
 fn scope_width(title: &str) -> f32 {
@@ -807,23 +807,34 @@ impl Pane {
             let pane = self.clone();
             let active = selected == next;
             Widget::from(
-                Button::with_child(name, icon(glyph, 14.0, if active { INK } else { MUTED }))
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .fixed_size(Size::new(HEADER_SEGMENT, 24.0))
-                            .padding(EdgeInsets::ZERO)
-                            .border_radius(6.0)
-                            .background(if active { WHITE } else { Color::TRANSPARENT }),
-                    )
-                    .on_click(move || {
-                        if let Some(profile) = &pane.profile
-                            && let Err(error) = profile.save_diff_layout(next)
-                        {
-                            eprintln!("Could not save diff layout: {error}");
-                        }
-                        pane.layout.set(next);
-                    }),
+                Button::with_child(
+                    name,
+                    icon(
+                        glyph,
+                        14.0,
+                        if active { ink_color() } else { muted_color() },
+                    ),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(HEADER_SEGMENT, 24.0))
+                        .padding(EdgeInsets::ZERO)
+                        .border_radius(6.0)
+                        .background(if active {
+                            white_color()
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .on_click(move || {
+                    if let Some(profile) = &pane.profile
+                        && let Err(error) = profile.save_diff_layout(next)
+                    {
+                        eprintln!("Could not save diff layout: {error}");
+                    }
+                    pane.layout.set(next);
+                }),
             )
             .semantics(
                 ExplicitSemantics::new(SemanticRole::Button)
@@ -838,7 +849,7 @@ impl Pane {
             .padding(EdgeInsets::all(2.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(212, 212, 216, 102))
+                    .color(crate::theme::rgba(212, 212, 216, 102))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(
@@ -898,7 +909,12 @@ impl Pane {
                 icon(
                     "chevron-down",
                     14.0,
-                    Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 179),
+                    crate::theme::rgba(
+                        muted_color().red,
+                        muted_color().green,
+                        muted_color().blue,
+                        179,
+                    ),
                 ),
             ])
             .spacing(2.0)
@@ -909,7 +925,7 @@ impl Pane {
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
                 .fixed_size(Size::new(width, 24.0))
-                .background(Color::rgba(250, 250, 250, 255))
+                .background(crate::theme::rgba(250, 250, 250, 255))
                 .padding(if narrow {
                     EdgeInsets::ZERO
                 } else {
@@ -992,7 +1008,7 @@ impl Pane {
         let pointer = open.clone();
         let keyboard = open.clone();
         let trigger_fill = if self.select_commit.get() {
-            Color::rgba(244, 244, 245, 255)
+            crate::theme::rgba(244, 244, 245, 255)
         } else {
             Color::TRANSPARENT
         };
@@ -1000,7 +1016,7 @@ impl Pane {
             "Commits",
             Row::new([
                 Expanded::new(scope_menu_text("Commits")).into(),
-                icon("chevron-right", 16.0, MUTED),
+                icon("chevron-right", 16.0, muted_color()),
             ])
             .cross_axis_alignment(CrossAxisAlignment::Center)
             .into(),
@@ -1057,7 +1073,11 @@ impl Pane {
                                     commit.committed_unix_seconds,
                                     now,
                                 ))
-                                .style(crate::typography::interface().font_size(12.0).color(MUTED))
+                                .style(
+                                    crate::typography::interface()
+                                        .font_size(12.0)
+                                        .color(muted_color()),
+                                )
                                 .into(),
                                 Text::new(&sha[..7])
                                     .style(
@@ -1065,7 +1085,7 @@ impl Pane {
                                             .font_family("Liberation Mono")
                                             .fallback_family(FontFamily::Monospace)
                                             .font_size(12.0)
-                                            .color(MUTED),
+                                            .color(muted_color()),
                                     )
                                     .into(),
                             ])
@@ -1587,7 +1607,7 @@ impl Pane {
         let hidden = |path: &[u8]| hide_test_files && test_paths.contains(path);
         self.copies.observe(cx);
         let close = self.clone();
-        let close_button = Button::with_child("Close diff", icon("x", 14.0, MUTED))
+        let close_button = Button::with_child("Close diff", icon("x", 14.0, muted_color()))
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
@@ -1613,13 +1633,13 @@ impl Pane {
             .padding(EdgeInsets::symmetric(8.0, 0.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(244, 244, 245, 255))
+                    .color(crate::theme::rgba(244, 244, 245, 255))
                     .border_radius(BorderRadius::circular(6.0)),
             )
             .child(
                 Row::new([
-                    icon("file-diff", 14.0, INK),
-                    crate::empty_workspace::label("Diff", 12.0, FontWeight::W500, INK),
+                    icon("file-diff", 14.0, ink_color()),
+                    crate::empty_workspace::label("Diff", 12.0, FontWeight::W500, ink_color()),
                 ])
                 .spacing(4.0)
                 .main_axis_size(MainAxisSize::Min)
@@ -1639,7 +1659,7 @@ impl Pane {
         }
         let tabs = Container::new()
             .height(40.0)
-            .color(PAGE)
+            .color(page_color())
             .padding(EdgeInsets::only(8.0, 0.0, 8.0, 0.0))
             .child(Row::new(title_controls).cross_axis_alignment(CrossAxisAlignment::Center));
         let short_sha = match &scope {
@@ -1688,8 +1708,8 @@ impl Pane {
                 .overflow(TextOverflow::Ellipsis)
         };
         let stat_width = counts.as_ref().map_or(0.0, |(_, _, a, d)| {
-            measured_text(a, toolbar_style(11.0, MUTED))
-                + measured_text(d, toolbar_style(11.0, MUTED))
+            measured_text(a, toolbar_style(11.0, muted_color()))
+                + measured_text(d, toolbar_style(11.0, muted_color()))
                 + 8.0
         });
         let (left_width, stat_budget, right_gap) = header_budget(
@@ -1700,7 +1720,7 @@ impl Pane {
             stat_width,
         );
         let sha_width = short_sha.map_or(0.0, |sha| {
-            measured_text(sha, toolbar_style(12.0, MUTED))
+            measured_text(sha, toolbar_style(12.0, muted_color()))
                 .min((left_width - HEADER_REF_GAP - 20.0).max(0.0))
         });
         let chosen_title_width = scope_width(title).min(
@@ -1720,7 +1740,7 @@ impl Pane {
             left.push(
                 SizedBox::new()
                     .width(sha_width)
-                    .child(row_text(sha, 12.0, MUTED))
+                    .child(row_text(sha, 12.0, muted_color()))
                     .into(),
             );
         }
@@ -1750,7 +1770,7 @@ impl Pane {
             let prefix_style = crate::typography::interface()
                 .font_size(12.0)
                 .line_height_absolute(16.0)
-                .color(MUTED);
+                .color(muted_color());
             let prefix_width =
                 measured_text(&prefix, prefix_style.clone()).min((ref_available - 44.0).max(0.0));
             let label = SizedBox::new().width(prefix_width).child(
@@ -1806,8 +1826,8 @@ impl Pane {
             && stat_budget >= 12.0
         {
             let stat_text = stat_budget - 8.0;
-            let positive_expected = measured_text(&add_text, toolbar_style(11.0, MUTED));
-            let negative_expected = measured_text(&remove_text, toolbar_style(11.0, MUTED));
+            let positive_expected = measured_text(&add_text, toolbar_style(11.0, muted_color()));
+            let negative_expected = measured_text(&remove_text, toolbar_style(11.0, muted_color()));
             let total_expected = (positive_expected + negative_expected).max(1.0);
             let positive = (stat_text * positive_expected / total_expected).min(positive_expected);
             let negative = stat_text - positive;
@@ -1818,11 +1838,15 @@ impl Pane {
                         Widget::from(SizedBox::new().width(positive).child(row_text(
                             &add_text,
                             11.0,
-                            Color::rgba(4, 120, 87, 255),
+                            crate::theme::rgba(4, 120, 87, 255),
                         ))),
                         SizedBox::new()
                             .width(negative)
-                            .child(row_text(&remove_text, 11.0, Color::rgba(185, 28, 28, 255)))
+                            .child(row_text(
+                                &remove_text,
+                                11.0,
+                                crate::theme::rgba(185, 28, 28, 255),
+                            ))
                             .into(),
                     ])
                     .spacing(4.0)
@@ -1836,7 +1860,7 @@ impl Pane {
         }
         let refresh = self.clone();
         controls.push(
-            Button::with_child("Refresh diff", icon("refresh-cw", 14.0, MUTED))
+            Button::with_child("Refresh diff", icon("refresh-cw", 14.0, muted_color()))
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
@@ -1862,7 +1886,7 @@ impl Pane {
                 ("Collapse all files", "chevrons-down-up")
             };
             controls.push(
-                Button::with_child(label, icon(glyph, 14.0, MUTED))
+                Button::with_child(label, icon(glyph, 14.0, muted_color()))
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
@@ -1889,14 +1913,14 @@ impl Pane {
         } else {
             "Enable diff line wrapping"
         };
-        let wrap_control = Button::with_child(wrap_label, icon("text-wrap", 14.0, MUTED))
+        let wrap_control = Button::with_child(wrap_label, icon("text-wrap", 14.0, muted_color()))
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
                     .fixed_size(Size::new(28.0, 28.0))
                     .padding(EdgeInsets::ZERO)
                     .background(if wrapped {
-                        Color::rgba(244, 244, 245, 255)
+                        crate::theme::rgba(244, 244, 245, 255)
                     } else {
                         Color::TRANSPARENT
                     }),
@@ -1920,21 +1944,22 @@ impl Pane {
         } else {
             "Hide whitespace changes"
         };
-        let whitespace_control = Button::with_child(whitespace_label, icon("pilcrow", 14.0, MUTED))
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Ghost)
-                    .fixed_size(Size::new(28.0, 28.0))
-                    .padding(EdgeInsets::ZERO)
-                    .background(if ignore_whitespace {
-                        Color::rgba(244, 244, 245, 255)
-                    } else {
-                        Color::TRANSPARENT
-                    }),
-            )
-            .on_click(move || {
-                whitespace.set(!whitespace.get());
-            });
+        let whitespace_control =
+            Button::with_child(whitespace_label, icon("pilcrow", 14.0, muted_color()))
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .fixed_size(Size::new(28.0, 28.0))
+                        .padding(EdgeInsets::ZERO)
+                        .background(if ignore_whitespace {
+                            crate::theme::rgba(244, 244, 245, 255)
+                        } else {
+                            Color::TRANSPARENT
+                        }),
+                )
+                .on_click(move || {
+                    whitespace.set(!whitespace.get());
+                });
         controls.push(
             Widget::from(whitespace_control).semantics(
                 ExplicitSemantics::new(SemanticRole::Button)
@@ -1957,28 +1982,30 @@ impl Pane {
             };
             let state = self.hide_test_files.clone();
             let profile = self.profile.clone();
-            let filter =
-                Button::with_child("Hide test files", icon("flask-conical-off", 14.0, MUTED))
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .fixed_size(Size::new(28.0, 28.0))
-                            .padding(EdgeInsets::ZERO)
-                            .background(if hide_test_files {
-                                Color::rgba(244, 244, 245, 255)
-                            } else {
-                                Color::TRANSPARENT
-                            }),
-                    )
-                    .on_click(move || {
-                        let hide = !state.get();
-                        state.set(hide);
-                        if let Some(profile) = &profile
-                            && let Err(error) = profile.save_diff_hide_test_files(hide)
-                        {
-                            eprintln!("Could not save test files display preference: {error}");
-                        }
-                    });
+            let filter = Button::with_child(
+                "Hide test files",
+                icon("flask-conical-off", 14.0, muted_color()),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO)
+                    .background(if hide_test_files {
+                        crate::theme::rgba(244, 244, 245, 255)
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .on_click(move || {
+                let hide = !state.get();
+                state.set(hide);
+                if let Some(profile) = &profile
+                    && let Err(error) = profile.save_diff_hide_test_files(hide)
+                {
+                    eprintln!("Could not save test files display preference: {error}");
+                }
+            });
             let filter = Widget::from(filter).semantics(
                 ExplicitSemantics::new(SemanticRole::Button)
                     .label("Hide test files")
@@ -2006,14 +2033,14 @@ impl Pane {
             } else {
                 "Show file tree"
             };
-            let action = Button::with_child(tree_label, icon("folder-tree", 14.0, MUTED))
+            let action = Button::with_child(tree_label, icon("folder-tree", 14.0, muted_color()))
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
                         .fixed_size(Size::new(28.0, 28.0))
                         .padding(EdgeInsets::ZERO)
                         .background(if file_tree_shown {
-                            Color::rgba(244, 244, 245, 255)
+                            crate::theme::rgba(244, 244, 245, 255)
                         } else {
                             Color::TRANSPARENT
                         }),
@@ -2223,7 +2250,7 @@ impl Pane {
                 Widget::from(Expanded::new(content)),
                 Container::new()
                     .width(1.0)
-                    .color(Color::rgba(228, 228, 231, 255))
+                    .color(crate::theme::rgba(228, 228, 231, 255))
                     .into(),
                 panel,
             ])
@@ -2243,11 +2270,11 @@ impl Pane {
         };
         Some(
             Focus::new(
-                Container::new().width(width).color(PAGE).child(
+                Container::new().width(width).color(page_color()).child(
                     Column::new(vec![
                         Widget::from(tabs),
                         header,
-                        Container::new().height(12.0).color(PAGE).into(),
+                        Container::new().height(12.0).color(page_color()).into(),
                         Expanded::new(content).into(),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),
@@ -2585,7 +2612,7 @@ impl Pane {
                         layout,
                         max_line.max(1).ilog10() + 1,
                         wrap,
-                        DiffPalette::LIGHT,
+                        DiffPalette::current(),
                     ));
                 }
                 Err(_) => rows.push(message("Could not read this patch.")),
@@ -2603,7 +2630,7 @@ fn context_separator(
     request: impl Fn(ContextIntent) + 'static,
 ) -> Widget {
     use crate::settings_icons::diff_file_icon;
-    let ink = Color::rgba(138, 138, 140, 255);
+    let ink = crate::theme::rgba(138, 138, 140, 255);
     let caption = match state {
         ContextStatus::Waiting | ContextStatus::Reading => "Loading unchanged lines…".into(),
         ContextStatus::Unavailable => "Could not load unchanged context".into(),
@@ -2712,7 +2739,7 @@ fn context_separator(
             Container::new()
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(245, 245, 246, 255))
+                        .color(crate::theme::rgba(245, 245, 246, 255))
                         .border_radius(BorderRadius::circular(5.0)),
                 )
                 .child(
@@ -2736,7 +2763,11 @@ fn relative_commit_label(committed: i64, now: i64) -> String {
 
 fn scope_menu_text(text: &str) -> Widget {
     Text::new(text)
-        .style(crate::typography::interface().font_size(14.0).color(INK))
+        .style(
+            crate::typography::interface()
+                .font_size(14.0)
+                .color(ink_color()),
+        )
         .soft_wrap(false)
         .max_lines(Some(1))
         .overflow(TextOverflow::Ellipsis)
@@ -2751,7 +2782,7 @@ fn scope_menu_style(selected: bool) -> ButtonStyle {
         .padding(EdgeInsets::symmetric(8.0, 0.0))
         .border_radius(4.0)
         .background(if selected {
-            Color::rgba(24, 24, 27, 20)
+            crate::theme::rgba(24, 24, 27, 20)
         } else {
             Color::TRANSPARENT
         })
@@ -2779,7 +2810,7 @@ fn scope_menu_unavailable(text: &str, show_arrow: bool) -> Widget {
     let item = if show_arrow {
         Row::new([
             Expanded::new(scope_menu_text(text)).into(),
-            icon("chevron-right", 16.0, MUTED),
+            icon("chevron-right", 16.0, muted_color()),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .into()
@@ -2798,8 +2829,8 @@ fn scope_menu_popup(rows: Vec<Widget>, visible_height: Option<f32>) -> Widget {
         .cross_axis_alignment(CrossAxisAlignment::Stretch);
     let mut popup = Container::new().padding(EdgeInsets::all(4.0)).decoration(
         BoxDecoration::new()
-            .color(WHITE)
-            .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+            .color(white_color())
+            .border(Border::new(1.0, crate::theme::rgba(24, 24, 27, 26)))
             .border_radius(BorderRadius::circular(8.0)),
     );
     if let Some(height) = visible_height {
@@ -2820,7 +2851,13 @@ fn menu_overlay(child: Widget, bounds: &RawMenuOverlayInfo, x: f32, y: f32, widt
 fn message(text: &str) -> Widget {
     Container::new()
         .padding(EdgeInsets::symmetric(12.0, 8.0))
-        .child(Text::new(text).style(crate::typography::interface().font_size(12.0).color(MUTED)))
+        .child(
+            Text::new(text).style(
+                crate::typography::interface()
+                    .font_size(12.0)
+                    .color(muted_color()),
+            ),
+        )
         .into()
 }
 

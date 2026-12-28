@@ -81,6 +81,6 @@ pub fn project_mark(title: &str, favicon: Option<&ImageHandle>, size: f32) -> Wi
                 .fit(BoxFit::Contain),
         )
         .exclude_semantics(),
-        None => crate::project_identity::widget(title, size, false),
+        None => crate::project_identity::widget(title, size, crate::theme::is_dark()),
     }
 }

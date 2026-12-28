@@ -1,7 +1,8 @@
 //! Local provider settings overlay. The canned provider is available to tests only.
 
 use crate::about_settings;
-use crate::empty_workspace::{WHITE, space};
+use crate::empty_workspace::{space, white_color};
+use crate::provider_programs::ProviderPrograms;
 use crate::settings_icons::{icon, provider_brand};
 use crate::typography;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
@@ -20,18 +21,42 @@ use std::{cell::RefCell, rc::Rc};
 #[path = "keybinding_settings.rs"]
 mod keybinding_settings;
 
-const PAGE: Color = Color::rgba(252, 252, 252, 255); // zinc-25
-const SIDEBAR: Color = Color::rgba(250, 250, 250, 255); // zinc-50
-const RULE: Color = Color::rgba(228, 228, 231, 255); // zinc-200
-const MUTED: Color = Color::rgba(113, 113, 123, 255); // zinc-500
-const INK: Color = Color::rgba(24, 24, 27, 255); // zinc-900
-const SELECTED: Color = Color::rgba(24, 24, 27, 15); // foreground/6
-const LIST_HOVER: Color = Color::rgba(250, 250, 250, 64); // muted/25
-const ROW_RULE: Color = Color::rgba(228, 228, 231, 128); // border/50
-const INPUT: Color = Color::rgba(212, 212, 216, 255); // zinc-300
-const PRIMARY: Color = Color::rgba(27, 78, 216, 255);
-const SIDEBAR_ICON: Color = Color::rgba(113, 113, 123, 217);
-const SIDEBAR_MUTED: Color = Color::rgba(113, 113, 123, 204);
+fn page_color() -> Color {
+    crate::theme::rgba(252, 252, 252, 255)
+} // zinc-25
+fn sidebar_color() -> Color {
+    crate::theme::rgba(250, 250, 250, 255)
+} // zinc-50
+fn rule_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 255)
+} // zinc-200
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+} // zinc-500
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+} // zinc-900
+fn selected_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 15)
+} // foreground/6
+fn list_hover_color() -> Color {
+    crate::theme::rgba(250, 250, 250, 64)
+} // muted/25
+fn row_rule_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 128)
+} // border/50
+fn input_color() -> Color {
+    crate::theme::rgba(212, 212, 216, 255)
+} // zinc-300
+fn primary_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
+fn sidebar_icon_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 217)
+}
+fn sidebar_muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 204)
+}
 
 #[derive(Debug, PartialEq)]
 struct ProviderGeometry {
@@ -216,6 +241,8 @@ impl Names {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     General,
+    Appearance,
+    Chat,
     Providers,
     Threads,
     About,
@@ -228,6 +255,8 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Chat => "Chat",
             Self::Providers => "Providers",
             Self::Threads => "Threads",
             Self::About => "About",
@@ -256,6 +285,7 @@ pub enum PaletteTarget {
 
 #[derive(Clone)]
 pub struct Navigation {
+    preferences: crate::preferences::Preferences,
     section: Signal<Section>,
     expanded: Signal<Option<usize>>,
     sidebar_scroll: ScrollController,
@@ -270,8 +300,10 @@ impl Navigation {
         archive: crate::archive_settings::Archive,
         local_keys: crate::local_keybindings::LocalKeybindings,
         terminal_close: crate::terminal_close_setting::Preference,
+        preferences: crate::preferences::Preferences,
     ) -> Self {
         Self {
+            preferences,
             archive,
             terminal_close,
             section: Signal::new(Section::Providers),
@@ -344,6 +376,7 @@ pub fn overlay(
     navigation: Navigation,
     provider_selection: Signal<usize>,
     names: Names,
+    programs: ProviderPrograms,
     project_base: crate::thread_settings::ProjectBase,
     go_back: impl Fn() + Clone + 'static,
     #[cfg(test)] fixture_enabled: Signal<bool>,
@@ -364,7 +397,7 @@ pub fn overlay(
         let compact = width < 640.0;
         let first = Container::new()
             .width(layout.sidebar - 1.0)
-            .color(SIDEBAR)
+            .color(sidebar_color())
             .child(
                 SingleChildScrollView::new(sidebar(
                     layout.sidebar == 56.0,
@@ -374,7 +407,16 @@ pub fn overlay(
                 .controller(navigation.sidebar_scroll.clone()),
             );
         let body = match section {
-            Section::General => navigation.terminal_close.section(compact),
+            Section::General => Column::new([
+                navigation.preferences.notifications(compact),
+                navigation.terminal_close.section(compact),
+            ])
+            .spacing(32.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .main_axis_size(MainAxisSize::Min)
+            .into(),
+            Section::Appearance => navigation.preferences.appearance(compact),
+            Section::Chat => navigation.preferences.chat(compact),
             Section::Providers => details(
                 &device,
                 &layout,
@@ -382,6 +424,7 @@ pub fn overlay(
                 selected,
                 provider_selection.clone(),
                 names.clone(),
+                &programs,
                 &saved,
                 enabled,
                 name_error.as_deref(),
@@ -419,16 +462,18 @@ pub fn overlay(
         let detail = settings_page(&layout, section, compact, body, go_back.clone());
         let row = Row::new(vec![
             Widget::from(first),
-            Container::new().width(1.0).color(RULE).into(),
+            Container::new().width(1.0).color(rule_color()).into(),
             Expanded::new(detail).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch);
         let radius = BorderRadius::all(Radius::circular(g.radius));
-        let mut decoration = BoxDecoration::new().color(PAGE).border_radius(radius);
+        let mut decoration = BoxDecoration::new()
+            .color(page_color())
+            .border_radius(radius);
         if g.framed {
             // Tailwind shadow-2xl/40: 0px 25px 50px -12px, black at 40%.
             decoration = decoration
-                .border(Border::new(1.0, RULE))
+                .border(Border::new(1.0, rule_color()))
                 .box_shadow([BoxShadow::new(
                     Color::rgba(0, 0, 0, 102),
                     Offset::new(0.0, 25.0),
@@ -444,7 +489,7 @@ pub fn overlay(
         let backdrop = GestureDetector::new(BackdropFilter::new(
             GaussianBlur::uniform(4.0),
             // index.css dialog-backdrop: background at 60% opacity, blur 4px.
-            Container::new().color(Color::rgba(252, 252, 252, 153)),
+            Container::new().color(crate::theme::rgba(252, 252, 252, 153)),
         ))
         .behavior(HitTestBehavior::Opaque)
         // A tap has to start on the backdrop. A release over the card does not close it.
@@ -510,14 +555,23 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
         if !heading.is_empty() {
             rows.push(space(16.0));
             if compact {
-                rows.extend([Container::new().height(1.0).color(RULE).into(), space(16.0)]);
+                rows.extend([
+                    Container::new().height(1.0).color(rule_color()).into(),
+                    space(16.0),
+                ]);
             } else if heading != "More" {
                 rows.push(
                     Container::new()
                         .height(16.0)
                         .padding(EdgeInsets::symmetric(8.0, 0.0))
                         .alignment(Alignment::CENTER_LEFT)
-                        .child(styled(heading, 12.0, 16.0, FontWeight::W500, SIDEBAR_MUTED))
+                        .child(styled(
+                            heading,
+                            12.0,
+                            16.0,
+                            FontWeight::W500,
+                            sidebar_muted_color(),
+                        ))
                         .into(),
                 );
                 rows.push(space(4.0));
@@ -529,6 +583,8 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
             }
             let destination = match *item {
                 "General" => Some(Section::General),
+                "Appearance" => Some(Section::Appearance),
+                "Chat" => Some(Section::Chat),
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
                 "About" => Some(Section::About),
@@ -549,7 +605,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                             .hover_color(if selected {
                                 Color::TRANSPARENT
                             } else {
-                                LIST_HOVER
+                                list_hover_color()
                             })
                             .on_press(move || nav.navigate(destination)),
                     )
@@ -582,14 +638,26 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
 
 fn nav(text: &str, selected: bool, compact: bool) -> Widget {
     let search = text == "Search";
-    let mut items = vec![icon(text, 16.0, if selected { INK } else { SIDEBAR_ICON })];
+    let mut items = vec![icon(
+        text,
+        16.0,
+        if selected {
+            ink_color()
+        } else {
+            sidebar_icon_color()
+        },
+    )];
     if !compact {
         items.push(styled(
             text,
             14.0,
             20.0,
             FontWeight::W500,
-            if selected { INK } else { SIDEBAR_MUTED },
+            if selected {
+                ink_color()
+            } else {
+                sidebar_muted_color()
+            },
         ));
         if search {
             items.extend([
@@ -600,10 +668,10 @@ fn nav(text: &str, selected: bool, compact: bool) -> Widget {
                     .alignment(Alignment::CENTER)
                     .decoration(
                         BoxDecoration::new()
-                            .color(Color::rgba(24, 24, 27, 18))
+                            .color(crate::theme::rgba(24, 24, 27, 18))
                             .border_radius(BorderRadius::all(Radius::circular(4.0))),
                     )
-                    .child(styled("/", 12.0, 16.0, FontWeight::W400, MUTED))
+                    .child(styled("/", 12.0, 16.0, FontWeight::W400, muted_color()))
                     .into(),
             ]);
         }
@@ -618,7 +686,11 @@ fn nav(text: &str, selected: bool, compact: bool) -> Widget {
         })
         .decoration(
             BoxDecoration::new()
-                .color(if selected { WHITE } else { Color::TRANSPARENT })
+                .color(if selected {
+                    white_color()
+                } else {
+                    Color::TRANSPARENT
+                })
                 .border_radius(BorderRadius::all(Radius::circular(8.0))),
         )
         .child(
@@ -642,8 +714,8 @@ fn provider_mark(provider: Provider) -> Widget {
         .child(provider_brand(
             provider.label(),
             16.0,
-            Color::rgba(24, 24, 27, 204),
-            false,
+            crate::theme::rgba(24, 24, 27, 204),
+            crate::theme::is_dark(),
         ))
         .into()
 }
@@ -655,7 +727,7 @@ fn provider_name_label(name: &str, size: f32, height: f32, weight: FontWeight) -
                 .font_size(size)
                 .line_height_absolute(height)
                 .font_weight(weight)
-                .color(INK),
+                .color(ink_color()),
         )
         .max_lines(Some(1))
         .overflow(TextOverflow::Ellipsis)
@@ -676,7 +748,7 @@ fn display_name_row(compact: bool, selected: usize, names: Names) -> Widget {
             .height(if compact { 32.0 } else { 28.0 })
             .decoration(
                 BoxDecoration::new()
-                    .border(Border::new(1.0, INPUT))
+                    .border(Border::new(1.0, input_color()))
                     .border_radius(BorderRadius::all(Radius::circular(8.0))),
             )
             .child(
@@ -687,7 +759,7 @@ fn display_name_row(compact: bool, selected: usize, names: Names) -> Widget {
                         .style(
                             typography::interface()
                                 .font_size(if compact { 16.0 } else { 14.0 })
-                                .color(INK),
+                                .color(ink_color()),
                         ),
                 )
                 .callbacks(GestureCallbacks {
@@ -697,7 +769,7 @@ fn display_name_row(compact: bool, selected: usize, names: Names) -> Widget {
                     ..GestureCallbacks::default()
                 }),
             );
-        let title = styled("Display name", 14.0, 20.0, FontWeight::W500, INK);
+        let title = styled("Display name", 14.0, 20.0, FontWeight::W500, ink_color());
         if let Some(width) = width {
             field = field.width(width);
             Row::new(vec![Widget::from(Expanded::new(title)), field.into()])
@@ -721,6 +793,73 @@ fn display_name_row(compact: bool, selected: usize, names: Names) -> Widget {
         .into()
 }
 
+fn binary_path_row(compact: bool, provider: Provider, programs: ProviderPrograms) -> Widget {
+    let copy = Column::new([
+        styled("Binary path", 14.0, 20.0, FontWeight::W500, ink_color()),
+        styled(
+            "Leave empty to find the program on PATH.",
+            12.0,
+            16.0,
+            FontWeight::W400,
+            muted_color(),
+        ),
+    ])
+    .spacing(4.0)
+    .main_axis_size(MainAxisSize::Min)
+    .cross_axis_alignment(CrossAxisAlignment::Start);
+    let layout = LayoutBuilder::new(move |_, constraints| {
+        let save = programs.clone();
+        let mut field = Container::new()
+            .height(if compact { 32.0 } else { 28.0 })
+            .decoration(
+                BoxDecoration::new()
+                    .border(Border::new(1.0, input_color()))
+                    .border_radius(BorderRadius::all(Radius::circular(8.0))),
+            )
+            .child(
+                GestureDetector::new(
+                    EditableText::new(programs.input(provider))
+                        .placeholder(provider.program())
+                        .content_padding(EdgeInsets::symmetric(9.0, 0.0))
+                        .style(
+                            typography::interface()
+                                .font_size(if compact { 16.0 } else { 14.0 })
+                                .color(ink_color()),
+                        ),
+                )
+                .callbacks(GestureCallbacks {
+                    on_focus_within: Some(Rc::new(move |focused| {
+                        if !focused {
+                            save.save(provider);
+                        }
+                    })),
+                    ..GestureCallbacks::default()
+                }),
+            );
+        match display_name_control_width(constraints.max_width()) {
+            Some(width) => {
+                field = field.width(width);
+                Row::new([Widget::from(Expanded::new(copy.clone())), field.into()])
+                    .spacing(32.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into()
+            }
+            None => Column::new([Widget::from(copy.clone()), field.into()])
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .spacing(12.0)
+                .into(),
+        }
+    });
+    Container::new()
+        .padding(EdgeInsets::symmetric(
+            if compact { 12.0 } else { 16.0 },
+            12.0,
+        ))
+        .child(layout)
+        .into()
+}
+
 fn details(
     device: &str,
     layout: &ProviderGeometry,
@@ -728,6 +867,7 @@ fn details(
     selected: usize,
     selection: Signal<usize>,
     names: Names,
+    programs: &ProviderPrograms,
     saved: &[String; 3],
     enabled: [bool; 3],
     name_error: Option<&str>,
@@ -741,16 +881,22 @@ fn details(
             let selection = selection.clone();
             let checked = enabled[index];
             let row_status = if checked {
-                "Not configured"
+                programs.status(Provider::ALL[index])
             } else {
-                "Disabled"
+                "Disabled".into()
             };
             let select_label = format!("Select {name}");
             let row_selected = selected == index;
             let text = Column::new(vec![
                 provider_name_label(name, 14.0, 20.0, FontWeight::W500),
                 space(2.0),
-                styled(row_status, 12.0, 18.0, FontWeight::W400, SIDEBAR_MUTED),
+                styled(
+                    &row_status,
+                    12.0,
+                    18.0,
+                    FontWeight::W400,
+                    sidebar_muted_color(),
+                ),
             ])
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Start);
@@ -777,7 +923,7 @@ fn details(
                 .hover_color(if row_selected {
                     Color::TRANSPARENT
                 } else {
-                    LIST_HOVER
+                    list_hover_color()
                 })
                 .on_press(move || {
                     selection.set(index);
@@ -804,7 +950,7 @@ fn details(
                     0.0,
                 ))
                 .color(if selected == index {
-                    SELECTED
+                    selected_color()
                 } else {
                     Color::TRANSPARENT
                 })
@@ -823,7 +969,12 @@ fn details(
         .collect();
     let mut choices: Vec<Widget> = choice_buttons
         .into_iter()
-        .flat_map(|row| [row, Container::new().height(1.0).color(ROW_RULE).into()])
+        .flat_map(|row| {
+            [
+                row,
+                Container::new().height(1.0).color(row_rule_color()).into(),
+            ]
+        })
         .collect();
     choices.push(
         Container::new()
@@ -835,8 +986,8 @@ fn details(
             .alignment(Alignment::CENTER_LEFT)
             .child(
                 Row::new(vec![
-                    icon("plus", 16.0, MUTED),
-                    styled("Add provider", 14.0, 20.0, FontWeight::W400, MUTED),
+                    icon("plus", 16.0, muted_color()),
+                    styled("Add provider", 14.0, 20.0, FontWeight::W400, muted_color()),
                 ])
                 .spacing(12.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
@@ -844,9 +995,9 @@ fn details(
             .into(),
     );
     let detail_state = if enabled[selected] {
-        "Not configured"
+        programs.status(Provider::ALL[selected])
     } else {
-        "Disabled"
+        "Disabled".into()
     };
     let inset = if compact { 12.0 } else { 16.0 };
     let inset_content = |child: Widget| {
@@ -861,7 +1012,7 @@ fn details(
             Container::new()
                 .height(28.0)
                 .alignment(Alignment::CENTER_LEFT)
-                .child(styled(text, 16.0, 24.0, FontWeight::W600, INK))
+                .child(styled(text, 16.0, 24.0, FontWeight::W600, ink_color()))
                 .into(),
         )
     };
@@ -890,42 +1041,52 @@ fn details(
             .padding(EdgeInsets::symmetric(inset, 12.0))
             .child(
                 Column::new(vec![
-                    styled("Status", 14.0, 20.0, FontWeight::W500, INK),
+                    styled("Status", 14.0, 20.0, FontWeight::W500, ink_color()),
                     space(6.0),
-                    styled(detail_state, 12.0, 16.0, FontWeight::W400, MUTED),
+                    styled(&detail_state, 12.0, 16.0, FontWeight::W400, muted_color()),
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Start),
             )
             .into(),
-        Container::new().height(1.0).color(ROW_RULE).into(),
+        Container::new().height(1.0).color(row_rule_color()).into(),
         display_name_row(compact, selected, names.clone()),
+        Container::new().height(1.0).color(row_rule_color()).into(),
+        binary_path_row(compact, Provider::ALL[selected], programs.clone()),
     ];
     if let Some(error) = name_error {
-        property_rows.push(inset_content(label(error, 13.0, FontWeight::W400, MUTED)));
+        property_rows.push(inset_content(label(
+            error,
+            13.0,
+            FontWeight::W400,
+            muted_color(),
+        )));
     }
     property_rows.extend([
         space(24.0),
         section_title("Setup"),
         space(10.0),
-        inset_content(label("Account", 14.0, FontWeight::W500, INK)),
+        inset_content(label("Account", 14.0, FontWeight::W500, ink_color())),
         space(4.0),
         inset_content(label(
-            &format!("Sign-in for {title} isn't available in this build."),
+            &format!(
+                "{title} keeps its own sign-in. To sign in, run \"{}\" in a terminal.",
+                ProviderPrograms::sign_in(Provider::ALL[selected])
+            ),
             13.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         )),
         space(24.0),
         section_title("Environment"),
         space(10.0),
-        inset_content(label("Variables", 14.0, FontWeight::W500, INK)),
+        inset_content(label("Variables", 14.0, FontWeight::W500, ink_color())),
         space(4.0),
         inset_content(label(
             "Per-provider environment variables aren't available in this build.",
             13.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         )),
     ]);
     let properties = Column::new(property_rows)
@@ -949,7 +1110,7 @@ fn details(
                     ),
                     Container::new()
                         .width(1.0)
-                        .color(Color::rgba(228, 228, 231, 153))
+                        .color(crate::theme::rgba(228, 228, 231, 153))
                         .into(),
                     Expanded::new(SingleChildScrollView::new(properties)).into(),
                 ])
@@ -961,7 +1122,7 @@ fn details(
             Widget::from(choices),
             Container::new()
                 .height(1.0)
-                .color(Color::rgba(228, 228, 231, 153))
+                .color(crate::theme::rgba(228, 228, 231, 153))
                 .into(),
             properties.into(),
         ])
@@ -973,15 +1134,15 @@ fn details(
     let provider_box: Widget = Container::new()
         .decoration(
             BoxDecoration::new()
-                .color(PAGE)
-                .border(Border::new(1.0, Color::rgba(228, 228, 231, 153)))
+                .color(page_color())
+                .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 153)))
                 .border_radius(radius),
         )
         .child(ClipRRect::new(radius, card))
         .into();
     let scope_pair = |prefix, value, device_icon| {
         Row::new(vec![
-            styled(prefix, 14.0, 20.0, FontWeight::W400, MUTED),
+            styled(prefix, 14.0, 20.0, FontWeight::W400, muted_color()),
             chip(value, compact, device_icon),
         ])
         .spacing(6.0)
@@ -1006,7 +1167,13 @@ fn details(
             .height(28.0)
             .padding(EdgeInsets::symmetric(inset, 0.0))
             .alignment(Alignment::CENTER_LEFT)
-            .child(styled("Providers", 16.0, 24.0, FontWeight::W600, INK))
+            .child(styled(
+                "Providers",
+                16.0,
+                24.0,
+                FontWeight::W600,
+                ink_color(),
+            ))
             .into(),
         space(10.0),
     ];
@@ -1016,7 +1183,7 @@ fn details(
             "Offline test provider enabled",
             14.0,
             FontWeight::W500,
-            INK,
+            ink_color(),
         ));
     } else {
         content.push(action("Enable offline test provider", move || {
@@ -1044,15 +1211,15 @@ fn settings_page(
         .padding(EdgeInsets::from_ltrb(20.0, 0.0, 8.0, 0.0))
         .child(
             Row::new(vec![
-                breadcrumb_label("Settings", MUTED),
+                breadcrumb_label("Settings", muted_color()),
                 SizedBox::new().width(gap).into(),
-                breadcrumb_label("/", MUTED),
+                breadcrumb_label("/", muted_color()),
                 SizedBox::new().width(gap).into(),
-                breadcrumb_label(section.title(), INK),
+                breadcrumb_label(section.title(), ink_color()),
                 Spacer::new().into(),
                 Button::with_child(
                     "Back to workspace",
-                    icon("close", if compact { 18.0 } else { 16.0 }, MUTED),
+                    icon("close", if compact { 18.0 } else { 16.0 }, muted_color()),
                 )
                 .style(
                     ButtonStyle::new()
@@ -1069,7 +1236,7 @@ fn settings_page(
 
     Column::new(vec![
         Widget::from(heading),
-        Container::new().height(1.0).color(RULE).into(),
+        Container::new().height(1.0).color(rule_color()).into(),
         Expanded::new(SingleChildScrollView::new(
             Container::new().alignment(Alignment::TOP_CENTER).child(
                 Container::new()
@@ -1092,24 +1259,28 @@ fn settings_page(
 fn chip(text: &str, compact: bool, device_icon: bool) -> Widget {
     let mut items = Vec::new();
     if device_icon {
-        items.push(icon("cloud", 14.0, MUTED));
+        items.push(icon("cloud", 14.0, muted_color()));
     }
     items.push(styled(
         text,
         if compact { 16.0 } else { 14.0 },
         20.0,
         FontWeight::W500,
-        INK,
+        ink_color(),
     ));
-    items.push(icon("chevron-down", 14.0, Color::rgba(113, 113, 123, 179)));
+    items.push(icon(
+        "chevron-down",
+        14.0,
+        crate::theme::rgba(113, 113, 123, 179),
+    ));
     Container::new()
         .height(if compact { 32.0 } else { 28.0 })
         .padding(EdgeInsets::symmetric(10.0, 0.0))
         .alignment(Alignment::CENTER)
         .decoration(
             BoxDecoration::new()
-                .color(WHITE)
-                .border(Border::new(1.0, INPUT))
+                .color(white_color())
+                .border(Border::new(1.0, input_color()))
                 .border_radius(BorderRadius::all(Radius::circular(8.0))),
         )
         .child(
@@ -1156,13 +1327,17 @@ pub(crate) fn settings_switch(
         })
         .decoration(
             BoxDecoration::new()
-                .color(if checked { PRIMARY } else { INPUT })
+                .color(if checked {
+                    primary_color()
+                } else {
+                    input_color()
+                })
                 .border_radius(BorderRadius::all(Radius::circular(size.height / 2.0))),
         )
         .child(
             Container::new().width(thumb).height(thumb).decoration(
                 BoxDecoration::new()
-                    .color(PAGE)
+                    .color(page_color())
                     .border_radius(BorderRadius::all(Radius::circular(thumb / 2.0))),
             ),
         );
@@ -1213,8 +1388,8 @@ pub fn action(text: &str, click: impl Fn() + 'static) -> Widget {
         .style(
             ButtonStyle::new()
                 .height(28.0)
-                .background(PAGE)
-                .foreground(INK)
+                .background(page_color())
+                .foreground(ink_color())
                 .variant(ButtonVariant::Ghost)
                 .text_style(typography::interface().font_size(14.0)),
         )

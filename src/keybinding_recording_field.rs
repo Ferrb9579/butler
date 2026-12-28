@@ -55,9 +55,9 @@ impl RecordingField {
                         .font_size(if compact { 16.0 } else { 14.0 })
                         .line_height_absolute(if compact { 30.0 } else { 26.0 })
                         .color(if recording || draft.key().is_empty() {
-                            Color::rgba(113, 113, 123, 255)
+                            crate::theme::rgba(113, 113, 123, 255)
                         } else {
-                            Color::rgba(24, 24, 27, 255)
+                            crate::theme::rgba(24, 24, 27, 255)
                         }),
                 );
             let button = crate::ui::Button::with_child(name.clone(), label.into())
@@ -65,11 +65,11 @@ impl RecordingField {
                     crate::ui::ButtonStyle::new()
                         .fixed_size(Size::new(176.0, if compact { 32.0 } else { 28.0 }))
                         .padding(EdgeInsets::symmetric(9.0, 0.0))
-                        .background(Color::rgba(252, 252, 252, 255))
+                        .background(crate::theme::rgba(252, 252, 252, 255))
                         .border_color(if recording {
-                            Color::rgba(27, 78, 216, 255)
+                            crate::theme::rgba(27, 78, 216, 255)
                         } else {
-                            Color::rgba(212, 212, 216, 255)
+                            crate::theme::rgba(212, 212, 216, 255)
                         })
                         .alignment(Alignment::CENTER_LEFT),
                 )

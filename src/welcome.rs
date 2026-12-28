@@ -12,15 +12,31 @@ use incular::{
 };
 use std::{f32::consts::PI, time::Duration};
 
-const BACKGROUND: Color = Color::rgba(252, 252, 252, 255);
-const INK: Color = Color::rgba(16, 19, 24, 255);
-const MUTED: Color = Color::rgba(105, 112, 128, 255);
-const RULE: Color = Color::rgba(238, 238, 240, 255);
-const ACCENT: Color = Color::rgba(107, 140, 228, 255);
+fn background_color() -> Color {
+    crate::theme::rgba(252, 252, 252, 255)
+}
+fn ink_color() -> Color {
+    crate::theme::rgba(16, 19, 24, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(105, 112, 128, 255)
+}
+fn rule_color() -> Color {
+    crate::theme::rgba(238, 238, 240, 255)
+}
+fn accent_color() -> Color {
+    crate::theme::rgba(107, 140, 228, 255)
+}
 const AGENT_TRIGGER: &str = "Set up an agent";
-const TRIGGER_INK: Color = Color::rgba(24, 24, 27, 255);
-const TRIGGER_MUTED: Color = Color::rgba(113, 113, 123, 255);
-const TRIGGER_RING: Color = Color::rgba(27, 78, 216, 255);
+fn trigger_ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn trigger_muted_color() -> Color {
+    crate::theme::rgba(113, 113, 123, 255)
+}
+fn trigger_ring_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
 const AGENTS_LANE_START: f32 = 96.0 + 40.0;
 
 pub fn view(
@@ -32,7 +48,7 @@ pub fn view(
     let device = device.to_owned();
     let expanded = agents_open.get();
     Container::new()
-        .color(BACKGROUND)
+        .color(background_color())
         .child(LayoutBuilder::new(move |_, constraints| {
             let content_width = (constraints.max_width() - 48.0).clamp(1.0, 720.0);
             let narrow = content_width < 480.0;
@@ -41,13 +57,13 @@ pub fn view(
             let height = constraints.max_height().max(natural_height);
             let mut sections = vec![
                 gap(top),
-                text("Welcome to Butler", 24.0, FontWeight::W600, INK),
+                text("Welcome to Butler", 24.0, FontWeight::W600, ink_color()),
                 gap(6.0),
                 text(
                     format!("Setting up {device}."),
                     14.0,
                     FontWeight::W400,
-                    MUTED,
+                    muted_color(),
                 ),
                 gap(48.0),
                 divider(),
@@ -65,7 +81,12 @@ pub fn view(
             if let Some(error) = &error {
                 sections.extend([
                     gap(10.0),
-                    text(error, 13.0, FontWeight::W400, Color::rgba(160, 33, 33, 255)),
+                    text(
+                        error,
+                        13.0,
+                        FontWeight::W400,
+                        crate::theme::rgba(160, 33, 33, 255),
+                    ),
                 ]);
             }
             sections.push(Spacer::new().into());
@@ -96,15 +117,15 @@ fn row_icon(mark: Widget) -> Widget {
 fn agent_trigger(expanded: bool, agents_open: Signal<bool>) -> Widget {
     // WelcomePage.tsx RowIcon and CollapsibleTrigger: no inset or hover fill
     // in the no-agent state. The only exterior chrome is the keyboard ring.
-    let plus = row_icon(icon("plus", 16.0, TRIGGER_MUTED));
+    let plus = row_icon(icon("plus", 16.0, trigger_muted_color()));
     let label = Text::new(AGENT_TRIGGER).style(
         crate::typography::interface()
             .font_size(14.0)
             .line_height_absolute(20.0)
             .font_weight(FontWeight::W400)
-            .color(TRIGGER_INK),
+            .color(trigger_ink_color()),
     );
-    let down = icon("chevron-down", 16.0, TRIGGER_MUTED);
+    let down = icon("chevron-down", 16.0, trigger_muted_color());
     let chevron = if expanded {
         Widget::from(Transform::rotation(PI, down))
     } else {
@@ -126,7 +147,7 @@ fn agent_trigger(expanded: bool, agents_open: Signal<bool>) -> Widget {
             // Paint over the row rather than adding decoration padding.
             frame = frame.foreground_decoration(
                 BoxDecoration::new()
-                    .border(Border::new(2.0, TRIGGER_RING))
+                    .border(Border::new(2.0, trigger_ring_color()))
                     .border_radius(BorderRadius::circular(6.0)),
             );
         }
@@ -210,11 +231,11 @@ fn registry_row() -> Widget {
                     "More agents in the ACP Registry",
                     14.0,
                     FontWeight::W400,
-                    INK,
+                    ink_color(),
                 ))
                 .into(),
                 Button::new("Browse")
-                    .style(button_style(24.0, Color::WHITE, INK))
+                    .style(button_style(24.0, crate::theme::white(), ink_color()))
                     .enabled(false)
                     .into(),
             ])
@@ -233,7 +254,7 @@ fn phone_section(narrow: bool) -> Widget {
             Container::new()
                 .width(30.0)
                 .alignment(Alignment::CENTER_LEFT)
-                .child(icon("smartphone", 16.0, MUTED))
+                .child(icon("smartphone", 16.0, muted_color()))
                 .into(),
             "Use Butler on your phone",
             "Set up",
@@ -246,7 +267,7 @@ fn section(label: &str, narrow: bool, lane_start: f32, body: Widget) -> Widget {
     let label = Container::new()
         .height(32.0)
         .alignment(Alignment::CENTER_LEFT)
-        .child(text(label, 14.0, FontWeight::W400, MUTED));
+        .child(text(label, 14.0, FontWeight::W400, muted_color()));
     if narrow {
         Column::new(vec![label.into(), body])
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -264,7 +285,10 @@ fn section(label: &str, narrow: bool, lane_start: f32, body: Widget) -> Widget {
 fn agent((name, action): (&str, &str)) -> Widget {
     setup_row(
         row_icon(crate::settings_icons::provider_brand(
-            name, 16.0, INK, false,
+            name,
+            16.0,
+            ink_color(),
+            crate::theme::is_dark(),
         )),
         name,
         action,
@@ -278,9 +302,13 @@ fn setup_row(leading: Widget, name: &str, action: &str, spacing: f32) -> Widget 
         .child(
             Row::new([
                 leading,
-                Expanded::new(text(name, 14.0, FontWeight::W400, INK)).into(),
+                Expanded::new(text(name, 14.0, FontWeight::W400, ink_color())).into(),
                 Button::new(action)
-                    .style(button_style(24.0, Color::rgba(255, 255, 255, 255), INK))
+                    .style(button_style(
+                        24.0,
+                        crate::theme::rgba(255, 255, 255, 255),
+                        ink_color(),
+                    ))
                     .enabled(false)
                     .into(),
             ])
@@ -291,15 +319,20 @@ fn setup_row(leading: Widget, name: &str, action: &str, spacing: f32) -> Widget 
 
 fn actions(narrow: bool, complete: impl Fn() + 'static) -> Widget {
     let bypass: Widget = Button::new("Start without an agent")
-        .style(button_style(32.0, BACKGROUND, MUTED).variant(ButtonVariant::Ghost))
+        .style(button_style(32.0, background_color(), muted_color()).variant(ButtonVariant::Ghost))
         .on_click(complete)
         .into();
     let start: Widget = Row::new(vec![
-        text("Set up one agent to start.", 12.0, FontWeight::W400, MUTED),
+        text(
+            "Set up one agent to start.",
+            12.0,
+            FontWeight::W400,
+            muted_color(),
+        ),
         SizedBox::new().width(12.0).into(),
         Button::new("Start")
             .style(
-                button_style(32.0, ACCENT, Color::rgba(255, 255, 255, 255))
+                button_style(32.0, accent_color(), crate::theme::rgba(255, 255, 255, 255))
                     .variant(ButtonVariant::Primary),
             )
             .enabled(false)
@@ -345,7 +378,7 @@ fn gap(size: f32) -> Widget {
 }
 
 fn divider() -> Widget {
-    Container::new().height(1.0).color(RULE).into()
+    Container::new().height(1.0).color(rule_color()).into()
 }
 
 #[cfg(test)]
@@ -473,11 +506,11 @@ mod tests {
                     matrices.pop();
                     continue;
                 }
-                PaintCommand::Rect { rect, color } if *color == RULE => rect,
+                PaintCommand::Rect { rect, color } if *color == rule_color() => rect,
                 PaintCommand::RRect {
                     rrect,
                     brush: Brush::Solid(color),
-                } if *color == RULE => &rrect.rect,
+                } if *color == rule_color() => &rrect.rect,
                 PaintCommand::FillPath {
                     path,
                     brush: Brush::Solid(color),
@@ -576,7 +609,7 @@ mod tests {
                         path,
                         brush: Brush::Solid(color),
                         ..
-                    } if *color == TRIGGER_MUTED => {
+                    } if *color == trigger_muted_color() => {
                         let transform = *matrices.last().unwrap();
                         let local = path.bounds().unwrap();
                         let path_box = transform.transform_rect_bbox(local);
@@ -585,7 +618,7 @@ mod tests {
                             .transform_point(local.origin + Offset::new(0.0, local.size.height));
                         icons.push((path_box, upper, lower));
                     }
-                    PaintCommand::GlyphRun { run, color } if *color == TRIGGER_INK => {
+                    PaintCommand::GlyphRun { run, color } if *color == trigger_ink_color() => {
                         near(run.font_size, 14.0);
                         let at = matrices
                             .last()

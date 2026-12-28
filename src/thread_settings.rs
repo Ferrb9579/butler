@@ -13,10 +13,18 @@ use incular::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 122, 255);
-const INPUT: Color = Color::rgba(212, 212, 216, 255);
-const PAGE: Color = Color::rgba(252, 252, 252, 255);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 122, 255)
+}
+fn input_color() -> Color {
+    crate::theme::rgba(212, 212, 216, 255)
+}
+fn page_color() -> Color {
+    crate::theme::rgba(252, 252, 252, 255)
+}
 
 #[derive(Clone)]
 pub struct ProjectBase {
@@ -144,7 +152,13 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
         .height(28.0)
         .padding(EdgeInsets::symmetric(horizontal_inset, 0.0))
         .alignment(Alignment::CENTER_LEFT)
-        .child(text("New projects", 16.0, 24.0, FontWeight::W600, INK));
+        .child(text(
+            "New projects",
+            16.0,
+            24.0,
+            FontWeight::W600,
+            ink_color(),
+        ));
     let error = settings.error.get();
     let clone_layout = clone_layout_row(settings.clone(), compact);
     let content = LayoutBuilder::new(move |_, constraints| {
@@ -159,8 +173,8 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
             .height(if compact { 32.0 } else { 28.0 })
             .decoration(
                 BoxDecoration::new()
-                    .color(PAGE)
-                    .border(Border::new(1.0, INPUT))
+                    .color(page_color())
+                    .border(Border::new(1.0, input_color()))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(
@@ -168,13 +182,13 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
                     Widget::from(
                         EditableText::new(settings.field.clone())
                             .placeholder("~/")
-                            .placeholder_color(MUTED)
+                            .placeholder_color(muted_color())
                             .read_only(settings.profile.is_none())
                             .content_padding(EdgeInsets::symmetric(9.0, 0.0))
                             .style(
                                 typography::interface()
                                     .font_size(if compact { 16.0 } else { 14.0 })
-                                    .color(INK),
+                                    .color(ink_color()),
                             )
                             .on_changed(move |next| {
                                 let normalized = {
@@ -212,14 +226,14 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
             14.0,
             20.0,
             FontWeight::W500,
-            INK,
+            ink_color(),
         )];
         if !settings.value().is_empty() && settings.profile.is_some() {
             let reset = settings.clone();
             header.push(
                 Button::with_child(
                     "Reset add project base directory to default",
-                    icon("undo-2", 12.0, MUTED),
+                    icon("undo-2", 12.0, muted_color()),
                 )
                 .style(
                     ButtonStyle::new()
@@ -241,7 +255,7 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
                 12.0,
                 18.0,
                 FontWeight::W400,
-                MUTED,
+                muted_color(),
             ),
         ])
         .spacing(4.0)
@@ -270,8 +284,8 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
     let group = Container::new()
         .decoration(
             BoxDecoration::new()
-                .color(Color::rgba(253, 253, 253, 255))
-                .border(Border::new(1.0, Color::rgba(228, 228, 231, 153)))
+                .color(crate::theme::rgba(253, 253, 253, 255))
+                .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 153)))
                 .border_radius(BorderRadius::circular(12.0)),
         )
         .child(
@@ -279,7 +293,7 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
                 inset(content.into()),
                 Container::new()
                     .height(1.0)
-                    .color(Color::rgba(228, 228, 231, 128))
+                    .color(crate::theme::rgba(228, 228, 231, 128))
                     .into(),
                 inset(clone_layout),
             ])
@@ -293,7 +307,7 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
             12.0,
             18.0,
             FontWeight::W400,
-            Color::rgba(161, 38, 38, 255),
+            crate::theme::rgba(161, 38, 38, 255),
         ));
     }
     Column::new(widgets)
@@ -310,14 +324,14 @@ fn clone_layout_row(base: ProjectBase, compact: bool) -> Widget {
         14.0,
         20.0,
         FontWeight::W500,
-        INK,
+        ink_color(),
     )];
     if checked && base.profile.is_some() {
         let reset = base.clone();
         header.push(
             Button::with_child(
                 "Reset clone into host folders to default",
-                icon("undo-2", 12.0, MUTED),
+                icon("undo-2", 12.0, muted_color()),
             )
             .style(
                 ButtonStyle::new()
@@ -339,7 +353,7 @@ fn clone_layout_row(base: ProjectBase, compact: bool) -> Widget {
             12.0,
             18.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         ),
     ])
     .spacing(4.0)

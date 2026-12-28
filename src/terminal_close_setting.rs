@@ -7,8 +7,12 @@ use crate::{
 use butler::profile::Profile;
 use incular::prelude::*;
 
-const INK: Color = Color::rgba(24, 24, 27, 255);
-const MUTED: Color = Color::rgba(113, 113, 122, 255);
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 122, 255)
+}
 
 #[derive(Clone)]
 pub struct Preference {
@@ -66,20 +70,26 @@ impl Preference {
             .height(28.0)
             .padding(EdgeInsets::symmetric(inset, 0.0))
             .alignment(Alignment::CENTER_LEFT)
-            .child(text("Confirmations", 16.0, 24.0, FontWeight::W600, INK));
+            .child(text(
+                "Confirmations",
+                16.0,
+                24.0,
+                FontWeight::W600,
+                ink_color(),
+            ));
         let mut header = vec![text(
             "Terminal close confirmation",
             14.0,
             20.0,
             FontWeight::W500,
-            INK,
+            ink_color(),
         )];
         if !checked && self.profile.is_some() {
             let reset = self.clone();
             header.push(
                 Button::with_child(
                     "Reset terminal close confirmation to default",
-                    icon("undo-2", 12.0, MUTED),
+                    icon("undo-2", 12.0, muted_color()),
                 )
                 .style(
                     ButtonStyle::new()
@@ -101,7 +111,7 @@ impl Preference {
                 12.0,
                 18.0,
                 FontWeight::W400,
-                MUTED,
+                muted_color(),
             ),
         ])
         .spacing(4.0)
@@ -135,9 +145,9 @@ impl Preference {
                 .padding(EdgeInsets::symmetric(inset, 12.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(252, 252, 252, 102))
+                        .color(crate::theme::rgba(252, 252, 252, 102))
                         .border_radius(BorderRadius::circular(12.0))
-                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 153))),
+                        .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 153))),
                 )
                 .child(row)
                 .into(),
@@ -148,7 +158,7 @@ impl Preference {
                 12.0,
                 18.0,
                 FontWeight::W500,
-                Color::rgba(193, 0, 7, 255),
+                crate::theme::rgba(193, 0, 7, 255),
             ));
         }
         Column::new(entries)

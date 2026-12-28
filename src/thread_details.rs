@@ -1,6 +1,6 @@
 //! Desktop thread workspace row and presentation from T3 Code v0.1.11.
 use crate::{
-    empty_workspace::MUTED,
+    empty_workspace::muted_color,
     settings_icons::icon,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -33,8 +33,12 @@ const MINIMUM_HEIGHT: f32 = 160.0;
 const FIND_INSET: f32 = 48.0;
 const POPOVER_VERT_PADDING: f32 = 8.0;
 const POPOVER_WINDOW_RESERVE: f32 = 104.0;
-const GLASS: Color = Color::rgba(255, 255, 255, 213);
-const BORDER: Color = Color::rgba(24, 24, 27, 26);
+fn glass_color() -> Color {
+    crate::theme::rgba(255, 255, 255, 213)
+}
+fn border_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 26)
+}
 pub const TOGGLE: &str = "Toggle thread details panel";
 
 #[derive(Clone, Copy)]
@@ -468,7 +472,7 @@ impl LocalDetails {
         let next = self.clone();
         let control = Button::with_child(
             TOGGLE,
-            icon("square-menu", 16.0, Color::rgba(24, 24, 27, 204)),
+            icon("square-menu", 16.0, crate::theme::rgba(24, 24, 27, 204)),
         )
         .style(
             ButtonStyle::new()
@@ -476,7 +480,7 @@ impl LocalDetails {
                 .fixed_size(Size::new(28.0, 28.0))
                 .padding(EdgeInsets::ZERO)
                 .background(if open {
-                    Color::rgba(244, 244, 245, 255)
+                    crate::theme::rgba(244, 244, 245, 255)
                 } else {
                     Color::TRANSPARENT
                 }),
@@ -598,8 +602,8 @@ impl LocalDetails {
                 .padding(EdgeInsets::all(margin))
                 .decoration(
                     BoxDecoration::new()
-                        .color(GLASS)
-                        .border(Border::new(1.0, BORDER))
+                        .color(glass_color())
+                        .border(Border::new(1.0, border_color()))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(row);
@@ -635,7 +639,7 @@ impl LocalDetails {
                         .font_size(13.0)
                         .font_weight(FontWeight::W500)
                         .line_height_absolute(18.0)
-                        .color(Color::rgba(24, 24, 27, 204)),
+                        .color(crate::theme::rgba(24, 24, 27, 204)),
                 )
                 .max_lines(Some(1))
                 .overflow(TextOverflow::Ellipsis),
@@ -646,9 +650,9 @@ impl LocalDetails {
             .alignment(Alignment::CENTER_LEFT)
             .child(
                 Row::new([
-                    icon("monitor", 16.0, MUTED),
+                    icon("monitor", 16.0, muted_color()),
                     Expanded::new(row_text).into(),
-                    icon("folder", 16.0, MUTED),
+                    icon("folder", 16.0, muted_color()),
                 ])
                 .spacing(10.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
@@ -675,8 +679,8 @@ impl LocalDetails {
             .constraints(Constraints::new(0.0, WIDTH, 0.0, max_height))
             .decoration(
                 BoxDecoration::new()
-                    .color(GLASS)
-                    .border(Border::new(1.0, BORDER))
+                    .color(glass_color())
+                    .border(Border::new(1.0, border_color()))
                     .border_radius(BorderRadius::circular(16.0)),
             )
             .child(if dialog && max_height < content_height {
@@ -703,12 +707,12 @@ impl LocalDetails {
         let primary = Button::with_child(
             "Commit",
             Row::new([
-                icon("git-commit-horizontal", 16.0, MUTED),
+                icon("git-commit-horizontal", 16.0, muted_color()),
                 crate::empty_workspace::label(
                     "Commit",
                     13.0,
                     FontWeight::W500,
-                    Color::rgba(24, 24, 27, 204),
+                    crate::theme::rgba(24, 24, 27, 204),
                 ),
             ])
             .spacing(10.0)
@@ -728,20 +732,23 @@ impl LocalDetails {
         }
         let menu = self.visibility.commit_menu.clone();
         let toggle = menu.clone();
-        let arrow = Button::with_child("Git action options", icon("chevron-down", 16.0, MUTED))
-            .style(
-                ButtonStyle::new()
-                    .variant(ButtonVariant::Ghost)
-                    .padding(EdgeInsets::ZERO)
-                    .fixed_size(Size::new(32.0, 32.0)),
-            )
-            .on_click(move || {
-                if toggle.is_open() {
-                    toggle.close();
-                } else {
-                    toggle.open(None);
-                }
-            });
+        let arrow = Button::with_child(
+            "Git action options",
+            icon("chevron-down", 16.0, muted_color()),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .padding(EdgeInsets::ZERO)
+                .fixed_size(Size::new(32.0, 32.0)),
+        )
+        .on_click(move || {
+            if toggle.is_open() {
+                toggle.close();
+            } else {
+                toggle.open(None);
+            }
+        });
         let group = Row::new([
             Widget::from(Expanded::new(primary)),
             RawTooltip::new("Git action options", arrow)
@@ -756,8 +763,8 @@ impl LocalDetails {
             let item = Button::with_child(
                 "Review local commit",
                 Row::new([
-                    icon("git-commit-horizontal", 16.0, MUTED),
-                    crate::empty_workspace::label("Commit", 13.0, FontWeight::W500, MUTED),
+                    icon("git-commit-horizontal", 16.0, muted_color()),
+                    crate::empty_workspace::label("Commit", 13.0, FontWeight::W500, muted_color()),
                 ])
                 .spacing(8.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -791,8 +798,8 @@ impl LocalDetails {
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(GLASS)
-                        .border(Border::new(1.0, BORDER))
+                        .color(glass_color())
+                        .border(Border::new(1.0, border_color()))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(item);
@@ -824,7 +831,7 @@ impl LocalDetails {
             sections.push(
                 Container::new()
                     .height(1.0)
-                    .color(Color::rgba(24, 24, 27, 17))
+                    .color(crate::theme::rgba(24, 24, 27, 17))
                     .into(),
             );
             sections.push(section(row));
@@ -840,7 +847,7 @@ impl LocalDetails {
                 "Changes",
                 13.0,
                 FontWeight::W500,
-                Color::rgba(24, 24, 27, 204),
+                crate::theme::rgba(24, 24, 27, 204),
             );
             let mut items = vec![label];
             if let Some(total) = &self.changes {
@@ -850,7 +857,7 @@ impl LocalDetails {
                         typography::interface()
                             .font_size(13.0)
                             .line_height_absolute(18.0)
-                            .color(MUTED),
+                            .color(muted_color()),
                     )
                     .max_lines(Some(1))
                     .soft_wrap(false)
@@ -871,7 +878,7 @@ impl LocalDetails {
             let button = Button::with_child(
                 "Changes",
                 Row::new([
-                    icon("file-diff", 16.0, MUTED),
+                    icon("file-diff", 16.0, muted_color()),
                     Expanded::new(
                         Row::new(items)
                             .spacing(6.0)
@@ -959,7 +966,7 @@ impl LocalDetails {
                     .font_size(13.0)
                     .font_weight(FontWeight::W500)
                     .line_height_absolute(18.0)
-                    .color(Color::rgba(24, 24, 27, 204)),
+                    .color(crate::theme::rgba(24, 24, 27, 204)),
             )
             .max_lines(Some(1))
             .overflow(TextOverflow::Ellipsis);
@@ -970,7 +977,7 @@ impl LocalDetails {
                 .alignment(Alignment::CENTER_LEFT)
                 .child(
                     Row::new([
-                        icon("git-branch", 16.0, MUTED),
+                        icon("git-branch", 16.0, muted_color()),
                         Expanded::new(caption).into(),
                     ])
                     .spacing(10.0)
@@ -1039,7 +1046,7 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
     let label = typography::interface()
         .font_size(12.0)
         .line_height_absolute(16.0)
-        .color(Color::rgba(24, 24, 27, 255));
+        .color(crate::theme::rgba(24, 24, 27, 255));
     let numbers = TextStyle::new()
         .font_family("Liberation Mono")
         .fallback_family(FontFamily::Monospace)
@@ -1083,14 +1090,14 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
             )),
             cell(
                 raw(line.additions, '+'),
-                numbers.clone().color(Color::rgba(4, 120, 87, 255)),
+                numbers.clone().color(crate::theme::rgba(4, 120, 87, 255)),
                 columns[1],
                 TextAlign::Right,
             )
             .into(),
             cell(
                 raw(line.deletions, '-'),
-                numbers.clone().color(Color::rgba(251, 44, 54, 255)),
+                numbers.clone().color(crate::theme::rgba(251, 44, 54, 255)),
                 columns[2],
                 TextAlign::Right,
             )
@@ -1107,7 +1114,7 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
                 Container::new()
                     .width(columns.iter().sum::<f32>() + 32.0)
                     .height(1.0)
-                    .color(BORDER)
+                    .color(border_color())
                     .into(),
             );
         }
@@ -1121,8 +1128,8 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
         .padding(EdgeInsets::symmetric(8.0, 6.0))
         .decoration(
             BoxDecoration::new()
-                .color(Color::WHITE)
-                .border(Border::new(1.0, BORDER))
+                .color(crate::theme::white())
+                .border(Border::new(1.0, border_color()))
                 .border_radius(BorderRadius::circular(8.0))
                 .box_shadow([
                     BoxShadow::new(Color::rgba(0, 0, 0, 13), Offset::new(0.0, 4.0), 6.0, -1.0),
@@ -1140,9 +1147,9 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
 
 fn changes_count(sign: char, value: u64) -> Widget {
     let color = match (sign, value) {
-        (_, 0) => MUTED,
-        ('+', _) => Color::rgba(4, 120, 87, 255),
-        _ => Color::rgba(185, 28, 28, 255),
+        (_, 0) => muted_color(),
+        ('+', _) => crate::theme::rgba(4, 120, 87, 255),
+        _ => crate::theme::rgba(185, 28, 28, 255),
     };
     Text::new(format!(
         "{sign}{}",

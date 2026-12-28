@@ -1,6 +1,6 @@
 //! Row-specific Reset, Unassign and Remove action primitive.
-use super::{DisplayRow, Editor, INK, MUTED, icon};
-use crate::ui::{Button, ButtonStyle, ButtonVariant, DESTRUCTIVE};
+use super::{DisplayRow, Editor, icon, ink_color, muted_color};
+use crate::ui::{Button, ButtonStyle, ButtonVariant, destructive_color};
 use butler::keybinding_rows::{Identity, RowAction};
 use incular::{
     gestures::KeyEventResult,
@@ -88,7 +88,7 @@ pub(super) fn for_row(
         .padding(EdgeInsets::ZERO);
     let trigger = Button::with_child(
         format!("Actions for {}", row.title),
-        icon("ellipsis", 14.0, MUTED),
+        icon("ellipsis", 14.0, muted_color()),
     )
     .style(style)
     .on_click(move || {
@@ -195,12 +195,12 @@ pub(super) fn for_row(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
                             .foreground(if action == RowAction::Reset {
-                                INK
+                                ink_color()
                             } else {
-                                DESTRUCTIVE
+                                destructive_color()
                             })
                             .background(if selected == Some(i) {
-                                Color::rgba(244, 244, 245, 255)
+                                crate::theme::rgba(244, 244, 245, 255)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -222,8 +222,8 @@ pub(super) fn for_row(
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::WHITE)
-                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
+                        .color(crate::theme::white())
+                        .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 255)))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(

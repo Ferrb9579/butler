@@ -347,7 +347,7 @@ impl Session {
         };
         let thumb = Container::new().decoration(
             BoxDecoration::new()
-                .color(Color::rgba(color, color, color, 255))
+                .color(crate::theme::rgba(color, color, color, 255))
                 .border_radius(BorderRadius::circular(3.0)),
         );
         let track_widget = Stack::new([Positioned::new(thumb)
@@ -1093,14 +1093,14 @@ impl Panel {
                     Row::new([
                         Container::new()
                             .width(1.0)
-                            .color(Color::rgba(228, 228, 231, 255))
+                            .color(crate::theme::rgba(228, 228, 231, 255))
                             .into(),
                         Widget::from(Expanded::new(
                             Column::new([
                                 Widget::from(
                                     Container::new()
                                         .height(40.0)
-                                        .color(Color::rgba(252, 252, 252, 255))
+                                        .color(crate::theme::rgba(252, 252, 252, 255))
                                         .padding(EdgeInsets::symmetric(8.0, 0.0))
                                         .child(head),
                                 ),
@@ -1134,7 +1134,7 @@ impl Panel {
             let session = group.sessions.borrow().get(id)?.clone();
             let pane = self.viewport(&scope, id, session, drawer);
             if index != 0 {
-                let line = Container::new().color(Color::rgba(228, 228, 231, 255));
+                let line = Container::new().color(crate::theme::rgba(228, 228, 231, 255));
                 panes.push(if model.direction() == SplitDirection::Vertical {
                     line.height(1.0).into()
                 } else {
@@ -1161,7 +1161,7 @@ impl Panel {
         let button = |name, glyph| {
             Button::with_child(
                 name,
-                crate::settings_icons::icon(glyph, 13.0, Color::rgba(24, 24, 27, 230)),
+                crate::settings_icons::icon(glyph, 13.0, crate::theme::rgba(24, 24, 27, 230)),
             )
             .style(
                 ButtonStyle::new()
@@ -1169,7 +1169,7 @@ impl Panel {
                     .background(if in_sidebar {
                         Color::TRANSPARENT
                     } else {
-                        Color::WHITE
+                        crate::theme::white()
                     })
                     .border_radius(if in_sidebar { 0.0 } else { 8.0 })
                     .padding(EdgeInsets::ZERO)
@@ -1180,7 +1180,7 @@ impl Panel {
             Container::new()
                 .width(1.0)
                 .height(if in_sidebar { 22.0 } else { 16.0 })
-                .color(Color::rgba(
+                .color(crate::theme::rgba(
                     228,
                     228,
                     231,
@@ -1260,7 +1260,7 @@ impl Panel {
                 ),
                 Container::new()
                     .height(1.0)
-                    .color(Color::rgba(228, 228, 231, 179))
+                    .color(crate::theme::rgba(228, 228, 231, 179))
                     .into(),
             ])
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1269,8 +1269,8 @@ impl Panel {
                 .width(144.0)
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(251, 251, 251, 255))
-                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 179))),
+                        .color(crate::theme::rgba(251, 251, 251, 255))
+                        .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 179))),
                 )
                 .child(
                     Column::new([
@@ -1293,8 +1293,8 @@ impl Panel {
         let toolbar = Container::new()
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(252, 252, 252, 255))
-                    .border(Border::new(1.0, Color::rgba(228, 228, 231, 204)))
+                    .color(crate::theme::rgba(252, 252, 252, 255))
+                    .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 204)))
                     .border_radius(BorderRadius::circular(6.0)),
             )
             .child(tools);
@@ -1406,7 +1406,7 @@ impl Panel {
             Widget::from(
                 Container::new()
                     .height(1.0)
-                    .color(Color::rgba(228, 228, 231, 204)),
+                    .color(crate::theme::rgba(228, 228, 231, 204)),
             ),
             Expanded::new(body).into(),
         ])
@@ -1509,8 +1509,8 @@ impl Panel {
         if count < 2 {
             return Vec::new();
         }
-        let ink = Color::rgba(24, 24, 27, 255);
-        let muted = Color::rgba(113, 113, 123, 255);
+        let ink = crate::theme::rgba(24, 24, 27, 255);
+        let muted = crate::theme::rgba(113, 113, 123, 255);
         ws.groups
             .iter()
             .map(|group| {
@@ -1553,7 +1553,7 @@ impl Panel {
                             .variant(ButtonVariant::Ghost)
                             .height(22.0)
                             .background(if active_group {
-                                Color::rgba(247, 247, 248, 255)
+                                crate::theme::rgba(247, 247, 248, 255)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -1636,9 +1636,9 @@ impl Panel {
                                 BoxDecoration::new()
                                     .border_radius(BorderRadius::circular(6.0))
                                     .color(if selected {
-                                        Color::rgba(244, 244, 245, 255)
+                                        crate::theme::rgba(244, 244, 245, 255)
                                     } else if is_hovered {
-                                        Color::rgba(247, 247, 248, 255)
+                                        crate::theme::rgba(247, 247, 248, 255)
                                     } else {
                                         Color::TRANSPARENT
                                     }),
@@ -1704,7 +1704,7 @@ impl Panel {
             let view = terminal_view::viewport(
                 grid.screen(),
                 geometry,
-                Theme::default_for(false),
+                Theme::default_for(crate::theme::is_dark()),
                 cursor_on,
                 focused,
                 constraints.max_height(),
@@ -1832,8 +1832,8 @@ fn terminal_action_tooltip(label: String, button: Widget) -> Widget {
                 .padding(EdgeInsets::symmetric(8.0, 4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(252, 252, 252, 255))
-                        .border(Border::new(1.0, Color::rgba(228, 228, 231, 255)))
+                        .color(crate::theme::rgba(252, 252, 252, 255))
+                        .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 255)))
                         .border_radius(BorderRadius::circular(6.0)),
                 )
                 .child(
@@ -1841,7 +1841,7 @@ fn terminal_action_tooltip(label: String, button: Widget) -> Widget {
                         crate::typography::interface()
                             .font_size(12.0)
                             .line_height_absolute(16.0)
-                            .color(Color::rgba(24, 24, 27, 255)),
+                            .color(crate::theme::rgba(24, 24, 27, 255)),
                     ),
                 )
                 .into()

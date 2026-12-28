@@ -6,12 +6,13 @@
 use crate::{
     agent_chat::{Asked, Chat, ThreadView},
     composer_menu::{CommandMenu, Scope},
-    empty_workspace::{INK, MUTED, RULE, WHITE},
+    empty_workspace::{ink_color, muted_color, rule_color, white_color},
     pictures::Pictures,
     popover,
+    preferences::Preferences,
     settings_icons::{compose_send, icon, provider_brand},
     typography,
-    ui::{Button, ButtonStyle, ButtonVariant, DESTRUCTIVE},
+    ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
     agent::{
@@ -19,6 +20,7 @@ use butler::{
         catalog::{self, MODELS},
     },
     profile::Provider,
+    settings::SendShortcut,
 };
 use incular::{
     prelude::*,
@@ -31,9 +33,15 @@ use std::{
 };
 use uuid::Uuid;
 
-const PRIMARY: Color = Color::rgba(27, 78, 216, 255);
-const HOVER: Color = Color::rgba(244, 244, 245, 255);
-const SECONDARY: Color = Color::rgba(24, 24, 27, 204);
+fn primary_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
+fn hover_color() -> Color {
+    crate::theme::rgba(244, 244, 245, 255)
+}
+fn secondary_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 204)
+}
 
 /// Menu state outlives rebuilds, so an open menu survives streamed updates.
 #[derive(Clone)]
@@ -51,6 +59,7 @@ pub struct Menus {
     pub error: Signal<Option<String>>,
     pub pictures: Pictures,
     pub commands: CommandMenu,
+    pub preferences: Preferences,
     follow: Rc<RefCell<Option<(Uuid, Follow)>>>,
 }
 
@@ -118,7 +127,7 @@ pub struct Pane {
 }
 
 impl Menus {
-    pub fn new(profile: Option<PathBuf>) -> Self {
+    pub fn new(profile: Option<PathBuf>, preferences: Preferences) -> Self {
         let error = Signal::new(None);
         Self {
             model: MenuController::new(),
@@ -131,6 +140,7 @@ impl Menus {
             draft_focus: FocusNode::new(),
             pictures: Pictures::new(profile, error.clone()),
             commands: CommandMenu::default(),
+            preferences,
             error,
             follow: Rc::default(),
         }
@@ -179,7 +189,9 @@ pub struct Controls {
     pub banner: Vec<Widget>,
     pub leading: Vec<Widget>,
     pub primary: Widget,
-    pub submit: Rc<dyn Fn()>,
+    /// `true` asks for the other follow-up behavior for this one message.
+    pub submit: Rc<dyn Fn(bool)>,
+    pub shortcut: SendShortcut,
     /// Sees each key first; `true` means that it was used.
     pub keys: Rc<dyn Fn(&KeyboardEvent) -> bool>,
     /// Runs after each edit of the text.
@@ -264,7 +276,7 @@ pub fn controls(
     input: &TextEditingController,
     root: Option<PathBuf>,
     changed: Rc<dyn Fn(&str)>,
-    submit: Rc<dyn Fn()>,
+    submit: Rc<dyn Fn(bool)>,
 ) -> Controls {
     let change: Rc<dyn Fn(TurnOptions)> = {
         let chat = chat.clone();
@@ -274,6 +286,7 @@ pub fn controls(
         input: input.clone(),
         provider: view.options.model.provider,
         root,
+        skills_in_slash: menus.preferences.get().show_skills_in_slash_menu,
         started: thread.is_some_and(|thread| !view.running && chat.has_session(thread)),
         changed: {
             let menus = menus.clone();
@@ -342,7 +355,7 @@ pub fn controls(
         let pictures = menus.pictures.clone();
         chip(
             "Attach pictures",
-            vec![icon("paperclip", 16.0, MUTED)],
+            vec![icon("paperclip", 16.0, muted_color())],
             move || {
                 pictures.pick(thread);
             },
@@ -362,6 +375,7 @@ pub fn controls(
         ],
         primary: primary(chat, menus, thread, view, input, submit.clone()),
         submit,
+        shortcut: menus.preferences.get().send_shortcut,
         keys,
         edited,
         pictures: menus.pictures.clone(),
@@ -379,14 +393,19 @@ fn model_picker(
     let name = catalog::find(choice).map_or(choice.model.as_str(), |model| model.name);
     let effort = choice.effort.map(|effort| effort.label());
     let mut trigger = vec![
-        provider_brand(brand(choice.provider), 16.0, INK, false),
-        text(name, 14.0, FontWeight::W500, SECONDARY),
+        provider_brand(
+            brand(choice.provider),
+            16.0,
+            ink_color(),
+            crate::theme::is_dark(),
+        ),
+        text(name, 14.0, FontWeight::W500, secondary_color()),
     ];
     if let Some(effort) = effort {
-        trigger.push(text(effort, 14.0, FontWeight::W400, MUTED));
+        trigger.push(text(effort, 14.0, FontWeight::W400, muted_color()));
     }
     if choice.fast {
-        trigger.push(icon("zap", 14.0, MUTED));
+        trigger.push(icon("zap", 14.0, muted_color()));
     }
     let label = [Some(name), effort, choice.fast.then_some("Fast mode")]
         .into_iter()
@@ -410,7 +429,7 @@ fn model_picker(
         chat.available()
     };
     let state = menus.clone();
-    popover::above(&menus.model, Size::new(520.0, 412.0), anchor, move || {
+    popover::panel(&menus.model, Size::new(520.0, 412.0), anchor, move || {
         let options = options.clone();
         let providers = providers.clone();
         let change = change.clone();
@@ -419,9 +438,9 @@ fn model_picker(
             let shown = state.provider.get().unwrap_or(options.model.provider);
             Row::new([
                 provider_rail(&providers, shown, &state),
-                Container::new().width(1.0).color(RULE).into(),
+                Container::new().width(1.0).color(rule_color()).into(),
                 Expanded::new(model_list(shown, &options, &state, &change)).into(),
-                Container::new().width(1.0).color(RULE).into(),
+                Container::new().width(1.0).color(rule_color()).into(),
                 SizedBox::new()
                     .width(172.0)
                     .child(traits(&options, &change))
@@ -441,14 +460,23 @@ fn provider_rail(providers: &[Provider], shown: Provider, menus: &Menus) -> Widg
             .width(32.0)
             .height(32.0)
             .alignment(Alignment::CENTER)
-            .child(provider_brand(brand(provider), 18.0, INK, false));
+            .child(provider_brand(
+                brand(provider),
+                18.0,
+                ink_color(),
+                crate::theme::is_dark(),
+            ));
         Button::with_child(provider.label(), mark.into())
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
                     .fixed_size(Size::new(36.0, 36.0))
                     .padding(EdgeInsets::ZERO)
-                    .background(if provider == shown { HOVER } else { WHITE }),
+                    .background(if provider == shown {
+                        hover_color()
+                    } else {
+                        white_color()
+                    }),
             )
             .on_click(move || {
                 select.set(Some(provider));
@@ -491,9 +519,10 @@ fn model_list(
     let row = |model: &'static Model| -> Widget {
         let selected = options.model.provider == model.provider && options.model.model == model.id;
         let (options, change) = (options.clone(), change.clone());
-        let mut line = vec![Expanded::new(text(model.name, 14.0, FontWeight::W400, INK)).into()];
+        let mut line =
+            vec![Expanded::new(text(model.name, 14.0, FontWeight::W400, ink_color())).into()];
         if selected {
-            line.push(icon("check", 14.0, INK));
+            line.push(icon("check", 14.0, ink_color()));
         }
         Button::with_child(
             model.name,
@@ -506,7 +535,11 @@ fn model_list(
                 .variant(ButtonVariant::Ghost)
                 .height(32.0)
                 .border_radius(6.0)
-                .background(if selected { HOVER } else { WHITE })
+                .background(if selected {
+                    hover_color()
+                } else {
+                    white_color()
+                })
                 .padding(EdgeInsets::symmetric(8.0, 0.0))
                 .alignment(Alignment::CENTER_LEFT),
         )
@@ -538,7 +571,7 @@ fn model_list(
                         if open { "Show less" } else { "Show more" },
                         14.0,
                         FontWeight::W400,
-                        MUTED,
+                        muted_color(),
                     ),
                 )
                 .style(
@@ -559,29 +592,37 @@ fn model_list(
             Container::new()
                 .padding(EdgeInsets::all(16.0))
                 .alignment(Alignment::CENTER)
-                .child(text("No models found", 13.0, FontWeight::W400, MUTED))
+                .child(text(
+                    "No models found",
+                    13.0,
+                    FontWeight::W400,
+                    muted_color(),
+                ))
                 .into(),
         );
     }
     let edited = menus.clone();
     let field = EditableText::new(menus.search.clone())
         .placeholder("Search models...")
-        .placeholder_color(MUTED)
+        .placeholder_color(muted_color())
         .on_changed(move |_| edited.typed())
         .max_lines(Some(1))
-        .style(typography::interface().font_size(14.0).color(INK));
+        .style(typography::interface().font_size(14.0).color(ink_color()));
     Column::new([
         Container::new()
             .height(40.0)
             .padding(EdgeInsets::symmetric(12.0, 0.0))
             .alignment(Alignment::CENTER_LEFT)
             .child(
-                Row::new([icon("search", 14.0, MUTED), Expanded::new(field).into()])
-                    .spacing(8.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                Row::new([
+                    icon("search", 14.0, muted_color()),
+                    Expanded::new(field).into(),
+                ])
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
             )
             .into(),
-        Widget::from(Container::new().height(1.0).color(RULE)),
+        Widget::from(Container::new().height(1.0).color(rule_color())),
         Expanded::new(SingleChildScrollView::new(
             Container::new().padding(EdgeInsets::all(4.0)).child(
                 Column::new(rows)
@@ -602,16 +643,16 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
     let heading = |label: &str| -> Widget {
         Container::new()
             .padding(EdgeInsets::from_ltrb(8.0, 6.0, 8.0, 4.0))
-            .child(text(label, 12.0, FontWeight::W500, MUTED))
+            .child(text(label, 12.0, FontWeight::W500, muted_color()))
             .into()
     };
     let row = |label: &str, detail: Option<&str>, selected: bool, next: TurnOptions| -> Widget {
         let change = change.clone();
-        let mut line = vec![Expanded::new(text(label, 13.0, FontWeight::W400, INK)).into()];
+        let mut line = vec![Expanded::new(text(label, 13.0, FontWeight::W400, ink_color())).into()];
         if selected {
-            line.push(icon("check", 14.0, INK));
+            line.push(icon("check", 14.0, ink_color()));
         } else if let Some(detail) = detail {
-            line.push(text(detail, 12.0, FontWeight::W400, MUTED));
+            line.push(text(detail, 12.0, FontWeight::W400, muted_color()));
         }
         Button::with_child(
             label,
@@ -624,7 +665,11 @@ fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
                 .variant(ButtonVariant::Ghost)
                 .height(28.0)
                 .border_radius(6.0)
-                .background(if selected { HOVER } else { WHITE })
+                .background(if selected {
+                    hover_color()
+                } else {
+                    white_color()
+                })
                 .padding(EdgeInsets::symmetric(8.0, 0.0))
                 .alignment(Alignment::CENTER_LEFT),
         )
@@ -682,14 +727,14 @@ fn access_picker(menus: &Menus, options: &TurnOptions, change: Rc<dyn Fn(TurnOpt
     let anchor = chip(
         &format!("Permissions: {}", mode.label()),
         vec![
-            icon(mode.icon(), 16.0, MUTED),
-            text(mode.label(), 14.0, FontWeight::W500, SECONDARY),
+            icon(mode.icon(), 16.0, muted_color()),
+            text(mode.label(), 14.0, FontWeight::W500, secondary_color()),
         ],
         popover::toggle(&menus.access),
     );
     let options = options.clone();
     let menu = menus.access.clone();
-    popover::above(
+    popover::panel(
         &menus.access,
         Size::new(288.0, 4.0 * 48.0 + 38.0),
         anchor,
@@ -697,7 +742,7 @@ fn access_picker(menus: &Menus, options: &TurnOptions, change: Rc<dyn Fn(TurnOpt
             let mut rows: Vec<Widget> = vec![
                 Container::new()
                     .padding(EdgeInsets::from_ltrb(8.0, 4.0, 8.0, 4.0))
-                    .child(text("Permissions", 12.0, FontWeight::W500, MUTED))
+                    .child(text("Permissions", 12.0, FontWeight::W500, muted_color()))
                     .into(),
             ];
             rows.extend(RuntimeMode::ALL.map(|mode| {
@@ -705,11 +750,11 @@ fn access_picker(menus: &Menus, options: &TurnOptions, change: Rc<dyn Fn(TurnOpt
                 let mut next = options.clone();
                 next.runtime = mode;
                 let mut line = vec![
-                    icon(mode.icon(), 16.0, MUTED),
+                    icon(mode.icon(), 16.0, muted_color()),
                     Expanded::new(
                         Column::new([
-                            text(mode.label(), 14.0, FontWeight::W500, INK),
-                            text(mode.description(), 12.0, FontWeight::W400, MUTED),
+                            text(mode.label(), 14.0, FontWeight::W500, ink_color()),
+                            text(mode.description(), 12.0, FontWeight::W400, muted_color()),
                         ])
                         .main_axis_size(MainAxisSize::Min)
                         .cross_axis_alignment(CrossAxisAlignment::Start),
@@ -717,7 +762,7 @@ fn access_picker(menus: &Menus, options: &TurnOptions, change: Rc<dyn Fn(TurnOpt
                     .into(),
                 ];
                 if options.runtime == mode {
-                    line.push(icon("check", 14.0, INK));
+                    line.push(icon("check", 14.0, ink_color()));
                 }
                 Button::with_child(
                     mode.label(),
@@ -778,7 +823,7 @@ fn round(label: &str, fill: Color, child: Widget, press: Option<Rc<dyn Fn()>>) -
 fn stop(chat: &Chat, thread: Uuid, stopping: bool) -> Widget {
     let square = Container::new().width(9.0).height(9.0).decoration(
         BoxDecoration::new()
-            .color(WHITE)
+            .color(Color::WHITE)
             .border_radius(BorderRadius::circular(1.5)),
     );
     let chat = chat.clone();
@@ -791,7 +836,7 @@ fn stop(chat: &Chat, thread: Uuid, stopping: bool) -> Widget {
         },
         Color {
             alpha: if stopping { 147 } else { 230 },
-            ..DESTRUCTIVE
+            ..destructive_color()
         },
         square.into(),
         (!stopping).then_some(press),
@@ -805,7 +850,7 @@ fn primary(
     thread: Option<Uuid>,
     view: &ThreadView,
     input: &TextEditingController,
-    submit: Rc<dyn Fn()>,
+    submit: Rc<dyn Fn(bool)>,
 ) -> Widget {
     if let (Some(asked), Some(thread)) = (&view.asked, thread) {
         let mut buttons = Vec::new();
@@ -828,13 +873,13 @@ fn primary(
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Primary)
-                        .background(PRIMARY)
-                        .foreground(WHITE)
+                        .background(primary_color())
+                        .foreground(Color::WHITE)
                         .height(28.0)
                         .border_radius(14.0)
                         .padding(EdgeInsets::symmetric(16.0, 0.0)),
                 )
-                .on_click(move || submit())
+                .on_click(move || submit(false))
                 .into(),
         );
         buttons.push(stop(chat, thread, view.stopping));
@@ -847,7 +892,7 @@ fn primary(
     let (chat, input) = (chat.clone(), input.clone());
     let (running, stopping) = (view.running, view.stopping);
     let pictures = menus.pictures.clone();
-    let steers = view.options.model.provider == Provider::Codex;
+    let steers = chat.steers(view.options.model.provider);
     let typed = menus.typed.clone();
     Builder::new(move |_| {
         typed.get();
@@ -863,16 +908,20 @@ fn primary(
             (true, true) => ("Steer message", Some("corner-up-right")),
             (true, false) => ("Queue message", Some("list-plus")),
         };
-        let ink = if filled { WHITE } else { MUTED };
+        let ink = if filled { Color::WHITE } else { muted_color() };
         round(
             label,
             if filled {
-                PRIMARY
+                primary_color()
             } else {
-                Color::rgba(24, 24, 27, 31)
+                crate::theme::rgba(24, 24, 27, 31)
             },
             glyph.map_or_else(|| compose_send(ink), |name| icon(name, 16.0, ink)),
-            filled.then(|| submit.clone()),
+            filled.then(|| {
+                let submit = submit.clone();
+                let press: Rc<dyn Fn()> = Rc::new(move || submit(false));
+                press
+            }),
         )
     })
     .into()
@@ -884,7 +933,7 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
     let picks = asked.picks.get(&question.id);
     let mut rows: Vec<Widget> = vec![
         Row::new([
-            text(&question.header, 12.0, FontWeight::W500, MUTED),
+            text(&question.header, 12.0, FontWeight::W500, muted_color()),
             Spacer::new().into(),
             text(
                 &if total > 1 {
@@ -894,7 +943,7 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
                 },
                 12.0,
                 FontWeight::W400,
-                MUTED,
+                muted_color(),
             ),
         ])
         .into(),
@@ -903,7 +952,7 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
                 typography::interface()
                     .font_size(14.0)
                     .font_weight(FontWeight::W500)
-                    .color(INK),
+                    .color(ink_color()),
             )
             .into(),
     ];
@@ -912,7 +961,7 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
             "Select one or more options.",
             12.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         ));
     }
     rows.extend(question.options.iter().map(|option| {
@@ -929,20 +978,20 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
                         .border(Border::new(
                             if selected { 4.0 } else { 1.0 },
                             if selected {
-                                PRIMARY
+                                primary_color()
                             } else {
-                                Color::rgba(212, 212, 216, 255)
+                                crate::theme::rgba(212, 212, 216, 255)
                             },
                         ))
                         .border_radius(BorderRadius::circular(7.0)),
                 )
                 .into()
         };
-        let mut words = vec![text(&option.label, 14.0, FontWeight::W500, INK)];
+        let mut words = vec![text(&option.label, 14.0, FontWeight::W500, ink_color())];
         if !option.description.is_empty() {
             words.push(
                 Text::new(&option.description)
-                    .style(typography::interface().font_size(12.0).color(MUTED))
+                    .style(typography::interface().font_size(12.0).color(muted_color()))
                     .max_lines(Some(2))
                     .overflow(TextOverflow::Ellipsis)
                     .into(),
@@ -969,7 +1018,11 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
                 .variant(ButtonVariant::Ghost)
                 .height(if tall { 52.0 } else { 32.0 })
                 .border_radius(8.0)
-                .background(if selected { HOVER } else { Color::TRANSPARENT })
+                .background(if selected {
+                    hover_color()
+                } else {
+                    Color::TRANSPARENT
+                })
                 .padding(EdgeInsets::symmetric(8.0, 0.0))
                 .alignment(Alignment::CENTER_LEFT),
         )
@@ -983,7 +1036,7 @@ fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
                 BorderSide::NONE,
                 BorderSide::NONE,
                 BorderSide::NONE,
-                BorderSide::solid(RULE, 1.0),
+                BorderSide::solid(rule_color(), 1.0),
             )),
         )
         .child(

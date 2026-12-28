@@ -1,5 +1,5 @@
 //! The Pierre CodeView search panel for the read-only Changes surface.
-use crate::{empty_workspace::PAGE, settings_icons::diff_file_icon};
+use crate::{empty_workspace::page_color, settings_icons::diff_file_icon};
 use butler::review_search::{FindOptions, Hit, step};
 use incular::{
     prelude::*,
@@ -19,13 +19,27 @@ use std::{
 
 // Pierre v1.7.0-beta.4 SearchPanelWidget2.js. Convert the light
 // foreground/background Lab blends to sRGB using the pinned diff colors.
-const FIND_INK: Color = Color::rgba(10, 10, 10, 255);
-const FIND_CARD: Color = Color::rgba(244, 244, 244, 255);
-const FIND_BORDER: Color = Color::rgba(222, 222, 222, 255);
-const FIND_COUNTER: Color = Color::rgba(122, 122, 122, 255);
-const FIND_EMPTY: Color = Color::rgba(160, 160, 160, 255);
-const FIND_ICON: Color = Color::rgba(87, 87, 87, 255);
-const FIND_ACTIVE: Color = Color::rgba(0, 159, 255, 255);
+fn find_ink_color() -> Color {
+    crate::theme::rgba(10, 10, 10, 255)
+}
+fn find_card_color() -> Color {
+    crate::theme::rgba(244, 244, 244, 255)
+}
+fn find_border_color() -> Color {
+    crate::theme::rgba(222, 222, 222, 255)
+}
+fn find_counter_color() -> Color {
+    crate::theme::rgba(122, 122, 122, 255)
+}
+fn find_empty_color() -> Color {
+    crate::theme::rgba(160, 160, 160, 255)
+}
+fn find_icon_color() -> Color {
+    crate::theme::rgba(87, 87, 87, 255)
+}
+fn find_active_color() -> Color {
+    crate::theme::rgba(0, 159, 255, 255)
+}
 
 type ScrollTarget = (Vec<u8>, Hit, GlobalKey);
 
@@ -258,13 +272,13 @@ impl Find {
         let field: Widget = EditableText::new(self.editor.clone())
             .focus_node(self.field.clone())
             .placeholder("Search")
-            .placeholder_color(FIND_COUNTER)
-            .cursor_color(FIND_INK)
+            .placeholder_color(find_counter_color())
+            .cursor_color(find_ink_color())
             .style(
                 crate::typography::interface()
                     .font_size(13.0)
                     .line_height_absolute(24.0)
-                    .color(FIND_INK),
+                    .color(find_ink_color()),
             )
             .on_editing_complete(|| {})
             .on_changed(move |text| {
@@ -310,13 +324,13 @@ impl Find {
                 .padding(EdgeInsets::only(6.0, 0.0, 4.0, 0.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(PAGE)
+                        .color(page_color())
                         .border(Border::new(
                             1.0,
                             if self.focus_outline.get() {
-                                FIND_ACTIVE
+                                find_active_color()
                             } else {
-                                FIND_BORDER
+                                find_border_color()
                             },
                         ))
                         .border_radius(BorderRadius::circular(6.0)),
@@ -346,7 +360,11 @@ impl Find {
             self.controls[5].clone(),
             move || close.dismiss(),
         );
-        let color = if total > 0 { FIND_COUNTER } else { FIND_EMPTY };
+        let color = if total > 0 {
+            find_counter_color()
+        } else {
+            find_empty_color()
+        };
         let status = Widget::from(
             Text::new(counter.clone())
                 .style(
@@ -402,8 +420,8 @@ impl Find {
             .padding(EdgeInsets::all(if narrow { 10.0 } else { 4.0 }))
             .decoration(
                 BoxDecoration::new()
-                    .color(FIND_CARD)
-                    .border(Border::new(1.0, Color::rgba(10, 10, 10, 51)))
+                    .color(find_card_color())
+                    .border(Border::new(1.0, crate::theme::rgba(10, 10, 10, 51)))
                     .border_radius(BorderRadius::circular(9.0))
                     .box_shadow([
                         BoxShadow::new(Color::rgba(0, 0, 0, 19), Offset::new(0.0, 4.0), 8.0, 0.0),
@@ -463,20 +481,20 @@ fn control(
         // overriding the sizes in its generated SVG presentation attributes.
         let size = 12.0;
         let fg = if close {
-            FIND_CARD
+            find_card_color()
         } else if toggle == Some(true) {
-            FIND_ACTIVE
+            find_active_color()
         } else if now.hovered && enabled {
-            FIND_INK
+            find_ink_color()
         } else if !enabled {
-            Color::rgba(87, 87, 87, 64)
+            crate::theme::rgba(87, 87, 87, 64)
         } else {
-            FIND_ICON
+            find_icon_color()
         };
         let bg = if close && now.hovered {
-            FIND_INK
+            find_ink_color()
         } else if close {
-            FIND_COUNTER
+            find_counter_color()
         } else {
             Color::TRANSPARENT
         };
@@ -489,7 +507,7 @@ fn control(
                     .color(bg)
                     .border_radius(BorderRadius::circular(radius))
                     .border(if now.focused && enabled {
-                        Border::new(1.0, FIND_ACTIVE)
+                        Border::new(1.0, find_active_color())
                     } else {
                         Border::new(0.0, Color::TRANSPARENT)
                     }),
@@ -562,7 +580,7 @@ mod tests {
         let mut app = incular::runtime::Application::new(move |_| {
             Directionality::new(
                 TextDirection::Ltr,
-                search.overlay(Container::new().color(PAGE).into(), 2, 538.0, false),
+                search.overlay(Container::new().color(page_color()).into(), 2, 538.0, false),
             )
             .into()
         })

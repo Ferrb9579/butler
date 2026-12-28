@@ -54,16 +54,16 @@ pub(crate) fn unavailable_tooltip(hint: &'static str, button: Widget) -> Widget 
                         Text::new(hint).style(
                             TextStyle::new()
                                 .font_size(12.0)
-                                .color(Color::rgba(24, 24, 27, 255)),
+                                .color(crate::theme::rgba(24, 24, 27, 255)),
                         ),
                     ),
             )
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(255, 255, 255, 255))
+                    .color(crate::theme::rgba(255, 255, 255, 255))
                     .border_radius(BorderRadius::circular(6.0))
                     .border(Border::all(BorderSide::solid(
-                        Color::rgba(228, 228, 231, 255),
+                        crate::theme::rgba(228, 228, 231, 255),
                         1.0,
                     ))),
             )
@@ -358,11 +358,11 @@ impl Control {
             TextStyle::new()
                 .font_size(14.0)
                 .font_weight(FontWeight::W500)
-                .color(Color::rgba(24, 24, 27, 255)),
+                .color(crate::theme::rgba(24, 24, 27, 255)),
         );
         let row = |title, key, icon, action: Option<Rc<dyn Fn()>>, index| -> Widget {
             let enabled = action.is_some();
-            let color = Color::rgba(24, 24, 27, if enabled { 255 } else { 128 });
+            let color = crate::theme::rgba(24, 24, 27, if enabled { 255 } else { 128 });
             let content = Row::new([
                 crate::settings_icons::icon(icon, 16.0, color),
                 Widget::from(SizedBox::new().width(10.0)),
@@ -388,7 +388,7 @@ impl Control {
                         .fixed_size(Size::new(row_width, 32.0))
                         .padding(EdgeInsets::symmetric(10.0, 0.0))
                         .background(if highlight == Some(index) {
-                            Color::rgba(244, 244, 245, 153)
+                            crate::theme::rgba(244, 244, 245, 153)
                         } else {
                             Color::TRANSPARENT
                         }),
@@ -489,7 +489,7 @@ impl Control {
             Widget::from(
                 Container::new()
                     .width(1.0)
-                    .color(Color::rgba(228, 228, 231, 255)),
+                    .color(crate::theme::rgba(228, 228, 231, 255)),
             ),
             Expanded::new(
                 Column::new([
@@ -516,7 +516,7 @@ impl Control {
             .width(width)
             .child(
                 Container::new()
-                    .color(Color::rgba(252, 252, 252, 255))
+                    .color(crate::theme::rgba(252, 252, 252, 255))
                     .child(pane),
             )
             .into()
@@ -547,7 +547,7 @@ impl Control {
                         .fixed_size(Size::new(28.0, 28.0))
                         .padding(EdgeInsets::ZERO)
                         .background(if maximized {
-                            Color::rgba(244, 244, 245, 255)
+                            crate::theme::rgba(244, 244, 245, 255)
                         } else {
                             Color::TRANSPARENT
                         }),
@@ -583,7 +583,7 @@ fn glyph(maximized: bool) -> Widget {
     canvas.save_transform(AffineTransform::scale(16.0 / 24.0));
     canvas.stroke_path(
         Arc::new(path.build()),
-        Color::rgba(24, 24, 27, 204),
+        crate::theme::rgba(24, 24, 27, 204),
         Stroke {
             width: 2.0,
             cap: LineCap::Round,

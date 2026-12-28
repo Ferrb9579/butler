@@ -16,7 +16,9 @@ use incular::{
 };
 use std::{cell::RefCell, rc::Rc};
 
-use crate::empty_workspace::{INK, MUTED, PAGE, RULE, WHITE, icon_label, label, sidebar, space};
+use crate::empty_workspace::{
+    icon_label, ink_color, label, muted_color, page_color, rule_color, sidebar, space, white_color,
+};
 
 pub const SIDEBAR_AND_RULE_WIDTH: f32 = 256.0;
 pub const HEADER_HEIGHT: f32 = 40.0;
@@ -62,8 +64,8 @@ fn thread_context_menu(id: uuid::Uuid, row: Widget, archive: impl Fn() + 'static
             .padding(EdgeInsets::all(4.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(WHITE)
-                    .border(Border::new(1.0, RULE))
+                    .color(white_color())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(command);
@@ -153,7 +155,7 @@ pub fn draft(
                 open_find,
             )
         } else {
-            breadcrumb_text("New thread", INK)
+            breadcrumb_text("New thread", ink_color())
         };
     let details_header = details.clone();
     let find_open = jump.is_some();
@@ -214,7 +216,11 @@ pub fn draft(
                 let content = if active {
                     Widget::from(
                         Text::new(&thread.title)
-                            .style(crate::typography::interface().font_size(14.0).color(INK))
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(14.0)
+                                    .color(ink_color()),
+                            )
                             .max_lines(Some(1))
                             .overflow(TextOverflow::Ellipsis),
                     )
@@ -224,7 +230,7 @@ pub fn draft(
                             TextStyle::new()
                                 .font_family("Liberation Sans")
                                 .font_size(13.0)
-                                .color(INK),
+                                .color(ink_color()),
                         )
                         .max_lines(Some(1))
                         .overflow(TextOverflow::Ellipsis)
@@ -238,7 +244,11 @@ pub fn draft(
                     Column::new(vec![
                         content,
                         Text::new(format!("{speaker}: {}", hit.snippet))
-                            .style(crate::typography::interface().font_size(12.0).color(MUTED))
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(12.0)
+                                    .color(muted_color()),
+                            )
                             .max_lines(Some(1))
                             .overflow(TextOverflow::Ellipsis)
                             .into(),
@@ -273,9 +283,9 @@ pub fn draft(
                             })
                             .border_radius(6.0)
                             .background(if highlighted == Some(id) {
-                                Color::rgba(236, 236, 239, 255)
+                                crate::theme::rgba(236, 236, 239, 255)
                             } else {
-                                PAGE
+                                page_color()
                             })
                             .padding(EdgeInsets::symmetric(if active { 10.0 } else { 16.0 }, 0.0))
                             .alignment(Alignment::CENTER_LEFT),
@@ -319,13 +329,13 @@ pub fn draft(
                         },
                         12.0,
                         FontWeight::W400,
-                        MUTED,
+                        muted_color(),
                     ))
                     .into(),
             );
         }
         if let Some(error) = &history_error {
-            threads.push(label(error, 12.0, FontWeight::W400, MUTED));
+            threads.push(label(error, 12.0, FontWeight::W400, muted_color()));
         }
         let choose_thread = open_thread.clone();
         let search_title_editor = title_editor.clone();
@@ -381,7 +391,7 @@ pub fn draft(
                     width,
                     move || action(),
                 ),
-                breadcrumb_text("/", MUTED),
+                breadcrumb_text("/", muted_color()),
                 Expanded::new(active_header.clone()).into(),
             ];
             if let Some(detail) = &details_header {
@@ -399,7 +409,7 @@ pub fn draft(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measure_composer = terminal_drawer.is_some();
     let chat: Widget = Container::new()
-        .color(PAGE)
+        .color(page_color())
         .child(
             Column::new(
                 vec![
@@ -567,7 +577,7 @@ pub fn draft(
         },
         Container::new()
             .width(if sidebar_open { 1.0 } else { 0.0 })
-            .color(RULE)
+            .color(rule_color())
             .into(),
         if right_maximized {
             SizedBox::new().width(0.0).child(chat).into()
@@ -576,7 +586,7 @@ pub fn draft(
         },
     ];
     if let Some(panel) = file_panel {
-        panes.push(Container::new().width(1.0).color(RULE).into());
+        panes.push(Container::new().width(1.0).color(rule_color()).into());
         panes.push(panel);
     }
     let workspace = Row::new(panes).cross_axis_alignment(CrossAxisAlignment::Stretch);
@@ -605,7 +615,12 @@ thread_local! {
 fn word_advance(text: &str) -> f32 {
     CRUMB_TEXT.with_borrow_mut(|engine| {
         engine
-            .layout(text, &breadcrumb_style(MUTED), None, TextAlign::Start)
+            .layout(
+                text,
+                &breadcrumb_style(muted_color()),
+                None,
+                TextAlign::Start,
+            )
             .lines
             .first()
             .map_or(0.0, |line| line.width.ceil())
@@ -622,11 +637,11 @@ fn workspace_project(
     let mark = if has_project {
         crate::project_icon_view::project_mark(title, project_icon, 14.0)
     } else {
-        icon("message-square-dashed", 14.0, MUTED)
+        icon("message-square-dashed", 14.0, muted_color())
     };
     let contents = Row::new(vec![
         mark,
-        Expanded::new(breadcrumb_text(title, MUTED)).into(),
+        Expanded::new(breadcrumb_text(title, muted_color())).into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Center)
     .spacing(6.0);
@@ -682,7 +697,7 @@ fn composer(
             .padding(EdgeInsets::all(16.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(WHITE)
+                    .color(white_color())
                     .border_radius(BorderRadius::all(Radius::circular(18.0))),
             )
             .child(
@@ -691,16 +706,16 @@ fn composer(
                         "Enable a provider in Settings to send a message",
                         14.0,
                         FontWeight::W400,
-                        MUTED,
+                        muted_color(),
                     ),
                     Spacer::new().into(),
                     Row::new(vec![
-                        icon("paperclip", 16.0, MUTED),
+                        icon("paperclip", 16.0, muted_color()),
                         Spacer::new().into(),
                         crate::provider_settings::action("Open provider settings", open_settings),
-                        icon("mic", 16.0, MUTED),
+                        icon("mic", 16.0, muted_color()),
                         SizedBox::new().width(10.0).into(),
-                        crate::settings_icons::compose_send(MUTED),
+                        crate::settings_icons::compose_send(muted_color()),
                     ])
                     .into(),
                 ])
@@ -710,7 +725,13 @@ fn composer(
         space(10.0),
         Container::new()
             .alignment(Alignment::CENTER_RIGHT)
-            .child(icon_label("shield-off", 14.0, "Full access", 12.0, MUTED))
+            .child(icon_label(
+                "shield-off",
+                14.0,
+                "Full access",
+                12.0,
+                muted_color(),
+            ))
             .into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -724,7 +745,7 @@ fn send_error(message: &str) -> Widget {
             Text::new(message).style(
                 crate::typography::interface()
                     .font_size(13.0)
-                    .color(crate::ui::DESTRUCTIVE),
+                    .color(crate::ui::destructive_color()),
             ),
         )
         .into()
@@ -735,28 +756,28 @@ fn activity_style(activity: Activity) -> (&'static str, Color, Color) {
     match activity {
         Activity::PendingApproval => (
             "Pending Approval",
-            Color::rgba(225, 113, 0, 255),
-            Color::rgba(254, 154, 0, 255),
+            crate::theme::rgba(225, 113, 0, 255),
+            crate::theme::rgba(254, 154, 0, 255),
         ),
         Activity::AwaitingInput => (
             "Awaiting Input",
-            Color::rgba(79, 57, 246, 255),
-            Color::rgba(97, 95, 255, 255),
+            crate::theme::rgba(79, 57, 246, 255),
+            crate::theme::rgba(97, 95, 255, 255),
         ),
         Activity::Working => (
             "Working",
-            Color::rgba(0, 132, 209, 255),
-            Color::rgba(0, 166, 244, 255),
+            crate::theme::rgba(0, 132, 209, 255),
+            crate::theme::rgba(0, 166, 244, 255),
         ),
         Activity::Completed => (
             "Completed",
-            Color::rgba(0, 153, 102, 255),
-            Color::rgba(0, 188, 125, 255),
+            crate::theme::rgba(0, 153, 102, 255),
+            crate::theme::rgba(0, 188, 125, 255),
         ),
         Activity::Failed => (
             "Failed",
-            Color::rgba(231, 0, 11, 255),
-            Color::rgba(251, 44, 54, 255),
+            crate::theme::rgba(231, 0, 11, 255),
+            crate::theme::rgba(251, 44, 54, 255),
         ),
     }
 }
@@ -782,7 +803,7 @@ fn activity_mark(activity: Activity) -> Widget {
 fn centered(text: &str, size: f32, weight: FontWeight) -> Widget {
     Container::new()
         .alignment(Alignment::CENTER)
-        .child(label(text, size, weight, INK))
+        .child(label(text, size, weight, ink_color()))
         .into()
 }
 
@@ -805,12 +826,12 @@ fn offline_composer(title: &str, draft: OfflineDraft) -> Widget {
     rows.extend([
         EditableText::new(draft.input)
             .placeholder("Ask anything")
-            .style(TextStyle::new().font_size(14.0).color(INK))
+            .style(TextStyle::new().font_size(14.0).color(ink_color()))
             .into(),
         crate::provider_settings::action("Send", move || (draft.send)(control.text())),
     ]);
     if let Some(error) = draft.error {
-        rows.push(label(&error, 14.0, FontWeight::W400, MUTED));
+        rows.push(label(&error, 14.0, FontWeight::W400, muted_color()));
     }
     Column::new(rows)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -883,6 +904,7 @@ fn transcript(
                     exchange: index,
                     root,
                     clipboard: &pane.clipboard,
+                    tools: pane.menus.preferences.get().tool_call_visibility,
                 };
                 let rows =
                     crate::agent_timeline::rows(&context, activity, &pane.view, index == last);
@@ -925,12 +947,12 @@ fn transcript(
         let mut rows = rows;
         let control = draft.input.clone();
         if let Some(error) = draft.error {
-            rows.push(label(&error, 14.0, FontWeight::W400, MUTED));
+            rows.push(label(&error, 14.0, FontWeight::W400, muted_color()));
         }
         rows.extend([
             EditableText::new(draft.input)
                 .placeholder("Follow up")
-                .style(TextStyle::new().font_size(14.0).color(INK))
+                .style(TextStyle::new().font_size(14.0).color(ink_color()))
                 .into(),
             crate::provider_settings::action("Send follow-up", move || {
                 (draft.send)(control.text())
@@ -954,7 +976,7 @@ fn queued_message(
     lane_width: f32,
 ) -> Widget {
     let chat = chat.clone();
-    let remove = Button::with_child("Remove queued message", icon("x", 14.0, MUTED))
+    let remove = Button::with_child("Remove queued message", icon("x", 14.0, muted_color()))
         .style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
@@ -971,7 +993,7 @@ fn queued_message(
                 user_message(text, lane_width, None),
                 Row::new([
                     Widget::from(Spacer::new()),
-                    label("Queued", 12.0, FontWeight::W400, MUTED),
+                    label("Queued", 12.0, FontWeight::W400, muted_color()),
                     remove.into(),
                 ])
                 .spacing(4.0)
@@ -985,8 +1007,12 @@ fn queued_message(
         .into()
 }
 
-const USER_MESSAGE_SURFACE: Color = Color::rgba(235, 235, 237, 255);
-const ASSISTANT_MESSAGE_INK: Color = Color::rgba(24, 24, 27, 230);
+fn user_message_surface_color() -> Color {
+    crate::theme::rgba(235, 235, 237, 255)
+}
+fn assistant_message_ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 230)
+}
 const ASSISTANT_PARAGRAPH_GAP: f32 = 10.4;
 
 fn message_style(color: Color) -> TextStyle {
@@ -1001,7 +1027,7 @@ fn assistant_message(body: &str, active: Option<&Jump>) -> Widget {
     // TimelineAssistantRows.tsx: px-1 py-0.5. The plain ChatMarkdown root
     // uses the interface font, text-sm / leading-relaxed and 90% foreground
     // at default contrast. No background on the assistant's message.
-    let style = message_style(ASSISTANT_MESSAGE_INK);
+    let style = message_style(assistant_message_ink_color());
     let child = match (crate::assistant_markdown::project(body), active) {
         (Some(paragraphs), jump) => {
             let occurrence = jump.and_then(Jump::occurrence);
@@ -1041,7 +1067,7 @@ fn assistant_message(body: &str, active: Option<&Jump>) -> Widget {
 fn user_message(body: &str, lane_width: f32, active: Option<&Jump>) -> Widget {
     // Pinned TimelineUserMessageRow.tsx plain text path: max-w-[80%],
     // rounded-2xl, p-3 and bg-message. Folded/attachment variants are separate.
-    let style = message_style(Color::rgba(24, 24, 27, 255));
+    let style = message_style(crate::theme::rgba(24, 24, 27, 255));
     let child = match active {
         Some(jump) => marked_message(body, style, jump),
         None => Text::new(body).style(style).soft_wrap(true).into(),
@@ -1050,7 +1076,7 @@ fn user_message(body: &str, lane_width: f32, active: Option<&Jump>) -> Widget {
         .padding(EdgeInsets::all(12.0))
         .decoration(
             BoxDecoration::new()
-                .color(USER_MESSAGE_SURFACE)
+                .color(user_message_surface_color())
                 .border_radius(BorderRadius::circular(16.0)),
         )
         .child(child)
@@ -1124,7 +1150,7 @@ fn saved_user_bubbles_fit_content_and_wrap_at_the_source_width() {
             PaintCommand::RRect {
                 rrect,
                 brush: Brush::Solid(color),
-            } if *color == USER_MESSAGE_SURFACE => {
+            } if *color == user_message_surface_color() => {
                 let pos = transforms
                     .last()
                     .unwrap()
@@ -1170,7 +1196,7 @@ fn saved_assistant_reply_paints_left_inset_and_relaxed_lines_without_a_bubble() 
                 transforms.pop();
             }
             PaintCommand::RRect { .. } => panic!("assistant text must not paint a bubble"),
-            PaintCommand::GlyphRun { run, color } if *color == ASSISTANT_MESSAGE_INK => {
+            PaintCommand::GlyphRun { run, color } if *color == assistant_message_ink_color() => {
                 let origin = transforms.last().unwrap().transform_point(run.origin);
                 assert!((origin.x - 4.0).abs() < 1.0);
                 for glyph in run.glyphs.iter() {

@@ -11,14 +11,30 @@ use incular::{
 };
 use std::time::Duration;
 
-pub(crate) const PAGE: Color = Color::rgba(252, 252, 252, 255);
-pub(crate) const SIDEBAR: Color = Color::rgba(249, 249, 249, 255);
-pub(crate) const RULE: Color = Color::rgba(228, 228, 231, 255);
-pub(crate) const INK: Color = Color::rgba(38, 38, 38, 255);
-pub(crate) const MUTED: Color = Color::rgba(113, 113, 122, 255);
-const FAINT: Color = Color::rgba(161, 161, 170, 255);
-const BLUE: Color = Color::rgba(27, 78, 216, 255);
-pub(crate) const WHITE: Color = Color::rgba(255, 255, 255, 255);
+pub(crate) fn page_color() -> Color {
+    crate::theme::rgba(252, 252, 252, 255)
+}
+pub(crate) fn sidebar_color() -> Color {
+    crate::theme::rgba(249, 249, 249, 255)
+}
+pub(crate) fn rule_color() -> Color {
+    crate::theme::rgba(228, 228, 231, 255)
+}
+pub(crate) fn ink_color() -> Color {
+    crate::theme::rgba(38, 38, 38, 255)
+}
+pub(crate) fn muted_color() -> Color {
+    crate::theme::rgba(113, 113, 122, 255)
+}
+fn faint_color() -> Color {
+    crate::theme::rgba(161, 161, 170, 255)
+}
+fn blue_color() -> Color {
+    crate::theme::rgba(27, 78, 216, 255)
+}
+pub(crate) fn white_color() -> Color {
+    crate::theme::rgba(255, 255, 255, 255)
+}
 
 pub fn view(
     sidebar_open: bool,
@@ -31,8 +47,8 @@ pub fn view(
         "Add project",
         116.0,
         28.0,
-        BLUE,
-        WHITE,
+        blue_color(),
+        Color::WHITE,
         open_project.clone(),
     )];
     if scratch_available {
@@ -45,16 +61,21 @@ pub fn view(
                     16.0,
                     "Start without a project",
                     14.0,
-                    INK,
+                    ink_color(),
                 ),
             )
-            .style(style(28.0, WHITE, INK).fixed_size(Size::new(186.0, 28.0)))
+            .style(style(28.0, white_color(), ink_color()).fixed_size(Size::new(186.0, 28.0)))
             .on_click(open_scratch)
             .into(),
         );
     }
     let hero = Column::new(vec![
-        label("What should we work on?", 30.0, FontWeight::W600, INK),
+        label(
+            "What should we work on?",
+            30.0,
+            FontWeight::W600,
+            ink_color(),
+        ),
         space(4.0),
         label(
             if scratch_available {
@@ -64,7 +85,7 @@ pub fn view(
             },
             14.0,
             FontWeight::W400,
-            MUTED,
+            muted_color(),
         ),
         space(24.0),
         Row::new(buttons)
@@ -90,10 +111,10 @@ pub fn view(
         sidebar,
         Container::new()
             .width(if sidebar_open { 1.0 } else { 0.0 })
-            .color(RULE)
+            .color(rule_color())
             .into(),
         Expanded::new(
-            Container::new().color(PAGE).child(
+            Container::new().color(page_color()).child(
                 Column::new(vec![
                     space(40.0),
                     Expanded::new(Container::new().alignment(Alignment::CENTER).child(hero)).into(),
@@ -132,7 +153,7 @@ pub(crate) fn sidebar(
                 crate::typography::interface()
                     .font_size(14.0)
                     .font_weight(FontWeight::W500)
-                    .color(INK),
+                    .color(ink_color()),
             )
             .max_lines(Some(1))
             .overflow(TextOverflow::Ellipsis)
@@ -150,18 +171,18 @@ pub(crate) fn sidebar(
             )
             .into()
     } else {
-        label(empty_caption, 12.0, FontWeight::W400, FAINT)
+        label(empty_caption, 12.0, FontWeight::W400, faint_color())
     };
     let (action, header_add) = match open_project {
         Some(callback) if new_thread.is_some() && project.is_some() => (
             None,
             Some(
-                Button::with_child("Add project", icon("folder-plus", 16.0, MUTED))
+                Button::with_child("Add project", icon("folder-plus", 16.0, muted_color()))
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
                             .fixed_size(Size::new(28.0, 28.0))
-                            .background(SIDEBAR),
+                            .background(sidebar_color()),
                     )
                     .on_click(callback)
                     .into(),
@@ -178,18 +199,21 @@ pub(crate) fn sidebar(
                 .child(field),
         )
     } else {
-        line(icon_label("search", 16.0, "Search", 14.0, MUTED), 48.0)
+        line(
+            icon_label("search", 16.0, "Search", 14.0, muted_color()),
+            48.0,
+        )
     };
     let search = if let Some(callback) = new_thread {
         let mut controls = vec![Widget::from(Expanded::new(search_field))];
         controls.extend(header_add);
         controls.extend([
-            Button::with_child("New thread", icon("square-pen", 16.0, MUTED))
+            Button::with_child("New thread", icon("square-pen", 16.0, muted_color()))
                 .style(
                     ButtonStyle::new()
                         .variant(ButtonVariant::Ghost)
                         .fixed_size(Size::new(28.0, 28.0))
-                        .background(SIDEBAR),
+                        .background(sidebar_color()),
                 )
                 .on_click(callback)
                 .into(),
@@ -207,15 +231,15 @@ pub(crate) fn sidebar(
     );
     Container::new()
         .width(255.0)
-        .color(SIDEBAR)
+        .color(sidebar_color())
         .child(Column::new(vec![
             line(
                 Row::new(vec![
                     SizedBox::new().width(36.0).into(),
-                    label("Butler", 14.0, FontWeight::W500, INK),
+                    label("Butler", 14.0, FontWeight::W500, ink_color()),
                     SizedBox::new().width(8.0).into(),
-                    toolbar_glyph("arrow-left", 14.0, FAINT),
-                    toolbar_glyph("arrow-right", 14.0, FAINT),
+                    toolbar_glyph("arrow-left", 14.0, faint_color()),
+                    toolbar_glyph("arrow-right", 14.0, faint_color()),
                 ])
                 .main_axis_size(MainAxisSize::Min)
                 .into(),
@@ -234,16 +258,16 @@ pub(crate) fn sidebar(
             .into(),
             line(
                 Row::new(vec![
-                    Button::with_child("Settings", icon("settings", 16.0, MUTED))
+                    Button::with_child("Settings", icon("settings", 16.0, muted_color()))
                         .style(
                             ButtonStyle::new()
                                 .variant(ButtonVariant::Ghost)
                                 .fixed_size(Size::new(28.0, 28.0))
-                                .background(SIDEBAR),
+                                .background(sidebar_color()),
                         )
                         .on_click(open_settings)
                         .into(),
-                    toolbar_glyph("chart-no-axes-column", 16.0, MUTED),
+                    toolbar_glyph("chart-no-axes-column", 16.0, muted_color()),
                     footer_notice,
                 ])
                 .main_axis_size(MainAxisSize::Min)
@@ -304,9 +328,9 @@ fn sidebar_project_button(click: impl Fn() + 'static) -> Widget {
         let appearance = observed.state();
         let _ = observed.take_ink_events();
         let foreground = if appearance.hovered {
-            Color::rgba(24, 24, 27, 255)
+            crate::theme::rgba(24, 24, 27, 255)
         } else {
-            MUTED
+            muted_color()
         };
         Container::new()
             // The source's -2 px lateral icon margins reduce left padding
@@ -315,11 +339,11 @@ fn sidebar_project_button(click: impl Fn() + 'static) -> Widget {
             .decoration(
                 BoxDecoration::new()
                     .color(if appearance.hovered {
-                        PAGE
+                        page_color()
                     } else {
                         Color::TRANSPARENT
                     })
-                    .border(Border::new(1.0, RULE))
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(6.0)),
             )
             .child(

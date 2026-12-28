@@ -1,0 +1,419 @@
+//! The settings pages whose values live in `settings.json`: Appearance, Chat
+//! and notifications. Reference: T3 Code v0.1.11 SettingsPanels.tsx,
+//! AppearanceSettingsPanel.tsx and settingsLayout.tsx.
+
+use crate::{
+    empty_workspace::{muted_color, rule_color},
+    popover,
+    provider_settings::settings_switch,
+    settings_icons::icon,
+    typography,
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
+use butler::{
+    profile::Profile,
+    settings::{Choice, ColorScheme, Settings},
+};
+use incular::{prelude::*, widgets::MenuController};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+fn ink_color() -> Color {
+    crate::theme::rgba(24, 24, 27, 255)
+}
+
+#[derive(Clone)]
+pub struct Preferences {
+    profile: Option<Profile>,
+    current: Signal<Rc<Settings>>,
+    error: Signal<Option<String>>,
+    menus: Rc<RefCell<HashMap<&'static str, MenuController>>>,
+}
+
+impl Preferences {
+    pub fn new(profile: Option<Profile>) -> Self {
+        let mut error = None;
+        let current = match profile.as_ref().map(Profile::settings) {
+            Some(Ok(settings)) => settings,
+            Some(Err(cause)) => {
+                error = Some(format!("Could not load settings: {cause}"));
+                Settings::default()
+            }
+            None => Settings::default(),
+        };
+        Self {
+            profile,
+            current: Signal::new(Rc::new(current)),
+            error: Signal::new(error),
+            menus: Rc::default(),
+        }
+    }
+
+    pub fn get(&self) -> Rc<Settings> {
+        self.current.get()
+    }
+
+    /// Change the settings on disk first, then what is on screen.
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) {
+        let result = match &self.profile {
+            Some(profile) => profile.update_settings(change),
+            None => {
+                let mut settings = (*self.current.get()).clone();
+                change(&mut settings);
+                Ok(settings)
+            }
+        };
+        match result {
+            Ok(settings) => {
+                self.error.set(None);
+                self.current.set(Rc::new(settings));
+            }
+            Err(error) => {
+                self.error
+                    .set(Some(format!("Could not save settings: {error}")));
+            }
+        }
+    }
+
+    pub fn dark(&self, system: Brightness) -> bool {
+        match self.get().color_scheme {
+            ColorScheme::System => system == Brightness::Dark,
+            ColorScheme::Light => false,
+            ColorScheme::Dark => true,
+        }
+    }
+
+    pub fn appearance(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![
+                (
+                    "Colors & themes",
+                    vec![self.select(
+                        "Color scheme",
+                        "Follow the system, or always use light or dark colors.",
+                        |settings| &mut settings.color_scheme,
+                    )],
+                ),
+                (
+                    "Interface",
+                    vec![
+                        self.select(
+                            "Chat width",
+                            "Set how wide messages and the composer can grow on large screens.",
+                            |settings| &mut settings.chat_width,
+                        ),
+                        self.switch(
+                            "Word wrap",
+                            "Wrap long lines in code blocks by default.",
+                            |settings| &mut settings.word_wrap,
+                        ),
+                    ],
+                ),
+            ],
+        )
+    }
+
+    pub fn chat(&self, compact: bool) -> Widget {
+        const FOLLOW_UPS: &str = if cfg!(target_os = "macos") {
+            "Queue follow-ups while the agent runs or steer the current run. Press ⌘ + Enter to do the opposite for one message."
+        } else {
+            "Queue follow-ups while the agent runs or steer the current run. Press Ctrl + Enter to do the opposite for one message."
+        };
+        self.page(
+            compact,
+            vec![
+                (
+                    "Composer",
+                    vec![
+                        self.select(
+                            "Send shortcut",
+                            "Choose when Enter sends a prompt or inserts a new line",
+                            |settings| &mut settings.send_shortcut,
+                        ),
+                        self.switch(
+                            "Show skills in slash menu",
+                            "Also include skills in the / command menu. Skills always appear when you type $.",
+                            |settings| &mut settings.show_skills_in_slash_menu,
+                        ),
+                    ],
+                ),
+                (
+                    "Follow-ups",
+                    vec![self.select("Follow-up behavior", FOLLOW_UPS, |settings| {
+                        &mut settings.follow_up_behavior
+                    })],
+                ),
+                (
+                    "Activity",
+                    vec![self.select(
+                        "Tool calls in chat",
+                        "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+                        |settings| &mut settings.tool_call_visibility,
+                    )],
+                ),
+            ],
+        )
+    }
+
+    pub fn notifications(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![(
+                "Notifications",
+                vec![self.select(
+                    "Thread notifications",
+                    "System alerts when a thread finishes, fails, or needs input or approval. Applies while Butler is open.",
+                    |settings| &mut settings.notification_mode,
+                )],
+            )],
+        )
+    }
+
+    fn page(&self, compact: bool, sections: Vec<(&str, Vec<SettingsRow>)>) -> Widget {
+        let inset = if compact { 12.0 } else { 16.0 };
+        let mut parts: Vec<Widget> = self
+            .error
+            .get()
+            .map(|error| {
+                words(
+                    &error,
+                    13.0,
+                    FontWeight::W400,
+                    crate::ui::destructive_color(),
+                )
+            })
+            .into_iter()
+            .collect();
+        parts.extend(sections.into_iter().map(|(title, rows)| {
+            let mut card: Vec<Widget> = Vec::new();
+            for row in rows {
+                if !card.is_empty() {
+                    card.push(
+                        Container::new()
+                            .height(1.0)
+                            .color(Color {
+                                alpha: 128,
+                                ..rule_color()
+                            })
+                            .into(),
+                    );
+                }
+                card.push(row.view(inset));
+            }
+            Column::new([
+                Widget::from(
+                    Container::new()
+                        .height(28.0)
+                        .padding(EdgeInsets::symmetric(inset, 0.0))
+                        .alignment(Alignment::CENTER_LEFT)
+                        .child(words(title, 16.0, FontWeight::W600, ink_color())),
+                ),
+                Container::new()
+                    .decoration(
+                        BoxDecoration::new()
+                            .color(crate::theme::white())
+                            .border(Border::new(1.0, rule_color()))
+                            .border_radius(BorderRadius::circular(12.0)),
+                    )
+                    .child(
+                        Column::new(card)
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    )
+                    .into(),
+            ])
+            .spacing(8.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+        }));
+        Column::new(parts)
+            .spacing(32.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+    }
+
+    fn row<T: PartialEq + Copy + 'static>(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        field: fn(&mut Settings) -> &mut T,
+        control: Widget,
+    ) -> SettingsRow {
+        let standard = *field(&mut Settings::default());
+        let changed = *field(&mut (*self.get()).clone()) != standard;
+        let preferences = self.clone();
+        SettingsRow {
+            title,
+            description,
+            reset: changed.then(|| {
+                let reset: Rc<dyn Fn()> = Rc::new(move || {
+                    preferences.update(|settings| *field(settings) = standard);
+                });
+                reset
+            }),
+            control,
+        }
+    }
+
+    fn switch(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        field: fn(&mut Settings) -> &mut bool,
+    ) -> SettingsRow {
+        let on = *field(&mut (*self.get()).clone());
+        let preferences = self.clone();
+        let control = settings_switch(title.to_owned(), on, false, true, move || {
+            preferences.update(|settings| *field(settings) = !on);
+        });
+        self.row(title, description, field, control)
+    }
+
+    fn select<T: Choice>(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        field: fn(&mut Settings) -> &mut T,
+    ) -> SettingsRow {
+        let current = *field(&mut (*self.get()).clone());
+        let menu = self.menus.borrow_mut().entry(title).or_default().clone();
+        let trigger = Button::with_child(
+            format!("{title}: {}", current.label()),
+            Row::new([
+                words(current.label(), 14.0, FontWeight::W400, ink_color()),
+                icon("chevron-down", 14.0, muted_color()),
+            ])
+            .spacing(8.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .height(28.0)
+                .border_radius(8.0)
+                .padding(EdgeInsets::symmetric(10.0, 0.0)),
+        )
+        .on_click(popover::toggle(&menu));
+        let close = menu.clone();
+        let preferences = self.clone();
+        let control = popover::panel(
+            &menu,
+            Size::new(260.0, 8.0 + 32.0 * T::ALL.len() as f32),
+            trigger.into(),
+            move || {
+                let rows = T::ALL.iter().map(|&option| {
+                    let (close, preferences) = (close.clone(), preferences.clone());
+                    let mut line = vec![Widget::from(Expanded::new(words(
+                        option.label(),
+                        14.0,
+                        FontWeight::W400,
+                        ink_color(),
+                    )))];
+                    if option == current {
+                        line.push(icon("check", 14.0, ink_color()));
+                    }
+                    Button::with_child(
+                        option.label(),
+                        Row::new(line)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
+                            .into(),
+                    )
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .background(Color::TRANSPARENT)
+                            .height(32.0)
+                            .border_radius(6.0)
+                            .padding(EdgeInsets::symmetric(8.0, 0.0)),
+                    )
+                    .on_click(move || {
+                        close.close();
+                        preferences.update(|settings| *field(settings) = option);
+                    })
+                    .into()
+                });
+                Container::new()
+                    .padding(EdgeInsets::all(4.0))
+                    .child(
+                        Column::new(rows.collect::<Vec<Widget>>())
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    )
+                    .into()
+            },
+        );
+        self.row(title, description, field, control)
+    }
+}
+
+struct SettingsRow {
+    title: &'static str,
+    description: &'static str,
+    reset: Option<Rc<dyn Fn()>>,
+    control: Widget,
+}
+
+impl SettingsRow {
+    fn view(self, inset: f32) -> Widget {
+        let mut heading = vec![words(self.title, 14.0, FontWeight::W500, ink_color())];
+        if let Some(reset) = self.reset {
+            heading.push(
+                Button::with_child(
+                    format!("Reset {} to default", self.title.to_lowercase()),
+                    icon("undo-2", 12.0, muted_color()),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .background(Color::TRANSPARENT)
+                        .fixed_size(Size::new(20.0, 20.0))
+                        .padding(EdgeInsets::ZERO),
+                )
+                .on_click(move || reset())
+                .into(),
+            );
+        }
+        let copy = Column::new([
+            Row::new(heading)
+                .spacing(6.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            words(self.description, 12.0, FontWeight::W400, muted_color()),
+        ])
+        .spacing(4.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Start);
+        let control = self.control;
+        Container::new()
+            .padding(EdgeInsets::symmetric(inset, 12.0))
+            .child(LayoutBuilder::new(move |_, constraints| {
+                if constraints.max_width() >= 512.0 {
+                    Row::new([Widget::from(Expanded::new(copy.clone())), control.clone()])
+                        .spacing(32.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .into()
+                } else {
+                    Column::new([Widget::from(copy.clone()), control.clone()])
+                        .spacing(12.0)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start)
+                        .into()
+                }
+            }))
+            .into()
+    }
+}
+
+fn words(value: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
+    Text::new(value)
+        .style(
+            typography::interface()
+                .font_size(size)
+                .line_height_absolute(size * 1.45)
+                .font_weight(weight)
+                .color(color),
+        )
+        .into()
+}

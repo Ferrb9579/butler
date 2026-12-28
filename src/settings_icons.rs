@@ -150,7 +150,7 @@ fn paint_pierre_layers(
         let [red, green, blue] = layer
             .fixed_rgb
             .map_or([tint.red, tint.green, tint.blue], |[light, _dark]| light);
-        let color = Color::rgba(red, green, blue, alpha);
+        let color = crate::theme::rgba(red, green, blue, alpha);
         let brush = if let Some([x1, y1, x2, y2]) = layer.fade {
             Brush::LinearGradient(LinearGradient::new(
                 Offset::new(x1, y1),
@@ -159,7 +159,7 @@ fn paint_pierre_layers(
                     GradientStop { offset: 0.0, color },
                     GradientStop {
                         offset: 1.0,
-                        color: Color::rgba(red, green, blue, 0),
+                        color: crate::theme::rgba(red, green, blue, 0),
                     },
                 ]),
             ))
@@ -253,7 +253,9 @@ fn resolved_file_icon(
     let palette = token.and_then(pierre_tree::tone).or_else(|| {
         preview_tab.then(|| pierre_tree::tone("default").expect("reference default color"))
     });
-    let color = palette.map_or(tint, |([r, g, b], _)| Color::rgba(r, g, b, tint.alpha));
+    let color = palette.map_or(tint, |([r, g, b], _)| {
+        crate::theme::rgba(r, g, b, tint.alpha)
+    });
     (kind, color)
 }
 
@@ -280,11 +282,11 @@ pub fn markdown_file_chip_artwork(file: &std::path::Path, size: f32) -> (Widget,
         "t3-slides" => [155, 79, 0],
         "t3-epub" => [107, 81, 187],
         _ => {
-            let ink = Color::rgba(0, 109, 128, 255);
+            let ink = crate::theme::rgba(0, 109, 128, 255);
             return (file_preview_tab_icon(file, size, ink), ink);
         }
     };
-    let ink = Color::rgba(rgb[0], rgb[1], rgb[2], 255);
+    let ink = crate::theme::rgba(rgb[0], rgb[1], rgb[2], 255);
     (paint_tree_icon(kind, size, ink, false), ink)
 }
 

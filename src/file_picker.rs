@@ -1,7 +1,7 @@
 //! In-app file picker and bounded local file pane for a local project.
 //! T3 v0.1.11: ProjectFilePicker.tsx and FilePreviewPanel.tsx.
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE, RULE, label, space},
+    empty_workspace::{ink_color, label, muted_color, page_color, rule_color, space},
     file_resize::{Bounds, Separator},
     settings_icons::{file_preview_tab_icon, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -170,7 +170,11 @@ struct TabDragChrome {
 
 impl TabDragChrome {
     fn paint(&self, hovered: bool) -> Widget {
-        let foreground = if self.active { INK } else { MUTED };
+        let foreground = if self.active {
+            ink_color()
+        } else {
+            muted_color()
+        };
         let graphic = if hovered {
             icon("x", 12.0, foreground)
         } else {
@@ -181,7 +185,7 @@ impl TabDragChrome {
             .child(preview_label(
                 &self.caption,
                 12.0,
-                if hovered { INK } else { foreground },
+                if hovered { ink_color() } else { foreground },
             ));
         let row: Widget = Row::new([
             Widget::from(
@@ -203,9 +207,9 @@ impl TabDragChrome {
 
 fn panel_tab_fill(active: bool, hovered: bool) -> Color {
     if active {
-        Color::rgba(244, 244, 245, 255)
+        crate::theme::rgba(244, 244, 245, 255)
     } else if hovered {
-        Color::rgba(244, 244, 245, 153)
+        crate::theme::rgba(244, 244, 245, 153)
     } else {
         Color::TRANSPARENT
     }
@@ -1683,7 +1687,7 @@ impl Files {
             presentation.as_ref(),
         )?;
         let panel: Widget = Row::new([
-            Widget::from(Container::new().width(1.0).color(RULE)),
+            Widget::from(Container::new().width(1.0).color(rule_color())),
             Expanded::new(panel).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1784,7 +1788,7 @@ impl Files {
                     && file
                         .folder_trail()
                         .is_some_and(|trail| trail.as_os_str().is_empty());
-                let foreground = if active { INK } else { MUTED };
+                let foreground = if active { ink_color() } else { muted_color() };
                 let graphic = if root_files_tab {
                     icon("files", 12.0, foreground)
                 } else if folder {
@@ -1847,7 +1851,11 @@ impl Files {
                         "Close Diff tab".into(),
                         "Diff tab".into(),
                     ),
-                    icon("file-diff", 12.0, if active { INK } else { MUTED }),
+                    icon(
+                        "file-diff",
+                        12.0,
+                        if active { ink_color() } else { muted_color() },
+                    ),
                     move || {
                         tab_focus.leave_add_trigger(&path, Some(thread));
                         tab_focus.deactivate_terminal(&path, thread);
@@ -1872,7 +1880,11 @@ impl Files {
                         key,
                         caption: "Diff".to_owned(),
                         active,
-                        icon: icon("file-diff", 12.0, if active { INK } else { MUTED }),
+                        icon: icon(
+                            "file-diff",
+                            12.0,
+                            if active { ink_color() } else { muted_color() },
+                        ),
                     });
                     child
                 };
@@ -1899,7 +1911,11 @@ impl Files {
                             format!("Close {caption}"),
                             format!("{caption} tab"),
                         ),
-                        icon("square-terminal", 12.0, if focused { INK } else { MUTED }),
+                        icon(
+                            "square-terminal",
+                            12.0,
+                            if focused { ink_color() } else { muted_color() },
+                        ),
                         move || {
                             activate.show_tab(&select_scope, key);
                         },
@@ -2007,7 +2023,7 @@ impl Files {
             folder && active.key.path.as_os_str().is_empty() && trail.as_os_str().is_empty();
         let state = self.clone();
         let close_key = active.key.clone();
-        let close = Button::with_child("Close file preview", icon("x", 14.0, MUTED))
+        let close = Button::with_child("Close file preview", icon("x", 14.0, muted_color()))
             .style(
                 ButtonStyle::new()
                     .variant(ButtonVariant::Ghost)
@@ -2025,7 +2041,7 @@ impl Files {
         }
         let tab = Container::new()
             .height(40.0)
-            .color(PAGE)
+            .color(page_color())
             .padding(EdgeInsets::only(
                 if has_root_files_tab { 8.0 } else { 10.0 },
                 0.0,
@@ -2113,7 +2129,11 @@ impl Files {
                     } else {
                         "Show rendered markdown"
                     },
-                    icon(if rendered { "code-xml" } else { "eye" }, 14.0, MUTED),
+                    icon(
+                        if rendered { "code-xml" } else { "eye" },
+                        14.0,
+                        muted_color(),
+                    ),
                 )
                 .style(
                     ButtonStyle::new()
@@ -2121,7 +2141,7 @@ impl Files {
                         .fixed_size(Size::new(28.0, 28.0))
                         .padding(EdgeInsets::ZERO)
                         .background(if rendered {
-                            Color::rgba(244, 244, 245, 255)
+                            crate::theme::rgba(244, 244, 245, 255)
                         } else {
                             Color::TRANSPARENT
                         }),
@@ -2146,7 +2166,7 @@ impl Files {
                 } else {
                     "Enable word wrap"
                 },
-                icon("text-wrap", 14.0, MUTED),
+                icon("text-wrap", 14.0, muted_color()),
             )
             .style(
                 ButtonStyle::new()
@@ -2154,7 +2174,7 @@ impl Files {
                     .fixed_size(Size::new(28.0, 28.0))
                     .padding(EdgeInsets::ZERO)
                     .background(if wrap {
-                        Color::rgba(244, 244, 245, 255)
+                        crate::theme::rgba(244, 244, 245, 255)
                     } else {
                         Color::TRANSPARENT
                     }),
@@ -2188,7 +2208,7 @@ impl Files {
                                     } else {
                                         "Show file explorer"
                                     },
-                                    icon("folder-tree", 14.0, MUTED),
+                                    icon("folder-tree", 14.0, muted_color()),
                                 )
                                 .style(
                                     ButtonStyle::new()
@@ -2196,7 +2216,7 @@ impl Files {
                                         .fixed_size(Size::new(28.0, 28.0))
                                         .padding(EdgeInsets::ZERO)
                                         .background(if visible {
-                                            Color::rgba(244, 244, 245, 255)
+                                            crate::theme::rgba(244, 244, 245, 255)
                                         } else {
                                             Color::TRANSPARENT
                                         }),
@@ -2335,7 +2355,12 @@ impl Files {
                     );
                     if preview.truncated {
                         Column::new([
-                            label("Showing the first 1 MiB", 12.0, FontWeight::W500, MUTED),
+                            label(
+                                "Showing the first 1 MiB",
+                                12.0,
+                                FontWeight::W500,
+                                muted_color(),
+                            ),
                             Expanded::new(content).into(),
                         ])
                         .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -2454,7 +2479,7 @@ impl Files {
                     Widget::from(Expanded::new(body)),
                     Container::new()
                         .width(1.0)
-                        .color(Color::rgba(238, 238, 240, 255))
+                        .color(crate::theme::rgba(238, 238, 240, 255))
                         .into(),
                     Container::new()
                         .width(explorer_width - 1.0)
@@ -2483,7 +2508,7 @@ impl Files {
         rows.push(Expanded::new(contents).into());
         Some(
             Container::new()
-                .color(PAGE)
+                .color(page_color())
                 .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch))
                 .into(),
         )
@@ -2547,7 +2572,7 @@ impl Files {
         };
         let glyph = Builder::new(move |_| {
             let ink = if show_trigger_focus.get() {
-                Color::rgba(27, 78, 216, 255)
+                crate::theme::rgba(27, 78, 216, 255)
             } else {
                 Color::TRANSPARENT
             };
@@ -2562,7 +2587,7 @@ impl Files {
                         .border(Border::new(2.0, ink))
                         .border_radius(BorderRadius::circular(6.0)),
                 )
-                .child(icon("plus", 14.0, MUTED))
+                .child(icon("plus", 14.0, muted_color()))
                 .into()
         });
         let trigger = Button::with_child("Add panel surface", glyph.into())
@@ -2645,9 +2670,13 @@ impl Files {
                 Button::with_child(
                     title,
                     Row::new([
-                        icon(glyph, 16.0, Color::rgba(113, 113, 122, 204)),
-                        Expanded::new(preview_label(title, 14.0, Color::rgba(24, 24, 27, 255)))
-                            .into(),
+                        icon(glyph, 16.0, crate::theme::rgba(113, 113, 122, 204)),
+                        Expanded::new(preview_label(
+                            title,
+                            14.0,
+                            crate::theme::rgba(24, 24, 27, 255),
+                        ))
+                        .into(),
                         Text::new(shortcut)
                             .style(
                                 crate::typography::interface()
@@ -2655,7 +2684,7 @@ impl Files {
                                     .line_height_absolute(16.0)
                                     .font_weight(FontWeight::W500)
                                     .letter_spacing(1.2)
-                                    .color(MUTED),
+                                    .color(muted_color()),
                             )
                             .into(),
                     ])
@@ -2781,8 +2810,8 @@ impl Files {
                 .height(height)
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(255, 255, 255, 213))
-                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                        .color(crate::theme::rgba(255, 255, 255, 213))
+                        .border(Border::new(1.0, crate::theme::rgba(24, 24, 27, 26)))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .padding(EdgeInsets::all(4.0))
@@ -3245,7 +3274,7 @@ impl Files {
                                     .border_radius(4.0)
                                     .alignment(Alignment::CENTER_LEFT)
                                     .background(if enabled && highlighted == Some(index) {
-                                        Color::rgba(244, 244, 245, 255)
+                                        crate::theme::rgba(244, 244, 245, 255)
                                     } else {
                                         Color::TRANSPARENT
                                     }),
@@ -3317,9 +3346,9 @@ impl Files {
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::WHITE)
+                        .color(crate::theme::white())
                         .border_radius(BorderRadius::circular(8.0))
-                        .border(Border::new(1.0, RULE)),
+                        .border(Border::new(1.0, rule_color())),
                 )
                 .child(content);
             let outside = dismiss.clone();
@@ -3363,7 +3392,7 @@ impl Files {
         close_action: impl Fn() + 'static,
     ) -> Widget {
         let (caption, select_label, close_label, container_label) = labels;
-        let foreground = if active { INK } else { MUTED };
+        let foreground = if active { ink_color() } else { muted_color() };
         let tab_hover = Signal::new(false);
         let close_focus = Signal::new(false);
         let hover_icon = tab_hover.clone();
@@ -3398,7 +3427,11 @@ impl Files {
                 preview_label(
                     &caption,
                     12.0,
-                    if hover_title.get() { INK } else { foreground },
+                    if hover_title.get() {
+                        ink_color()
+                    } else {
+                        foreground
+                    },
                 )
             }
         });
@@ -3460,7 +3493,7 @@ impl Files {
              -> Widget {
                 let state = controls.clone();
                 let target = target.clone();
-                Button::with_child(label_name, icon(name, 14.0, MUTED))
+                Button::with_child(label_name, icon(name, 14.0, muted_color()))
                     .style(
                         ButtonStyle::new()
                             .variant(ButtonVariant::Ghost)
@@ -3484,7 +3517,8 @@ impl Files {
                 .padding(EdgeInsets::symmetric(12.0, 0.0))
                 .child(
                     Row::new(vec![
-                        Expanded::new(label(&size_label, 12.0, FontWeight::W400, MUTED)).into(),
+                        Expanded::new(label(&size_label, 12.0, FontWeight::W400, muted_color()))
+                            .into(),
                         change("Zoom out", "minus", Some(scale / 1.25), scale > 0.05),
                         Container::new()
                             .width(40.0)
@@ -3493,7 +3527,7 @@ impl Files {
                                 &format!("{:.0}%", scale * 100.0),
                                 12.0,
                                 FontWeight::W400,
-                                MUTED,
+                                muted_color(),
                             ))
                             .into(),
                         change("Zoom in", "plus", Some(scale * 1.25), scale < 8.0),
@@ -3592,13 +3626,13 @@ impl Files {
                 .focus_node(self.focus.clone())
                 .autofocus(true)
                 .placeholder("Search project contents…")
-                .placeholder_color(MUTED)
+                .placeholder_color(muted_color())
                 .read_only(!available)
                 .style(
                     crate::typography::interface()
                         .font_size(14.0)
                         .line_height_absolute(20.0)
-                        .color(INK),
+                        .color(ink_color()),
                 )
                 .on_changed(move |text| {
                     editor.query.set(text.to_owned());
@@ -3667,7 +3701,7 @@ impl Files {
                 let state = self.clone();
                 let button = Button::with_child(
                     caption_semantic,
-                    label(caption, 13.0, FontWeight::W500, INK),
+                    label(caption, 13.0, FontWeight::W500, ink_color()),
                 )
                 .style(
                     ButtonStyle::new()
@@ -3675,7 +3709,7 @@ impl Files {
                         .fixed_size(Size::new(28.0, 24.0))
                         .padding(EdgeInsets::ZERO)
                         .background(if active {
-                            Color::rgba(228, 228, 231, 255)
+                            crate::theme::rgba(228, 228, 231, 255)
                         } else {
                             Color::TRANSPARENT
                         }),
@@ -3695,8 +3729,8 @@ impl Files {
             .padding(EdgeInsets::symmetric(2.0, 2.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::rgba(244, 244, 245, 110))
-                    .border(Border::new(1.0, RULE))
+                    .color(crate::theme::rgba(244, 244, 245, 110))
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(
@@ -3721,7 +3755,7 @@ impl Files {
             .padding(EdgeInsets::from_ltrb(16.0, 0.0, 10.0, 0.0))
             .child(
                 Row::new(vec![
-                    icon("search", 16.0, MUTED),
+                    icon("search", 16.0, muted_color()),
                     Expanded::new(input).into(),
                     controls.into(),
                 ])
@@ -3758,7 +3792,7 @@ impl Files {
                         .height(28.0)
                         .padding(EdgeInsets::symmetric(16.0, 0.0))
                         .alignment(Alignment::CENTER_LEFT)
-                        .child(preview_label(&path.to_string_lossy(), 12.0, MUTED))
+                        .child(preview_label(&path.to_string_lossy(), 12.0, muted_color()))
                         .into(),
                     RowKind::Hit(logical) => {
                         let hit: LineMatch = source.rows[*logical].clone();
@@ -3774,7 +3808,11 @@ impl Files {
                                     .width(40.0)
                                     .alignment(Alignment::CENTER_RIGHT)
                                     .padding(EdgeInsets::from_ltrb(0.0, 0.0, 9.0, 0.0))
-                                    .child(preview_label(&hit.line.to_string(), 12.0, MUTED)),
+                                    .child(preview_label(
+                                        &hit.line.to_string(),
+                                        12.0,
+                                        muted_color(),
+                                    )),
                             ),
                             Expanded::new(excerpt).into(),
                         ])
@@ -3786,7 +3824,7 @@ impl Files {
                                 .decoration(
                                     BoxDecoration::new()
                                         .color(if selected == Some(*logical) {
-                                            Color::rgba(244, 244, 245, 255)
+                                            crate::theme::rgba(244, 244, 245, 255)
                                         } else {
                                             Color::TRANSPARENT
                                         })
@@ -3795,7 +3833,7 @@ impl Files {
                                 .child(row),
                         )
                         .label(name)
-                        .hover_color(Color::rgba(244, 244, 245, 255))
+                        .hover_color(crate::theme::rgba(244, 244, 245, 255))
                         .on_press(move || {
                             if state.query.get() == expected_query && state.options.get() == options
                             {
@@ -3819,24 +3857,24 @@ impl Files {
         let controls = Container::new()
             .height(40.0)
             .padding(EdgeInsets::symmetric(16.0, 0.0))
-            .color(Color::rgba(24, 24, 27, 6))
+            .color(crate::theme::rgba(24, 24, 27, 6))
             .child(
                 Row::new(vec![
-                    label("↑ ↓  Navigate", 14.0, FontWeight::W400, MUTED),
-                    label("Enter  Open file", 14.0, FontWeight::W400, MUTED),
+                    label("↑ ↓  Navigate", 14.0, FontWeight::W400, muted_color()),
+                    label("Enter  Open file", 14.0, FontWeight::W400, muted_color()),
                     Button::new("Esc  Back")
                         .style(ButtonStyle::new().variant(ButtonVariant::Ghost))
                         .on_click(close)
                         .into(),
                     Expanded::new(SizedBox::new()).into(),
                     if matches.incomplete {
-                        label("Partial results", 12.0, FontWeight::W400, MUTED)
+                        label("Partial results", 12.0, FontWeight::W400, muted_color())
                     } else if !matches.rows.is_empty() {
                         label(
                             &format!("{} matches in {files_found} files", matches.rows.len()),
                             12.0,
                             FontWeight::W400,
-                            MUTED,
+                            muted_color(),
                         )
                     } else {
                         SizedBox::new().into()
@@ -3850,11 +3888,11 @@ impl Files {
             .margin(EdgeInsets::only(0.0, 80.0, 0.0, 0.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(PAGE)
-                    .border(Border::new(1.0, RULE))
+                    .color(page_color())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(16.0))
                     .box_shadow([BoxShadow::new(
-                        Color::rgba(18, 18, 24, 79),
+                        crate::theme::rgba(18, 18, 24, 79),
                         Offset::new(0.0, 18.0),
                         32.0,
                         0.0,
@@ -3869,7 +3907,7 @@ impl Files {
             workspace,
             BackdropFilter::new(
                 GaussianBlur::uniform(4.0),
-                Container::new().color(Color::rgba(252, 252, 252, 84)),
+                Container::new().color(crate::theme::rgba(252, 252, 252, 84)),
             )
             .into(),
             panel.into(),
@@ -3910,13 +3948,13 @@ impl Files {
                 .focus_node(self.focus.clone())
                 .autofocus(true)
                 .placeholder("Search files…")
-                .placeholder_color(MUTED)
+                .placeholder_color(muted_color())
                 .read_only(project.is_none())
                 .style(
                     crate::typography::interface()
                         .font_size(14.0)
                         .line_height_absolute(20.0)
-                        .color(INK),
+                        .color(ink_color()),
                 )
                 .on_changed(move |query| {
                     state.query.set(query.to_owned());
@@ -3978,7 +4016,7 @@ impl Files {
             .padding(EdgeInsets::symmetric(16.0, 0.0))
             .child(
                 Row::new(vec![
-                    icon("search", 16.0, MUTED),
+                    icon("search", 16.0, muted_color()),
                     Expanded::new(input).into(),
                 ])
                 .spacing(8.0)
@@ -4010,7 +4048,7 @@ impl Files {
                         project.unwrap_or_default(),
                         12.0,
                         FontWeight::W500,
-                        MUTED,
+                        muted_color(),
                     ))
                     .into(),
             );
@@ -4024,11 +4062,11 @@ impl Files {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let text = path.to_string_lossy();
                 let content = Row::new(vec![
-                    icon("file-diff", 16.0, MUTED),
+                    icon("file-diff", 16.0, muted_color()),
                     Expanded::new(
                         Column::new(vec![
-                            file_match_label(&name, 14.0, INK, &query),
-                            file_match_label(&text, 12.0, MUTED, &query),
+                            file_match_label(&name, 14.0, ink_color(), &query),
+                            file_match_label(&text, 12.0, muted_color(), &query),
                         ])
                         .cross_axis_alignment(CrossAxisAlignment::Start)
                         .main_axis_size(MainAxisSize::Min),
@@ -4047,7 +4085,7 @@ impl Files {
                                 .decoration(
                                     BoxDecoration::new()
                                         .color(if selection == Some(index) {
-                                            Color::rgba(244, 244, 245, 255)
+                                            crate::theme::rgba(244, 244, 245, 255)
                                         } else {
                                             Color::TRANSPARENT
                                         })
@@ -4056,7 +4094,7 @@ impl Files {
                                 .child(content),
                         )
                         .label(format!("Open file: {text}"))
-                        .hover_color(Color::rgba(244, 244, 245, 255))
+                        .hover_color(crate::theme::rgba(244, 244, 245, 255))
                         .on_press(move || {
                             if state.query.get() == expected_query {
                                 action(path.clone(), None);
@@ -4074,11 +4112,11 @@ impl Files {
             Container::new()
                 .height(40.0)
                 .padding(EdgeInsets::symmetric(16.0, 0.0))
-                .color(Color::rgba(24, 24, 27, 6))
+                .color(crate::theme::rgba(24, 24, 27, 6))
                 .child(
                     Row::new(vec![
-                        label("↑ ↓  Navigate", 14.0, FontWeight::W400, MUTED),
-                        label("Enter  Open file", 14.0, FontWeight::W400, MUTED),
+                        label("↑ ↓  Navigate", 14.0, FontWeight::W400, muted_color()),
+                        label("Enter  Open file", 14.0, FontWeight::W400, muted_color()),
                         Button::new("Esc  Back")
                             .style(ButtonStyle::new().variant(ButtonVariant::Ghost))
                             .on_click(close)
@@ -4094,11 +4132,11 @@ impl Files {
             .margin(EdgeInsets::only(0.0, 80.0, 0.0, 0.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(PAGE)
-                    .border(Border::new(1.0, RULE))
+                    .color(page_color())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(16.0))
                     .box_shadow([BoxShadow::new(
-                        Color::rgba(18, 18, 24, 79),
+                        crate::theme::rgba(18, 18, 24, 79),
                         Offset::new(0.0, 18.0),
                         32.0,
                         0.0,
@@ -4113,7 +4151,7 @@ impl Files {
             workspace,
             BackdropFilter::new(
                 GaussianBlur::uniform(4.0),
-                Container::new().color(Color::rgba(252, 252, 252, 84)),
+                Container::new().color(crate::theme::rgba(252, 252, 252, 84)),
             )
             .into(),
             panel.into(),
@@ -4179,11 +4217,16 @@ fn file_breadcrumbs(
                 FontWeight::W400
             })
             .color(if active {
-                Color::rgba(24, 24, 27, 255)
+                crate::theme::rgba(24, 24, 27, 255)
             } else if index > current_depth {
-                Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 179)
+                crate::theme::rgba(
+                    muted_color().red,
+                    muted_color().green,
+                    muted_color().blue,
+                    179,
+                )
             } else {
-                MUTED
+                muted_color()
             });
         // CSS sizes each crumb to its label plus 2px on either side,
         // clamped at 160px. A centered button otherwise fills the loose
@@ -4218,7 +4261,7 @@ fn file_breadcrumbs(
             ActionSurface::with_child(inner)
                 .label(format!("Navigate to {name}"))
                 .mouse_cursor(MouseCursor::Click)
-                .hover_color(Color::rgba(244, 244, 245, 255))
+                .hover_color(crate::theme::rgba(244, 244, 245, 255))
                 .on_press(move || navigate(path.clone()))
                 .into()
         };
@@ -4309,11 +4352,14 @@ fn highlighted_excerpt(text: &str, start: usize, end: usize) -> Widget {
         .font_family("Liberation Mono")
         .font_size(12.0)
         .line_height_absolute(18.0)
-        .color(MUTED);
+        .color(muted_color());
     let Some(match_text) = text.get(start..end) else {
         return Text::new(text).style(base).into();
     };
-    let highlight = base.clone().font_weight(FontWeight::W600).color(INK);
+    let highlight = base
+        .clone()
+        .font_weight(FontWeight::W600)
+        .color(ink_color());
     RichText::new(TextSpan::empty().style(base).children([
         TextSpan::new(&text[..start]),
         TextSpan::new(match_text).style(highlight),
@@ -4325,7 +4371,7 @@ fn highlighted_excerpt(text: &str, start: usize, end: usize) -> Widget {
 }
 
 fn divider() -> Widget {
-    Container::new().height(1.0).color(RULE).into()
+    Container::new().height(1.0).color(rule_color()).into()
 }
 /// Source ProjectFilePicker highlights the characters in its fuzzy match.
 fn file_match_label(value: &str, size: f32, color: Color, query: &str) -> Widget {
@@ -4359,13 +4405,16 @@ fn file_match_label(value: &str, size: f32, color: Color, query: &str) -> Widget
         }
     }
     if read != query.len() {
-        return preview_label(value, size, MUTED);
+        return preview_label(value, size, muted_color());
     }
     let base = crate::typography::interface()
         .font_size(size)
         .line_height_absolute(if size == 14.0 { 20.0 } else { 16.0 })
-        .color(MUTED);
-    let strong = base.clone().font_weight(FontWeight::W600).color(INK);
+        .color(muted_color());
+    let strong = base
+        .clone()
+        .font_weight(FontWeight::W600)
+        .color(ink_color());
     let mut fragments = Vec::new();
     let mut end = 0;
     for range in ranges {
@@ -4397,7 +4446,7 @@ fn preview_label(value: &str, size: f32, color: Color) -> Widget {
         .into()
 }
 fn center_message(message: &str) -> Widget {
-    Center::new(label(message, 14.0, FontWeight::W400, MUTED)).into()
+    Center::new(label(message, 14.0, FontWeight::W400, muted_color())).into()
 }
 
 #[cfg(test)]

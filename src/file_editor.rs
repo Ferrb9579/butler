@@ -329,15 +329,18 @@ impl Editor {
         };
         // Pierre's 65% Lab foreground mix resolves to #565656 in the
         // pinned light desktop image, separate from the general UI muted ink.
-        let normal_numbers = monospace(13.0).color(Color::rgba(86, 86, 86, 255));
+        let normal_numbers = monospace(13.0).color(crate::theme::rgba(86, 86, 86, 255));
         let numbers: Widget = if let Some((top, _)) = reveal_range.filter(|_| from_markdown_link) {
             let (before, number, after) =
                 split_gutter_label(&geometry.numbers, (top / 20.0) as usize);
-            RichText::new(TextSpan::empty().style(normal_numbers).children([
-                TextSpan::new(before),
-                TextSpan::new(number).style(TextStyle::new().color(Color::rgba(32, 100, 158, 255))),
-                TextSpan::new(after),
-            ]))
+            RichText::new(
+                TextSpan::empty().style(normal_numbers).children([
+                    TextSpan::new(before),
+                    TextSpan::new(number)
+                        .style(TextStyle::new().color(crate::theme::rgba(32, 100, 158, 255))),
+                    TextSpan::new(after),
+                ]),
+            )
             .align(TextAlign::End)
             .soft_wrap(false)
             .into()
@@ -363,11 +366,11 @@ impl Editor {
                 .input_action(TextInputActionHint::Newline)
                 .min_lines(Some(1))
                 .max_lines(None)
-                .cursor_color(Color::rgba(0, 159, 255, 255))
+                .cursor_color(crate::theme::rgba(0, 159, 255, 255))
                 .cursor_width(CARET_WIDTH)
                 .autocorrect(false)
                 .enable_suggestions(false)
-                .style(monospace(13.0).color(Color::rgba(10, 10, 10, 255))),
+                .style(monospace(13.0).color(crate::theme::rgba(10, 10, 10, 255))),
         )
         .accessibility_label(format!("Edit file: {relative}"));
         // The active-line tint belongs to the editor focus, not to an open
@@ -417,13 +420,13 @@ impl Editor {
                 (
                     range,
                     if from_markdown_link {
-                        Color::rgba(225, 237, 255, 255)
+                        crate::theme::rgba(225, 237, 255, 255)
                     } else {
-                        Color::rgba(254, 249, 195, 255)
+                        crate::theme::rgba(254, 249, 195, 255)
                     },
                 )
             })
-            .or_else(|| active_range.map(|range| (range, Color::rgba(230, 240, 255, 255))));
+            .or_else(|| active_range.map(|range| (range, crate::theme::rgba(230, 240, 255, 255))));
         let content: Widget = if let Some(((top, height), tint)) = tinted {
             let mut layers: Vec<Widget> = vec![
                 Positioned::new(Container::new().height(height).color(tint))
@@ -438,7 +441,7 @@ impl Editor {
                         Container::new()
                             .width((gutter_width - GUTTER_RULE).max(0.0))
                             .height(height)
-                            .color(Color::rgba(213, 230, 255, 255)),
+                            .color(crate::theme::rgba(213, 230, 255, 255)),
                     )
                     .left(0.0)
                     .top(top)
@@ -450,7 +453,7 @@ impl Editor {
                     Container::new()
                         .width(GUTTER_RULE)
                         .height(height)
-                        .color(Color::WHITE),
+                        .color(crate::theme::white()),
                 )
                 .left((gutter_width - GUTTER_RULE).max(0.0))
                 .top(top)
@@ -463,7 +466,7 @@ impl Editor {
         };
         // Pierre paints the actual file surface white, with its 8px
         // headerless block padding; unused viewport remains the panel fill.
-        let surround = Color::rgba(252, 252, 252, 255);
+        let surround = crate::theme::rgba(252, 252, 252, 255);
         let available_width = (viewport.width
             - if show_scrollbar {
                 EDITOR_SCROLLBAR
@@ -473,7 +476,7 @@ impl Editor {
         .max(1.0);
         let mut file = Container::new()
             .height(content_height)
-            .color(Color::WHITE)
+            .color(crate::theme::white())
             .padding(EdgeInsets::symmetric(0.0, EDITOR_BLOCK_PADDING))
             .child(content);
         if available_width.is_finite() {
@@ -491,7 +494,7 @@ impl Editor {
             bar.set_style(RawScrollbarStyle {
                 thickness: EDITOR_SCROLLBAR,
                 radius: Some(Radius::circular(3.0)),
-                thumb_color: Color::rgba(217, 217, 217, 255),
+                thumb_color: crate::theme::rgba(217, 217, 217, 255),
                 thumb_visibility: Some(true),
                 orientation: RawScrollbarOrientation::Right,
                 ..Default::default()
@@ -564,7 +567,7 @@ impl Editor {
                                     &message,
                                     12.0,
                                     FontWeight::W500,
-                                    Color::rgba(185, 28, 28, 255),
+                                    crate::theme::rgba(185, 28, 28, 255),
                                 ),
                                 Row::new(controls).spacing(4.0).into(),
                             ])

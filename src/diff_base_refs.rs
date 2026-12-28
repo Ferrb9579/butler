@@ -1,6 +1,6 @@
 //! T3 v0.1.11's Changes comparison ref picker, using local tracking refs only.
 use crate::{
-    empty_workspace::{INK, MUTED, PAGE, RULE, WHITE},
+    empty_workspace::{ink_color, muted_color, page_color, rule_color, white_color},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -154,7 +154,7 @@ impl BaseMenu {
         let style = crate::typography::interface()
             .font_size(12.0)
             .line_height_absolute(16.0)
-            .color(MUTED);
+            .color(muted_color());
         let measured = incular::text::TextPainter::compute_max_intrinsic_width(
             TextSpan::new(current).style(style.clone()),
             TextDirection::Ltr,
@@ -173,7 +173,7 @@ impl BaseMenu {
                     .overflow(TextOverflow::Ellipsis),
             )
             .into(),
-            icon("chevron-down", 14.0, MUTED),
+            icon("chevron-down", 14.0, muted_color()),
         ])
         .spacing(2.0)
         .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -254,12 +254,12 @@ impl BaseMenu {
                     .focus_node(self.focus.clone())
                     .autofocus(true)
                     .placeholder("Search refs...")
-                    .placeholder_color(MUTED)
+                    .placeholder_color(muted_color())
                     .style(
                         crate::typography::interface()
                             .font_size(14.0)
                             .line_height_absolute(20.0)
-                            .color(INK),
+                            .color(ink_color()),
                     )
                     .on_changed(move |query| {
                         changed.query.set(query.to_owned());
@@ -313,10 +313,10 @@ impl BaseMenu {
                 "BRANCH",
                 9.0,
                 FontWeight::W500,
-                MUTED,
+                muted_color(),
             ))
             .into(),
-            crate::empty_workspace::label("REMOTE", 9.0, FontWeight::W500, MUTED),
+            crate::empty_workspace::label("REMOTE", 9.0, FontWeight::W500, muted_color()),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center);
         let mut list: Vec<Widget> = Vec::new();
@@ -332,13 +332,17 @@ impl BaseMenu {
             };
             let mut columns: Vec<Widget> = vec![
                 if checked {
-                    icon("check", 12.0, INK)
+                    icon("check", 12.0, ink_color())
                 } else {
                     SizedBox::new().width(12.0).into()
                 },
                 Expanded::new(
                     Text::new(caption)
-                        .style(crate::typography::interface().font_size(14.0).color(INK))
+                        .style(
+                            crate::typography::interface()
+                                .font_size(14.0)
+                                .color(ink_color()),
+                        )
                         .soft_wrap(false)
                         .max_lines(Some(1))
                         .overflow(TextOverflow::Ellipsis),
@@ -359,7 +363,7 @@ impl BaseMenu {
                             .height(28.0)
                             .padding(EdgeInsets::symmetric(8.0, 0.0))
                             .background(if pos == index {
-                                Color::rgba(244, 244, 245, 255)
+                                crate::theme::rgba(244, 244, 245, 255)
                             } else {
                                 Color::TRANSPARENT
                             })
@@ -390,9 +394,9 @@ impl BaseMenu {
                             .decoration(
                                 BoxDecoration::new()
                                     .color(if chosen_remote {
-                                        Color::rgba(27, 78, 216, 255)
+                                        crate::theme::rgba(27, 78, 216, 255)
                                     } else {
-                                        RULE
+                                        rule_color()
                                     })
                                     .border_radius(BorderRadius::circular(7.0)),
                             )
@@ -404,7 +408,7 @@ impl BaseMenu {
                             .child(
                                 Container::new().width(12.0).height(12.0).decoration(
                                     BoxDecoration::new()
-                                        .color(WHITE)
+                                        .color(white_color())
                                         .border_radius(BorderRadius::circular(6.0)),
                                 ),
                             );
@@ -437,7 +441,7 @@ impl BaseMenu {
                         Container::new()
                             .width(40.0)
                             .alignment(Alignment::CENTER)
-                            .child(icon("check", 12.0, MUTED))
+                            .child(icon("check", 12.0, muted_color()))
                             .into(),
                     ),
                     _ => (),
@@ -459,18 +463,18 @@ impl BaseMenu {
                         "No matching refs.",
                         14.0,
                         FontWeight::W400,
-                        MUTED,
+                        muted_color(),
                     ))
                     .into(),
             );
         }
         let height = ((list.len() as f32) * 28.0).clamp(32.0, 256.0);
-        let separator = || Container::new().height(1.0).color(RULE).into();
+        let separator = || Container::new().height(1.0).color(rule_color()).into();
         Container::new()
             .decoration(
                 BoxDecoration::new()
-                    .color(PAGE)
-                    .border(Border::new(1.0, RULE))
+                    .color(page_color())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(

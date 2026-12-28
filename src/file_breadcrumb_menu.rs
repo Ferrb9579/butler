@@ -1,6 +1,6 @@
 //! Scoped FileBreadcrumbs folder contents menu for the pinned desktop UI.
 use crate::{
-    empty_workspace::{MUTED, RULE},
+    empty_workspace::{muted_color, rule_color},
     file_explorer::{Explorer, Listing},
     settings_icons::{file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -140,7 +140,11 @@ const SEPARATOR_HEIGHT: f32 = 9.0;
 const ROW_HEIGHT: f32 = 28.0;
 
 pub fn chevron() -> Widget {
-    icon("chevron-right", 14.0, Color::rgba(113, 113, 122, 153))
+    icon(
+        "chevron-right",
+        14.0,
+        crate::theme::rgba(113, 113, 122, 153),
+    )
 }
 
 pub fn passive_arrow() -> Widget {
@@ -354,8 +358,8 @@ impl TrailMenus {
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()
-                        .color(Color::rgba(255, 255, 255, 213))
-                        .border(Border::new(1.0, Color::rgba(24, 24, 27, 26)))
+                        .color(crate::theme::rgba(255, 255, 255, 213))
+                        .border(Border::new(1.0, crate::theme::rgba(24, 24, 27, 26)))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(content);
@@ -482,20 +486,25 @@ impl MenuRow {
             return Container::new()
                 .height(1.0)
                 .margin(EdgeInsets::symmetric(0.0, 4.0))
-                .color(RULE)
+                .color(rule_color())
                 .into();
         };
         let mut row = Vec::new();
         match graphic {
             MenuIcon::None => {}
-            MenuIcon::Back => row.push(icon("arrow-left", 16.0, MUTED)),
-            MenuIcon::Retry => row.push(icon("refresh-cw", 16.0, MUTED)),
+            MenuIcon::Back => row.push(icon("arrow-left", 16.0, muted_color())),
+            MenuIcon::Retry => row.push(icon("refresh-cw", 16.0, muted_color())),
             MenuIcon::Folder(_) => row.push(icon(
                 "folder",
                 16.0,
-                Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 204),
+                crate::theme::rgba(
+                    muted_color().red,
+                    muted_color().green,
+                    muted_color().blue,
+                    204,
+                ),
             )),
-            MenuIcon::File(path) => row.push(file_tree_file(path, 16.0, MUTED)),
+            MenuIcon::File(path) => row.push(file_tree_file(path, 16.0, muted_color())),
         }
         let label: Widget = Text::new(name.clone())
             .max_lines(Some(1))
@@ -532,9 +541,9 @@ impl MenuRow {
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
                 .background(if active {
-                    Color::rgba(244, 244, 245, 255)
+                    crate::theme::rgba(244, 244, 245, 255)
                 } else if *checked == Some(true) {
-                    Color::rgba(24, 24, 27, 20)
+                    crate::theme::rgba(24, 24, 27, 20)
                 } else {
                     Color::TRANSPARENT
                 })
@@ -592,7 +601,7 @@ fn menu_text() -> TextStyle {
     crate::typography::interface()
         .font_size(14.0)
         .line_height_absolute(20.0)
-        .color(Color::rgba(24, 24, 27, 255))
+        .color(crate::theme::rgba(24, 24, 27, 255))
 }
 
 fn edge(rows: &[MenuRow], forward: bool) -> Option<usize> {
@@ -700,8 +709,8 @@ pub(crate) fn path_tooltip(child: Widget, path_label: String, beside: bool) -> W
             .padding(EdgeInsets::symmetric(8.0, 4.0))
             .decoration(
                 BoxDecoration::new()
-                    .color(Color::WHITE)
-                    .border(Border::new(1.0, RULE))
+                    .color(crate::theme::white())
+                    .border(Border::new(1.0, rule_color()))
                     .border_radius(BorderRadius::circular(6.0))
                     .box_shadow([BoxShadow::new(
                         Color::rgba(0, 0, 0, 13),
@@ -716,7 +725,7 @@ pub(crate) fn path_tooltip(child: Widget, path_label: String, beside: bool) -> W
                     crate::typography::interface()
                         .font_size(12.0)
                         .line_height_absolute(16.5)
-                        .color(Color::rgba(24, 24, 27, 255)),
+                        .color(crate::theme::rgba(24, 24, 27, 255)),
                 ),
             ))
             .into()

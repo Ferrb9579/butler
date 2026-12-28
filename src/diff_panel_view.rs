@@ -1,5 +1,5 @@
 //! Source-derived components for committed and working-tree diff rows.
-use crate::empty_workspace::{INK, MUTED, PAGE};
+use crate::empty_workspace::{ink_color, muted_color, page_color};
 use crate::review_word_marks::changed_spans;
 use crate::settings_icons::{diff_file_icon, icon};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
@@ -23,8 +23,12 @@ const NUMBER_SEAM: f32 = 2.0;
 fn number_gutter_width(digits: u32) -> f32 {
     (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH + NUMBER_SEAM
 }
-const ADDITIONS: Color = Color::rgba(4, 120, 87, 255);
-const DELETIONS: Color = Color::rgba(185, 28, 28, 255);
+fn additions_color() -> Color {
+    crate::theme::rgba(4, 120, 87, 255)
+}
+fn deletions_color() -> Color {
+    crate::theme::rgba(185, 28, 28, 255)
+}
 
 type PendingCopy = (String, Receiver<bool>);
 
@@ -128,7 +132,11 @@ impl PathCopy {
                         if copied { "check" } else { "copy" },
                         12.0,
                         if visible {
-                            if copied { ADDITIONS } else { MUTED }
+                            if copied {
+                                additions_color()
+                            } else {
+                                muted_color()
+                            }
                         } else {
                             Color::TRANSPARENT
                         },
@@ -189,7 +197,12 @@ pub fn file_header(
                 "chevron-right"
             },
             16.0,
-            Color::rgba(MUTED.red, MUTED.green, MUTED.blue, 204),
+            crate::theme::rgba(
+                muted_color().red,
+                muted_color().green,
+                muted_color().blue,
+                204,
+            ),
         ),
     )
     .style(
@@ -212,7 +225,7 @@ pub fn file_header(
             crate::typography::interface()
                 .font_size(12.0)
                 .line_height_absolute(16.0)
-                .color(INK),
+                .color(ink_color()),
         )
         .soft_wrap(false)
         .max_lines(Some(1))
@@ -234,13 +247,13 @@ pub fn file_header(
             .into()
     };
     let (glyph, tint) = match file.change {
-        Some(ChangeType::New) => ("review-added", ADDITIONS),
-        Some(ChangeType::Deleted) => ("review-deleted", DELETIONS),
+        Some(ChangeType::New) => ("review-added", additions_color()),
+        Some(ChangeType::Deleted) => ("review-deleted", deletions_color()),
         Some(ChangeType::Change) => ("review-modified", rgb(45, 76, 161)),
         Some(ChangeType::RenamePure | ChangeType::RenameChanged) => {
             ("review-moved", rgb(45, 76, 161))
         }
-        None => ("review-file", MUTED),
+        None => ("review-file", muted_color()),
     };
     let mut items = vec![fold, diff_file_icon(glyph, 16.0, tint)];
     if let Some(previous) = file.previous_path {
@@ -253,7 +266,7 @@ pub fn file_header(
                             crate::typography::interface()
                                 .font_size(12.0)
                                 .line_height_absolute(16.0)
-                                .color(MUTED),
+                                .color(muted_color()),
                         )
                         .soft_wrap(false)
                         .max_lines(Some(1))
@@ -261,7 +274,7 @@ pub fn file_header(
                 )
                 .into(),
         );
-        items.push(diff_file_icon("rename-arrow", 16.0, MUTED));
+        items.push(diff_file_icon("rename-arrow", 16.0, muted_color()));
     }
     let hovered = Signal::new(false);
     let mut name_row = vec![Widget::from(Flexible::new(open))];
@@ -270,12 +283,12 @@ pub fn file_header(
     }
     items.extend([
         Expanded::new(Row::new(name_row).cross_axis_alignment(CrossAxisAlignment::Center)).into(),
-        count(format!("+{}", file.additions), ADDITIONS),
-        count(format!("-{}", file.deletions), DELETIONS),
+        count(format!("+{}", file.additions), additions_color()),
+        count(format!("-{}", file.deletions), deletions_color()),
     ]);
     let row = Container::new()
         .height(FILE_HEADER_HEIGHT)
-        .color(PAGE)
+        .color(page_color())
         .padding(EdgeInsets::only(8.0, 0.0, 12.0, 0.0))
         .child(
             Row::new(items)
@@ -445,9 +458,9 @@ fn paint_code(
         }
         let color = if let Some(hit) = found.get(matched).filter(|hit| hit.range.contains(&start)) {
             Some(if hit.anchor.is_some() {
-                Color::rgba(0, 159, 255, 115)
+                crate::theme::rgba(0, 159, 255, 115)
             } else {
-                Color::rgba(255, 150, 50, 136)
+                crate::theme::rgba(255, 150, 50, 136)
             })
         } else {
             marks
@@ -1068,25 +1081,59 @@ impl DiffPalette {
     // Pinned Linux reference, verified native run 46239621907. Read the
     // opaque pixels in the expanded fixture after the fade; the DOM
     // reports the row and gutter colors in Lab, not as raw sRGB.
-    pub const LIGHT: Self = Self {
-        surface: PAGE,
-        text: rgb(10, 10, 10),
-        gutter_text: MUTED,
-        addition: RowTint {
-            number: rgb(24, 164, 108),
-            gutter: rgb(238, 249, 245),
-            line: rgb(236, 249, 244),
-            bar_gap: rgb(238, 249, 245),
-            word: rgb(204, 236, 223),
-        },
-        deletion: RowTint {
-            number: rgb(213, 44, 54),
-            gutter: rgb(254, 241, 240),
-            line: rgb(254, 240, 240),
-            bar_gap: rgb(252, 229, 226),
-            word: rgb(248, 211, 212),
-        },
-    };
+    fn light() -> Self {
+        Self {
+            surface: page_color(),
+            text: rgb(10, 10, 10),
+            gutter_text: muted_color(),
+            addition: RowTint {
+                number: rgb(24, 164, 108),
+                gutter: rgb(238, 249, 245),
+                line: rgb(236, 249, 244),
+                bar_gap: rgb(238, 249, 245),
+                word: rgb(204, 236, 223),
+            },
+            deletion: RowTint {
+                number: rgb(213, 44, 54),
+                gutter: rgb(254, 241, 240),
+                line: rgb(254, 240, 240),
+                bar_gap: rgb(252, 229, 226),
+                word: rgb(248, 211, 212),
+            },
+        }
+    }
+
+    // The same roles over T3's dark page: its green and red at the diff
+    // viewer's dark strengths.
+    fn dark() -> Self {
+        Self {
+            surface: page_color(),
+            text: rgb(250, 250, 250),
+            gutter_text: muted_color(),
+            addition: RowTint {
+                number: rgb(94, 204, 113),
+                gutter: rgb(10, 34, 22),
+                line: rgb(8, 30, 19),
+                bar_gap: rgb(10, 34, 22),
+                word: rgb(19, 74, 45),
+            },
+            deletion: RowTint {
+                number: rgb(255, 103, 98),
+                gutter: rgb(46, 14, 15),
+                line: rgb(40, 12, 13),
+                bar_gap: rgb(46, 14, 15),
+                word: rgb(95, 28, 30),
+            },
+        }
+    }
+
+    pub fn current() -> Self {
+        if crate::theme::is_dark() {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -1307,12 +1354,14 @@ mod tests {
                     let patch = butler::review_patch::parse_file_patch(PATCH).unwrap();
                     let surface = match (layout, wrap) {
                         (DiffLayout::Stacked, true) => {
-                            stacked_hunk(&patch.hunks[0], 1, true, DiffPalette::LIGHT)
+                            stacked_hunk(&patch.hunks[0], 1, true, DiffPalette::current())
                         }
                         (DiffLayout::Split, true) => {
-                            split_hunk(&patch.hunks[0], 1, true, DiffPalette::LIGHT)
+                            split_hunk(&patch.hunks[0], 1, true, DiffPalette::current())
                         }
-                        (_, false) => unwrapped_patch(&patch.hunks, layout, 1, DiffPalette::LIGHT),
+                        (_, false) => {
+                            unwrapped_patch(&patch.hunks, layout, 1, DiffPalette::current())
+                        }
                     };
                     Directionality::new(TextDirection::Ltr, surface).into()
                 })
@@ -1336,10 +1385,10 @@ mod tests {
                         } => (rrect.rect, *color),
                         _ => continue,
                     };
-                    if color == DiffPalette::LIGHT.deletion.word {
+                    if color == DiffPalette::current().deletion.word {
                         removed.push(rect.size.width);
                     }
-                    if color == DiffPalette::LIGHT.addition.word {
+                    if color == DiffPalette::current().addition.word {
                         added.push(rect.size.width);
                     }
                 }
@@ -1393,7 +1442,7 @@ mod tests {
                             layout,
                             1,
                             wrap,
-                            DiffPalette::LIGHT,
+                            DiffPalette::current(),
                         ),
                     )
                     .into()
@@ -1443,7 +1492,7 @@ mod tests {
         const PATCH: &[u8] = b"diff --git a/sample b/sample\n@@ -1 +1 @@\n-OLD_SIDE\n+NEW_SIDE\n";
         let mut app = Application::new(|_| {
             let patch = butler::review_patch::parse_file_patch(PATCH).unwrap();
-            let view = split_hunk(&patch.hunks[0], 1, true, DiffPalette::LIGHT);
+            let view = split_hunk(&patch.hunks[0], 1, true, DiffPalette::current());
             Directionality::new(TextDirection::Ltr, view).into()
         })
         .unwrap();

@@ -1,7 +1,7 @@
 //! Hover-only affordance for the T3 command Select's scroll boundaries.
 //! Edge normalization and row stepping mirror Base UI v1.9.0's
 //! SelectScrollArrow; the 24px hit area and 48px fade come from T3 select.tsx.
-use super::{INK, icon};
+use super::{icon, ink_color};
 use incular::{
     animation::scheduler::{
         FrameDeadlineHandle, current_system_frame_time, schedule_frame_deadline,
@@ -116,7 +116,7 @@ impl Direction {
             Container::new()
                 .height(HEIGHT)
                 .alignment(Alignment::CENTER)
-                .child(icon(name, if compact { 18.0 } else { 16.0 }, INK)),
+                .child(icon(name, if compact { 18.0 } else { 16.0 }, ink_color())),
         )
         .hit_test_behavior(HitTestBehavior::Opaque)
         .on_hover(move |event| {
