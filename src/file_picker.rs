@@ -4550,7 +4550,11 @@ mod tests {
     #[test]
     fn mixed_file_close_commands_scope_the_retained_diff_and_preserve_other_threads() {
         let clipboard = crate::thread_details::ClipboardWriter::default();
-        let review = crate::diff_panel::Pane::new(None, clipboard.clone());
+        let review = crate::diff_panel::Pane::new(
+            None,
+            crate::preferences::Preferences::new(None),
+            clipboard.clone(),
+        );
         let files = Files::new(None, clipboard).with_mixed_review(review.clone());
         let root = PathBuf::from("/example/project");
         let thread = uuid::Uuid::new_v4();
@@ -4587,7 +4591,11 @@ mod tests {
     #[test]
     fn mixed_diff_position_follows_neighbours_and_scoped_close_to_right() {
         let clip = crate::thread_details::ClipboardWriter::default();
-        let review = crate::diff_panel::Pane::new(None, clip.clone());
+        let review = crate::diff_panel::Pane::new(
+            None,
+            crate::preferences::Preferences::new(None),
+            clip.clone(),
+        );
         let files = Files::new(None, clip).with_mixed_review(review.clone());
         let root = PathBuf::from("/example/project");
         let thread = uuid::Uuid::new_v4();
@@ -4622,7 +4630,11 @@ mod tests {
     fn diff_context_uses_the_clicked_slot_and_never_affects_another_thread() {
         use FileTabMenuAction::*;
         let clip = crate::thread_details::ClipboardWriter::default();
-        let review = crate::diff_panel::Pane::new(None, clip.clone());
+        let review = crate::diff_panel::Pane::new(
+            None,
+            crate::preferences::Preferences::new(None),
+            clip.clone(),
+        );
         let files = Files::new(None, clip).with_mixed_review(review.clone());
         let root = PathBuf::from("/example/project");
         let thread = uuid::Uuid::new_v4();
@@ -4930,8 +4942,12 @@ mod tests {
         let first = uuid::Uuid::new_v4();
         let second = uuid::Uuid::new_v4();
         let layout = crate::right_panel_layout::Layout::default();
-        let review = crate::diff_panel::Pane::new(None, Default::default())
-            .with_panel_layout(layout.clone());
+        let review = crate::diff_panel::Pane::new(
+            None,
+            crate::preferences::Preferences::new(None),
+            Default::default(),
+        )
+        .with_panel_layout(layout.clone());
         let files = Files::new(None, Default::default())
             .with_panel_layout(layout.clone())
             .with_mixed_review(review.clone());

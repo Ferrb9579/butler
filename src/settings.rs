@@ -5,6 +5,7 @@
 use crate::{
     agent::{TurnOptions, catalog::ExtraModel},
     profile::Provider,
+    review_patch::DiffLayout,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -122,6 +123,31 @@ choice!(
     }
 );
 
+impl Choice for DiffLayout {
+    const ALL: &'static [Self] = &[Self::Stacked, Self::Split];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stacked => "Stacked",
+            Self::Split => "Split",
+        }
+    }
+}
+
+choice!(
+    /// Whether the files of a diff start open.
+    DiffFiles {
+        #[default]
+        Collapsed => "Collapsed",
+        Expanded => "Expanded",
+    }
+);
+
+choice!(DiffColors {
+    #[default]
+    RedGreen => "Red & green",
+    BlueOrange => "Blue & orange",
+});
+
 fn yes() -> bool {
     true
 }
@@ -147,6 +173,11 @@ pub struct Settings {
     pub follow_up_behavior: FollowUpBehavior,
     pub tool_call_visibility: ToolCallVisibility,
     pub notification_mode: NotificationMode,
+    pub diff_layout: DiffLayout,
+    #[serde(default = "yes")]
+    pub hide_whitespace_changes: bool,
+    pub diff_files: DiffFiles,
+    pub diff_colors: DiffColors,
     pub new_thread_place: ThreadPlace,
     /// Holds new worktrees. Empty means a folder beside Butler's own data.
     pub worktree_location: String,
@@ -182,6 +213,10 @@ impl Default for Settings {
             follow_up_behavior: FollowUpBehavior::default(),
             tool_call_visibility: ToolCallVisibility::default(),
             notification_mode: NotificationMode::default(),
+            diff_layout: DiffLayout::default(),
+            hide_whitespace_changes: true,
+            diff_files: DiffFiles::default(),
+            diff_colors: DiffColors::default(),
             new_thread_place: ThreadPlace::default(),
             worktree_location: String::new(),
             worktrees_from_remote: true,

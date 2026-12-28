@@ -8,8 +8,10 @@ use crate::diff_panel_view::{self, DiffPalette, PreparedMarks};
 use crate::diff_test_paths::is_test_or_mock;
 use crate::empty_workspace::{ink_color, muted_color, page_color, white_color};
 use crate::file_resize::{Bounds, Separator};
+use crate::preferences::Preferences;
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
+use butler::settings::DiffFiles;
 use butler::{
     diff_metadata::DiffFileStat,
     diff_selection::{DiffSelection, DiffSelections},
@@ -738,17 +740,20 @@ impl PatchQueue {
 #[derive(Clone)]
 pub struct Pane {
     profile: Option<Profile>,
+    preferences: Preferences,
     owner: Signal<Option<Owner>>,
     mixed_tabs: Signal<BTreeMap<crate::right_panel_layout::Scope, (bool, usize)>>,
     mounted_owner: Rc<RefCell<Option<Owner>>>,
     panel_layout: Option<crate::right_panel_layout::Layout>,
     selection: Signal<DiffSelections>,
-    layout: Signal<DiffLayout>,
-    wrap: Signal<bool>,
-    ignore_whitespace: Signal<bool>,
+    /// What the toolbar chose since the window opened, over the settings.
+    wrap: Signal<Option<bool>>,
+    ignore_whitespace: Signal<Option<bool>>,
     hide_test_files: Signal<bool>,
     select_commit: Signal<bool>,
-    expanded: Signal<BTreeSet<Vec<u8>>>,
+    /// Files that are not as the default says: open ones where files start
+    /// closed, and closed ones where they start open.
+    flipped: Signal<BTreeSet<Vec<u8>>>,
     request: Signal<u64>,
     history: Lookup<HistoryKey, ReviewCommitList>,
     metadata: CommitLookup,
@@ -773,15 +778,12 @@ pub struct Pane {
 impl Pane {
     pub fn new(
         profile: Option<Profile>,
+        preferences: Preferences,
         clipboard: crate::thread_details::ClipboardWriter,
     ) -> Self {
         let selection = profile
             .as_ref()
             .and_then(|p| p.diff_selections().ok())
-            .unwrap_or_default();
-        let layout = profile
-            .as_ref()
-            .and_then(|p| p.diff_layout().ok())
             .unwrap_or_default();
         let tree_width = profile
             .as_ref()
@@ -796,17 +798,17 @@ impl Pane {
             .unwrap_or(false);
         Self {
             profile,
+            preferences,
             selection: Signal::new(selection),
-            layout: Signal::new(layout),
-            wrap: Signal::new(true),
-            ignore_whitespace: Signal::new(false),
+            wrap: Signal::new(None),
+            ignore_whitespace: Signal::new(None),
             hide_test_files: Signal::new(hide_test_files),
             owner: Signal::new(None),
             mixed_tabs: Signal::new(BTreeMap::new()),
             mounted_owner: Default::default(),
             panel_layout: None,
             select_commit: Signal::new(false),
-            expanded: Signal::new(BTreeSet::new()),
+            flipped: Signal::new(BTreeSet::new()),
             request: Signal::new(0),
             history: Lookup::default(),
             metadata: CommitLookup::default(),
@@ -835,8 +837,40 @@ impl Pane {
         self
     }
 
+    fn layout(&self) -> DiffLayout {
+        self.preferences.get().diff_layout
+    }
+
+    fn wraps(&self) -> bool {
+        self.wrap
+            .get()
+            .unwrap_or_else(|| self.preferences.get().word_wrap)
+    }
+
+    fn hides_whitespace(&self) -> bool {
+        self.ignore_whitespace
+            .get()
+            .unwrap_or_else(|| self.preferences.get().hide_whitespace_changes)
+    }
+
+    fn starts_open(&self) -> bool {
+        self.preferences.get().diff_files == DiffFiles::Expanded
+    }
+
+    /// Open or close these files, whatever they were.
+    fn set_open(&self, files: &BTreeSet<Vec<u8>>, open: bool) {
+        let flip = open != self.starts_open();
+        self.flipped.update(|flipped| {
+            if flip {
+                flipped.extend(files.iter().cloned());
+            } else {
+                flipped.retain(|path| !files.contains(path));
+            }
+        });
+    }
+
     fn layout_controls(&self) -> Widget {
-        let selected = self.layout.get();
+        let selected = self.layout();
         let choice = |next, name, glyph| {
             let pane = self.clone();
             let active = selected == next;
@@ -862,12 +896,8 @@ impl Pane {
                         }),
                 )
                 .on_click(move || {
-                    if let Some(profile) = &pane.profile
-                        && let Err(error) = profile.save_diff_layout(next)
-                    {
-                        eprintln!("Could not save diff layout: {error}");
-                    }
-                    pane.layout.set(next);
+                    pane.preferences
+                        .update(|settings| settings.diff_layout = next);
                 }),
             )
             .semantics(
@@ -911,7 +941,7 @@ impl Pane {
             eprintln!("Could not save diff selection: {error}");
         }
         self.selection.set(selection);
-        self.expanded.set(BTreeSet::new());
+        self.flipped.set(BTreeSet::new());
         self.select_commit.set(false);
         self.request.set(self.request.get().wrapping_add(1));
     }
@@ -1206,7 +1236,7 @@ impl Pane {
         }
         self.copies.reset();
         self.selection.set(scope);
-        self.expanded.set(BTreeSet::new());
+        self.flipped.set(BTreeSet::new());
     }
 
     pub fn with_panel_layout(mut self, layout: crate::right_panel_layout::Layout) -> Self {
@@ -1400,7 +1430,7 @@ impl Pane {
         self.file_tree.reset_selection();
         self.scopes.close();
         self.select_commit.set(false);
-        self.expanded.set(BTreeSet::new());
+        self.flipped.set(BTreeSet::new());
     }
 
     pub fn find_shortcut(&self, code: Code, shift: bool) -> bool {
@@ -1432,7 +1462,7 @@ impl Pane {
             base: self.selection.get().base_ref(thread).map(str::to_owned),
             request: self.request.get(),
             workspace_revision,
-            ignore_whitespace: self.ignore_whitespace.get(),
+            ignore_whitespace: self.hides_whitespace(),
         });
         let captured = key.clone();
         let services = self.services.clone();
@@ -1549,7 +1579,7 @@ impl Pane {
         self.mounted_owner.replace(owner.clone());
         let options = self.selection.get();
         let request = self.request.get();
-        let ignore_whitespace = self.ignore_whitespace.get();
+        let ignore_whitespace = self.hides_whitespace();
         let hide_test_files = self.hide_test_files.get();
         let scope = owner
             .as_ref()
@@ -1588,7 +1618,6 @@ impl Pane {
                 request,
             ),
         );
-        let expanded = self.expanded.get();
         let worktree_key = owner.as_ref().and_then(|owner| {
             let kind = match scope {
                 DiffSelection::Changes { .. } => WorkingScope::Changes,
@@ -1656,6 +1685,16 @@ impl Pane {
                     .collect(),
             ),
             _ => (None, Vec::new()),
+        };
+        let expanded = {
+            let flipped = self.flipped.get();
+            let open = self.starts_open();
+            patch_files
+                .iter()
+                .map(|file| &file.path)
+                .filter(|path| flipped.contains(*path) != open)
+                .cloned()
+                .collect::<BTreeSet<_>>()
         };
         let patches = self
             .patches
@@ -1858,7 +1897,7 @@ impl Pane {
                 }
                 pane.file_tree.reset_selection();
                 pane.copies.reset();
-                pane.expanded.set(BTreeSet::new());
+                pane.flipped.set(BTreeSet::new());
                 pane.selection.set(scope);
             });
             left.push(
@@ -1900,14 +1939,14 @@ impl Pane {
                         Widget::from(SizedBox::new().width(positive).child(row_text(
                             &add_text,
                             11.0,
-                            crate::theme::rgba(4, 120, 87, 255),
+                            crate::theme::added(Color::rgba(4, 120, 87, 255)),
                         ))),
                         SizedBox::new()
                             .width(negative)
                             .child(row_text(
                                 &remove_text,
                                 11.0,
-                                crate::theme::rgba(185, 28, 28, 255),
+                                crate::theme::removed(Color::rgba(185, 28, 28, 255)),
                             ))
                             .into(),
                     ])
@@ -1935,7 +1974,7 @@ impl Pane {
                 .into(),
         );
         if !patch_files.is_empty() {
-            let expansion = self.expanded.clone();
+            let pane = self.clone();
             let candidates: BTreeSet<Vec<u8>> = patch_files
                 .iter()
                 .filter(|file| !hidden(&file.path))
@@ -1956,19 +1995,13 @@ impl Pane {
                             .padding(EdgeInsets::ZERO),
                     )
                     .on_click(move || {
-                        expansion.update(|paths| {
-                            if candidates.iter().all(|path| !paths.contains(path)) {
-                                paths.extend(candidates.iter().cloned());
-                            } else {
-                                paths.retain(|path| !candidates.contains(path));
-                            }
-                        });
+                        pane.set_open(&candidates, closed);
                     })
                     .into(),
             );
         }
         controls.push(self.layout_controls());
-        let wrapped = self.wrap.get();
+        let wrapped = self.wraps();
         let wrap = self.wrap.clone();
         let wrap_label = if wrapped {
             "Disable diff line wrapping"
@@ -1988,7 +2021,7 @@ impl Pane {
                     }),
             )
             .on_click(move || {
-                wrap.set(!wrap.get());
+                wrap.set(Some(!wrapped));
             });
         controls.push(
             Widget::from(wrap_control).semantics(
@@ -2020,7 +2053,7 @@ impl Pane {
                         }),
                 )
                 .on_click(move || {
-                    whitespace.set(!whitespace.get());
+                    whitespace.set(Some(!ignore_whitespace));
                 });
         controls.push(
             Widget::from(whitespace_control).semantics(
@@ -2197,7 +2230,7 @@ impl Pane {
                     let file_hits = query.hunks_with_context(
                         &parsed.hunks,
                         &bands,
-                        self.layout.get(),
+                        self.layout(),
                         100_000 - found,
                     );
                     found += file_hits.len();
@@ -2279,7 +2312,7 @@ impl Pane {
                     change: file.change,
                 })
                 .collect();
-            let expanded = self.expanded.clone();
+            let pane = self.clone();
             let bounds = Bounds::changes_explorer(width);
             let ordinary = bounds.choose(self.tree_width.get());
             let tree_width = self.tree_resize.width(&(), ordinary, bounds);
@@ -2303,9 +2336,7 @@ impl Pane {
                 &entries,
                 tree_width - 1.0,
                 Rc::new(move |path| {
-                    expanded.update(|paths| {
-                        paths.insert(path.to_vec());
-                    });
+                    pane.set_open(&BTreeSet::from([path.to_vec()]), true);
                 }),
             );
             let columns = Row::new([
@@ -2372,14 +2403,14 @@ impl Pane {
                 files.len()
             ));
         }
-        let layout = self.layout.get();
-        let wrap = self.wrap.get();
+        let layout = self.layout();
+        let wrap = self.wraps();
         let mut budget = OPEN_DIFF_ROW_BUDGET;
         let mut rows = Vec::new();
         for file in files.into_iter().filter(|file| !hidden(file.path)) {
             let is_expanded = expanded.contains(file.path);
             let path = file.path.to_vec();
-            let toggle = self.expanded.clone();
+            let toggle = self.flipped.clone();
             let selected = path.clone();
             let on_open = open.clone();
             rows.push(
@@ -2435,8 +2466,8 @@ impl Pane {
         if review.files.is_empty() && rows.is_empty() {
             return message("No net changes in this selection.");
         }
-        let layout = self.layout.get();
-        let wrap = self.wrap.get();
+        let layout = self.layout();
+        let wrap = self.wraps();
         let mut budget = OPEN_DIFF_ROW_BUDGET;
         for row in review.files.iter().filter(|row| !hidden(&row.path)) {
             let path = row.path.clone();
@@ -2454,7 +2485,7 @@ impl Pane {
             };
             let is_open = expanded.contains(&row.path);
             let selected = path.clone();
-            let expand = self.expanded.clone();
+            let expand = self.flipped.clone();
             let open = open.clone();
             rows.push(
                 diff_panel_view::file_header(
@@ -2928,6 +2959,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opening_and_closing_files_works_from_either_default() {
+        let preferences = Preferences::new(None);
+        let pane = Pane::new(None, preferences.clone(), Default::default());
+        let files = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.as_bytes().to_vec())
+                .collect::<BTreeSet<_>>()
+        };
+        for by_default in [DiffFiles::Collapsed, DiffFiles::Expanded] {
+            preferences.update(|settings| settings.diff_files = by_default);
+            pane.flipped.set(BTreeSet::new());
+            let open =
+                |name: &str| pane.flipped.get().contains(name.as_bytes()) != pane.starts_open();
+            pane.set_open(&files(&["a", "b"]), true);
+            assert!(open("a") && open("b"));
+            pane.set_open(&files(&["a"]), false);
+            assert!(!open("a") && open("b"));
+        }
+        // The toolbar wins over the setting once it is used.
+        assert!(pane.hides_whitespace());
+        pane.ignore_whitespace.set(Some(false));
+        assert!(!pane.hides_whitespace());
+    }
+
+    #[test]
     fn mounted_header_keeps_the_final_button_inside_the_pane_without_stripes() {
         use incular::runtime::Application;
         for width in [360.0, 420.0, 537.6, 560.0] {
@@ -2937,7 +2994,11 @@ mod tests {
                 sha: "1".repeat(40),
                 base_ref: None,
             };
-            let pane = Pane::new(None, crate::thread_details::ClipboardWriter::default());
+            let pane = Pane::new(
+                None,
+                Preferences::new(None),
+                crate::thread_details::ClipboardWriter::default(),
+            );
             let mut app = Application::new(move |_| {
                 let (left, stats, gap) = header_budget(width, true, true, true, 52.0);
                 let reference = 48.0_f32.min((left - HEADER_REF_GAP - 20.0).max(0.0));

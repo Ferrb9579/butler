@@ -1,6 +1,9 @@
 //! Read the counted hunks of one committed patch for the stacked and split
 //! viewers. The patch header is not used to decide which file may be opened.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DiffLayout {
     #[default]
     Stacked,

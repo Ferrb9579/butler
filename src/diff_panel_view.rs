@@ -24,10 +24,10 @@ fn number_gutter_width(digits: u32) -> f32 {
     (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH + NUMBER_SEAM
 }
 fn additions_color() -> Color {
-    crate::theme::rgba(4, 120, 87, 255)
+    crate::theme::added(Color::rgba(4, 120, 87, 255))
 }
 fn deletions_color() -> Color {
-    crate::theme::rgba(185, 28, 28, 255)
+    crate::theme::removed(Color::rgba(185, 28, 28, 255))
 }
 
 type PendingCopy = (String, Receiver<bool>);
@@ -1077,6 +1077,25 @@ struct RowTint {
     word: Color,
 }
 
+impl RowTint {
+    /// A row in any color, at the strengths of the measured green and red.
+    fn of(surface: Color, color: Color, dark: bool) -> Self {
+        let tint = |weight: f32| mix(surface, 1.0 - weight, color);
+        let [row, gutter, word] = if dark {
+            [0.13, 0.15, 0.34]
+        } else {
+            [0.08, 0.07, 0.2]
+        };
+        Self {
+            number: color,
+            gutter: tint(gutter),
+            line: tint(row),
+            bar_gap: tint(gutter),
+            word: tint(word),
+        }
+    }
+}
+
 impl DiffPalette {
     // Pinned Linux reference, verified native run 46239621907. Read the
     // opaque pixels in the expanded fixture after the fade; the DOM
@@ -1128,11 +1147,16 @@ impl DiffPalette {
     }
 
     pub fn current() -> Self {
-        if crate::theme::is_dark() {
-            Self::dark()
-        } else {
-            Self::light()
+        let dark = crate::theme::is_dark();
+        let mut palette = if dark { Self::dark() } else { Self::light() };
+        if crate::theme::is_blue_orange() {
+            let of = |[day, night]: [Color; 2]| {
+                RowTint::of(palette.surface, if dark { night } else { day }, dark)
+            };
+            palette.addition = of(crate::theme::BLUE);
+            palette.deletion = of(crate::theme::ORANGE);
         }
+        palette
     }
 }
 

@@ -7,11 +7,47 @@ use std::cell::Cell;
 
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
+    static BLUE_ORANGE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Set while the window's root builds, before any color is read.
 pub fn set_dark(dark: bool) {
     DARK.set(dark);
+}
+
+/// Set with `set_dark`: blue and orange stand in for green and red in diffs.
+pub fn set_blue_orange(blue_orange: bool) {
+    BLUE_ORANGE.set(blue_orange);
+}
+
+pub fn is_blue_orange() -> bool {
+    BLUE_ORANGE.get()
+}
+
+/// Counts and marks of added and removed lines (--diff-addition-foreground).
+/// `light` is the usual green or red for the place; the other scheme has one
+/// blue and one orange.
+fn change(light: Color, [day, night]: [Color; 2]) -> Color {
+    match (is_blue_orange(), is_dark()) {
+        (false, _) => rgba(light.red, light.green, light.blue, light.alpha),
+        (true, false) => day,
+        (true, true) => night,
+    }
+}
+
+/// blue-600 and blue-400, orange-600 and orange-400.
+pub const BLUE: [Color; 2] = [
+    Color::rgba(21, 93, 252, 255),
+    Color::rgba(81, 162, 255, 255),
+];
+pub const ORANGE: [Color; 2] = [Color::rgba(245, 74, 0, 255), Color::rgba(255, 137, 4, 255)];
+
+pub fn added(green: Color) -> Color {
+    change(green, BLUE)
+}
+
+pub fn removed(red: Color) -> Color {
+    change(red, ORANGE)
 }
 
 pub fn is_dark() -> bool {

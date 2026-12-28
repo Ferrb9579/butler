@@ -25,10 +25,10 @@ fn surface_color() -> Color {
     crate::theme::rgba(252, 252, 252, 255)
 }
 fn add_color() -> Color {
-    crate::theme::rgba(0, 188, 125, 255)
+    crate::theme::added(Color::rgba(0, 188, 125, 255))
 }
 fn remove_color() -> Color {
-    crate::theme::rgba(251, 44, 54, 255)
+    crate::theme::removed(Color::rgba(251, 44, 54, 255))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

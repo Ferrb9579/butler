@@ -367,8 +367,8 @@ impl TreePanel {
             let name = String::from_utf8_lossy(&path);
             let open = !folded.contains(&path);
             let color = match row.file.and_then(|entry| entry.change) {
-                Some(ChangeType::New) => crate::theme::rgba(4, 120, 87, 255),
-                Some(ChangeType::Deleted) => crate::theme::rgba(185, 28, 28, 255),
+                Some(ChangeType::New) => crate::theme::added(Color::rgba(4, 120, 87, 255)),
+                Some(ChangeType::Deleted) => crate::theme::removed(Color::rgba(185, 28, 28, 255)),
                 Some(ChangeType::Change | ChangeType::RenameChanged | ChangeType::RenamePure) => {
                     crate::theme::rgba(113, 113, 122, 255)
                 }

@@ -42,7 +42,7 @@ pub struct Preferences {
 impl Preferences {
     pub fn new(profile: Option<Profile>) -> Self {
         let mut error = None;
-        let current = match profile.as_ref().map(Profile::settings) {
+        let mut current = match profile.as_ref().map(Profile::settings) {
             Some(Ok(settings)) => settings,
             Some(Err(cause)) => {
                 error = Some(format!("Could not load settings: {cause}"));
@@ -57,6 +57,12 @@ impl Preferences {
             for id in ids {
                 catalog::offer(&ExtraModel::typed(*provider, id));
             }
+        }
+        if let Some(profile) = &profile
+            && let Ok(Some(layout)) = profile.take_diff_layout()
+            && let Ok(moved) = profile.update_settings(|settings| settings.diff_layout = layout)
+        {
+            current = moved;
         }
         let field = |title, text: &str| {
             let input = TextEditingController::new();
@@ -104,17 +110,12 @@ impl Preferences {
 
     /// Keep models that an installed agent offers beyond the listed ones.
     pub fn report_models(&self, models: Vec<ExtraModel>) {
-        let mut fresh = false;
-        for model in &models {
-            fresh |= catalog::offer(model);
-        }
-        if fresh {
-            self.update(|settings| {
-                settings.reported_models.extend(models);
-                settings
-                    .reported_models
-                    .dedup_by(|left, right| left.id == right.id);
-            });
+        let fresh = models
+            .into_iter()
+            .filter(catalog::offer)
+            .collect::<Vec<_>>();
+        if !fresh.is_empty() {
+            self.update(|settings| settings.reported_models.extend(fresh));
         }
     }
 
@@ -238,6 +239,37 @@ impl Preferences {
                     "Where new threads start. A new worktree keeps the thread's changes in a folder and branch of its own.",
                     |settings| &mut settings.new_thread_place,
                 )],
+            )],
+        )
+    }
+
+    pub fn diffs(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![(
+                "Diffs",
+                vec![
+                    self.select(
+                        "Diff layout",
+                        "Show diffs stacked or side by side.",
+                        |settings| &mut settings.diff_layout,
+                    ),
+                    self.switch(
+                        "Hide whitespace changes",
+                        "Set whether the diff panel ignores whitespace-only edits by default.",
+                        |settings| &mut settings.hide_whitespace_changes,
+                    ),
+                    self.select(
+                        "Default diff file state",
+                        "Start with files expanded or collapsed in the diff panel.",
+                        |settings| &mut settings.diff_files,
+                    ),
+                    self.select(
+                        "Diff colors",
+                        "Choose colors for additions and deletions, including change counts.",
+                        |settings| &mut settings.diff_colors,
+                    ),
+                ],
             )],
         )
     }

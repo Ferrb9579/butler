@@ -246,6 +246,7 @@ enum Section {
     Providers,
     Threads,
     Worktrees,
+    Diffs,
     About,
     Archive,
     Keybindings,
@@ -261,6 +262,7 @@ impl Section {
             Self::Providers => "Providers",
             Self::Threads => "Threads",
             Self::Worktrees => "Worktrees",
+            Self::Diffs => "Diffs & pull requests",
             Self::About => "About",
             Self::Archive => "Archive",
             Self::Keybindings => "Keybindings",
@@ -446,6 +448,7 @@ pub fn overlay(
             .main_axis_size(MainAxisSize::Min)
             .into(),
             Section::Worktrees => navigation.preferences.worktrees(compact),
+            Section::Diffs => navigation.preferences.diffs(compact),
             Section::Archive => navigation.archive.view(device.clone(), compact),
             Section::Keybindings => Column::new([
                 navigation
@@ -602,6 +605,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
                 "Worktrees" => Some(Section::Worktrees),
+                "Diffs & pull requests" => Some(Section::Diffs),
                 "About" => Some(Section::About),
                 "Archive" => Some(Section::Archive),
                 "Keybindings" => Some(Section::Keybindings),

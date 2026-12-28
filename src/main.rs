@@ -108,7 +108,7 @@ use butler::{
     profile::Profile,
     projects::{LocalProject, LocalProjects},
     remote_projects::{self, RemoteProject},
-    settings::{Choice, ColorScheme},
+    settings::{Choice, ColorScheme, DiffColors},
     threads::{Conversation, ThreadStore, Workspace},
 };
 use incular::prelude::*;
@@ -261,8 +261,12 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let diff_panel = diff_panel::Pane::new(profile.clone(), details_clipboard.clone())
-        .with_panel_layout(right_layout.clone());
+    let diff_panel = diff_panel::Pane::new(
+        profile.clone(),
+        preferences.clone(),
+        details_clipboard.clone(),
+    )
+    .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let git_controls = git_controls::GitControls::for_chat(&chat);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -417,6 +421,7 @@ fn application_with_services(
     };
     let app = Application::new_with_options(options, move |cx| {
         theme::set_dark(preferences.dark(cx.brightness()));
+        theme::set_blue_orange(preferences.get().diff_colors == DiffColors::BlueOrange);
         chat_markdown_view::wrap_code(preferences.get().word_wrap);
         let command_route = route.clone();
         let command_settings = settings_open.clone();
@@ -5538,7 +5543,7 @@ mod ui_tests {
             Some("refs/remotes/origin/stable")
         );
         assert_eq!(
-            Profile::new(&state).diff_layout().unwrap(),
+            Profile::new(&state).settings().unwrap().diff_layout,
             butler::review_patch::DiffLayout::Split
         );
     }
@@ -5666,6 +5671,9 @@ mod ui_tests {
             })
             .unwrap();
         let saved = Profile::new(&state);
+        saved
+            .update_settings(|settings| settings.hide_whitespace_changes = false)
+            .unwrap();
         let mut app = application_with_services(
             Some(state),
             Some(tmp.0.clone()),
@@ -6185,7 +6193,11 @@ mod ui_tests {
         state.save_diff_selections(&selection).unwrap();
         let clipboard = thread_details::ClipboardWriter::default();
         let files = file_picker::Files::new(Some(state.clone()), clipboard.clone());
-        let pane = diff_panel::Pane::new(Some(state.clone()), clipboard).with_test_services(
+        let pane = diff_panel::Pane::new(
+            Some(state.clone()),
+            preferences::Preferences::new(Some(state.clone())),
+            clipboard,
+        ).with_test_services(
             diff_panel::ReviewServices {
                 worktree: std::sync::Arc::new(|root, scope, _, _| {
                     assert!(root.ends_with("refresh-project"));

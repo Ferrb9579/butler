@@ -558,36 +558,17 @@ impl Profile {
         self.write_setting("diff-file-tree-width", width.to_string().as_bytes())
     }
 
-    pub fn diff_layout(&self) -> io::Result<crate::review_patch::DiffLayout> {
-        use crate::review_patch::DiffLayout;
-        let file = match File::open(self.directory.join("diff-layout")) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(DiffLayout::default());
-            }
+    /// The layout that an older Butler kept in a file of its own. Reading it
+    /// retires the file.
+    pub fn take_diff_layout(&self) -> io::Result<Option<crate::review_patch::DiffLayout>> {
+        let path = self.directory.join("diff-layout");
+        let saved = match fs::read(&path) {
+            Ok(saved) => saved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let mut data = Vec::new();
-        file.take(8).read_to_end(&mut data)?;
-        match data.as_slice() {
-            b"stacked" => Ok(DiffLayout::Stacked),
-            b"split" => Ok(DiffLayout::Split),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid saved diff layout.",
-            )),
-        }
-    }
-
-    pub fn save_diff_layout(&self, layout: crate::review_patch::DiffLayout) -> io::Result<()> {
-        use crate::review_patch::DiffLayout;
-        self.write_setting(
-            "diff-layout",
-            match layout {
-                DiffLayout::Stacked => b"stacked",
-                DiffLayout::Split => b"split",
-            },
-        )
+        fs::remove_file(path)?;
+        Ok((saved == b"split").then_some(crate::review_patch::DiffLayout::Split))
     }
 
     pub fn terminal_drawer_heights(&self) -> io::Result<BTreeMap<uuid::Uuid, f32>> {

@@ -1336,14 +1336,18 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
             )),
             cell(
                 raw(line.additions, '+'),
-                numbers.clone().color(crate::theme::rgba(4, 120, 87, 255)),
+                numbers
+                    .clone()
+                    .color(crate::theme::added(Color::rgba(4, 120, 87, 255))),
                 columns[1],
                 TextAlign::Right,
             )
             .into(),
             cell(
                 raw(line.deletions, '-'),
-                numbers.clone().color(crate::theme::rgba(251, 44, 54, 255)),
+                numbers
+                    .clone()
+                    .color(crate::theme::removed(Color::rgba(251, 44, 54, 255))),
                 columns[2],
                 TextAlign::Right,
             )
@@ -1394,8 +1398,8 @@ fn change_breakdown(total: &butler::git_action_state::ChangesTotals) -> Widget {
 fn changes_count(sign: char, value: u64) -> Widget {
     let color = match (sign, value) {
         (_, 0) => muted_color(),
-        ('+', _) => crate::theme::rgba(4, 120, 87, 255),
-        _ => crate::theme::rgba(185, 28, 28, 255),
+        ('+', _) => crate::theme::added(Color::rgba(4, 120, 87, 255)),
+        _ => crate::theme::removed(Color::rgba(185, 28, 28, 255)),
     };
     Text::new(format!(
         "{sign}{}",
