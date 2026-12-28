@@ -17,7 +17,7 @@ impl Fake {
         Self { folder }
     }
 
-    fn start(&self) -> (AgentSession, async_channel::Receiver<AgentEvent>) {
+    fn start(&self) -> (AgentSession, async_channel::Receiver<((), AgentEvent)>) {
         let (send, receive) = async_channel::unbounded();
         let session = AgentSession::start(
             &Programs::only_in(&self.folder),
@@ -27,6 +27,7 @@ impl Fake {
                 options: options(),
                 program: None,
             },
+            (),
             send,
         )
         .unwrap();
@@ -56,12 +57,13 @@ fn send(session: &AgentSession) {
     })));
 }
 
-fn next(events: &async_channel::Receiver<AgentEvent>) -> AgentEvent {
+fn next(events: &async_channel::Receiver<((), AgentEvent)>) -> AgentEvent {
     runtime().unwrap().block_on(async {
         tokio::time::timeout(Duration::from_secs(20), events.recv())
             .await
             .expect("the agent answers in time")
             .expect("events stay open")
+            .1
     })
 }
 
@@ -113,9 +115,9 @@ fn a_missing_folder_or_program_is_reported_before_anything_starts() {
         program: None,
     };
     let programs = Programs::only_in(&fake.folder);
-    let error = AgentSession::start(&programs, config.clone(), send.clone()).unwrap_err();
+    let error = AgentSession::start(&programs, config.clone(), (), send.clone()).unwrap_err();
     assert!(matches!(error, AgentError::WorkspaceMissing(_)));
     config.options.model = catalog::default_choice(Provider::Codex);
-    let error = AgentSession::start(&programs, config, send).unwrap_err();
+    let error = AgentSession::start(&programs, config, (), send).unwrap_err();
     assert!(matches!(error, AgentError::NotInstalled { provider: Provider::Codex, .. }));
 }

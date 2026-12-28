@@ -1,6 +1,8 @@
 //! Draft immediately after "Start without a project" on a profile with no provider.
 //! Reference: T3 Code v0.1.11 desktop, native fixture 45329928604.
 
+use crate::agent_chat::Activity;
+use crate::agent_composer::Pane;
 use crate::message_jump::{Jump, Message};
 use crate::message_search::{MessageHit, MessageSource, Results};
 use crate::settings_icons::icon;
@@ -103,6 +105,7 @@ pub fn draft(
     terminal_drawer: Option<Widget>,
     right_maximized: bool,
     saved_input: Option<crate::composer_drafts::Editor>,
+    pane: Pane,
     rename: impl Fn(uuid::Uuid, &str) + 'static,
     archive_thread: impl Fn(uuid::Uuid) + 'static,
     open_find: impl Fn() + 'static,
@@ -156,6 +159,7 @@ pub fn draft(
     let find_open = jump.is_some();
     let rendered_query = search.query();
     let sidebar_settings = open_settings.clone();
+    let agents = pane.chat.clone();
     let sidebar = Widget::stateful_builder(search.revision(), move |_| {
         let active = search.active();
         let matching = if active {
@@ -215,7 +219,16 @@ pub fn draft(
                             .overflow(TextOverflow::Ellipsis),
                     )
                 } else {
-                    label(&thread.title, 13.0, FontWeight::W400, INK)
+                    Text::new(&thread.title)
+                        .style(
+                            TextStyle::new()
+                                .font_family("Liberation Sans")
+                                .font_size(13.0)
+                                .color(INK),
+                        )
+                        .max_lines(Some(1))
+                        .overflow(TextOverflow::Ellipsis)
+                        .into()
                 };
                 let content = if let Some(hit) = hit {
                     let speaker = match hit.source {
@@ -235,6 +248,17 @@ pub fn draft(
                     .into()
                 } else {
                     content
+                };
+                let activity = agents.activity(id);
+                let content = match activity {
+                    Some(activity) => Row::new([
+                        Widget::from(Expanded::new(content)),
+                        activity_mark(activity),
+                    ])
+                    .spacing(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into(),
+                    None => content,
                 };
                 let button = Button::with_child(format!("Open thread: {}", thread.title), content)
                     .style(
@@ -260,6 +284,12 @@ pub fn draft(
                         clear.reset();
                         open_thread(id, seed.clone());
                     });
+                let button = match activity {
+                    Some(activity) => {
+                        Widget::from(button).accessibility_description(activity_style(activity).0)
+                    }
+                    None => button.into(),
+                };
                 if active {
                     let hover = search.clone();
                     incular::widgets::MouseRegion::new(button)
@@ -420,6 +450,7 @@ pub fn draft(
                                 turn,
                                 jump.as_ref(),
                                 composer_width,
+                                &pane,
                                 #[cfg(test)]
                                 offline.clone(),
                             );
@@ -435,11 +466,16 @@ pub fn draft(
                                 let input = input.clone();
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 let geometry = input.geometry.clone();
+                                let menus = pane.menus.clone();
                                 let composer = crate::saved_composer::view(
                                     title,
                                     input.controller.clone(),
                                     Some(input.focus.clone()),
-                                    move |text| input.changed(text),
+                                    pane.controls.clone(),
+                                    move |text| {
+                                        input.changed(text);
+                                        menus.typed();
+                                    },
                                 );
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 let composer = if measure_composer {
@@ -447,11 +483,15 @@ pub fn draft(
                                 } else {
                                     composer
                                 };
-                                Column::new([
-                                    Expanded::new(body).into(),
+                                let mut parts = vec![Expanded::new(body).into()];
+                                if let Some(error) = &pane.error {
+                                    parts.push(send_error(error));
+                                }
+                                parts.extend([
                                     composer,
                                     space(crate::saved_composer::BOTTOM_INSET),
-                                ])
+                                ]);
+                                Column::new(parts)
                                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
                                 .into()
                             } else {
@@ -501,6 +541,7 @@ pub fn draft(
                                         .child(composer(
                                             &title,
                                             open_settings.clone(),
+                                            &pane,
                                             #[cfg(test)]
                                             offline.clone(),
                                         ))
@@ -607,11 +648,35 @@ fn workspace_project(
 fn composer(
     title: &str,
     open_settings: impl Fn() + 'static,
+    pane: &Pane,
     #[cfg(test)] offline: Option<OfflineDraft>,
 ) -> Widget {
     #[cfg(test)]
     if let Some(offline) = offline {
         return offline_composer(title, offline);
+    }
+    if let Some(controls) = &pane.controls {
+        let menus = pane.menus.clone();
+        let mut parts = vec![
+            centered("What should we work on?", 32.0, FontWeight::W400),
+            space(10.0),
+            centered(title, 14.0, FontWeight::W500),
+            space(20.0),
+        ];
+        if let Some(error) = &pane.error {
+            parts.push(send_error(error));
+        }
+        parts.push(crate::saved_composer::view(
+            "New thread",
+            menus.draft.clone(),
+            Some(menus.draft_focus.clone()),
+            Some(controls.clone()),
+            move |_| menus.typed(),
+        ));
+        return Column::new(parts)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into();
     }
     Column::new(vec![
         centered("What should we work on?", 32.0, FontWeight::W400),
@@ -658,6 +723,69 @@ fn composer(
     .into()
 }
 
+fn send_error(message: &str) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::only(4.0, 0.0, 4.0, 8.0))
+        .child(
+            Text::new(message)
+                .style(
+                    crate::typography::interface()
+                        .font_size(13.0)
+                        .color(crate::ui::DESTRUCTIVE),
+                ),
+        )
+        .into()
+}
+
+/// A dot and a word at the end of a sidebar row (resolveThreadStatusPill).
+fn activity_style(activity: Activity) -> (&'static str, Color, Color) {
+    match activity {
+        Activity::PendingApproval => (
+            "Pending Approval",
+            Color::rgba(225, 113, 0, 255),
+            Color::rgba(254, 154, 0, 255),
+        ),
+        Activity::AwaitingInput => (
+            "Awaiting Input",
+            Color::rgba(79, 57, 246, 255),
+            Color::rgba(97, 95, 255, 255),
+        ),
+        Activity::Working => (
+            "Working",
+            Color::rgba(0, 132, 209, 255),
+            Color::rgba(0, 166, 244, 255),
+        ),
+        Activity::Completed => (
+            "Completed",
+            Color::rgba(0, 153, 102, 255),
+            Color::rgba(0, 188, 125, 255),
+        ),
+        Activity::Failed => (
+            "Failed",
+            Color::rgba(231, 0, 11, 255),
+            Color::rgba(251, 44, 54, 255),
+        ),
+    }
+}
+
+fn activity_mark(activity: Activity) -> Widget {
+    let (words, ink, dot) = activity_style(activity);
+    Row::new([
+        Widget::from(
+            Container::new().width(6.0).height(6.0).decoration(
+                BoxDecoration::new()
+                    .color(dot)
+                    .border_radius(BorderRadius::circular(3.0)),
+            ),
+        ),
+        label(words, 10.0, FontWeight::W400, ink),
+    ])
+    .spacing(4.0)
+    .main_axis_size(MainAxisSize::Min)
+    .cross_axis_alignment(CrossAxisAlignment::Center)
+    .into()
+}
+
 fn centered(text: &str, size: f32, weight: FontWeight) -> Widget {
     Container::new()
         .alignment(Alignment::CENTER)
@@ -700,9 +828,15 @@ fn transcript(
     turn: &Conversation,
     jump: Option<&Jump>,
     lane_width: f32,
+    pane: &Pane,
     #[cfg(test)] offline: Option<OfflineDraft>,
 ) -> Widget {
     let mut messages = Vec::new();
+    let last = turn.follow_ups.len();
+    let root = match &turn.workspace {
+        butler::threads::Workspace::Local(root) => Some(root.as_path()),
+        butler::threads::Workspace::Scratch => None,
+    };
     let pairs = std::iter::once((&turn.prompt, &turn.reply)).chain(
         turn.follow_ups
             .iter()
@@ -719,22 +853,77 @@ fn transcript(
             });
             if role == MessageSource::User {
                 user_message(body, lane_width, active)
+            } else if active.is_none() && crate::assistant_markdown::project(body).is_none() {
+                Container::new()
+                    .padding(EdgeInsets::symmetric(4.0, 2.0))
+                    .child(crate::chat_markdown_view::view(
+                        body,
+                        false,
+                        &pane.clipboard,
+                    ))
+                    .into()
             } else {
                 assistant_message(body, active)
             }
         };
-        messages.extend([
-            space(16.0),
-            row(prompt.as_str(), MessageSource::User),
-            space(12.0),
-            row(reply.as_str(), MessageSource::Assistant),
-        ]);
+        messages.extend([space(16.0), row(prompt.as_str(), MessageSource::User)]);
+        let activity = index
+            .checked_sub(pane.view.first_exchange)
+            .and_then(|index| pane.view.turns.get(index));
+        // Find marks text in the saved reply, so its target is shown plain.
+        let found = jump.is_some_and(|jump| {
+            jump.target()
+                == Some(Message {
+                    exchange: index,
+                    source: MessageSource::Assistant,
+                })
+        });
+        match activity {
+            Some(activity) if !found => {
+                let context = crate::agent_timeline::Context {
+                    chat: &pane.chat,
+                    thread: turn.id,
+                    exchange: index,
+                    root,
+                    clipboard: &pane.clipboard,
+                };
+                let rows = crate::agent_timeline::rows(&context, activity, &pane.view, index == last);
+                for row in rows {
+                    messages.extend([
+                        space(12.0),
+                        Container::new()
+                            .padding(EdgeInsets::symmetric(4.0, 0.0))
+                            .child(row)
+                            .into(),
+                    ]);
+                }
+            }
+            _ => messages.extend([
+                space(12.0),
+                row(reply.as_str(), MessageSource::Assistant),
+            ]),
+        }
     }
-    let scroll = Expanded::new(SingleChildScrollView::new(
+    messages.extend(
+        pane.view
+            .queued
+            .iter()
+            .enumerate()
+            .map(|(index, text)| queued_message(&pane.chat, turn.id, index, text, lane_width)),
+    );
+    if pane.controls.is_some() || !pane.view.turns.is_empty() {
+        messages.push(space(24.0));
+    }
+    let mut scroll = SingleChildScrollView::new(
         Column::new(messages)
             .main_axis_size(MainAxisSize::Min)
-            .cross_axis_alignment(CrossAxisAlignment::Start),
-    ));
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+    );
+    // A thread that nothing can write to has no newest message to follow.
+    if pane.controls.is_some() {
+        scroll = scroll.controller(pane.follow.scroll.clone());
+    }
+    let scroll = Expanded::new(scroll);
     let rows = vec![Widget::from(scroll)];
     #[cfg(test)]
     let rows = if let Some(draft) = offline {
@@ -759,6 +948,45 @@ fn transcript(
     };
     Column::new(rows)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+fn queued_message(
+    chat: &crate::agent_chat::Chat,
+    thread: uuid::Uuid,
+    index: usize,
+    text: &str,
+    lane_width: f32,
+) -> Widget {
+    let chat = chat.clone();
+    let remove = Button::with_child("Remove queued message", icon("x", 14.0, MUTED))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .fixed_size(Size::new(24.0, 24.0))
+                .padding(EdgeInsets::ZERO)
+                .border_radius(6.0),
+        )
+        .on_click(move || chat.unqueue(thread, index));
+    Container::new()
+        .padding(EdgeInsets::only(0.0, 12.0, 0.0, 0.0))
+        .child(
+            Column::new([
+                user_message(text, lane_width, None),
+                Row::new([
+                    Widget::from(Spacer::new()),
+                    label("Queued", 12.0, FontWeight::W400, MUTED),
+                    remove.into(),
+                ])
+                .spacing(4.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            ])
+            .spacing(4.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
         .into()
 }
 

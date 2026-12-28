@@ -918,7 +918,7 @@ fn plain_code(
     .into()
 }
 
-fn css_text(size: f32, line: f32) -> TextStyle {
+pub(crate) fn css_text(size: f32, line: f32) -> TextStyle {
     // CSS 2.2 §10.8.1 splits extra leading evenly above and below the glyphs.
     // Use the framework's authored even-leading mode, not an offset nudge.
     crate::typography::interface()

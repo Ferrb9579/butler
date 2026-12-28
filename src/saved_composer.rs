@@ -1,7 +1,7 @@
 //! Local, unsent saved-thread composer. T3 v0.1.11 ChatView.tsx,
 //! ComposerSurface.tsx, ChatComposer.tsx and ComposerPrimaryActions.tsx.
 
-use crate::{settings_icons::compose_send, typography};
+use crate::{agent_composer::Controls, settings_icons::compose_send, typography};
 use incular::{
     prelude::*,
     widgets::{BackdropFilter, TextInputFormatter, internal::ActionSurface},
@@ -18,18 +18,25 @@ const DISABLED_ACTION: Color = Color::rgba(24, 24, 27, 31);
 const OUTLINE: Color = Color::rgba(0, 0, 0, 20);
 const RADIUS: f32 = 16.0;
 
-/// The caller owns this saved thread's unsent text controller and places the
-/// dock in the transcript lane. No submission or provider operation exists.
+/// The caller owns this thread's unsent text controller and places the dock in
+/// the transcript lane. Without `controls` no provider can take the message,
+/// so it stays a local draft.
 pub fn view(
     thread_title: &str,
     controller: TextEditingController,
     focus: Option<FocusNode>,
+    controls: Option<Controls>,
     changed: impl Fn(&str) + 'static,
 ) -> Widget {
+    let keys = controller.clone();
     let mut editor = EditableText::new(controller)
         .on_changed(changed)
         .input_formatter(DraftLength)
-        .placeholder(PLACEHOLDER)
+        .placeholder(
+            controls
+                .as_ref()
+                .map_or(PLACEHOLDER, |controls| controls.placeholder),
+        )
         .placeholder_color(MUTED)
         .cursor_color(INK)
         .input_type(TextInputTypeHint::Multiline)
@@ -46,9 +53,31 @@ pub fn view(
     if let Some(focus) = focus {
         editor = editor.focus_node(focus);
     }
-    let editor = Widget::from(editor)
+    let submit = controls.as_ref().map(|controls| controls.submit.clone());
+    let mut editor = Widget::from(editor)
         .accessibility_label(format!("Message {thread_title}"))
-        .accessibility_description("Local draft. Sending is unavailable without a provider.");
+        .accessibility_description(if controls.is_some() {
+            "Enter sends. Shift and Enter add a line."
+        } else {
+            "Local draft. Sending is unavailable without a provider."
+        });
+    if let Some(submit) = submit {
+        editor = KeyboardListener::new(editor)
+            .include_semantics(false)
+            .on_key(move |event| {
+                let sends = event.state.is_down()
+                    && event.key == KeyboardKey::Named(NamedKey::Enter)
+                    && !event.modifiers.shift()
+                    && !event.modifiers.alt()
+                    && keys.preedit().is_none()
+                    && keys.composing().is_none();
+                if sends {
+                    submit();
+                }
+                sends
+            })
+            .into();
+    }
     let body = Container::new()
         .padding(EdgeInsets::from_ltrb(16.0, 16.0, 16.0, 8.0))
         // Tiptap's 208px scroll height has 4px negative margins top/bottom.
@@ -57,30 +86,20 @@ pub fn view(
                 .constraints(Constraints::new(0.0, f32::INFINITY, 0.0, 200.0))
                 .child(editor),
         );
-    let send = Container::new()
-        .width(32.0)
-        .height(32.0)
-        .alignment(Alignment::CENTER)
-        .decoration(
-            BoxDecoration::new()
-                .color(DISABLED_ACTION)
-                .border_radius(BorderRadius::circular(16.0)),
-        )
-        .child(compose_send(MUTED));
-    let send: Widget = ActionSurface::with_child(send)
-        .label("Send message")
-        .size(Size::new(32.0, 32.0))
-        .enabled(false)
-        .into();
+    let (banner, mut footer, primary) = match controls {
+        Some(controls) => (controls.banner, controls.leading, controls.primary),
+        None => (None, Vec::new(), disabled_send()),
+    };
+    footer.extend([Spacer::new().into(), primary]);
     let footer = Container::new()
         .padding(EdgeInsets::from_ltrb(8.0, 0.0, 8.0, 8.0))
         .child(
-            Row::new([
-                Spacer::new().into(),
-                send.accessibility_description("Unavailable without a provider."),
-            ])
-            .cross_axis_alignment(CrossAxisAlignment::Center),
+            Row::new(footer)
+                .spacing(2.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
         );
+    let mut parts: Vec<Widget> = banner.into_iter().collect();
+    parts.extend([body.into(), footer.into()]);
     let card = Container::new()
         .padding(EdgeInsets::all(1.0))
         .decoration(
@@ -90,7 +109,7 @@ pub fn view(
                 .border_radius(BorderRadius::circular(RADIUS)),
         )
         .child(
-            Column::new([body, footer])
+            Column::new(parts)
                 .main_axis_size(MainAxisSize::Min)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch),
         );
@@ -107,6 +126,25 @@ pub fn view(
         )
         .child(ClipRRect::new(RADIUS, BackdropFilter::blur(12.0, card)))
         .into()
+}
+
+fn disabled_send() -> Widget {
+    let send = Container::new()
+        .width(32.0)
+        .height(32.0)
+        .alignment(Alignment::CENTER)
+        .decoration(
+            BoxDecoration::new()
+                .color(DISABLED_ACTION)
+                .border_radius(BorderRadius::circular(16.0)),
+        )
+        .child(compose_send(MUTED));
+    let send: Widget = ActionSurface::with_child(send)
+        .label("Send message")
+        .size(Size::new(32.0, 32.0))
+        .enabled(false)
+        .into();
+    send.accessibility_description("Unavailable without a provider.")
 }
 
 struct DraftLength;
@@ -138,7 +176,7 @@ mod tests {
         Runtime::new(
             Directionality::new(
                 TextDirection::Ltr,
-                view("Release launch check", controller.clone(), None, |_| {}),
+                view("Release launch check", controller.clone(), None, None, |_| {}),
             )
             .into(),
         )

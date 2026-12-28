@@ -300,6 +300,26 @@ impl Profile {
         )
     }
 
+    pub fn settings(&self) -> io::Result<crate::settings::Settings> {
+        crate::settings::load(&self.directory)
+    }
+
+    /// Change settings against what is on disk, so another Butler window's
+    /// edits to other fields survive.
+    pub fn update_settings(
+        &self,
+        change: impl FnOnce(&mut crate::settings::Settings),
+    ) -> io::Result<crate::settings::Settings> {
+        let mut settings = self.settings()?;
+        let before = settings.clone();
+        change(&mut settings);
+        if settings != before {
+            let data = serde_json::to_vec_pretty(&settings).map_err(io::Error::other)?;
+            self.write_setting(crate::settings::FILE, &data)?;
+        }
+        Ok(settings)
+    }
+
     /// T3 remembers only the editor identifier, not an executable or path.
     /// Whether the preferred editor is still installed is decided by the
     /// separate local host inventory.
@@ -1008,7 +1028,7 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Codex,

@@ -504,6 +504,9 @@ mod generated;
 #[path = "pr_icons_generated.rs"]
 mod pull_request_generated;
 
+#[path = "chat_icons_generated.rs"]
+mod chat_generated;
+
 fn glyph(name: &str) -> Option<&'static Glyph> {
     if name == "square" {
         static GLYPH: Glyph = Glyph::new(
@@ -641,7 +644,9 @@ fn glyph(name: &str) -> Option<&'static Glyph> {
         "close" | "Close" => "x",
         _ => name,
     };
-    generated::glyph(slug).or_else(|| pull_request_generated::glyph(slug))
+    generated::glyph(slug)
+        .or_else(|| pull_request_generated::glyph(slug))
+        .or_else(|| chat_generated::glyph(slug))
 }
 
 // T3 v0.1.11 apps/web/src/components/Icons.tsx:414–426 (OpenAI).

@@ -1,0 +1,891 @@
+//! The composer's controls: model and reasoning, permissions, send and stop.
+//! Reference: T3 Code v0.1.11 ComposerControlsBar.tsx, ProviderModelPicker.tsx,
+//! ComposerModelEffort.tsx, ComposerPrimaryActions.tsx and
+//! ComposerPendingUserInputPanel.tsx.
+
+use crate::{
+    agent_chat::{Asked, Chat, ThreadView},
+    empty_workspace::{INK, MUTED, RULE, WHITE},
+    popover,
+    settings_icons::{compose_send, icon, provider_brand},
+    typography,
+    ui::{Button, ButtonStyle, ButtonVariant, DESTRUCTIVE},
+};
+use butler::{
+    agent::{
+        InteractionMode, Model, RuntimeMode, TurnOptions,
+        catalog::{self, MODELS},
+    },
+    profile::Provider,
+};
+use incular::{
+    prelude::*,
+    widgets::{MenuController, internal::ActionSurface},
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use uuid::Uuid;
+
+const PRIMARY: Color = Color::rgba(27, 78, 216, 255);
+const HOVER: Color = Color::rgba(244, 244, 245, 255);
+const SECONDARY: Color = Color::rgba(24, 24, 27, 204);
+
+/// Menu state outlives rebuilds, so an open menu survives streamed updates.
+#[derive(Clone)]
+pub struct Menus {
+    model: MenuController,
+    access: MenuController,
+    provider: Signal<Option<Provider>>,
+    older: Signal<bool>,
+    search: TextEditingController,
+    /// Counts edits, so only what depends on the text is rebuilt.
+    typed: Signal<u64>,
+    /// The message of a thread that does not exist yet.
+    pub draft: TextEditingController,
+    pub draft_focus: FocusNode,
+    pub error: Signal<Option<String>>,
+    follow: Rc<RefCell<Option<(Uuid, Follow)>>>,
+}
+
+/// Keeps the newest activity in view until the user scrolls away from it.
+#[derive(Clone)]
+pub struct Follow {
+    pub scroll: ScrollController,
+    released: Rc<Cell<bool>>,
+    _watch: Rc<ScrollNotificationSubscription>,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        let scroll = ScrollController::new();
+        let released = Rc::new(Cell::new(false));
+        // Watched rather than read while building, so scrolling does not
+        // rebuild the window. Growing content is not a scroll update.
+        let watch = scroll.add_listener({
+            let released = released.clone();
+            move |notification| {
+                if notification.kind == ScrollNotificationType::Update {
+                    let metrics = &notification.metrics;
+                    released.set(metrics.max_scroll_extent - metrics.pixels > 4.0);
+                }
+                false
+            }
+        });
+        Self {
+            scroll,
+            released,
+            _watch: Rc::new(watch),
+        }
+    }
+}
+
+impl Follow {
+    fn before_layout(&self) {
+        if !self.released.get() {
+            self.to_end();
+        }
+    }
+
+    pub fn to_end(&self) {
+        self.released.set(false);
+        let scroll = self.scroll.clone();
+        incular::animation::add_post_frame_callback(move |_| {
+            if scroll.has_clients() && scroll.max_offset() - scroll.offset() > 0.5 {
+                scroll.jump_to(scroll.max_offset());
+            }
+        });
+    }
+}
+
+/// The chat parts of the workspace for the thread on screen.
+#[derive(Clone)]
+pub struct Pane {
+    pub chat: Chat,
+    pub view: ThreadView,
+    /// `None` while no provider can take a message.
+    pub controls: Option<Controls>,
+    pub menus: Menus,
+    pub error: Option<String>,
+    pub follow: Follow,
+    pub clipboard: crate::thread_details::ClipboardWriter,
+}
+
+impl Menus {
+    /// The scroll position belongs to one thread; another starts at its end.
+    pub fn follow(&self, thread: Option<Uuid>, jumping: bool) -> Follow {
+        let Some(thread) = thread else {
+            return Follow::default();
+        };
+        let mut slot = self.follow.borrow_mut();
+        let follow = match &*slot {
+            Some((current, follow)) if *current == thread => follow.clone(),
+            _ => {
+                let follow = Follow::default();
+                *slot = Some((thread, follow.clone()));
+                follow
+            }
+        };
+        if jumping {
+            follow.released.set(true);
+        } else {
+            follow.before_layout();
+        }
+        follow
+    }
+
+    pub fn typed(&self) {
+        self.typed.update(|count| *count = count.wrapping_add(1));
+    }
+}
+
+impl Default for Menus {
+    fn default() -> Self {
+        Self {
+            model: MenuController::new(),
+            access: MenuController::new(),
+            provider: Signal::new(None),
+            older: Signal::new(false),
+            search: TextEditingController::new(),
+            typed: Signal::new(0),
+            draft: TextEditingController::new(),
+            draft_focus: FocusNode::new(),
+            error: Signal::new(None),
+            follow: Rc::default(),
+        }
+    }
+}
+
+/// What `saved_composer::view` needs to become a working composer.
+#[derive(Clone)]
+pub struct Controls {
+    pub placeholder: &'static str,
+    pub banner: Option<Widget>,
+    pub leading: Vec<Widget>,
+    pub primary: Widget,
+    pub submit: Rc<dyn Fn()>,
+}
+
+pub fn brand(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "codex",
+        Provider::Claude => "claudeAgent",
+        Provider::Cursor => "cursor",
+    }
+}
+
+fn text(value: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
+    Text::new(value)
+        .style(
+            typography::interface()
+                .font_size(size)
+                .font_weight(weight)
+                .color(color),
+        )
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis)
+        .into()
+}
+
+fn chip(label: &str, children: Vec<Widget>, press: impl Fn() + 'static) -> Widget {
+    Button::with_child(
+        label,
+        Row::new(children)
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .background(Color::TRANSPARENT)
+            .height(28.0)
+            .padding(EdgeInsets::symmetric(8.0, 0.0))
+            .border_radius(8.0),
+    )
+    .on_click(press)
+    .into()
+}
+
+pub fn controls(
+    chat: &Chat,
+    menus: &Menus,
+    thread: Option<Uuid>,
+    view: &ThreadView,
+    input: &TextEditingController,
+    submit: Rc<dyn Fn()>,
+) -> Controls {
+    let change: Rc<dyn Fn(TurnOptions)> = {
+        let chat = chat.clone();
+        Rc::new(move |options| chat.set_options(thread, options))
+    };
+    Controls {
+        placeholder: if view.asked.is_some() {
+            "Type your own answer, or leave this blank to use the selected option"
+        } else {
+            "Ask anything..."
+        },
+        banner: view
+            .asked
+            .as_ref()
+            .zip(thread)
+            .map(|(asked, thread)| questions(chat, thread, asked)),
+        leading: vec![
+            model_picker(chat, menus, view, change.clone()),
+            access_picker(menus, &view.options, change),
+        ],
+        primary: primary(chat, menus, thread, view, input, submit.clone()),
+        submit,
+    }
+}
+
+fn model_picker(
+    chat: &Chat,
+    menus: &Menus,
+    view: &ThreadView,
+    change: Rc<dyn Fn(TurnOptions)>,
+) -> Widget {
+    let choice = &view.options.model;
+    let name = catalog::find(choice).map_or(choice.model.as_str(), |model| model.name);
+    let effort = choice.effort.map(|effort| effort.label());
+    let mut trigger = vec![
+        provider_brand(brand(choice.provider), 16.0, INK, false),
+        text(name, 14.0, FontWeight::W500, SECONDARY),
+    ];
+    if let Some(effort) = effort {
+        trigger.push(text(effort, 14.0, FontWeight::W400, MUTED));
+    }
+    if choice.fast {
+        trigger.push(icon("zap", 14.0, MUTED));
+    }
+    let label = [Some(name), effort, choice.fast.then_some("Fast mode")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let anchor = {
+        let menus = menus.clone();
+        let toggle = popover::toggle(&menus.model);
+        chip(&label, trigger, move || {
+            menus.provider.set(None);
+            menus.older.set(false);
+            menus.search.clear();
+            menus.typed();
+            toggle();
+        })
+    };
+    let options = view.options.clone();
+    let providers = if view.locked {
+        vec![choice.provider]
+    } else {
+        chat.available()
+    };
+    let state = menus.clone();
+    popover::above(
+        &menus.model,
+        Size::new(520.0, 412.0),
+        anchor,
+        move || {
+            let options = options.clone();
+            let providers = providers.clone();
+            let change = change.clone();
+            let state = state.clone();
+            Builder::new(move |_| {
+                let shown = state.provider.get().unwrap_or(options.model.provider);
+                Row::new([
+                    provider_rail(&providers, shown, &state),
+                    Container::new().width(1.0).color(RULE).into(),
+                    Expanded::new(model_list(shown, &options, &state, &change)).into(),
+                    Container::new().width(1.0).color(RULE).into(),
+                    SizedBox::new()
+                        .width(172.0)
+                        .child(traits(&options, &change))
+                        .into(),
+                ])
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+            })
+            .into()
+        },
+    )
+}
+
+fn provider_rail(providers: &[Provider], shown: Provider, menus: &Menus) -> Widget {
+    let buttons = providers.iter().map(|&provider| {
+        let select = menus.provider.clone();
+        let mark = Container::new()
+            .width(32.0)
+            .height(32.0)
+            .alignment(Alignment::CENTER)
+            .child(provider_brand(brand(provider), 18.0, INK, false));
+        Button::with_child(provider.label(), mark.into())
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(36.0, 36.0))
+                    .padding(EdgeInsets::ZERO)
+                    .background(if provider == shown { HOVER } else { WHITE }),
+            )
+            .on_click(move || {
+                select.set(Some(provider));
+            })
+            .into()
+    });
+    Container::new()
+        .width(48.0)
+        .padding(EdgeInsets::symmetric(6.0, 8.0))
+        .child(
+            Column::new(buttons.collect::<Vec<Widget>>())
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min),
+        )
+        .into()
+}
+
+/// Every word typed must appear in the model's name.
+fn matches(model: &Model, query: &str) -> bool {
+    let name = format!("{} {}", model.name, model.id).to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| name.contains(word))
+}
+
+fn model_list(
+    provider: Provider,
+    options: &TurnOptions,
+    menus: &Menus,
+    change: &Rc<dyn Fn(TurnOptions)>,
+) -> Widget {
+    menus.typed.get();
+    let query = menus.search.text();
+    let searching = !query.trim().is_empty();
+    let older = menus.older.get();
+    let shown = MODELS
+        .iter()
+        .filter(|model| model.provider == provider && matches(model, &query));
+    let row = |model: &'static Model| -> Widget {
+        let selected =
+            options.model.provider == model.provider && options.model.model == model.id;
+        let (options, change) = (options.clone(), change.clone());
+        let mut line = vec![
+            Expanded::new(text(model.name, 14.0, FontWeight::W400, INK)).into(),
+        ];
+        if selected {
+            line.push(icon("check", 14.0, INK));
+        }
+        Button::with_child(
+            model.name,
+            Row::new(line)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(32.0)
+                .border_radius(6.0)
+                .background(if selected { HOVER } else { WHITE })
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT),
+        )
+        .on_click(move || {
+            let mut next = options.clone();
+            let kept = next.model.effort;
+            next.model = model.choice();
+            // Keep the chosen level where the new model also offers it.
+            if let Some(effort) = kept.filter(|effort| model.efforts.contains(effort)) {
+                next.model.effort = Some(effort);
+            }
+            change(next);
+        })
+        .into()
+    };
+    let (current, legacy): (Vec<_>, Vec<_>) = shown.partition(|model| !model.legacy);
+    let mut rows = current.into_iter().map(row).collect::<Vec<_>>();
+    if !legacy.is_empty() {
+        let open = older || searching;
+        if open {
+            rows.extend(legacy.into_iter().map(row));
+        }
+        if !searching {
+            let toggle = menus.older.clone();
+            rows.push(
+                Button::with_child(
+                    if open { "Show less" } else { "Show more" },
+                    text(
+                        if open { "Show less" } else { "Show more" },
+                        14.0,
+                        FontWeight::W400,
+                        MUTED,
+                    ),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(32.0)
+                        .border_radius(6.0)
+                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                        .alignment(Alignment::CENTER_LEFT),
+                )
+                .on_click(move || toggle.update(|open| *open = !*open))
+                .into(),
+            );
+        }
+    }
+    if rows.is_empty() {
+        rows.push(
+            Container::new()
+                .padding(EdgeInsets::all(16.0))
+                .alignment(Alignment::CENTER)
+                .child(text("No models found", 13.0, FontWeight::W400, MUTED))
+                .into(),
+        );
+    }
+    let edited = menus.clone();
+    let field = EditableText::new(menus.search.clone())
+        .placeholder("Search models...")
+        .placeholder_color(MUTED)
+        .on_changed(move |_| edited.typed())
+        .max_lines(Some(1))
+        .style(typography::interface().font_size(14.0).color(INK));
+    Column::new([
+        Container::new()
+            .height(40.0)
+            .padding(EdgeInsets::symmetric(12.0, 0.0))
+            .alignment(Alignment::CENTER_LEFT)
+            .child(
+                Row::new([
+                    icon("search", 14.0, MUTED),
+                    Expanded::new(field).into(),
+                ])
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            )
+            .into(),
+        Widget::from(Container::new().height(1.0).color(RULE)),
+        Expanded::new(SingleChildScrollView::new(
+            Container::new().padding(EdgeInsets::all(4.0)).child(
+                Column::new(rows)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            ),
+        ))
+        .into(),
+    ])
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .into()
+}
+
+fn traits(options: &TurnOptions, change: &Rc<dyn Fn(TurnOptions)>) -> Widget {
+    let Some(model) = catalog::find(&options.model) else {
+        return SizedBox::new().into();
+    };
+    let heading = |label: &str| -> Widget {
+        Container::new()
+            .padding(EdgeInsets::from_ltrb(8.0, 6.0, 8.0, 4.0))
+            .child(text(label, 12.0, FontWeight::W500, MUTED))
+            .into()
+    };
+    let row = |label: &str, detail: Option<&str>, selected: bool, next: TurnOptions| -> Widget {
+        let change = change.clone();
+        let mut line = vec![
+            Expanded::new(text(label, 13.0, FontWeight::W400, INK)).into(),
+        ];
+        if selected {
+            line.push(icon("check", 14.0, INK));
+        } else if let Some(detail) = detail {
+            line.push(text(detail, 12.0, FontWeight::W400, MUTED));
+        }
+        Button::with_child(
+            label,
+            Row::new(line)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(28.0)
+                .border_radius(6.0)
+                .background(if selected { HOVER } else { WHITE })
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT),
+        )
+        .on_click(move || change(next.clone()))
+        .into()
+    };
+    let mut rows = Vec::new();
+    if !model.efforts.is_empty() {
+        rows.push(heading("Reasoning"));
+        rows.extend(model.efforts.iter().map(|&effort| {
+            let mut next = options.clone();
+            next.model.effort = Some(effort);
+            row(
+                effort.label(),
+                (model.default_effort == Some(effort)).then_some("Default"),
+                options.model.effort == Some(effort),
+                next,
+            )
+        }));
+    }
+    if model.fast {
+        rows.push(heading("Fast Mode"));
+        for on in [false, true] {
+            let mut next = options.clone();
+            next.model.fast = on;
+            rows.push(row(
+                if on { "On" } else { "Off" },
+                (!on).then_some("Default"),
+                options.model.fast == on,
+                next,
+            ));
+        }
+    }
+    rows.push(heading("Mode"));
+    for (label, mode) in [
+        ("Build", InteractionMode::Default),
+        ("Plan", InteractionMode::Plan),
+    ] {
+        let mut next = options.clone();
+        next.interaction = mode;
+        rows.push(row(label, None, options.interaction == mode, next));
+    }
+    SingleChildScrollView::new(
+        Container::new().padding(EdgeInsets::all(4.0)).child(
+            Column::new(rows)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        ),
+    )
+    .into()
+}
+
+fn access_picker(
+    menus: &Menus,
+    options: &TurnOptions,
+    change: Rc<dyn Fn(TurnOptions)>,
+) -> Widget {
+    let mode = options.runtime;
+    let anchor = chip(
+        &format!("Permissions: {}", mode.label()),
+        vec![
+            icon(mode.icon(), 16.0, MUTED),
+            text(mode.label(), 14.0, FontWeight::W500, SECONDARY),
+        ],
+        popover::toggle(&menus.access),
+    );
+    let options = options.clone();
+    let menu = menus.access.clone();
+    popover::above(
+        &menus.access,
+        Size::new(288.0, 4.0 * 48.0 + 38.0),
+        anchor,
+        move || {
+            let mut rows: Vec<Widget> = vec![
+                Container::new()
+                    .padding(EdgeInsets::from_ltrb(8.0, 4.0, 8.0, 4.0))
+                    .child(text("Permissions", 12.0, FontWeight::W500, MUTED))
+                    .into(),
+            ];
+            rows.extend(RuntimeMode::ALL.map(|mode| {
+                let (close, change) = (menu.clone(), change.clone());
+                let mut next = options.clone();
+                next.runtime = mode;
+                let mut line = vec![
+                    icon(mode.icon(), 16.0, MUTED),
+                    Expanded::new(
+                        Column::new([
+                            text(mode.label(), 14.0, FontWeight::W500, INK),
+                            text(mode.description(), 12.0, FontWeight::W400, MUTED),
+                        ])
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start),
+                    )
+                    .into(),
+                ];
+                if options.runtime == mode {
+                    line.push(icon("check", 14.0, INK));
+                }
+                Button::with_child(
+                    mode.label(),
+                    Row::new(line)
+                        .spacing(10.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center)
+                        .into(),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .height(48.0)
+                        .border_radius(6.0)
+                        .padding(EdgeInsets::symmetric(8.0, 0.0))
+                        .alignment(Alignment::CENTER_LEFT),
+                )
+                .on_click(move || {
+                    close.close();
+                    change(next.clone());
+                })
+                .into()
+            }));
+            Container::new()
+                .padding(EdgeInsets::all(4.0))
+                .child(
+                    Column::new(rows)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into()
+        },
+    )
+}
+
+fn round(label: &str, fill: Color, child: Widget, press: Option<Rc<dyn Fn()>>) -> Widget {
+    let face = Container::new()
+        .width(32.0)
+        .height(32.0)
+        .alignment(Alignment::CENTER)
+        .decoration(
+            BoxDecoration::new()
+                .color(fill)
+                .border_radius(BorderRadius::circular(16.0)),
+        )
+        .child(child);
+    let mut surface = ActionSurface::with_child(face)
+        .label(label)
+        .size(Size::new(32.0, 32.0))
+        .enabled(press.is_some());
+    if let Some(press) = press {
+        surface = surface
+            .mouse_cursor(incular::widgets::MouseCursor::Click)
+            .on_press(move || press());
+    }
+    surface.into()
+}
+
+fn stop(chat: &Chat, thread: Uuid, stopping: bool) -> Widget {
+    let square = Container::new().width(9.0).height(9.0).decoration(
+        BoxDecoration::new()
+            .color(WHITE)
+            .border_radius(BorderRadius::circular(1.5)),
+    );
+    let chat = chat.clone();
+    let press: Rc<dyn Fn()> = Rc::new(move || chat.stop(thread));
+    round(
+        if stopping { "Stopping" } else { "Stop generation" },
+        Color {
+            alpha: if stopping { 147 } else { 230 },
+            ..DESTRUCTIVE
+        },
+        square.into(),
+        (!stopping).then_some(press),
+    )
+}
+
+/// The input is watched here alone, so typing does not rebuild the window.
+fn primary(
+    chat: &Chat,
+    menus: &Menus,
+    thread: Option<Uuid>,
+    view: &ThreadView,
+    input: &TextEditingController,
+    submit: Rc<dyn Fn()>,
+) -> Widget {
+    if let (Some(asked), Some(thread)) = (&view.asked, thread) {
+        let mut buttons = Vec::new();
+        if asked.index > 0 {
+            let chat = chat.clone();
+            buttons.push(
+                Button::new("Previous")
+                    .style(ButtonStyle::new().height(28.0))
+                    .on_click(move || chat.previous_question(thread))
+                    .into(),
+            );
+        }
+        let label = match (asked.is_last(), asked.index) {
+            (false, _) => "Next question",
+            (true, 0) => "Submit answer",
+            (true, _) => "Submit answers",
+        };
+        buttons.push(
+            Button::new(label)
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Primary)
+                        .background(PRIMARY)
+                        .foreground(WHITE)
+                        .height(28.0)
+                        .border_radius(14.0)
+                        .padding(EdgeInsets::symmetric(16.0, 0.0)),
+                )
+                .on_click(move || submit())
+                .into(),
+        );
+        buttons.push(stop(chat, thread, view.stopping));
+        return Row::new(buttons)
+            .spacing(8.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into();
+    }
+    let (chat, input) = (chat.clone(), input.clone());
+    let (running, stopping) = (view.running, view.stopping);
+    let steers = view.options.model.provider == Provider::Codex;
+    let typed = menus.typed.clone();
+    Builder::new(move |_| {
+        typed.get();
+        let filled = !input.text().trim().is_empty();
+        if running && !filled
+            && let Some(thread) = thread
+        {
+            return stop(&chat, thread, stopping);
+        }
+        let (label, glyph) = match (running, steers) {
+            (false, _) => ("Submit message", None),
+            (true, true) => ("Steer message", Some("corner-up-right")),
+            (true, false) => ("Queue message", Some("list-plus")),
+        };
+        let ink = if filled { WHITE } else { MUTED };
+        round(
+            label,
+            if filled {
+                PRIMARY
+            } else {
+                Color::rgba(24, 24, 27, 31)
+            },
+            glyph.map_or_else(|| compose_send(ink), |name| icon(name, 16.0, ink)),
+            filled.then(|| submit.clone()),
+        )
+    })
+    .into()
+}
+
+fn questions(chat: &Chat, thread: Uuid, asked: &Asked) -> Widget {
+    let question = &asked.request.questions[asked.index];
+    let total = asked.request.questions.len();
+    let picks = asked.picks.get(&question.id);
+    let mut rows: Vec<Widget> = vec![
+        Row::new([
+            text(&question.header, 12.0, FontWeight::W500, MUTED),
+            Spacer::new().into(),
+            text(
+                &if total > 1 {
+                    format!("{} of {total}", asked.index + 1)
+                } else {
+                    String::new()
+                },
+                12.0,
+                FontWeight::W400,
+                MUTED,
+            ),
+        ])
+        .into(),
+        Text::new(&question.text)
+            .style(
+                typography::interface()
+                    .font_size(14.0)
+                    .font_weight(FontWeight::W500)
+                    .color(INK),
+            )
+            .into(),
+    ];
+    if question.multiple {
+        rows.push(text(
+            "Select one or more options.",
+            12.0,
+            FontWeight::W400,
+            MUTED,
+        ));
+    }
+    rows.extend(question.options.iter().map(|option| {
+        let selected = picks.is_some_and(|picks| picks.contains(&option.label));
+        let (chat, label) = (chat.clone(), option.label.clone());
+        let mark: Widget = if question.multiple {
+            crate::chat_markdown_view::checkbox(selected)
+        } else {
+            Container::new()
+                .width(14.0)
+                .height(14.0)
+                .decoration(
+                    BoxDecoration::new()
+                        .border(Border::new(
+                            if selected { 4.0 } else { 1.0 },
+                            if selected {
+                                PRIMARY
+                            } else {
+                                Color::rgba(212, 212, 216, 255)
+                            },
+                        ))
+                        .border_radius(BorderRadius::circular(7.0)),
+                )
+                .into()
+        };
+        let mut words = vec![text(&option.label, 14.0, FontWeight::W500, INK)];
+        if !option.description.is_empty() {
+            words.push(
+                Text::new(&option.description)
+                    .style(typography::interface().font_size(12.0).color(MUTED))
+                    .max_lines(Some(2))
+                    .overflow(TextOverflow::Ellipsis)
+                    .into(),
+            );
+        }
+        let tall = !option.description.is_empty();
+        Button::with_child(
+            &option.label,
+            Row::new([
+                mark,
+                Expanded::new(
+                    Column::new(words)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Start),
+                )
+                .into(),
+            ])
+            .spacing(10.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(if tall { 52.0 } else { 32.0 })
+                .border_radius(8.0)
+                .background(if selected { HOVER } else { Color::TRANSPARENT })
+                .padding(EdgeInsets::symmetric(8.0, 0.0))
+                .alignment(Alignment::CENTER_LEFT),
+        )
+        .on_click(move || chat.pick(thread, &label))
+        .into()
+    }));
+    Container::new()
+        .padding(EdgeInsets::from_ltrb(16.0, 12.0, 16.0, 4.0))
+        .decoration(BoxDecoration::new().directional_border(BorderDirectional::only(
+            BorderSide::NONE,
+            BorderSide::NONE,
+            BorderSide::NONE,
+            BorderSide::solid(RULE, 1.0),
+        )))
+        .child(
+            Column::new(rows)
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
+        )
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_search_needs_every_word_in_any_order() {
+        let opus = MODELS.iter().find(|model| model.id == "claude-opus-5-5").unwrap();
+        assert!(matches(opus, "5.5 opus"));
+        assert!(matches(opus, ""));
+        assert!(!matches(opus, "opus gpt"));
+    }
+}

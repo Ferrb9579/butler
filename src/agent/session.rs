@@ -46,12 +46,14 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
-    /// Start the provider. Events arrive on `events` until the process ends;
-    /// a running turn always gets a final `TurnFinished`.
-    pub fn start(
+    /// Start the provider. Events arrive on `events` with `tag`, which tells
+    /// several sessions apart on one channel, until the process ends. A
+    /// running turn always gets a final `TurnFinished`.
+    pub fn start<T: Clone + Send + Sync + 'static>(
         programs: &Programs,
         config: SessionConfig,
-        events: async_channel::Sender<AgentEvent>,
+        tag: T,
+        events: async_channel::Sender<(T, AgentEvent)>,
     ) -> Result<Self, AgentError> {
         let provider = config.options.model.provider;
         let program = programs.find(provider, config.program.as_deref())?;
@@ -97,6 +99,7 @@ impl AgentSession {
             Worker {
                 provider,
                 protocol,
+                tag,
                 events,
                 running: false,
             }
@@ -128,14 +131,15 @@ fn runtime() -> std::io::Result<&'static Runtime> {
     Ok(RUNTIME.get_or_init(|| runtime))
 }
 
-struct Worker {
+struct Worker<T> {
     provider: Provider,
     protocol: Box<dyn Protocol>,
-    events: async_channel::Sender<AgentEvent>,
+    tag: T,
+    events: async_channel::Sender<(T, AgentEvent)>,
     running: bool,
 }
 
-impl Worker {
+impl<T: Clone + Send + Sync> Worker<T> {
     async fn run(mut self, mut child: Child, mut inbox: mpsc::UnboundedReceiver<Command>) {
         let group = child.id();
         let (Some(mut stdin), Some(stdout), Some(stderr)) =
@@ -226,7 +230,7 @@ impl Worker {
             if matches!(event, AgentEvent::TurnFinished(_)) {
                 self.running = false;
             }
-            let _ = self.events.send(event).await;
+            let _ = self.events.send((self.tag.clone(), event)).await;
         }
         if !out.lines.is_empty() {
             let mut text = out.lines.join("\n");
@@ -244,7 +248,8 @@ impl Worker {
 
     async fn finish(&mut self, outcome: TurnOutcome) {
         self.running = false;
-        let _ = self.events.send(AgentEvent::TurnFinished(outcome)).await;
+        let event = AgentEvent::TurnFinished(outcome);
+        let _ = self.events.send((self.tag.clone(), event)).await;
     }
 }
 

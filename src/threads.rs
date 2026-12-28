@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const RECORD_LIMIT: u64 = 2 * 1024 * 1024;
+const RECORD_LIMIT: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Workspace {
@@ -387,6 +387,31 @@ impl ThreadStore {
         Ok(stored.conversation)
     }
 
+    /// Store the answer once its turn ends. An exchange is saved before the
+    /// agent replies, so a crash cannot lose the message that was sent.
+    pub fn set_reply(&self, id: Uuid, exchange: usize, reply: &str) -> io::Result<Conversation> {
+        let _lock = self.lock(id)?;
+        let mut stored = self.load_record(id)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Conversation no longer exists.")
+        })?;
+        let conversation = &mut stored.conversation;
+        let saved = match exchange.checked_sub(1) {
+            None => Some(&mut conversation.reply),
+            Some(index) => conversation
+                .follow_ups
+                .get_mut(index)
+                .map(|exchange| &mut exchange.reply),
+        };
+        let saved = saved.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Message no longer exists.")
+        })?;
+        if saved != reply {
+            reply.clone_into(saved);
+            self.write(&stored)?;
+        }
+        Ok(stored.conversation)
+    }
+
     fn lock(&self, id: Uuid) -> io::Result<File> {
         let folder = self.folder();
         fs::create_dir_all(&folder)?;
@@ -657,11 +682,10 @@ fn trim_title(title: &str) -> &str {
 fn validate(turn: &Conversation) -> io::Result<()> {
     if turn.id.is_nil()
         || turn.prompt.trim().is_empty()
-        || turn.reply.trim().is_empty()
         || turn
             .follow_ups
             .iter()
-            .any(|exchange| exchange.prompt.trim().is_empty() || exchange.reply.trim().is_empty())
+            .any(|exchange| exchange.prompt.trim().is_empty())
         || matches!(&turn.workspace, Workspace::Local(path) if !Path::new(path).is_absolute())
     {
         return Err(io::Error::new(

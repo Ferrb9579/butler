@@ -1,0 +1,225 @@
+// Included in the application's private UI test module. A shell script stands
+// in for the installed agent, so these run the real process, protocol, chat
+// state and window together.
+
+#[cfg(target_os = "linux")]
+struct AgentWindow {
+    app: Application,
+    state: PathBuf,
+    _folder: Fixture,
+}
+
+#[cfg(target_os = "linux")]
+impl AgentWindow {
+    fn new(provider: butler::profile::Provider, script: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Fixture::new();
+        let state = folder.0.join("profile");
+        let program = folder.0.join("fake-agent");
+        fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}'\n{script}", folder.0.display())).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = Profile::new(&state);
+        profile.complete_onboarding().unwrap();
+        for other in butler::profile::Provider::ALL {
+            profile.save_provider_enabled(other, other == provider).unwrap();
+        }
+        profile
+            .update_settings(|settings| {
+                settings.provider_binaries.insert(provider, program);
+            })
+            .unwrap();
+        Self {
+            app: Self::open(&state),
+            state,
+            _folder: folder,
+        }
+    }
+
+    fn open(state: &Path) -> Application {
+        application(Some(state.to_owned()), None, "Agent device".into()).unwrap()
+    }
+
+    /// Close the window and open a new one on the same profile.
+    fn reopen(&mut self) {
+        self.app = Self::open(&self.state);
+    }
+
+    fn labels(&mut self) -> Vec<String> {
+        let window = self.app.primary_window();
+        self.app.process_runtime_work();
+        self.app
+            .run_window_frame_at(
+                window,
+                Constraints::tight(Size::new(1280.0, 800.0)),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        self.app.dispatch(move |runtime| {
+            let semantics = runtime.tree().semantics();
+            let mut ids = semantics.roots().to_vec();
+            let mut labels = Vec::new();
+            while let Some(id) = ids.pop() {
+                let Some(node) = semantics.node(id) else {
+                    continue;
+                };
+                labels.extend(node.label.clone());
+                labels.extend(node.description.clone());
+                ids.extend(node.children.iter().rev().copied());
+            }
+            send.send(labels).unwrap();
+        });
+        self.app.process_runtime_work();
+        receive.try_recv().unwrap()
+    }
+
+    #[track_caller]
+    fn wait(&mut self, what: &str, ready: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let started = std::time::Instant::now();
+        loop {
+            let labels = self.labels();
+            if ready(&labels) {
+                return labels;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{what}: {labels:#?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[track_caller]
+    fn wait_for(&mut self, label: &str) -> Vec<String> {
+        self.wait(label, |labels| labels.iter().any(|found| found == label))
+    }
+
+    fn act(&mut self, action: impl FnOnce(Simulation) + Send + 'static) {
+        interact(&mut self.app, action);
+    }
+
+    fn send(&mut self, field: &'static str, text: &'static str) {
+        self.act(move |sim| {
+            sim.focus(field).unwrap();
+            sim.type_text(text).unwrap();
+            sim.press(Code::Enter).unwrap();
+        });
+    }
+
+    fn conversation(&self) -> Conversation {
+        let store = ThreadStore::new(&self.state);
+        let rows = store.history(&Workspace::Scratch).unwrap();
+        assert_eq!(rows.len(), 1);
+        store.load_active(rows[0].id).unwrap().unwrap()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has(labels: &[String], text: &str) -> bool {
+    labels.iter().any(|label| label == text)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_thread_runs_a_real_agent_turn_with_approval_and_survives_a_restart() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"echo "$@" >> arguments
+read open
+while read turn; do
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Checking the folder."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls -la"}}]}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"ls -la"}}}'
+read answer
+echo "$answer" >> answers
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"notes.txt"}]}}'
+cat <<'LINE'
+{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"There is **one** file:\n\n- `notes.txt`"}]}}
+LINE
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+done
+"##,
+    );
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    window.send("Message New thread", "What is here?");
+
+    let labels = window.wait_for("Waiting for approval");
+    for text in ["What is here?", "ls -la", "Approve", "Decline", "Pending Approval"] {
+        assert!(has(&labels, text), "{text}: {labels:#?}");
+    }
+    assert!(labels.iter().any(|label| label.starts_with("Working for ")));
+    assert!(has(&labels, "Stop generation"));
+    // The message is safe on disk before the agent has answered.
+    let saved = window.conversation();
+    assert_eq!((saved.prompt.as_str(), saved.reply.as_str()), ("What is here?", ""));
+
+    window.act(|sim| sim.click("Approve").unwrap());
+    let labels = window.wait("the answer", |labels| {
+        labels.iter().any(|label| label.starts_with("Worked for "))
+    });
+    window.wait_for("There is one file:");
+    assert!(!has(&labels, "Ran 1 command"), "finished work starts folded");
+    assert!(!has(&labels, "Waiting for approval"));
+    let answers = fs::read_to_string(window._folder.0.join("answers")).unwrap();
+    assert!(answers.contains(r#""behavior":"allow""#), "{answers}");
+    assert_eq!(
+        window.conversation().reply,
+        "There is **one** file:\n\n- `notes.txt`"
+    );
+
+    let fold = labels.iter().find(|label| label.starts_with("Worked for ")).unwrap().clone();
+    window.act(move |sim| sim.click(fold).unwrap());
+    window.wait_for("Ran 1 command");
+
+    window.reopen();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Open thread: What is here?");
+    window.act(|sim| sim.click("Open thread: What is here?").unwrap());
+    let labels = window.wait_for("Submit message");
+    assert!(labels.iter().any(|label| label.starts_with("Worked for ")));
+    window.send("Message What is here?", "And now?");
+    window.wait_for("Waiting for approval");
+    let arguments = fs::read_to_string(window._folder.0.join("arguments")).unwrap();
+    let resumed = arguments.lines().last().unwrap();
+    assert!(resumed.contains("--resume native-1"), "{arguments}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn messages_queue_while_claude_works_and_stop_keeps_what_was_said() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"read open
+read turn
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"First part."}]}}'
+while [ ! -e go ]; do sleep 0.02; done
+echo '{"type":"result","subtype":"success","is_error":false,"result":"First part."}'
+read turn
+echo "$turn" > second
+echo '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Second part."}]}}'
+read interrupt
+echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
+read forever
+"##,
+    );
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    window.send("Message New thread", "Start");
+    window.wait_for("First part.");
+    window.send("Message Start", "Then this");
+    window.wait_for("Remove queued message");
+    assert!(window.conversation().follow_ups.is_empty(), "queued, not sent");
+    fs::write(window._folder.0.join("go"), "").unwrap();
+
+    let labels = window.wait_for("Second part.");
+    assert!(!has(&labels, "Remove queued message"));
+    let sent = fs::read_to_string(window._folder.0.join("second")).unwrap();
+    assert!(sent.contains("Then this"), "{sent}");
+    window.act(|sim| sim.click("Stop generation").unwrap());
+    let labels = window.wait_for("Submit message");
+    assert!(labels.iter().any(|label| label.starts_with("You stopped")), "{labels:#?}");
+    let saved = window.conversation();
+    assert_eq!(saved.reply, "First part.");
+    assert_eq!(saved.follow_ups[0].reply, "Second part.");
+}

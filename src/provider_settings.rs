@@ -106,6 +106,11 @@ pub struct Names {
 }
 
 impl Names {
+    /// Whether each provider is enabled, in `Provider::ALL` order.
+    pub fn enabled(&self) -> [bool; 3] {
+        self.enabled.get()
+    }
+
     pub fn new(profile: Option<Profile>) -> Self {
         let mut error = None;
         let committed = Provider::ALL.map(|provider| {

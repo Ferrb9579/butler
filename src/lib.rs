@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod archive_undo;
 pub mod changed_file_kind;
+pub mod chat_markdown;
 pub mod clone_runner;
 pub mod clone_stage;
 pub mod diff_metadata;
@@ -45,6 +46,7 @@ pub mod review_worktree_candidates;
 pub mod review_worktree_patch;
 mod review_worktree_renames;
 pub mod scratch;
+pub mod settings;
 pub mod terminal_grid;
 pub mod terminal_surface;
 pub mod terminal_view;

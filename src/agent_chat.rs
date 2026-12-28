@@ -1,0 +1,812 @@
+//! Connects conversations on screen to running agents. All state lives on
+//! the UI thread; agents run in the background and post events to a queue
+//! that is drained in small batches.
+
+use butler::{
+    agent::{
+        AgentError, AgentEvent, AgentSession, Approval, Command, Decision, Effort, RequestId,
+        RuntimeMode, SessionConfig, Turn, TurnOptions, TurnOutcome, TurnRequest,
+        UserQuestions, catalog,
+        program::Programs,
+        store::{AgentStore, AgentThread},
+    },
+    profile::{Profile, Provider},
+    scratch::ScratchWorkspaces,
+    threads::{Conversation, Exchange, ThreadStore, Workspace},
+};
+use incular::prelude::*;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+/// Deltas arrive far faster than frames; one repaint covers a batch.
+const BATCH: Duration = Duration::from_millis(40);
+const TICK: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Tag {
+    thread: Uuid,
+    session: u64,
+}
+
+/// What the sidebar says about a thread that is not idle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Activity {
+    Working,
+    PendingApproval,
+    AwaitingInput,
+    /// Finished while another thread was open.
+    Completed,
+    Failed,
+}
+
+/// Answers being picked for the agent's current questions.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pub request: UserQuestions,
+    pub index: usize,
+    pub picks: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Asked {
+    pub fn complete(&self) -> bool {
+        let question = &self.request.questions[self.index];
+        self.picks
+            .get(&question.id)
+            .is_some_and(|picks| !picks.is_empty())
+    }
+
+    pub fn is_last(&self) -> bool {
+        self.index + 1 == self.request.questions.len()
+    }
+}
+
+struct Live {
+    record: AgentThread,
+    session: Option<(u64, AgentSession, TurnOptions)>,
+    approvals: Vec<Approval>,
+    asked: Option<Asked>,
+    queue: Vec<TurnRequest>,
+    stopping: bool,
+    unseen: bool,
+}
+
+impl Live {
+    fn new(record: AgentThread) -> Self {
+        Self {
+            record,
+            session: None,
+            approvals: Vec::new(),
+            asked: None,
+            queue: Vec::new(),
+            stopping: false,
+            unseen: false,
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.record.turns.last().is_some_and(Turn::is_running)
+    }
+}
+
+/// Everything the composer and transcript show for one thread.
+#[derive(Clone)]
+pub struct ThreadView {
+    pub options: TurnOptions,
+    pub first_exchange: usize,
+    pub turns: Vec<Turn>,
+    pub approvals: Vec<Approval>,
+    pub asked: Option<Asked>,
+    pub queued: Vec<String>,
+    pub running: bool,
+    pub stopping: bool,
+    /// A started thread stays with its provider.
+    pub locked: bool,
+}
+
+type Saved = Rc<dyn Fn(Conversation)>;
+
+struct Inner {
+    state: Option<PathBuf>,
+    profile: Option<Profile>,
+    programs: Programs,
+    available: RefCell<Vec<Provider>>,
+    enabled: Cell<Option<[bool; 3]>>,
+    live: RefCell<HashMap<Uuid, Live>>,
+    draft: RefCell<Option<TurnOptions>>,
+    sessions: Cell<u64>,
+    send: async_channel::Sender<(Tag, AgentEvent)>,
+    receive: async_channel::Receiver<(Tag, AgentEvent)>,
+    listening: Cell<bool>,
+    ticking: Cell<bool>,
+    revision: Signal<u64>,
+    open_thread: Cell<Option<Uuid>>,
+    saved: RefCell<Option<Saved>>,
+    folded: RefCell<HashSet<(Uuid, usize, String)>>,
+}
+
+#[derive(Clone)]
+pub struct Chat(Rc<Inner>);
+
+impl Chat {
+    pub fn new(state: Option<PathBuf>, profile: Option<Profile>) -> Self {
+        let (send, receive) = async_channel::unbounded();
+        Self(Rc::new(Inner {
+            state,
+            profile,
+            programs: installed(),
+            available: RefCell::default(),
+            enabled: Cell::new(None),
+            live: RefCell::default(),
+            draft: RefCell::new(None),
+            sessions: Cell::new(0),
+            send,
+            receive,
+            listening: Cell::new(false),
+            ticking: Cell::new(false),
+            revision: Signal::new(0),
+            open_thread: Cell::new(None),
+            saved: RefCell::new(None),
+            folded: RefCell::default(),
+        }))
+    }
+
+    /// Called with the conversation whenever its saved text has changed.
+    pub fn on_saved(&self, saved: impl Fn(Conversation) + 'static) {
+        *self.0.saved.borrow_mut() = Some(Rc::new(saved));
+    }
+
+    fn changed(&self) {
+        self.0.revision.update(|value| *value = value.wrapping_add(1));
+    }
+
+    /// Runs on every build of the window. `enabled` follows Provider::ALL.
+    pub fn poll(&self, cx: &BuildContext, enabled: [bool; 3], open: Option<Uuid>) {
+        self.0.revision.get();
+        if self.0.enabled.get() != Some(enabled) {
+            self.0.enabled.set(Some(enabled));
+            self.refresh_providers();
+        }
+        self.0.open_thread.set(open);
+        if let Some(id) = open
+            && let Some(live) = self.0.live.borrow_mut().get_mut(&id)
+        {
+            live.unseen = false;
+        }
+        if !self.0.listening.replace(true) {
+            let receive = self.0.receive.clone();
+            let chat = self.clone();
+            cx.spawn_into(
+                async move {
+                    let first = receive.recv().await.ok()?;
+                    incular::runtime::sleep(BATCH).await;
+                    let mut batch = vec![first];
+                    while let Ok(next) = receive.try_recv() {
+                        batch.push(next);
+                    }
+                    Some(batch)
+                },
+                move |batch, _| {
+                    chat.0.listening.set(false);
+                    if let Ok(Some(batch)) = batch {
+                        chat.apply(batch);
+                    }
+                    chat.changed();
+                },
+            );
+        }
+        let running = open.is_some_and(|id| {
+            self.running(id)
+        });
+        if running && !self.0.ticking.replace(true) {
+            let chat = self.clone();
+            cx.spawn_into(incular::runtime::sleep(TICK), move |_, _| {
+                chat.0.ticking.set(false);
+                chat.changed();
+            });
+        }
+    }
+
+    /// Look for installed agents again, for example after settings close.
+    pub fn refresh_providers(&self) {
+        let enabled = self.0.enabled.get().unwrap_or_default();
+        let programs = &self.0.programs;
+        *self.0.available.borrow_mut() = Provider::ALL
+            .into_iter()
+            .zip(enabled)
+            .filter(|(provider, enabled)| {
+                *enabled && programs.find(*provider, self.binary(*provider).as_deref()).is_ok()
+            })
+            .map(|(provider, _)| provider)
+            .collect();
+    }
+
+    fn binary(&self, provider: Provider) -> Option<PathBuf> {
+        let settings = self.0.profile.as_ref()?.settings().ok()?;
+        settings.provider_binaries.get(&provider).cloned()
+    }
+
+    /// Enabled providers whose program is installed.
+    pub fn available(&self) -> Vec<Provider> {
+        self.0.available.borrow().clone()
+    }
+
+    fn load(&self, thread: Uuid) {
+        if self.0.live.borrow().contains_key(&thread) {
+            return;
+        }
+        let loaded = self
+            .0
+            .state
+            .as_ref()
+            .map(AgentStore::new)
+            .and_then(|store| match store.load(thread) {
+                Ok(record) => record,
+                Err(error) => {
+                    eprintln!("Butler: could not read thread activity: {error}");
+                    None
+                }
+            });
+        if let Some(record) = loaded {
+            self.0.live.borrow_mut().insert(thread, Live::new(record));
+        }
+    }
+
+    pub fn view(&self, conversation: &Conversation) -> ThreadView {
+        self.load(conversation.id);
+        let live = self.0.live.borrow();
+        match live.get(&conversation.id) {
+            Some(live) => ThreadView {
+                options: live.record.options.clone(),
+                first_exchange: live.record.first_exchange,
+                turns: live.record.turns.clone(),
+                approvals: live.approvals.clone(),
+                asked: live.asked.clone(),
+                queued: live.queue.iter().map(|turn| turn.text.clone()).collect(),
+                running: live.running(),
+                stopping: live.stopping,
+                locked: !live.record.turns.is_empty(),
+            },
+            None => ThreadView {
+                first_exchange: exchanges(conversation),
+                ..self.draft_view()
+            },
+        }
+    }
+
+    pub fn draft_view(&self) -> ThreadView {
+        ThreadView {
+            options: self.draft_options(),
+            first_exchange: 0,
+            turns: Vec::new(),
+            approvals: Vec::new(),
+            asked: None,
+            queued: Vec::new(),
+            running: false,
+            stopping: false,
+            locked: false,
+        }
+    }
+
+    pub fn running(&self, thread: Uuid) -> bool {
+        self.0
+            .live
+            .borrow()
+            .get(&thread)
+            .is_some_and(Live::running)
+    }
+
+    pub fn activity(&self, thread: Uuid) -> Option<Activity> {
+        let live = self.0.live.borrow();
+        let live = live.get(&thread)?;
+        if !live.approvals.is_empty() {
+            Some(Activity::PendingApproval)
+        } else if live.asked.is_some() {
+            Some(Activity::AwaitingInput)
+        } else if live.running() {
+            Some(Activity::Working)
+        } else if live.unseen {
+            Some(
+                match live.record.turns.last().map(|turn| &turn.state) {
+                    Some(butler::agent::TurnState::Failed { .. }) => Activity::Failed,
+                    _ => Activity::Completed,
+                },
+            )
+        } else {
+            None
+        }
+    }
+
+    /// The controls for a new thread: the last ones used, as T3 keeps them.
+    pub fn draft_options(&self) -> TurnOptions {
+        let available = self.0.available.borrow();
+        let mut draft = self.0.draft.borrow_mut();
+        let options = draft.get_or_insert_with(|| {
+            self.0
+                .profile
+                .as_ref()
+                .and_then(|profile| profile.settings().ok()?.composer)
+                .unwrap_or_else(|| TurnOptions {
+                    model: catalog::default_choice(
+                        available.first().copied().unwrap_or(Provider::Codex),
+                    ),
+                    runtime: RuntimeMode::default(),
+                    interaction: Default::default(),
+                })
+        });
+        // A provider that was disabled or removed cannot stay selected.
+        if !available.contains(&options.model.provider)
+            && let Some(first) = available.first()
+        {
+            let mut usable = options.clone();
+            usable.model = catalog::default_choice(*first);
+            return usable;
+        }
+        options.clone()
+    }
+
+    pub fn set_options(&self, thread: Option<Uuid>, options: TurnOptions) {
+        if let Some(id) = thread
+            && let Some(live) = self.0.live.borrow_mut().get_mut(&id)
+        {
+            live.record.options = options.clone();
+        }
+        if let Some(profile) = &self.0.profile
+            && let Err(error) = profile.update_settings(|settings| settings.composer = Some(options.clone()))
+        {
+            eprintln!("Butler: could not remember the composer controls: {error}");
+        }
+        *self.0.draft.borrow_mut() = Some(options);
+        if let Some(id) = thread {
+            self.save(id);
+        }
+        self.changed();
+    }
+
+    /// Save a new conversation and start its first turn.
+    pub fn begin(&self, project: Option<PathBuf>, text: &str) -> io::Result<Conversation> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let id = Uuid::new_v4();
+        let workspace = match project {
+            Some(root) => Workspace::Local(root),
+            None => {
+                let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
+                ScratchWorkspaces::new(state).prepare(id, &today, text)?;
+                Workspace::Scratch
+            }
+        };
+        let conversation = Conversation {
+            id,
+            workspace,
+            prompt: text.to_owned(),
+            reply: String::new(),
+            follow_ups: Vec::new(),
+        };
+        ThreadStore::new(state).save(&conversation)?;
+        let record = AgentThread::new(self.draft_options(), 0);
+        self.0.live.borrow_mut().insert(id, Live::new(record));
+        self.start_turn(&conversation, self.request(id, text));
+        Ok(conversation)
+    }
+
+    /// Add a message to a saved conversation. While the agent is working,
+    /// Codex takes it into the running turn; other agents get it next.
+    pub fn send(&self, conversation: &Conversation, text: &str) -> io::Result<Conversation> {
+        self.load(conversation.id);
+        let id = conversation.id;
+        self.0
+            .live
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| {
+                Live::new(AgentThread::new(
+                    self.draft_options(),
+                    exchanges(conversation),
+                ))
+            });
+        let request = self.request(id, text);
+        {
+            let mut threads = self.0.live.borrow_mut();
+            let live = threads.get_mut(&id).expect("inserted above");
+            if live.running() {
+                let steers = request.options.model.provider == Provider::Codex;
+                match (&live.session, live.record.turns.last_mut()) {
+                    (Some((_, session, _)), Some(turn)) if steers && !live.stopping => {
+                        turn.items.push(butler::agent::Item::Steer {
+                            text: text.to_owned(),
+                        });
+                        session.send(Command::Send(request));
+                    }
+                    _ => live.queue.push(request),
+                }
+                drop(threads);
+                self.changed();
+                return Ok(conversation.clone());
+            }
+        }
+        self.append(conversation, request)
+    }
+
+    fn append(
+        &self,
+        conversation: &Conversation,
+        request: TurnRequest,
+    ) -> io::Result<Conversation> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let updated = ThreadStore::new(state).append(
+            conversation,
+            Exchange {
+                prompt: request.text.clone(),
+                reply: String::new(),
+            },
+        )?;
+        self.start_turn(&updated, request);
+        Ok(updated)
+    }
+
+    fn request(&self, thread: Uuid, text: &str) -> TurnRequest {
+        let live = self.0.live.borrow();
+        TurnRequest {
+            text: text.to_owned(),
+            images: Vec::new(),
+            options: live
+                .get(&thread)
+                .map(|live| live.record.options.clone())
+                .unwrap_or_else(|| self.draft_options()),
+        }
+    }
+
+    fn start_turn(&self, conversation: &Conversation, request: TurnRequest) {
+        let id = conversation.id;
+        let mut failed = None;
+        {
+            let mut live = self.0.live.borrow_mut();
+            let Some(live) = live.get_mut(&id) else {
+                return;
+            };
+            live.stopping = false;
+            live.unseen = false;
+            live.record.turns.push(Turn::started(now()));
+            let reusable = live
+                .session
+                .as_ref()
+                .is_some_and(|(_, session, used)| {
+                    session.is_open() && continues(used, &request.options)
+                });
+            if !reusable {
+                live.session = None;
+                match self.open_session(conversation, live, &request.options) {
+                    Ok(session) => live.session = Some(session),
+                    Err(error) => failed = Some(error),
+                }
+            }
+            if let Some((_, session, used)) = &mut live.session {
+                *used = request.options.clone();
+                session.send(Command::Send(request));
+            }
+        }
+        match failed {
+            Some(error) => self.finish(id, TurnOutcome::Failed(error.to_string())),
+            None => self.save(id),
+        }
+        self.changed();
+    }
+
+    fn open_session(
+        &self,
+        conversation: &Conversation,
+        live: &Live,
+        options: &TurnOptions,
+    ) -> Result<(u64, AgentSession, TurnOptions), AgentError> {
+        let folder = self
+            .0
+            .state
+            .as_ref()
+            .map(ThreadStore::new)
+            .ok_or_else(no_profile)
+            .and_then(|store| store.workspace_directory(conversation))
+            .map_err(|error| AgentError::Rejected(error.to_string()))?;
+        let session = self.0.sessions.get() + 1;
+        self.0.sessions.set(session);
+        let started = AgentSession::start(
+            &self.0.programs,
+            SessionConfig {
+                cwd: folder,
+                resume: live.record.native_id.clone(),
+                options: options.clone(),
+                program: self.binary(options.model.provider),
+            },
+            Tag {
+                thread: conversation.id,
+                session,
+            },
+            self.0.send.clone(),
+        )?;
+        Ok((session, started, options.clone()))
+    }
+
+    fn apply(&self, batch: Vec<(Tag, AgentEvent)>) {
+        for (tag, event) in batch {
+            let mut finished = None;
+            let mut store = false;
+            {
+                let mut live = self.0.live.borrow_mut();
+                let Some(live) = live.get_mut(&tag.thread) else {
+                    continue;
+                };
+                // A replaced session can still have events in the queue.
+                if live.session.as_ref().is_none_or(|(id, ..)| *id != tag.session) {
+                    continue;
+                }
+                match &event {
+                    AgentEvent::SessionStarted { native_id } => {
+                        store = live.record.native_id.as_ref() != Some(native_id);
+                        live.record.native_id = Some(native_id.clone());
+                    }
+                    AgentEvent::Usage(usage) => live.record.usage = Some(*usage),
+                    AgentEvent::ApprovalRequested(approval) => {
+                        live.approvals.push(approval.clone());
+                    }
+                    AgentEvent::QuestionsAsked(request) if !request.questions.is_empty() => {
+                        live.asked = Some(Asked {
+                            request: request.clone(),
+                            index: 0,
+                            picks: BTreeMap::new(),
+                        });
+                    }
+                    AgentEvent::RequestWithdrawn(request) => {
+                        live.approvals.retain(|approval| &approval.request != request);
+                        if live
+                            .asked
+                            .as_ref()
+                            .is_some_and(|asked| &asked.request.request == request)
+                        {
+                            live.asked = None;
+                        }
+                    }
+                    AgentEvent::TurnFinished(outcome) => finished = Some(outcome.clone()),
+                    _ => {
+                        if let Some(turn) = live.record.turns.last_mut()
+                            && turn.is_running()
+                        {
+                            turn.apply(&event, now());
+                        }
+                    }
+                }
+            }
+            if let Some(outcome) = finished {
+                self.finish(tag.thread, outcome);
+            } else if store {
+                self.save(tag.thread);
+            }
+        }
+    }
+
+    /// Close the running turn, keep its answer, then send what is queued.
+    fn finish(&self, id: Uuid, outcome: TurnOutcome) {
+        let (exchange, answer, next) = {
+            let mut live = self.0.live.borrow_mut();
+            let Some(live) = live.get_mut(&id) else {
+                return;
+            };
+            let Some(turn) = live.record.turns.last_mut().filter(|turn| turn.is_running()) else {
+                return;
+            };
+            turn.finish(&outcome, now());
+            let answer = turn.answer();
+            live.approvals.clear();
+            live.asked = None;
+            live.stopping = false;
+            live.unseen = self.0.open_thread.get() != Some(id);
+            let next = (outcome == TurnOutcome::Completed && !live.queue.is_empty())
+                .then(|| live.queue.remove(0));
+            let exchange = live.record.first_exchange + live.record.turns.len() - 1;
+            (exchange, answer, next)
+        };
+        self.save(id);
+        let Some(state) = &self.0.state else { return };
+        match ThreadStore::new(state).set_reply(id, exchange, &answer) {
+            Ok(conversation) => {
+                let conversation = match next {
+                    Some(request) => match self.append(&conversation, request) {
+                        Ok(updated) => updated,
+                        Err(error) => {
+                            eprintln!("Butler: could not send a queued message: {error}");
+                            conversation
+                        }
+                    },
+                    None => conversation,
+                };
+                let saved = self.0.saved.borrow().clone();
+                if let Some(saved) = saved {
+                    saved(conversation);
+                }
+            }
+            Err(error) => eprintln!("Butler: could not save a reply: {error}"),
+        }
+    }
+
+    pub fn stop(&self, thread: Uuid) {
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
+            && live.running()
+            && let Some((_, session, _)) = &live.session
+        {
+            live.stopping = true;
+            session.send(Command::Interrupt);
+        }
+        self.changed();
+    }
+
+    /// End the agent when its thread is archived or deleted.
+    pub fn close(&self, thread: Uuid) {
+        self.finish(thread, TurnOutcome::Interrupted);
+        self.0.live.borrow_mut().remove(&thread);
+    }
+
+    pub fn decide(&self, thread: Uuid, request: &RequestId, decision: Decision) {
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread) {
+            live.approvals.retain(|approval| &approval.request != request);
+            if let Some((_, session, _)) = &live.session {
+                session.send(Command::Decide(request.clone(), decision));
+            }
+        }
+        self.changed();
+    }
+
+    pub fn pick(&self, thread: Uuid, label: &str) {
+        if let Some(asked) = self
+            .0
+            .live
+            .borrow_mut()
+            .get_mut(&thread)
+            .and_then(|live| live.asked.as_mut())
+        {
+            let question = &asked.request.questions[asked.index];
+            let picks = asked.picks.entry(question.id.clone()).or_default();
+            if question.multiple {
+                if !picks.remove(label) {
+                    picks.insert(label.to_owned());
+                }
+            } else {
+                *picks = BTreeSet::from([label.to_owned()]);
+            }
+        }
+        self.changed();
+    }
+
+    /// Move to another question; past the last one the answers are sent.
+    pub fn next_question(&self, thread: Uuid, typed: Option<String>) {
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
+            && let Some(asked) = &mut live.asked
+        {
+            let question = asked.request.questions[asked.index].id.clone();
+            if let Some(typed) = typed.filter(|typed| !typed.trim().is_empty()) {
+                asked
+                    .picks
+                    .insert(question, BTreeSet::from([typed.trim().to_owned()]));
+            }
+            if !asked.complete() {
+                return;
+            }
+            if asked.is_last() {
+                let answers = asked
+                    .picks
+                    .iter()
+                    .map(|(id, picks)| (id.clone(), picks.iter().cloned().collect()))
+                    .collect();
+                let request = asked.request.request.clone();
+                live.asked = None;
+                if let Some((_, session, _)) = &live.session {
+                    session.send(Command::Answer(request, answers));
+                }
+            } else {
+                asked.index += 1;
+            }
+        }
+        self.changed();
+    }
+
+    pub fn previous_question(&self, thread: Uuid) {
+        if let Some(asked) = self
+            .0
+            .live
+            .borrow_mut()
+            .get_mut(&thread)
+            .and_then(|live| live.asked.as_mut())
+        {
+            asked.index = asked.index.saturating_sub(1);
+        }
+        self.changed();
+    }
+
+    pub fn unqueue(&self, thread: Uuid, index: usize) {
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
+            && index < live.queue.len()
+        {
+            live.queue.remove(index);
+        }
+        self.changed();
+    }
+
+    /// Rows the user has opened or closed against their default.
+    pub fn toggled(&self, thread: Uuid, exchange: usize, row: &str) -> bool {
+        self.0
+            .folded
+            .borrow()
+            .contains(&(thread, exchange, row.to_owned()))
+    }
+
+    pub fn toggle(&self, thread: Uuid, exchange: usize, row: &str) {
+        let key = (thread, exchange, row.to_owned());
+        {
+            let mut folded = self.0.folded.borrow_mut();
+            if !folded.remove(&key) {
+                folded.insert(key);
+            }
+        }
+        self.changed();
+    }
+
+    fn save(&self, thread: Uuid) {
+        let (Some(state), live) = (&self.0.state, self.0.live.borrow()) else {
+            return;
+        };
+        if let Some(live) = live.get(&thread)
+            && let Err(error) = AgentStore::new(state).save(thread, &live.record)
+        {
+            eprintln!("Butler: could not save thread activity: {error}");
+        }
+    }
+}
+
+/// Whether a running process can take a turn with other controls. Claude and
+/// Cursor read theirs at launch; Codex takes them with every turn.
+fn continues(used: &TurnOptions, wanted: &TurnOptions) -> bool {
+    used.model.provider == wanted.model.provider
+        && match wanted.model.provider {
+            Provider::Codex => true,
+            Provider::Claude => {
+                let launched = |options: &TurnOptions| {
+                    let mut options = options.clone();
+                    // Ultrathink only changes the prompt.
+                    if options.model.effort == Some(Effort::Ultrathink) {
+                        options.model.effort = None;
+                    }
+                    options
+                };
+                launched(used) == launched(wanted)
+            }
+            Provider::Cursor => used == wanted,
+        }
+}
+
+fn exchanges(conversation: &Conversation) -> usize {
+    1 + conversation.follow_ups.len()
+}
+
+fn no_profile() -> io::Error {
+    io::Error::other("No local profile.")
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or_default()
+}
+
+/// Tests must not find, or start, an agent that this machine really has.
+fn installed() -> Programs {
+    if cfg!(test) {
+        Programs::only_in(std::path::Path::new("/butler-test-has-no-agents"))
+    } else {
+        Programs::default()
+    }
+}

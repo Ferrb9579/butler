@@ -61,3 +61,6 @@ AppImage exports still supply the open PR, alert, eye, and layers glyphs.
 Run `python3 scripts/export-pr-icons.py /path/to/lucide-react-0.564.0.tgz --check`
 to verify the supplemental SVGs and native Rust paths against the lockfile
 SHA-512. No package JavaScript is executed.
+
+The `chat/` SVGs come from the same package and script. They are the icons
+T3 Code's timeline, composer and settings import by those names.

@@ -1,8 +1,12 @@
 mod about_settings;
+mod agent_chat;
+mod agent_composer;
+mod agent_timeline;
 mod archive_notice;
 mod archive_settings;
 mod assistant_markdown;
 mod branch_lookup;
+mod chat_markdown_view;
 mod composer_drafts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_base_refs;
@@ -45,6 +49,7 @@ mod large_file_pane;
 mod local_keybindings;
 mod message_jump;
 mod message_search;
+mod popover;
 mod project_favicon;
 mod project_icon_view;
 mod project_identity;
@@ -178,7 +183,10 @@ fn application_with_services(
     let details_profile = state.clone();
     let details_clipboard = thread_details::ClipboardWriter::default();
     let clipboard_for_rows = details_clipboard.clone();
+    let clipboard_for_chat = details_clipboard.clone();
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
+    let chat = agent_chat::Chat::new(state.clone(), profile.clone());
+    let composer_menus = agent_composer::Menus::default();
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let settings_navigation = provider_settings::Navigation::new(
@@ -285,6 +293,40 @@ fn application_with_services(
     let project_icon_lookup = project_icon_view::Lookup::default();
     let project_icon_revision = Signal::new(0_u64);
     let message_history_revision = Signal::new(0_u64);
+    // Show a conversation's latest saved text wherever it is listed or open.
+    let conversation_saved: Rc<dyn Fn(Conversation)> = {
+        let store = history_store.clone();
+        let history = thread_history.clone();
+        let error = history_error.clone();
+        let revision = message_history_revision.clone();
+        let project = active_project.clone();
+        let selected = selected_thread.clone();
+        Rc::new(move |turn| {
+            let listed = match project.get() {
+                Some(project) => turn.workspace == Workspace::Local(project.root),
+                None => turn.workspace == Workspace::Scratch,
+            };
+            if listed && let Some(store) = &store {
+                match store.history(&turn.workspace) {
+                    Ok(rows) => {
+                        error.set(None);
+                        history.set(rows);
+                    }
+                    Err(cause) => {
+                        error.set(Some(format!("Could not read threads: {cause}")));
+                    }
+                }
+            }
+            revision.set(revision.get().wrapping_add(1));
+            if selected.get().is_some_and(|open| open.id == turn.id) {
+                selected.set(Some(turn));
+            }
+        })
+    };
+    chat.on_saved({
+        let saved = conversation_saved.clone();
+        move |turn| saved(turn)
+    });
     let project_busy = Signal::new(false);
     let queued_project = Rc::new(RefCell::new(None::<ProjectWork>));
     let completed = profile
@@ -487,6 +529,99 @@ fn application_with_services(
                 let saved_input = current
                     .as_ref()
                     .map(|turn| unsent_saved_drafts.editor(turn.id));
+                chat.poll(
+                    cx,
+                    provider_names.enabled(),
+                    current.as_ref().map(|turn| turn.id),
+                );
+                let pane = {
+                    let view = match &current {
+                        Some(turn) => chat.view(turn),
+                        None => chat.draft_view(),
+                    };
+                    let available = chat.available();
+                    let usable = !available.is_empty()
+                        && (!view.locked || available.contains(&view.options.model.provider));
+                    let input = saved_input
+                        .as_ref()
+                        .map_or(&composer_menus.draft, |editor| &editor.controller)
+                        .clone();
+                    let follow = composer_menus.follow(
+                        current.as_ref().map(|turn| turn.id),
+                        message_jump.get().is_some(),
+                    );
+                    let controls = usable.then(|| {
+                        let submit: Rc<dyn Fn()> = Rc::new({
+                            let (chat, input) = (chat.clone(), input.clone());
+                            let (editor, current) = (saved_input.clone(), current.clone());
+                            let root = project.as_ref().map(|project| project.root.clone());
+                            let error = composer_menus.error.clone();
+                            let menus = composer_menus.clone();
+                            let (saved, selected) =
+                                (conversation_saved.clone(), selected_thread.clone());
+                            let follow = follow.clone();
+                            let asking = view.asked.is_some();
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            let hydrate = hydrate_right_panel.clone();
+                            move || {
+                                let text = input.text();
+                                let clear = || {
+                                    input.clear();
+                                    if let Some(editor) = &editor {
+                                        editor.changed("");
+                                    }
+                                    menus.typed();
+                                };
+                                if asking && let Some(turn) = &current {
+                                    chat.next_question(turn.id, Some(text));
+                                    clear();
+                                    return;
+                                }
+                                let text = text.trim();
+                                if text.is_empty() {
+                                    return;
+                                }
+                                let sent = match &current {
+                                    Some(turn) => chat.send(turn, text),
+                                    None => chat.begin(root.clone(), text),
+                                };
+                                match sent {
+                                    Ok(turn) => {
+                                        error.set(None);
+                                        clear();
+                                        follow.to_end();
+                                        if current.is_none() {
+                                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                            hydrate(&turn);
+                                            selected.set(Some(turn.clone()));
+                                        }
+                                        saved(turn);
+                                    }
+                                    Err(cause) => {
+                                        error.set(Some(format!("Could not send: {cause}")));
+                                    }
+                                }
+                            }
+                        });
+                        agent_composer::controls(
+                            &chat,
+                            &composer_menus,
+                            current.as_ref().map(|turn| turn.id),
+                            &view,
+                            &input,
+                            submit,
+                        )
+                    });
+                    agent_composer::Pane {
+                        chat: chat.clone(),
+                        menus: composer_menus.clone(),
+                        view,
+                        controls,
+                        error: composer_menus.error.get(),
+                        follow,
+                        clipboard: clipboard_for_chat.clone(),
+                    }
+                };
                 let viewport = cx.viewport();
                 let jump = message_jump
                     .get()
@@ -1042,6 +1177,7 @@ fn application_with_services(
                 let archive_jump = message_jump.clone();
                 let archive_title = thread_title_editor.clone();
                 let archive_offer = archive_undo.clone();
+                let archive_chat = chat.clone();
                 let archive_thread = move |id| {
                     let actual = archive_project
                         .get()
@@ -1050,6 +1186,13 @@ fn application_with_services(
                     if actual.as_ref() != Some(&archive_workspace) {
                         return;
                     }
+                    if archive_chat.running(id) {
+                        archive_error.set(Some(
+                            "Cannot archive while the provider is active.".into(),
+                        ));
+                        return;
+                    }
+                    archive_chat.close(id);
                     let receipt = match archive_store
                         .as_ref()
                         .ok_or_else(|| std::io::Error::other("No local profile."))
@@ -1220,6 +1363,7 @@ fn application_with_services(
                     terminal_drawer,
                     right_maximized,
                     saved_input,
+                    pane,
                     move |id, title| {
                         let active_scope = rename_project
                             .get()
@@ -2416,6 +2560,7 @@ mod offline_fixture {
 #[cfg(test)]
 mod ui_tests {
     include!("archive_scope_ui_test.rs");
+    include!("agent_chat_ui_test.rs");
     use super::*;
     use incular::testing::Simulation;
     use std::{fs, thread, time::Duration};
