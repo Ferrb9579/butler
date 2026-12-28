@@ -725,6 +725,7 @@ case "$*" in
 "api user"*) echo me ;;
 "pr list"*) cat "$here/list" ;;
 "pr view"*) cat "$here/view" ;;
+"pr diff 7"*) printf 'diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@ fn run()\n-stop();\n+wait();\n' ;;
 *) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
 esac
 "#,
@@ -752,6 +753,11 @@ esac
     });
     window.act(|sim| sim.click("Open pull request 7: Stop the queue").unwrap());
     window.wait_for("Waits first.");
+    window.act(|sim| sim.click("Expand src/a.rs").unwrap());
+    window.wait("the file's lines", |labels| {
+        has(labels, "wait();") && has(labels, "stop();") && has(labels, "Line 1  fn run()")
+    });
+    window.act(|sim| sim.click("Collapse src/a.rs").unwrap());
     window.act(|sim| sim.click("Squash and merge").unwrap());
     window.wait_for("Merge pull request #7?");
     window.act(|sim| sim.click("Cancel").unwrap());

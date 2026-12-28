@@ -8,7 +8,10 @@ use crate::{
     pull_request_query::{Checks as CheckFilter, Draft, Filters, Review as ReviewFilter},
 };
 use serde::{Deserialize, Deserializer};
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 const LISTED: &str = "50";
 const LIST_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt";
@@ -444,6 +447,51 @@ pub enum Act {
     RequestChanges(String),
 }
 
+/// A pull request's patch, one piece for each changed file.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Changes(BTreeMap<String, String>);
+
+impl Changes {
+    fn split(patch: &str) -> Self {
+        let mut files = BTreeMap::new();
+        let mut piece = String::new();
+        // Lines inside a hunk start with a space, plus or minus, so this
+        // heading can only be a new file.
+        for line in patch.split_inclusive('\n') {
+            if line.starts_with("diff --git ") {
+                Self::keep(&mut files, std::mem::take(&mut piece));
+            }
+            piece.push_str(line);
+        }
+        Self::keep(&mut files, piece);
+        Self(files)
+    }
+
+    fn keep(files: &mut BTreeMap<String, String>, mut piece: String) {
+        let head = || piece.lines().take_while(|line| !line.starts_with("@@ "));
+        let named = |prefix: &str| {
+            head()
+                .find_map(|line| line.strip_prefix(prefix))
+                .map(|path| path.trim_end_matches('\t').to_owned())
+        };
+        let path = named("+++ b/")
+            .or_else(|| named("--- a/"))
+            .or_else(|| named("rename to "))
+            // Empty and binary files name themselves only in the heading.
+            .or_else(|| Some(named("diff --git a/")?.split_once(" b/")?.0.to_owned()));
+        if let Some(path) = path {
+            if !piece.ends_with('\n') {
+                piece.push('\n');
+            }
+            files.insert(path, piece);
+        }
+    }
+
+    pub fn file(&self, path: &str) -> Option<&str> {
+        self.0.get(path).map(String::as_str)
+    }
+}
+
 impl Runner {
     /// The GitHub repository that `origin`, or the only remote, stands for.
     pub fn repository(&self) -> Option<Repository> {
@@ -484,6 +532,14 @@ impl Runner {
             None,
         )?;
         serde_json::from_str::<Detail>(&said).map_err(unreadable)
+    }
+
+    pub fn pull_request_changes(&self, number: u64) -> Result<Changes, ActionError> {
+        self.github(
+            &["pr", "diff", &number.to_string(), "--color", "never"],
+            None,
+        )
+        .map(|patch| Changes::split(&patch))
     }
 
     pub fn act_on_pull_request(&self, number: u64, act: &Act) -> Result<(), ActionError> {
@@ -602,6 +658,27 @@ pub fn list(projects: Vec<(PathBuf, String, Runner)>, shown: Shown) -> Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patch_is_split_by_file_whatever_its_lines_say() {
+        let one = "diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-diff --git a/x b/x\n+++ b/fake\n";
+        let gone = "diff --git a/old b/old\ndeleted file mode 100644\nindex 1..0\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+        let moved =
+            "diff --git a/b c b/d e\nsimilarity index 100%\nrename from b c\nrename to d e\n";
+        let picture = "diff --git a/p.png b/p.png\nindex 1..2 100644\nBinary files a/p.png and b/p.png differ\n";
+        let changes = Changes::split(&[one, gone, moved, picture].concat());
+        assert_eq!(changes.0.len(), 4);
+        for (path, piece) in [
+            ("a.rs", one),
+            ("old", gone),
+            ("d e", moved),
+            ("p.png", picture),
+        ] {
+            assert_eq!(changes.file(path), Some(piece));
+            crate::review_patch::parse_file_patch(piece.as_bytes()).unwrap();
+        }
+    }
+
     use crate::{agent::program::Programs, pull_request_query::parse};
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 

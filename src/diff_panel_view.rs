@@ -1277,6 +1277,8 @@ fn stacked_line(
         .child(
             Text::new(number.map(|n| n.to_string()).unwrap_or_default())
                 .style(code(number_color))
+                // The column fits the digits exactly; rounding must not wrap them.
+                .soft_wrap(false)
                 .max_lines(Some(1)),
         );
     let cells = Row::new(vec![

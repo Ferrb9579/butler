@@ -6,6 +6,7 @@ use crate::{
     archive_settings::destructive_confirmation_overlay,
     chat_markdown_view,
     diff_panel::Lookup,
+    diff_panel_view::{ContextBand, DiffPalette, FileFind, PreparedMarks, patch_with_context},
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
     git_controls::{GitControls, primary_footer_style},
     popover,
@@ -19,12 +20,13 @@ use butler::{
     projects::LocalProjects,
     pull_request_query,
     pull_requests::{
-        self, Act, Check, CheckState, Decision, Detail, Entry, Group, Listing, Method, Reply,
-        Shown, State, Summary, overall,
+        self, Act, ChangedFile, Changes, Check, CheckState, Decision, Detail, Entry, Group,
+        Listing, Method, Reply, Shown, State, Summary, overall,
     },
+    review_patch::{DiffLayout, parse_file_patch},
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, rc::Rc};
 
 type Chosen = (PathBuf, u64);
 type Read = Result<Detail, String>;
@@ -57,6 +59,9 @@ struct Inner {
     revision: Signal<u64>,
     listing: Lookup<(&'static str, u64), Listing>,
     detail: Lookup<(Chosen, u64), Read>,
+    /// The changed files that show their lines.
+    opened: Signal<BTreeSet<String>>,
+    changes: Lookup<(Chosen, u64), Result<Changes, String>>,
     comment: TextEditingController,
     asked: Signal<Option<Asked>>,
     focus: (FocusNode, FocusNode),
@@ -304,6 +309,8 @@ impl PullRequests {
             revision: Signal::new(0),
             listing: Lookup::default(),
             detail: Lookup::default(),
+            opened: Signal::new(BTreeSet::new()),
+            changes: Lookup::default(),
             comment: TextEditingController::new(),
             asked: Signal::new(None),
             focus: (FocusNode::new(), FocusNode::new()),
@@ -323,6 +330,7 @@ impl PullRequests {
         self.0.comment.clear();
         self.0.problem.set(None);
         self.0.asked.set(None);
+        self.0.opened.set(BTreeSet::new());
         self.0.chosen.set(chosen);
     }
 
@@ -421,6 +429,22 @@ impl PullRequests {
                 }))
             })
         };
+        // The lines are fetched once a file is opened, not for every glance.
+        let changes = {
+            let wanted = chosen.clone().filter(|_| !self.0.opened.get().is_empty());
+            let runner = wanted
+                .as_ref()
+                .map(|(root, _)| self.0.git.runner(root).map_err(|error| error.to_string()));
+            let key = wanted.clone().map(|wanted| (wanted, revision));
+            self.0.changes.latest(cx, key, move || {
+                let (_, number) = wanted?;
+                Some(runner?.and_then(|runner| {
+                    runner
+                        .pull_request_changes(number)
+                        .map_err(|error| error.to_string())
+                }))
+            })
+        };
         let list = self.list(
             inset,
             projects.is_empty(),
@@ -430,7 +454,7 @@ impl PullRequests {
         let Some(chosen) = chosen else {
             return list;
         };
-        let panel = self.panel(&chosen, read.as_deref(), clipboard);
+        let panel = self.panel(&chosen, read.as_deref(), changes.as_deref(), clipboard);
         beside(list, panel)
     }
 
@@ -660,7 +684,13 @@ impl PullRequests {
         .into()
     }
 
-    fn panel(&self, chosen: &Chosen, read: Option<&Read>, clipboard: &ClipboardWriter) -> Widget {
+    fn panel(
+        &self,
+        chosen: &Chosen,
+        read: Option<&Read>,
+        changes: Option<&Result<Changes, String>>,
+        clipboard: &ClipboardWriter,
+    ) -> Widget {
         let page = self.clone();
         let mut bar = vec![
             say(
@@ -685,7 +715,7 @@ impl PullRequests {
         let body = match read {
             None => notice("Loading pull request…", ""),
             Some(Err(problem)) => notice("Could not load the pull request", problem),
-            Some(Ok(detail)) => self.detail(chosen, detail, clipboard),
+            Some(Ok(detail)) => self.detail(chosen, detail, changes, clipboard),
         };
         Column::new([
             Widget::from(
@@ -705,7 +735,13 @@ impl PullRequests {
         .into()
     }
 
-    fn detail(&self, chosen: &Chosen, detail: &Detail, clipboard: &ClipboardWriter) -> Widget {
+    fn detail(
+        &self,
+        chosen: &Chosen,
+        detail: &Detail,
+        changes: Option<&Result<Changes, String>>,
+        clipboard: &ClipboardWriter,
+    ) -> Widget {
         let request = &detail.summary;
         let (glyph, color, state) = state_mark(request);
         let markdown = chat_markdown_view::Page {
@@ -784,24 +820,14 @@ impl PullRequests {
                 "files"
             }
         )));
-        parts.extend(detail.files.iter().map(|file| {
-            Container::new()
-                .height(26.0)
-                .child(
-                    Row::new([
-                        crate::settings_icons::file_tree_file(
-                            std::path::Path::new(&file.path),
-                            16.0,
-                            muted_color(),
-                        ),
-                        Expanded::new(say(&file.path, 13.0, FontWeight::W400, ink_color())).into(),
-                        counts(file.additions, file.deletions),
-                    ])
-                    .spacing(8.0)
-                    .cross_axis_alignment(CrossAxisAlignment::Center),
-                )
-                .into()
-        }));
+        let opened = self.0.opened.get();
+        for file in &detail.files {
+            let open = opened.contains(&file.path);
+            parts.push(self.file_row(file, open));
+            if open {
+                parts.push(lines_of(&file.path, changes));
+            }
+        }
         parts.push(heading("Conversation"));
         parts.extend(conversation(&detail.conversation(), &markdown));
         parts.push(self.reply_form(chosen, request));
@@ -809,6 +835,48 @@ impl PullRequests {
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
+    }
+
+    fn file_row(&self, file: &ChangedFile, open: bool) -> Widget {
+        let (page, path) = (self.clone(), file.path.clone());
+        Button::with_child(
+            format!("{} {path}", if open { "Collapse" } else { "Expand" }),
+            Row::new([
+                icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.0,
+                    muted_color(),
+                ),
+                crate::settings_icons::file_tree_file(
+                    std::path::Path::new(&file.path),
+                    16.0,
+                    muted_color(),
+                ),
+                Expanded::new(say(&file.path, 13.0, FontWeight::W400, ink_color())).into(),
+                counts(file.additions, file.deletions),
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .height(28.0)
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(move || {
+            page.0.opened.update(|opened| {
+                if !opened.remove(&path) {
+                    opened.insert(path.clone());
+                }
+            });
+        })
+        .into()
     }
 
     fn actions(&self, chosen: &Chosen, detail: &Detail) -> Widget {
@@ -1055,6 +1123,79 @@ pub(crate) fn conversation(replies: &[Reply], page: &chat_markdown_view::Page<'_
             .into()
     });
     cards.collect()
+}
+
+/// More than this in one file is left to GitHub's own page.
+const LONGEST_FILE: usize = 3_000;
+
+fn lines_of(path: &str, changes: Option<&Result<Changes, String>>) -> Widget {
+    let patch = match changes {
+        None => return prose("Loading changes…"),
+        Some(Err(problem)) => return problem_line(problem),
+        Some(Ok(changes)) => changes.file(path),
+    };
+    let Some(Ok(patch)) =
+        patch.map(|patch| parse_file_patch(patch.as_bytes()).map(|parsed| (patch, parsed)))
+    else {
+        return prose("GitHub gave no readable lines for this file.");
+    };
+    let (raw, patch) = patch;
+    if patch.binary {
+        return prose("This is a binary file.");
+    }
+    if patch.hunks.is_empty() {
+        return prose("Only the file's name or mode changed.");
+    }
+    if patch
+        .hunks
+        .iter()
+        .map(|hunk| hunk.lines.len())
+        .sum::<usize>()
+        > LONGEST_FILE
+    {
+        return prose("This file has too many changed lines to show here.");
+    }
+    let last = patch
+        .hunks
+        .iter()
+        .map(|hunk| (hunk.old_start + hunk.old_count).max(hunk.new_start + hunk.new_count))
+        .max()
+        .unwrap_or(1);
+    let mut pieces = Vec::new();
+    for hunk in &patch.hunks {
+        pieces.push(ContextBand {
+            separator: Some(
+                Container::new()
+                    .padding(EdgeInsets::symmetric(8.0, 4.0))
+                    .child(small(&format!(
+                        "Line {}  {}",
+                        hunk.new_start,
+                        String::from_utf8_lossy(hunk.heading).trim()
+                    )))
+                    .into(),
+            ),
+            ..ContextBand::default()
+        });
+    }
+    let body = patch_with_context(
+        &patch.hunks,
+        &pieces,
+        &PreparedMarks::from_patch(raw.as_bytes()),
+        &FileFind::new(),
+        DiffLayout::Stacked,
+        last.max(1).ilog10() + 1,
+        true,
+        DiffPalette::current(),
+    );
+    Container::new()
+        .margin(EdgeInsets::only(0.0, 2.0, 0.0, 8.0))
+        .decoration(
+            BoxDecoration::new()
+                .border(Border::new(1.0, rule_color()))
+                .border_radius(BorderRadius::circular(8.0)),
+        )
+        .child(body)
+        .into()
 }
 
 fn check_row(check: &Check) -> Widget {
