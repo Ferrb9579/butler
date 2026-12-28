@@ -17,6 +17,12 @@ pub fn register() {
     });
 }
 
+pub fn monospace() -> TextStyle {
+    TextStyle::new()
+        .font_family(crate::chat_markdown_view::mono())
+        .fallback_family(FontFamily::Monospace)
+}
+
 pub fn interface() -> TextStyle {
     TextStyle::new()
         .font_family("Inter")

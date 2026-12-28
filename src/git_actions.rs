@@ -488,7 +488,7 @@ impl Runner {
             .collect())
     }
 
-    fn remote(&self) -> Option<String> {
+    pub(crate) fn remote(&self) -> Option<String> {
         let remotes = self.git(["remote"]).ok()?;
         remotes
             .lines()
@@ -550,7 +550,11 @@ impl Runner {
         self.finish(command, input)
     }
 
-    fn github(&self, args: &[&str], input: Option<&[u8]>) -> Result<String, ActionError> {
+    pub(crate) fn github(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<String, ActionError> {
         let program = self.github.as_ref().ok_or(ActionError::NoGitHub)?;
         let mut command = Command::new(program);
         command.args(args).env("GH_PROMPT_DISABLED", "1");

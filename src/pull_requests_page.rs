@@ -1,0 +1,1081 @@
+//! The Pull requests page: every project's pull requests in one list, and the
+//! chosen one beside it. Pinned T3 PullRequestsPage.tsx, PullRequestsColumn.tsx
+//! and PullRequestDetailPanel.tsx.
+
+use crate::{
+    archive_settings::destructive_confirmation_overlay,
+    chat_markdown_view,
+    diff_panel::Lookup,
+    empty_workspace::{ink_color, muted_color, rule_color, white_color},
+    git_controls::{GitControls, primary_footer_style},
+    popover,
+    settings_icons::icon,
+    thread_details::ClipboardWriter,
+    typography,
+    ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
+};
+use butler::{
+    places::{age, now_millis},
+    projects::LocalProjects,
+    pull_request_query,
+    pull_requests::{
+        self, Act, Check, CheckState, Decision, Detail, Entry, Group, Listing, Method, Shown,
+        State, Summary, overall,
+    },
+};
+use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+type Chosen = (PathBuf, u64);
+type Read = Result<Detail, String>;
+
+const HEADER: f32 = 40.0;
+const DETAIL: f32 = 0.5;
+
+/// Why the buttons rest, or what one of them asks first.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    act: Act,
+    title: String,
+    consequence: String,
+}
+
+#[derive(Clone)]
+pub struct PullRequests(Rc<Inner>);
+
+struct Inner {
+    git: GitControls,
+    projects: Option<LocalProjects>,
+    search: TextEditingController,
+    typed: Signal<String>,
+    shown: Signal<Shown>,
+    state_menu: MenuController,
+    merge_menu: MenuController,
+    method: Signal<Method>,
+    chosen: Signal<Option<Chosen>>,
+    /// Changes when the list or the open one should be read again.
+    revision: Signal<u64>,
+    listing: Lookup<(&'static str, u64), Listing>,
+    detail: Lookup<(Chosen, u64), Read>,
+    comment: TextEditingController,
+    asked: Signal<Option<Asked>>,
+    focus: (FocusNode, FocusNode),
+    busy: Signal<bool>,
+    problem: Signal<Option<String>>,
+    waiting: RefCell<Option<(Chosen, Act)>>,
+}
+
+fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
+    Text::new(text)
+        .style(
+            typography::interface()
+                .font_size(size)
+                .line_height_absolute(size + 6.0)
+                .font_weight(weight)
+                .color(color),
+        )
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis)
+        .into()
+}
+
+fn small(text: &str) -> Widget {
+    say(text, 12.0, FontWeight::W400, muted_color())
+}
+
+fn prose(text: &str) -> Widget {
+    Text::new(text)
+        .style(
+            typography::interface()
+                .font_size(13.0)
+                .line_height_absolute(19.0)
+                .color(muted_color()),
+        )
+        .into()
+}
+
+fn green() -> Color {
+    crate::theme::rgba(5, 150, 105, 255)
+}
+
+fn amber() -> Color {
+    crate::theme::rgba(217, 119, 6, 255)
+}
+
+fn state_mark(request: &Summary) -> (&'static str, Color, &'static str) {
+    match request.state {
+        State::Open if request.is_draft => ("git-pull-request-draft", muted_color(), "Draft"),
+        State::Open => ("git-pull-request-arrow", green(), "Open"),
+        State::Closed => ("git-pull-request-closed", destructive_color(), "Closed"),
+        State::Merged => ("git-merge", crate::theme::rgba(124, 58, 237, 255), "Merged"),
+    }
+}
+
+fn check_mark(state: CheckState) -> (&'static str, Color, &'static str) {
+    match state {
+        CheckState::Passing => ("circle-check", green(), "Passed"),
+        CheckState::Pending => ("circle-dashed", amber(), "Running"),
+        CheckState::Failing => ("x", destructive_color(), "Failed"),
+    }
+}
+
+fn decision_words(decision: Decision) -> (&'static str, Color) {
+    match decision {
+        Decision::Approved => ("Approved", green()),
+        Decision::ChangesRequested => ("Changes requested", destructive_color()),
+        Decision::ReviewRequired => ("Review required", amber()),
+    }
+}
+
+/// "3h" for a time that GitHub wrote.
+fn since(at: &str) -> Option<String> {
+    let at = at.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    Some(age(u64::try_from(at).ok()?, now_millis()))
+}
+
+fn counts(additions: u64, deletions: u64) -> Widget {
+    let count = |text: String, color| {
+        Widget::from(Text::new(text).style(typography::monospace().font_size(12.0).color(color)))
+    };
+    Row::new([
+        count(format!("+{additions}"), crate::theme::added(green())),
+        count(
+            format!("-{deletions}"),
+            crate::theme::removed(destructive_color()),
+        ),
+    ])
+    .spacing(4.0)
+    .main_axis_size(MainAxisSize::Min)
+    .into()
+}
+
+fn field(
+    input: &TextEditingController,
+    label: &str,
+    placeholder: &str,
+    height: f32,
+    changed: Option<Signal<String>>,
+) -> Widget {
+    let several = height > 40.0;
+    let mut editor = EditableText::new(input.clone())
+        .placeholder(placeholder)
+        .placeholder_color(muted_color())
+        .size(Size::new(0.0, height))
+        .content_padding(EdgeInsets::symmetric(10.0, if several { 8.0 } else { 0.0 }))
+        .style(typography::interface().font_size(14.0).color(ink_color()));
+    if several {
+        editor = editor
+            .input_type(TextInputTypeHint::Multiline)
+            .input_action(TextInputActionHint::Newline)
+            .max_lines(None);
+    }
+    if let Some(changed) = changed {
+        editor = editor.on_changed(move |text| {
+            changed.set(text.to_owned());
+        });
+    }
+    Container::new()
+        .height(height)
+        .decoration(
+            BoxDecoration::new()
+                .color(white_color())
+                .border(Border::new(1.0, rule_color()))
+                .border_radius(BorderRadius::circular(8.0)),
+        )
+        .child(Widget::from(editor).accessibility_label(label))
+        .into()
+}
+
+fn square(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
+    Button::with_child(label, icon(glyph, 16.0, muted_color()))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Outline)
+                .fixed_size(Size::new(32.0, 32.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(press)
+        .into()
+}
+
+fn choice_menu<T: Copy + PartialEq + 'static>(
+    menu: &MenuController,
+    width: f32,
+    trigger: Widget,
+    options: Vec<(T, &'static str)>,
+    current: Signal<T>,
+) -> Widget {
+    let close = menu.clone();
+    #[expect(clippy::cast_precision_loss, reason = "a menu has few rows")]
+    let height = 32.0 * options.len() as f32 + 10.0;
+    popover::panel(menu, Size::new(width, height), trigger, move || {
+        let rows = options.iter().map(|&(option, label)| {
+            let (close, current) = (close.clone(), current.clone());
+            let mut line = vec![Widget::from(Expanded::new(say(
+                label,
+                14.0,
+                FontWeight::W400,
+                ink_color(),
+            )))];
+            if current.get() == option {
+                line.push(icon("check", 14.0, ink_color()));
+            }
+            Button::with_child(
+                label,
+                Row::new(line)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into(),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .height(32.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0)),
+            )
+            .on_click(move || {
+                close.close();
+                current.set(option);
+            })
+            .into()
+        });
+        Container::new()
+            .padding(EdgeInsets::all(4.0))
+            .child(
+                Column::new(rows.collect::<Vec<Widget>>())
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+            .into()
+    })
+}
+
+fn notice(title: &str, detail: &str) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::symmetric(24.0, 72.0))
+        .child(
+            Column::new([
+                say(title, 16.0, FontWeight::W500, ink_color()),
+                Text::new(detail)
+                    .style(
+                        typography::interface()
+                            .font_size(14.0)
+                            .line_height_absolute(20.0)
+                            .color(muted_color()),
+                    )
+                    .align(TextAlign::Center)
+                    .into(),
+            ])
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        )
+        .into()
+}
+
+fn problem_line(problem: &str) -> Widget {
+    Text::new(problem)
+        .style(
+            typography::interface()
+                .font_size(12.0)
+                .line_height_absolute(18.0)
+                .color(destructive_color()),
+        )
+        .into()
+}
+
+fn heading(text: &str) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::from_ltrb(0.0, 16.0, 0.0, 8.0))
+        .child(say(text, 12.0, FontWeight::W500, muted_color()))
+        .into()
+}
+
+impl PullRequests {
+    pub fn new(git: GitControls, projects: Option<LocalProjects>) -> Self {
+        Self(Rc::new(Inner {
+            git,
+            projects,
+            search: TextEditingController::new(),
+            typed: Signal::new(String::new()),
+            shown: Signal::new(Shown::Open),
+            state_menu: MenuController::new(),
+            merge_menu: MenuController::new(),
+            method: Signal::new(Method::Squash),
+            chosen: Signal::new(None),
+            revision: Signal::new(0),
+            listing: Lookup::default(),
+            detail: Lookup::default(),
+            comment: TextEditingController::new(),
+            asked: Signal::new(None),
+            focus: (FocusNode::new(), FocusNode::new()),
+            busy: Signal::new(false),
+            problem: Signal::new(None),
+            waiting: RefCell::default(),
+        }))
+    }
+
+    pub fn refresh(&self) {
+        self.0
+            .revision
+            .update(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    fn choose(&self, chosen: Option<Chosen>) {
+        self.0.comment.clear();
+        self.0.problem.set(None);
+        self.0.asked.set(None);
+        self.0.chosen.set(chosen);
+    }
+
+    /// Start one action. The next build carries it to the background.
+    fn act(&self, chosen: &Chosen, act: Act) {
+        if self.0.busy.get() {
+            return;
+        }
+        self.0.waiting.replace(Some((chosen.clone(), act)));
+        self.0.problem.set(None);
+        self.0.busy.set(true);
+    }
+
+    fn ask(&self, asked: Asked) {
+        self.0.asked.set(Some(asked));
+    }
+
+    /// Runs while the page builds.
+    fn carry_out(&self, cx: &BuildContext) {
+        self.0.busy.get();
+        let Some((chosen, act)) = self.0.waiting.take() else {
+            return;
+        };
+        let runner = self
+            .0
+            .git
+            .runner(&chosen.0)
+            .map_err(|error| error.to_string());
+        let spoken = matches!(
+            act,
+            Act::Comment(_) | Act::Approve(_) | Act::RequestChanges(_)
+        );
+        let page = self.clone();
+        let _ = cx.spawn_blocking(
+            move || {
+                runner.and_then(|runner| {
+                    runner
+                        .act_on_pull_request(chosen.1, &act)
+                        .map_err(|error| error.to_string())
+                })
+            },
+            move |done, _| {
+                page.0.busy.set(false);
+                match done.unwrap_or_else(|_| Err("The action stopped early.".into())) {
+                    Ok(()) => {
+                        if spoken {
+                            page.0.comment.clear();
+                        }
+                        page.refresh();
+                    }
+                    Err(problem) => {
+                        page.0.problem.set(Some(problem));
+                    }
+                }
+            },
+        );
+    }
+
+    /// The whole page. `inset` leaves room for the sidebar's button.
+    pub fn view(&self, cx: &BuildContext, inset: f32, clipboard: &ClipboardWriter) -> Widget {
+        self.carry_out(cx);
+        let shown = self.0.shown.get();
+        let revision = self.0.revision.get();
+        let projects = self
+            .0
+            .projects
+            .as_ref()
+            .and_then(|store| store.list().ok())
+            .unwrap_or_default();
+        let sources = projects
+            .iter()
+            .filter_map(|project| {
+                let runner = self.0.git.runner(&project.root).ok()?;
+                Some((project.root.clone(), project.title(), runner))
+            })
+            .collect::<Vec<_>>();
+        let listing = self
+            .0
+            .listing
+            .latest(cx, Some((shown.label(), revision)), move || {
+                Some(pull_requests::list(sources, shown))
+            });
+        let chosen = self.0.chosen.get();
+        let read = {
+            let chosen = chosen.clone();
+            let runner = chosen
+                .as_ref()
+                .map(|(root, _)| self.0.git.runner(root).map_err(|error| error.to_string()));
+            let key = chosen.clone().map(|chosen| (chosen, revision));
+            self.0.detail.latest(cx, key, move || {
+                let (_, number) = chosen?;
+                Some(runner?.and_then(|runner| {
+                    runner
+                        .pull_request_detail(number)
+                        .map_err(|error| error.to_string())
+                }))
+            })
+        };
+        let list = self.list(
+            inset,
+            projects.is_empty(),
+            listing.as_deref(),
+            chosen.as_ref(),
+        );
+        let Some(chosen) = chosen else {
+            return list;
+        };
+        let panel = self.panel(&chosen, read.as_deref(), clipboard);
+        LayoutBuilder::new(move |_, room| {
+            let width = room.max_width();
+            // Beside the list where both fit, otherwise over it.
+            let panel_width = if width < 720.0 { width } else { width * DETAIL };
+            let mut parts: Vec<Widget> = Vec::new();
+            if panel_width < width {
+                parts.push(Expanded::new(list.clone()).into());
+                parts.push(Container::new().width(1.0).color(rule_color()).into());
+            }
+            parts.push(
+                SizedBox::new()
+                    .width((panel_width - 1.0).max(0.0))
+                    .child(panel.clone())
+                    .into(),
+            );
+            Row::new(parts)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into()
+        })
+        .into()
+    }
+
+    fn list(
+        &self,
+        inset: f32,
+        no_projects: bool,
+        listing: Option<&Listing>,
+        chosen: Option<&Chosen>,
+    ) -> Widget {
+        let shown = self.0.shown.get();
+        let page = self.clone();
+        let state = Button::with_child(
+            format!("Filter by state: {}", shown.label()),
+            Row::new([
+                say(shown.label(), 14.0, FontWeight::W400, ink_color()),
+                icon("chevron-down", 14.0, muted_color()),
+            ])
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Outline)
+                .height(32.0)
+                .padding(EdgeInsets::symmetric(10.0, 0.0)),
+        )
+        .on_click(popover::toggle(&self.0.state_menu));
+        let controls = Row::new([
+            Widget::from(Expanded::new(field(
+                &self.0.search,
+                "Search pull requests",
+                "Search pull requests, or label:bug",
+                32.0,
+                Some(self.0.typed.clone()),
+            ))),
+            choice_menu(
+                &self.0.state_menu,
+                160.0,
+                state.into(),
+                Shown::ALL.map(|shown| (shown, shown.label())).to_vec(),
+                self.0.shown.clone(),
+            ),
+            square("Refresh pull requests", "refresh-cw", move || {
+                page.refresh()
+            }),
+        ])
+        .spacing(8.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center);
+        let mut rows = vec![Widget::from(
+            Container::new()
+                .padding(EdgeInsets::from_ltrb(0.0, 12.0, 0.0, 12.0))
+                .child(controls),
+        )];
+        rows.extend(self.rows(no_projects, listing, chosen));
+        Column::new([
+            Widget::from(
+                Container::new()
+                    .height(HEADER)
+                    .padding(EdgeInsets::only(inset, 0.0, 16.0, 0.0))
+                    .alignment(Alignment::CENTER_LEFT)
+                    .child(say("Pull requests", 14.0, FontWeight::W500, ink_color())),
+            ),
+            Expanded::new(SingleChildScrollView::new(
+                Container::new()
+                    .padding(EdgeInsets::from_ltrb(16.0, 0.0, 16.0, 24.0))
+                    .child(
+                        Column::new(rows)
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    ),
+            ))
+            .into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }
+
+    fn rows(
+        &self,
+        no_projects: bool,
+        listing: Option<&Listing>,
+        chosen: Option<&Chosen>,
+    ) -> Vec<Widget> {
+        if no_projects {
+            return vec![notice(
+                "No projects in this workspace",
+                "Add a project, and the pull requests from its repository appear here.",
+            )];
+        }
+        let Some(listing) = listing else {
+            return vec![notice("Loading pull requests…", "")];
+        };
+        let typed = self.0.typed.get();
+        let query = pull_request_query::parse(&typed);
+        let found = listing.matching(&query.text, &query.filters);
+        let mut rows = listing
+            .problems
+            .iter()
+            .map(|problem| {
+                Container::new()
+                    .padding(EdgeInsets::from_ltrb(12.0, 0.0, 12.0, 8.0))
+                    .child(problem_line(problem))
+                    .into()
+            })
+            .collect::<Vec<Widget>>();
+        if found.is_empty() {
+            if !rows.is_empty() && listing.entries.is_empty() {
+                return rows;
+            }
+            rows.push(if !listing.hosted {
+                notice(
+                    "No GitHub repositories",
+                    "Pull requests from projects with a GitHub remote appear here.",
+                )
+            } else if !typed.trim().is_empty() {
+                notice(
+                    &format!("Nothing matches “{}”", typed.trim()),
+                    "Try fewer words, or search by number, author or label.",
+                )
+            } else if self.0.shown.get() == Shown::All {
+                notice(
+                    "No pull requests",
+                    "Pull requests from every project in this workspace appear here.",
+                )
+            } else {
+                notice(
+                    "Nothing under these filters",
+                    "Widen the state filter to see more.",
+                )
+            });
+            return rows;
+        }
+        for group in Group::ALL {
+            let members = found
+                .iter()
+                .filter(|entry| listing.group(entry) == group)
+                .collect::<Vec<_>>();
+            if members.is_empty() {
+                continue;
+            }
+            rows.push(
+                Container::new()
+                    .padding(EdgeInsets::from_ltrb(12.0, 4.0, 0.0, 4.0))
+                    .child(
+                        Row::new([
+                            icon(
+                                match group {
+                                    Group::Authored => "pen-line",
+                                    Group::ReviewRequested => "eye",
+                                    Group::Others => "users",
+                                },
+                                14.0,
+                                muted_color(),
+                            ),
+                            say(group.label(), 12.0, FontWeight::W500, muted_color()),
+                            small(&members.len().to_string()),
+                            Expanded::new(Container::new().height(1.0).color(rule_color())).into(),
+                        ])
+                        .spacing(8.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                    )
+                    .into(),
+            );
+            rows.extend(members.into_iter().map(|entry| self.row(entry, chosen)));
+            rows.push(SizedBox::new().height(12.0).into());
+        }
+        rows
+    }
+
+    fn row(&self, entry: &Entry, chosen: Option<&Chosen>) -> Widget {
+        let request = &entry.request;
+        let target = (entry.project.clone(), request.number);
+        let selected = chosen == Some(&target);
+        let (glyph, color, _) = state_mark(request);
+        let mut name = vec![
+            Widget::from(
+                Text::new(format!("#{}", request.number))
+                    .style(typography::monospace().font_size(12.0).color(muted_color())),
+            ),
+            Flexible::new(say(&request.title, 14.0, FontWeight::W400, ink_color())).into(),
+        ];
+        if let Some(checks) = overall(&request.checks) {
+            let (glyph, color, _) = check_mark(checks);
+            name.push(icon(glyph, 14.0, color));
+        }
+        let mut second = vec![
+            small(&request.author.login),
+            small(&entry.project_title),
+            Expanded::new(small(&format!(
+                "{} → {}",
+                request.head_ref_name, request.base_ref_name
+            )))
+            .into(),
+        ];
+        if let Some(decision) = request.review_decision {
+            let (words, color) = decision_words(decision);
+            second.push(say(words, 12.0, FontWeight::W400, color));
+        }
+        if let Some(since) = since(&request.updated_at) {
+            second.push(small(&since));
+        }
+        let line = |parts: Vec<Widget>| {
+            Widget::from(
+                Row::new(parts)
+                    .spacing(6.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+            )
+        };
+        let first = vec![
+            Widget::from(Expanded::new(line(name))),
+            counts(request.additions, request.deletions),
+        ];
+        let page = self.clone();
+        Button::with_child(
+            format!("Open pull request {}: {}", request.number, request.title),
+            Row::new([
+                icon(glyph, 16.0, color),
+                Expanded::new(
+                    Column::new([line(first), line(second)])
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into(),
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(if selected {
+                    crate::theme::rgba(244, 244, 245, 255)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .height(56.0)
+                .padding(EdgeInsets::symmetric(12.0, 0.0)),
+        )
+        .on_click(move || page.choose(Some(target.clone())))
+        .into()
+    }
+
+    fn panel(&self, chosen: &Chosen, read: Option<&Read>, clipboard: &ClipboardWriter) -> Widget {
+        let page = self.clone();
+        let mut bar = vec![
+            say(
+                &format!("#{}", chosen.1),
+                14.0,
+                FontWeight::W500,
+                ink_color(),
+            ),
+            Expanded::new(SizedBox::shrink()).into(),
+        ];
+        if let Some(Ok(detail)) = read {
+            let url = detail.summary.url.clone();
+            bar.push(ghost("Open on GitHub", "external-link", move || {
+                if let Err(error) = open::that_detached(&url) {
+                    eprintln!("Butler: could not open the browser: {error}");
+                }
+            }));
+        }
+        bar.push(ghost("Close pull request panel", "x", move || {
+            page.choose(None);
+        }));
+        let body = match read {
+            None => notice("Loading pull request…", ""),
+            Some(Err(problem)) => notice("Could not load the pull request", problem),
+            Some(Ok(detail)) => self.detail(chosen, detail, clipboard),
+        };
+        Column::new([
+            Widget::from(
+                Container::new()
+                    .height(HEADER)
+                    .padding(EdgeInsets::only(16.0, 0.0, 8.0, 0.0))
+                    .child(Row::new(bar).cross_axis_alignment(CrossAxisAlignment::Center)),
+            ),
+            Expanded::new(SingleChildScrollView::new(
+                Container::new()
+                    .padding(EdgeInsets::from_ltrb(16.0, 4.0, 16.0, 24.0))
+                    .child(body),
+            ))
+            .into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }
+
+    fn detail(&self, chosen: &Chosen, detail: &Detail, clipboard: &ClipboardWriter) -> Widget {
+        let request = &detail.summary;
+        let (glyph, color, state) = state_mark(request);
+        let markdown = chat_markdown_view::Page {
+            clipboard,
+            files: None,
+        };
+        let mut facts = vec![
+            icon(glyph, 14.0, color),
+            say(state, 12.0, FontWeight::W500, color),
+            Flexible::new(small(&format!(
+                "{} wants to merge {} into {}",
+                request.author.login, request.head_ref_name, request.base_ref_name
+            )))
+            .into(),
+        ];
+        if let Some(decision) = request.review_decision {
+            let (words, color) = decision_words(decision);
+            facts.push(say(words, 12.0, FontWeight::W400, color));
+        }
+        let mut parts = vec![
+            Text::new(&request.title)
+                .style(
+                    typography::interface()
+                        .font_size(18.0)
+                        .line_height_absolute(26.0)
+                        .font_weight(FontWeight::W600)
+                        .color(ink_color()),
+                )
+                .into(),
+            Container::new()
+                .padding(EdgeInsets::from_ltrb(0.0, 4.0, 0.0, 12.0))
+                .child(
+                    Row::new(facts)
+                        .spacing(6.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                )
+                .into(),
+            self.actions(chosen, detail),
+        ];
+        if request.state == State::Open
+            && let Some(blocked) = detail.blocked()
+        {
+            parts.push(SizedBox::new().height(8.0).into());
+            parts.push(prose(&blocked));
+        }
+        if let Some(problem) = self.0.problem.get() {
+            parts.push(SizedBox::new().height(8.0).into());
+            parts.push(problem_line(&problem));
+        }
+        parts.push(heading("Description"));
+        parts.push(if detail.body.trim().is_empty() {
+            prose("No description.")
+        } else {
+            chat_markdown_view::view(&detail.body, false, &markdown)
+        });
+        if !request.labels.is_empty() {
+            parts.push(heading("Labels"));
+            let names = request
+                .labels
+                .iter()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>();
+            parts.push(prose(&names.join(", ")));
+        }
+        parts.push(heading("Checks"));
+        if request.checks.is_empty() {
+            parts.push(prose("No checks reported."));
+        }
+        parts.extend(request.checks.iter().map(check_row));
+        parts.push(heading(&format!(
+            "{} changed {}",
+            detail.files.len(),
+            if detail.files.len() == 1 {
+                "file"
+            } else {
+                "files"
+            }
+        )));
+        parts.extend(detail.files.iter().map(|file| {
+            Container::new()
+                .height(26.0)
+                .child(
+                    Row::new([
+                        crate::settings_icons::file_tree_file(
+                            std::path::Path::new(&file.path),
+                            16.0,
+                            muted_color(),
+                        ),
+                        Expanded::new(say(&file.path, 13.0, FontWeight::W400, ink_color())).into(),
+                        counts(file.additions, file.deletions),
+                    ])
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                )
+                .into()
+        }));
+        parts.push(heading("Conversation"));
+        let conversation = detail.conversation();
+        if conversation.is_empty() {
+            parts.push(prose("No comments yet."));
+        }
+        for reply in &conversation {
+            let mut line = vec![
+                say(&reply.author, 12.0, FontWeight::W500, ink_color()),
+                Expanded::new(small(reply.did)).into(),
+            ];
+            line.extend(since(&reply.at).map(|since| small(&since)));
+            let mut card = vec![Widget::from(Row::new(line).spacing(6.0))];
+            if !reply.body.trim().is_empty() {
+                card.push(chat_markdown_view::view(&reply.body, false, &markdown));
+            }
+            parts.push(
+                Container::new()
+                    .padding(EdgeInsets::all(12.0))
+                    .margin(EdgeInsets::only(0.0, 0.0, 0.0, 8.0))
+                    .decoration(
+                        BoxDecoration::new()
+                            .border(Border::new(1.0, rule_color()))
+                            .border_radius(BorderRadius::circular(8.0)),
+                    )
+                    .child(
+                        Column::new(card)
+                            .spacing(6.0)
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    )
+                    .into(),
+            );
+        }
+        parts.push(self.reply_form(chosen, request));
+        Column::new(parts)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+    }
+
+    fn actions(&self, chosen: &Chosen, detail: &Detail) -> Widget {
+        let request = &detail.summary;
+        let idle = !self.0.busy.get();
+        let mut buttons = Vec::new();
+        let button = |label: &str, act: Act| {
+            let (page, chosen) = (self.clone(), chosen.clone());
+            Widget::from(
+                Button::new(label)
+                    .style(plain())
+                    .enabled(idle)
+                    .on_click(move || page.act(&chosen, act.clone())),
+            )
+        };
+        match request.state {
+            State::Open => {
+                if request.is_draft {
+                    buttons.push(button("Ready for review", Act::Ready));
+                } else {
+                    let method = self.0.method.get();
+                    let page = self.clone();
+                    let asked = Asked {
+                        act: Act::Merge(method),
+                        title: format!("Merge pull request #{}?", request.number),
+                        consequence: format!(
+                            "{}: \"{}\" goes into {} on GitHub. This cannot be undone from Butler.",
+                            method.label(),
+                            request.title,
+                            request.base_ref_name
+                        ),
+                    };
+                    buttons.push(
+                        Button::new(method.label())
+                            .style(primary_footer_style(false))
+                            .enabled(idle && detail.blocked().is_none())
+                            .on_click(move || page.ask(asked.clone()))
+                            .into(),
+                    );
+                    buttons.push(choice_menu(
+                        &self.0.merge_menu,
+                        220.0,
+                        Button::with_child(
+                            "Choose how to merge",
+                            icon("chevron-down", 14.0, muted_color()),
+                        )
+                        .style(
+                            plain()
+                                .fixed_size(Size::new(28.0, 28.0))
+                                .padding(EdgeInsets::ZERO),
+                        )
+                        .on_click(popover::toggle(&self.0.merge_menu))
+                        .into(),
+                        Method::ALL.map(|method| (method, method.label())).to_vec(),
+                        self.0.method.clone(),
+                    ));
+                    buttons.push(button("Convert to draft", Act::Draft));
+                }
+                let page = self.clone();
+                let asked = Asked {
+                    act: Act::Close,
+                    title: format!("Close pull request #{}?", request.number),
+                    consequence: "It is closed on GitHub without merging. It can be reopened."
+                        .into(),
+                };
+                buttons.push(
+                    Button::new("Close")
+                        .style(plain())
+                        .enabled(idle)
+                        .on_click(move || page.ask(asked.clone()))
+                        .into(),
+                );
+            }
+            State::Closed => buttons.push(button("Reopen", Act::Reopen)),
+            State::Merged => return SizedBox::shrink().into(),
+        }
+        if !idle {
+            buttons.push(small("Working…"));
+        }
+        row_of(buttons)
+    }
+
+    fn reply_form(&self, chosen: &Chosen, request: &Summary) -> Widget {
+        let idle = !self.0.busy.get();
+        let button = |label: &str, make: fn(String) -> Act, needs_words: bool| {
+            let (page, chosen) = (self.clone(), chosen.clone());
+            Widget::from(
+                Button::new(label)
+                    .style(plain())
+                    .enabled(idle)
+                    .on_click(move || {
+                        let text = page.0.comment.text().trim().to_owned();
+                        if needs_words && text.is_empty() {
+                            page.0.problem.set(Some("Write a comment first.".into()));
+                            return;
+                        }
+                        page.act(&chosen, make(text));
+                    }),
+            )
+        };
+        let mut buttons = vec![button("Comment", Act::Comment, true)];
+        if request.state == State::Open {
+            buttons.push(button("Approve", Act::Approve, false));
+            buttons.push(button("Request changes", Act::RequestChanges, true));
+        }
+        Column::new([
+            SizedBox::new().height(8.0).into(),
+            field(
+                &self.0.comment,
+                "Pull request comment",
+                "Leave a comment",
+                76.0,
+                None,
+            ),
+            SizedBox::new().height(8.0).into(),
+            row_of(buttons),
+        ])
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }
+
+    /// The question before a merge or a close.
+    pub fn overlay(&self, workspace: Widget) -> Widget {
+        let (Some(asked), Some(chosen)) = (self.0.asked.get(), self.0.chosen.get()) else {
+            return workspace;
+        };
+        let (cancel, page) = (self.0.asked.clone(), self.clone());
+        destructive_confirmation_overlay(
+            workspace,
+            asked.title,
+            asked.consequence,
+            self.0.focus.0.clone(),
+            self.0.focus.1.clone(),
+            Rc::new(move || {
+                cancel.set(None);
+            }),
+            Rc::new(move || {
+                page.0.asked.set(None);
+                page.act(&chosen, asked.act.clone());
+            }),
+        )
+    }
+}
+
+/// Buttons at their own width, on more lines where there is no room.
+fn row_of(buttons: Vec<Widget>) -> Widget {
+    let buttons = buttons
+        .into_iter()
+        .map(|button| Row::new([button]).main_axis_size(MainAxisSize::Min).into());
+    Wrap::new(buttons.collect::<Vec<Widget>>())
+        .spacing(8.0)
+        .run_spacing(8.0)
+        .into()
+}
+
+fn plain() -> ButtonStyle {
+    ButtonStyle::new()
+        .variant(ButtonVariant::Outline)
+        .height(28.0)
+        .padding(EdgeInsets::symmetric(10.0, 0.0))
+}
+
+fn ghost(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
+    Button::with_child(label, icon(glyph, 16.0, muted_color()))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .fixed_size(Size::new(28.0, 28.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(press)
+        .into()
+}
+
+fn check_row(check: &Check) -> Widget {
+    let (glyph, color, words) = check_mark(check.state());
+    let line = Row::new([
+        icon(glyph, 14.0, color),
+        Expanded::new(say(check.title(), 13.0, FontWeight::W400, ink_color())).into(),
+        small(words),
+    ])
+    .spacing(8.0)
+    .cross_axis_alignment(CrossAxisAlignment::Center);
+    let Some(url) = check.url().map(str::to_owned) else {
+        return Container::new().height(26.0).child(line).into();
+    };
+    Button::with_child(format!("Open check {}", check.title()), line.into())
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .height(26.0)
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(move || {
+            if let Err(error) = open::that_detached(&url) {
+                eprintln!("Butler: could not open the browser: {error}");
+            }
+        })
+        .into()
+}

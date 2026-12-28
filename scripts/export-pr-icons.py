@@ -21,6 +21,7 @@ SETS = {
         "src/pr_icons_generated.rs",
         (
             "git-merge",
+            "git-pull-request",
             "git-pull-request-closed",
             "git-pull-request-draft",
             "link-2",

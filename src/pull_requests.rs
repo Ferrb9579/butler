@@ -1,0 +1,695 @@
+//! Reads and acts on GitHub pull requests with the user's own `gh`, for the
+//! Pull requests page. Pinned T3 pullRequestList.logic.ts and
+//! PullRequestDetailPanel.tsx.
+
+use crate::{
+    git_actions::{ActionError, Runner},
+    pull_request_host::Repository,
+    pull_request_query::{Checks as CheckFilter, Draft, Filters, Review as ReviewFilter},
+};
+use serde::{Deserialize, Deserializer};
+use std::{collections::BTreeSet, path::PathBuf};
+
+const LISTED: &str = "50";
+const LIST_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt";
+const DETAIL_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt,body,mergeable,mergeStateStatus,files,comments,reviews";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum State {
+    Open,
+    Closed,
+    Merged,
+}
+
+/// Which ones the list shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Shown {
+    All,
+    #[default]
+    Open,
+    Closed,
+    Merged,
+}
+
+impl Shown {
+    pub const ALL: [Self; 4] = [Self::All, Self::Open, Self::Closed, Self::Merged];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Open => "Open",
+            Self::Closed => "Closed",
+            Self::Merged => "Merged",
+        }
+    }
+
+    fn argument(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Open => "open",
+            Self::Closed => "closed",
+            Self::Merged => "merged",
+        }
+    }
+
+    fn holds(self, state: State) -> bool {
+        match self {
+            Self::All => true,
+            Self::Open => state == State::Open,
+            Self::Closed => state == State::Closed,
+            Self::Merged => state == State::Merged,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+pub struct Actor {
+    #[serde(default)]
+    pub login: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Label {
+    pub name: String,
+}
+
+/// A person or a team that was asked to review.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+struct Reviewer {
+    login: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Decision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+/// `gh` writes "no decision" as an empty string.
+fn decision<'de, D: Deserializer<'de>>(raw: D) -> Result<Option<Decision>, D::Error> {
+    let raw = Option::<String>::deserialize(raw)?;
+    Ok(match raw.as_deref() {
+        Some("APPROVED") => Some(Decision::Approved),
+        Some("CHANGES_REQUESTED") => Some(Decision::ChangesRequested),
+        Some("REVIEW_REQUIRED") => Some(Decision::ReviewRequired),
+        _ => None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CheckState {
+    Failing,
+    Pending,
+    Passing,
+}
+
+/// Either a check run or the older commit status.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Check {
+    name: Option<String>,
+    context: Option<String>,
+    status: Option<String>,
+    conclusion: Option<String>,
+    state: Option<String>,
+    details_url: Option<String>,
+    target_url: Option<String>,
+}
+
+impl Check {
+    pub fn title(&self) -> &str {
+        self.name
+            .as_deref()
+            .or(self.context.as_deref())
+            .unwrap_or("Check")
+    }
+
+    pub fn state(&self) -> CheckState {
+        let said = self
+            .state
+            .as_deref()
+            .or(self.conclusion.as_deref().filter(|said| !said.is_empty()));
+        match said {
+            Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => CheckState::Passing,
+            Some("PENDING" | "EXPECTED") | None => CheckState::Pending,
+            Some(_) => CheckState::Failing,
+        }
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        self.details_url
+            .as_deref()
+            .or(self.target_url.as_deref())
+            .filter(|url| url.starts_with("https://"))
+    }
+}
+
+/// The worst state that any check is in.
+pub fn overall(checks: &[Check]) -> Option<CheckState> {
+    checks.iter().map(Check::state).min()
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: State,
+    pub is_draft: bool,
+    #[serde(default)]
+    pub author: Actor,
+    pub base_ref_name: String,
+    pub head_ref_name: String,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    #[serde(default, deserialize_with = "decision")]
+    pub review_decision: Option<Decision>,
+    #[serde(default)]
+    review_requests: Vec<Reviewer>,
+    #[serde(default, rename = "statusCheckRollup")]
+    pub checks: Vec<Check>,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// One row, and the project it was found through.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Entry {
+    pub project: PathBuf,
+    pub project_title: String,
+    pub request: Summary,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Listing {
+    pub viewer: Option<String>,
+    pub entries: Vec<Entry>,
+    /// Projects that could not be read, with the reason.
+    pub problems: Vec<String>,
+    /// Whether any project is on GitHub at all.
+    pub hosted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Group {
+    Authored,
+    ReviewRequested,
+    Others,
+}
+
+impl Group {
+    pub const ALL: [Self; 3] = [Self::Authored, Self::ReviewRequested, Self::Others];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Authored => "Authored",
+            Self::ReviewRequested => "Review requested",
+            Self::Others => "Others",
+        }
+    }
+}
+
+impl Listing {
+    pub fn group(&self, entry: &Entry) -> Group {
+        let Some(viewer) = &self.viewer else {
+            return Group::Others;
+        };
+        let request = &entry.request;
+        if request.author.login.eq_ignore_ascii_case(viewer) {
+            Group::Authored
+        } else if request.review_requests.iter().any(|reviewer| {
+            reviewer
+                .login
+                .as_ref()
+                .is_some_and(|login| login.eq_ignore_ascii_case(viewer))
+        }) {
+            Group::ReviewRequested
+        } else {
+            Group::Others
+        }
+    }
+
+    /// What the search field asks for, newest first.
+    pub fn matching(&self, text: &str, filters: &Filters) -> Vec<&Entry> {
+        let words = text.to_lowercase();
+        let words = words.split_whitespace().collect::<Vec<_>>();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                let request = &entry.request;
+                let place = format!(
+                    "#{} {} {} {} {}",
+                    request.number,
+                    request.title,
+                    request.head_ref_name,
+                    request.author.login,
+                    entry.project_title
+                )
+                .to_lowercase();
+                words.iter().all(|word| place.contains(word)) && self.passes(request, filters)
+            })
+            .collect()
+    }
+
+    fn passes(&self, request: &Summary, filters: &Filters) -> bool {
+        let labeled = |wanted: &String| {
+            request
+                .labels
+                .iter()
+                .any(|label| label.name.eq_ignore_ascii_case(wanted))
+        };
+        filters.labels.iter().all(|group| group.iter().any(labeled))
+            && !filters.excluded_labels.iter().any(labeled)
+            && filters.author.as_ref().is_none_or(|author| {
+                let author = author.trim_start_matches('@');
+                let wanted = if author.eq_ignore_ascii_case("me") {
+                    self.viewer.as_deref().unwrap_or(author)
+                } else {
+                    author
+                };
+                request.author.login.eq_ignore_ascii_case(wanted)
+            })
+            && filters
+                .draft
+                .is_none_or(|draft| request.is_draft == (draft == Draft::Only))
+            && filters.review.is_none_or(|review| {
+                request.review_decision
+                    == match review {
+                        ReviewFilter::Approved => Some(Decision::Approved),
+                        ReviewFilter::ChangesRequested => Some(Decision::ChangesRequested),
+                        ReviewFilter::Required => Some(Decision::ReviewRequired),
+                        ReviewFilter::None => None,
+                    }
+            })
+            && filters.checks.is_none_or(|checks| {
+                overall(&request.checks)
+                    == Some(match checks {
+                        CheckFilter::Passing => CheckState::Passing,
+                        CheckFilter::Failing => CheckState::Failing,
+                    })
+            })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct ChangedFile {
+    pub path: String,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct Remark {
+    author: Actor,
+    body: String,
+    created_at: Option<String>,
+    submitted_at: Option<String>,
+    state: Option<String>,
+}
+
+/// A comment or a review, in the order they were made.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Reply {
+    pub author: String,
+    pub did: &'static str,
+    pub body: String,
+    pub at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    #[serde(flatten)]
+    pub summary: Summary,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    mergeable: String,
+    #[serde(default)]
+    merge_state_status: String,
+    #[serde(default)]
+    pub files: Vec<ChangedFile>,
+    #[serde(default)]
+    comments: Vec<Remark>,
+    #[serde(default)]
+    reviews: Vec<Remark>,
+}
+
+impl Detail {
+    /// Why it cannot be merged now, if GitHub says so.
+    pub fn blocked(&self) -> Option<String> {
+        if self.summary.is_draft {
+            Some("This pull request is still a draft.".into())
+        } else if self.mergeable == "CONFLICTING" {
+            Some(format!(
+                "This branch has conflicts with {}.",
+                self.summary.base_ref_name
+            ))
+        } else if self.merge_state_status == "BLOCKED" {
+            Some("GitHub blocks merging until its rules are met.".into())
+        } else {
+            None
+        }
+    }
+
+    pub fn conversation(&self) -> Vec<Reply> {
+        let said = |remark: &Remark, did| Reply {
+            author: remark.author.login.clone(),
+            did,
+            body: remark.body.clone(),
+            at: remark
+                .created_at
+                .clone()
+                .or_else(|| remark.submitted_at.clone())
+                .unwrap_or_default(),
+        };
+        let mut replies = self
+            .comments
+            .iter()
+            .map(|comment| said(comment, "commented"))
+            .collect::<Vec<_>>();
+        replies.extend(self.reviews.iter().filter_map(|review| {
+            let did = match review.state.as_deref()? {
+                "APPROVED" => "approved these changes",
+                "CHANGES_REQUESTED" => "requested changes",
+                "DISMISSED" => "had a review dismissed",
+                // An empty one only holds comments on lines.
+                "COMMENTED" if !review.body.trim().is_empty() => "reviewed",
+                _ => return None,
+            };
+            Some(said(review, did))
+        }));
+        // GitHub's times sort as text.
+        replies.sort_by(|a, b| a.at.cmp(&b.at));
+        replies
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Method {
+    #[default]
+    Squash,
+    Merge,
+    Rebase,
+}
+
+impl Method {
+    pub const ALL: [Self; 3] = [Self::Squash, Self::Merge, Self::Rebase];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Squash => "Squash and merge",
+            Self::Merge => "Create a merge commit",
+            Self::Rebase => "Rebase and merge",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Act {
+    Merge(Method),
+    Close,
+    Reopen,
+    Ready,
+    Draft,
+    Comment(String),
+    Approve(String),
+    RequestChanges(String),
+}
+
+impl Runner {
+    /// The GitHub repository that `origin`, or the only remote, stands for.
+    pub fn repository(&self) -> Option<Repository> {
+        let name = self.remote()?;
+        let url = self.git(["remote", "get-url", &name]).ok()?;
+        Repository::from_remote(url.trim())
+    }
+
+    pub fn viewer(&self) -> Option<String> {
+        self.github(&["api", "user", "--jq", ".login"], None)
+            .ok()
+            .filter(|login| !login.is_empty())
+    }
+
+    pub fn pull_requests(&self, shown: Shown) -> Result<Vec<Summary>, ActionError> {
+        let said = self.github(
+            &[
+                "pr",
+                "list",
+                "--state",
+                shown.argument(),
+                "--limit",
+                LISTED,
+                "--json",
+                LIST_FIELDS,
+            ],
+            None,
+        )?;
+        let mut found = serde_json::from_str::<Vec<Summary>>(&said).map_err(unreadable)?;
+        // "closed" also gives the merged ones.
+        found.retain(|request| shown.holds(request.state) && request.url.starts_with("https://"));
+        Ok(found)
+    }
+
+    pub fn pull_request_detail(&self, number: u64) -> Result<Detail, ActionError> {
+        let said = self.github(
+            &["pr", "view", &number.to_string(), "--json", DETAIL_FIELDS],
+            None,
+        )?;
+        serde_json::from_str::<Detail>(&said).map_err(unreadable)
+    }
+
+    pub fn act_on_pull_request(&self, number: u64, act: &Act) -> Result<(), ActionError> {
+        let number = number.to_string();
+        let (arguments, body): (&[&str], Option<&str>) = match act {
+            Act::Merge(Method::Squash) => (&["merge", &number, "--squash"], None),
+            Act::Merge(Method::Merge) => (&["merge", &number, "--merge"], None),
+            Act::Merge(Method::Rebase) => (&["merge", &number, "--rebase"], None),
+            Act::Close => (&["close", &number], None),
+            Act::Reopen => (&["reopen", &number], None),
+            Act::Ready => (&["ready", &number], None),
+            Act::Draft => (&["ready", &number, "--undo"], None),
+            Act::Comment(body) => (&["comment", &number, "--body-file", "-"], Some(body)),
+            Act::Approve(body) if body.trim().is_empty() => {
+                (&["review", &number, "--approve"], None)
+            }
+            Act::Approve(body) => (
+                &["review", &number, "--approve", "--body-file", "-"],
+                Some(body),
+            ),
+            Act::RequestChanges(body) => (
+                &["review", &number, "--request-changes", "--body-file", "-"],
+                Some(body),
+            ),
+        };
+        let mut words = vec!["pr"];
+        words.extend(arguments);
+        self.github(&words, body.map(str::as_bytes)).map(drop)
+    }
+}
+
+fn unreadable(_: serde_json::Error) -> ActionError {
+    ActionError::Command(
+        "GitHub CLI gave an answer that Butler cannot read. Updating gh may help.".into(),
+    )
+}
+
+/// Reads every project's pull requests at the same time. Two projects on one
+/// repository count once.
+pub fn list(projects: Vec<(PathBuf, String, Runner)>, shown: Shown) -> Listing {
+    let mut seen = BTreeSet::new();
+    let hosted = projects
+        .into_iter()
+        .filter(|(_, _, runner)| {
+            runner
+                .repository()
+                .is_some_and(|repository| seen.insert(repository.slug().to_lowercase()))
+        })
+        .collect::<Vec<_>>();
+    let mut listing = Listing {
+        hosted: !hosted.is_empty(),
+        ..Listing::default()
+    };
+    std::thread::scope(|scope| {
+        let viewer = hosted
+            .first()
+            .map(|(_, _, runner)| scope.spawn(move || runner.viewer()));
+        let reads = hosted
+            .iter()
+            .map(|project| (project, scope.spawn(|| project.2.pull_requests(shown))))
+            .collect::<Vec<_>>();
+        for ((root, title, _), read) in reads {
+            match read.join() {
+                Ok(Ok(found)) => {
+                    listing
+                        .entries
+                        .extend(found.into_iter().map(|request| Entry {
+                            project: root.clone(),
+                            project_title: title.clone(),
+                            request,
+                        }));
+                }
+                Ok(Err(error)) => listing.problems.push(format!("{title}: {error}")),
+                Err(_) => listing
+                    .problems
+                    .push(format!("{title}: The read stopped early.")),
+            }
+        }
+        listing.viewer = viewer.and_then(|viewer| viewer.join().ok().flatten());
+    });
+    listing
+        .entries
+        .sort_by(|a, b| b.request.updated_at.cmp(&a.request.updated_at));
+    listing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{agent::program::Programs, pull_request_query::parse};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    pub const LIST: &str = r#"[
+ {"number":7,"title":"Stop the queue","url":"https://github.com/o/r/pull/7","state":"OPEN","isDraft":false,
+  "author":{"login":"Me","name":""},"baseRefName":"main","headRefName":"stop","labels":[{"name":"bug","color":"f00"}],
+  "reviewDecision":"","reviewRequests":[],"statusCheckRollup":[
+   {"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://x/1"},
+   {"__typename":"StatusContext","context":"deploy","state":"PENDING","targetUrl":"http://x"}],
+  "additions":3,"deletions":1,"updatedAt":"2026-12-01T00:00:00Z"},
+ {"number":8,"title":"Docs","url":"https://github.com/o/r/pull/8","state":"OPEN","isDraft":true,
+  "author":{"login":"ann"},"baseRefName":"main","headRefName":"docs","labels":[],
+  "reviewDecision":"APPROVED","reviewRequests":[{"__typename":"User","login":"me"},{"__typename":"Team","name":"core"}],
+  "statusCheckRollup":[],"additions":1,"deletions":0,"updatedAt":"2026-12-02T00:00:00Z"},
+ {"number":9,"title":"Old","url":"https://github.com/o/r/pull/9","state":"MERGED","isDraft":false,
+  "author":{"login":"bob"},"baseRefName":"main","headRefName":"old","updatedAt":"2026-12-03T00:00:00Z"}]"#;
+
+    #[test]
+    fn a_detail_tells_why_it_waits_and_what_was_said() {
+        let mut detail: Detail = serde_json::from_str(
+            r#"{"number":7,"title":"t","url":"https://x","state":"OPEN","isDraft":false,"author":{"login":"a"},
+            "baseRefName":"main","headRefName":"h","body":"Hi","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY",
+            "files":[{"path":"a.rs","additions":1,"deletions":2}],
+            "comments":[{"author":{"login":"b"},"body":"later","createdAt":"2026-02-02T00:00:00Z"}],
+            "reviews":[{"author":{"login":"c"},"body":"","state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z"},
+                       {"author":{"login":"c"},"body":"","state":"COMMENTED","submittedAt":"2026-01-02T00:00:00Z"}]}"#,
+        )
+        .unwrap();
+        assert!(detail.blocked().unwrap().contains("conflicts with main"));
+        detail.mergeable = "MERGEABLE".into();
+        assert_eq!(detail.blocked(), None);
+        let said = detail
+            .conversation()
+            .into_iter()
+            .map(|reply| (reply.author, reply.did))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            said,
+            [
+                ("c".to_owned(), "approved these changes"),
+                ("b".to_owned(), "commented")
+            ]
+        );
+    }
+
+    #[test]
+    fn projects_are_listed_grouped_searched_and_acted_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::write(bin.join("list"), LIST).unwrap();
+        let git = which::which("git").unwrap();
+        for (name, script) in [
+            ("git", format!("exec {} \"$@\"\n", git.display())),
+            (
+                "gh",
+                r#"here=$(dirname "$0")
+case "$*" in
+"api user"*) echo me ;;
+"pr list"*) cat "$here/list" ;;
+*) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
+esac
+"#
+                .to_owned(),
+            ),
+        ] {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{script}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let programs = Programs::only_in(&bin);
+        let project = |name: &str, remote: &str| {
+            let root = folder.path().join(name);
+            fs::create_dir(&root).unwrap();
+            for words in [&["init", "-q"][..], &["remote", "add", "origin", remote]] {
+                assert!(
+                    Command::new(&git)
+                        .args(words)
+                        .current_dir(&root)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            let runner = Runner::new(&programs, &root, None).unwrap();
+            (root, name.to_owned(), runner)
+        };
+        let one = project("one", "git@github.com:o/r.git");
+        let runner = one.2.clone();
+        let listing = list(
+            vec![
+                one,
+                project("same", "https://github.com/O/R"),
+                project("elsewhere", "https://example.com/o/r"),
+            ],
+            Shown::Open,
+        );
+        assert!(listing.hosted && listing.problems.is_empty());
+        let find = |text: &str| {
+            let query = parse(text);
+            listing
+                .matching(&query.text, &query.filters)
+                .iter()
+                .map(|entry| entry.request.number)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find(""), [8, 7]);
+        assert_eq!(find("queue"), [7]);
+        assert_eq!(find("label:bug author:@me"), [7]);
+        assert_eq!(find("review:approved draft:true"), [8]);
+        assert_eq!(find("status:success"), [0; 0]);
+        let groups = listing
+            .entries
+            .iter()
+            .map(|entry| listing.group(entry))
+            .collect::<Vec<_>>();
+        assert_eq!(groups, [Group::ReviewRequested, Group::Authored]);
+        assert_eq!(
+            overall(&listing.entries[1].request.checks),
+            Some(CheckState::Pending)
+        );
+
+        runner
+            .act_on_pull_request(7, &Act::Comment("--body hi".into()))
+            .unwrap();
+        runner
+            .act_on_pull_request(7, &Act::Merge(Method::Squash))
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(bin.join("acts")).unwrap(),
+            "pr comment 7 --body-file -\n--body hipr merge 7 --squash\n"
+        );
+    }
+}

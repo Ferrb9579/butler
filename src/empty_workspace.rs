@@ -160,6 +160,17 @@ pub fn view(
 pub(crate) struct Visits {
     pub back: Option<Rc<dyn Fn()>>,
     pub forward: Option<Rc<dyn Fn()>>,
+    /// Pages that open in place of a thread, beside Settings.
+    pub pages: Vec<PageButton>,
+    /// Set while such a page is open.
+    pub leave: Option<Rc<dyn Fn()>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PageButton {
+    pub label: &'static str,
+    pub glyph: &'static str,
+    pub open: Rc<dyn Fn()>,
 }
 
 fn arrow(label: &str, glyph: &str, go: Option<Rc<dyn Fn()>>) -> Widget {
@@ -223,6 +234,45 @@ pub(crate) fn sidebar(
         || Widget::from(SizedBox::shrink()),
         |notice| Widget::from(Expanded::new(notice)),
     );
+    let page_button = |label: &str, glyph: &str| {
+        Button::with_child(label, icon(glyph, 16.0, muted_color())).style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(32.0, 32.0))
+                .padding(EdgeInsets::ZERO)
+                .background(sidebar_color()),
+        )
+    };
+    let mut footer: Vec<Widget> = Vec::new();
+    if let Some(leave) = visits.leave {
+        footer.push(
+            Button::with_child(
+                "Back to threads",
+                icon_label("arrow-left", 16.0, "Back", 14.0, ink_color()),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .height(32.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .background(sidebar_color()),
+            )
+            .on_click(move || leave())
+            .into(),
+        );
+    } else {
+        footer.push(
+            page_button("Settings", "settings")
+                .on_click(open_settings)
+                .into(),
+        );
+        footer.extend(visits.pages.into_iter().map(|page| {
+            page_button(page.label, page.glyph)
+                .on_click(move || (page.open)())
+                .into()
+        }));
+    }
+    footer.push(footer_notice);
     Container::new()
         .width(255.0)
         .color(sidebar_color())
@@ -243,21 +293,7 @@ pub(crate) fn sidebar(
             search.into(),
             Expanded::new(body).into(),
             line(
-                Row::new(vec![
-                    Button::with_child("Settings", icon("settings", 16.0, muted_color()))
-                        .style(
-                            ButtonStyle::new()
-                                .variant(ButtonVariant::Ghost)
-                                .fixed_size(Size::new(32.0, 32.0))
-                                .padding(EdgeInsets::ZERO)
-                                .background(sidebar_color()),
-                        )
-                        .on_click(open_settings)
-                        .into(),
-                    footer_notice,
-                ])
-                .main_axis_size(MainAxisSize::Min)
-                .into(),
+                Row::new(footer).main_axis_size(MainAxisSize::Min).into(),
                 48.0,
                 8.0,
             ),

@@ -693,3 +693,82 @@ read forever
     assert_eq!(actions.len(), 1);
     assert!(actions[0].run_on_worktree_create);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pull_requests_are_listed_searched_and_merged_only_after_the_question() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    let folder = window._folder.0.clone();
+    let tools = folder.join("tools");
+    fs::create_dir(&tools).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/git", tools.join("git")).unwrap();
+    let one = |number: u32, title: &str, author: &str| {
+        format!(
+            r#"{{"number":{number},"title":"{title}","url":"https://github.com/o/r/pull/{number}","state":"OPEN","isDraft":false,"author":{{"login":"{author}"}},"baseRefName":"main","headRefName":"b{number}","updatedAt":"2026-12-01T00:00:00Z""#
+        )
+    };
+    let list = format!("[{}}},{}}}]", one(7, "Stop the queue", "me"), one(8, "Docs", "ann"));
+    fs::write(tools.join("list"), list).unwrap();
+    let view = format!(
+        r#"{},"body":"Waits first.","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","files":[{{"path":"src/a.rs"}}]}}"#,
+        one(7, "Stop the queue", "me")
+    );
+    fs::write(tools.join("view"), view).unwrap();
+    let gh = tools.join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+PATH=/usr/bin:/bin
+here=$(dirname "$0")
+case "$*" in
+"api user"*) echo me ;;
+"pr list"*) cat "$here/list" ;;
+"pr view"*) cat "$here/view" ;;
+*) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::provider_programs::TEST_TOOLS.set(Some(tools.clone()));
+    let root = folder.join("work");
+    fs::create_dir(&root).unwrap();
+    for words in [&["init", "-q"][..], &["remote", "add", "origin", "git@github.com:o/r.git"]] {
+        let git = std::process::Command::new("git").args(words).current_dir(&root).status();
+        assert!(git.unwrap().success());
+    }
+    LocalProjects::new(&window.state).open(&root).unwrap();
+    window.reopen();
+    window.act(|sim| sim.click("Pull requests").unwrap());
+    let labels = window.wait_for("Open pull request 7: Stop the queue");
+    assert!(has(&labels, "Authored") && has(&labels, "Others"));
+    window.act(|sim| {
+        sim.focus("Search pull requests").unwrap();
+        sim.type_text("author:me").unwrap();
+    });
+    window.wait("the other author's is left out", |labels| {
+        !has(labels, "Open pull request 8: Docs")
+    });
+    window.act(|sim| sim.click("Open pull request 7: Stop the queue").unwrap());
+    window.wait_for("Waits first.");
+    window.act(|sim| sim.click("Squash and merge").unwrap());
+    window.wait_for("Merge pull request #7?");
+    window.act(|sim| sim.click("Cancel").unwrap());
+    let labels = window.labels();
+    assert!(!has(&labels, "Merge pull request #7?"));
+    assert!(!tools.join("acts").exists(), "nothing happens before the answer");
+    window.act(|sim| {
+        sim.click("Choose how to merge").unwrap();
+        sim.click("Rebase and merge").unwrap();
+    });
+    window.act(|sim| sim.click("Rebase and merge").unwrap());
+    window.wait_for("Merge pull request #7?");
+    window.act(|sim| sim.click("Confirm").unwrap());
+    window.wait("gh was told", |_| tools.join("acts").exists());
+    window.wait("the buttons are back", |labels| !has(labels, "Working…"));
+    assert_eq!(fs::read_to_string(tools.join("acts")).unwrap(), "pr merge 7 --rebase\n");
+    window.act(|sim| sim.click("Back to threads").unwrap());
+    window.wait_for("Message New thread");
+    crate::provider_programs::TEST_TOOLS.set(None);
+}

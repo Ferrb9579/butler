@@ -25,6 +25,12 @@ struct Inner {
 #[derive(Clone)]
 pub struct ProviderPrograms(Rc<Inner>);
 
+#[cfg(test)]
+thread_local! {
+    /// Where a test keeps its own Git and GitHub CLI.
+    pub static TEST_TOOLS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 impl ProviderPrograms {
     pub fn new(programs: Programs, preferences: Preferences) -> Self {
         let inputs = Provider::ALL.map(|provider| {
@@ -56,12 +62,20 @@ impl ProviderPrograms {
     }
 
     /// Where to find Git and the GitHub CLI.
+    #[cfg(not(test))]
     pub fn tools(&self) -> Programs {
-        if cfg!(test) {
-            Programs::only_in(std::path::Path::new("/usr/bin"))
-        } else {
-            self.0.programs.clone()
-        }
+        self.0.programs.clone()
+    }
+
+    #[cfg(test)]
+    pub fn tools(&self) -> Programs {
+        TEST_TOOLS.with_borrow(|folder| {
+            Programs::only_in(
+                folder
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new("/usr/bin")),
+            )
+        })
     }
 
     /// The program chosen in settings, if the user chose one.

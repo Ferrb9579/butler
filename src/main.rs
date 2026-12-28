@@ -70,6 +70,8 @@ mod project_settings;
 mod provider_programs;
 mod provider_settings;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod pull_requests_page;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_word_marks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod right_panel_layout;
@@ -132,6 +134,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 type CloneTransport = fn(&str, &CloneWorkspace) -> std::io::Result<()>;
+
+/// What can open in place of a thread.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SidePage {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    PullRequests,
+}
 
 #[derive(Clone, Copy)]
 enum ProjectAction {
@@ -265,6 +274,8 @@ fn application_with_services(
         .with_keybindings(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measured_drawer_thread = Cell::new(None);
+    // The page that is open in place of a thread. Choosing a thread leaves it.
+    let side_page = Signal::new(None::<(SidePage, Option<uuid::Uuid>)>);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let action_controls =
         action_controls::ActionControls::new(preferences.clone(), drawer_terminals.clone());
@@ -279,6 +290,9 @@ fn application_with_services(
     .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let git_controls = git_controls::GitControls::for_chat(&chat);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let pull_requests =
+        pull_requests_page::PullRequests::new(git_controls.clone(), projects.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1169,7 +1183,9 @@ fn application_with_services(
                         new_draft.set(None);
                     }
                 };
+                let leave_page = side_page.clone();
                 let start_here = move || {
+                    leave_page.set(None);
                     rename_here.clear();
                     here_jump.set(None);
                     here_draft.set(None);
@@ -1593,8 +1609,10 @@ fn application_with_services(
                 };
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let terminal_drawer = None;
+                let leave_page = side_page.clone();
                 let open_thread = Rc::new(
                     move |id: uuid::Uuid, seed: Option<(message_search::MessageHit, String)>| {
+                        leave_page.set(None);
                         let outcome = (|| {
                             let store = store
                                 .as_ref()
@@ -1699,10 +1717,44 @@ fn application_with_services(
                         }))
                     }
                 };
+                let here = current.as_ref().map(|turn| turn.id);
+                let open_page = side_page
+                    .get()
+                    .filter(|(_, from)| *from == here)
+                    .map(|(page, _)| page);
+                let page_button = |label, glyph, page| {
+                    let side_page = side_page.clone();
+                    empty_workspace::PageButton {
+                        label,
+                        glyph,
+                        open: Rc::new(move || {
+                            side_page.set(Some((page, here)));
+                        }),
+                    }
+                };
                 let visits = empty_workspace::Visits {
                     back: visit(trail::Direction::Back),
                     forward: visit(trail::Direction::Forward),
+                    pages: vec![
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        page_button("Pull requests", "git-pull-request", SidePage::PullRequests),
+                    ],
+                    leave: open_page.map(|_| {
+                        let side_page = side_page.clone();
+                        let leave: Rc<dyn Fn()> = Rc::new(move || {
+                            side_page.set(None);
+                        });
+                        leave
+                    }),
                 };
+                let page = open_page.map(|page| match page {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    SidePage::PullRequests => pull_requests.view(
+                        cx,
+                        if show_sidebar { 16.0 } else { 52.0 },
+                        &clipboard_for_rows,
+                    ),
+                });
                 let run_command: Rc<dyn Fn(Command) -> bool> = {
                     let order = shown_threads.order(&history);
                     let current = current.as_ref().map(|turn| turn.id);
@@ -1838,6 +1890,7 @@ fn application_with_services(
                         settings_open.set(true);
                     },
                     visits,
+                    page,
                     #[cfg(test)]
                     fixture_enabled.get().then(|| {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2593,6 +2646,7 @@ fn application_with_services(
                 let submit_controls = git_controls.clone();
                 let desktop = git_controls.overlay(desktop, commit_target.as_ref());
                 let desktop = action_controls.overlay(desktop);
+                let desktop = pull_requests.overlay(desktop);
                 git_commit_dialog::overlay(
                     desktop,
                     commit_load,

@@ -91,6 +91,7 @@ pub fn draft(
     start_here: impl Fn() + 'static,
     open_settings: impl Fn() + Clone + 'static,
     visits: crate::empty_workspace::Visits,
+    page: Option<Widget>,
     #[cfg(test)] offline: Option<OfflineDraft>,
 ) -> Widget {
     let title = project.clone().unwrap_or_else(|| "No project".into());
@@ -473,6 +474,14 @@ pub fn draft(
             .cross_axis_alignment(CrossAxisAlignment::Stretch),
         )
         .into();
+    // Another page takes the place of the thread and its panel.
+    let (chat, file_panel) = match page {
+        Some(page) => (
+            Container::new().color(page_color()).child(page).into(),
+            None,
+        ),
+        None => (chat, file_panel),
+    };
     let right_maximized = right_maximized && file_panel.is_some();
     let chat = incular::widgets::Offstage::new(
         incular::widgets::ExcludeFocus::new(chat).excluding(right_maximized),

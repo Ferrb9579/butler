@@ -42,6 +42,7 @@ pub mod projects;
 pub mod pull_request_host;
 pub mod pull_request_list;
 pub mod pull_request_query;
+pub mod pull_requests;
 pub mod remote_projects;
 pub mod review_context;
 pub mod review_index;
