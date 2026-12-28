@@ -20,7 +20,7 @@ use incular::{
     prelude::*,
     widgets::{GestureDetector, MenuController},
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
 
 fn ink_color() -> Color {
     crate::theme::rgba(24, 24, 27, 255)
@@ -330,68 +330,7 @@ impl Preferences {
     }
 
     fn page(&self, compact: bool, sections: Vec<(&str, Vec<SettingsRow>)>) -> Widget {
-        let inset = if compact { 12.0 } else { 16.0 };
-        let mut parts: Vec<Widget> = self
-            .error
-            .get()
-            .map(|error| {
-                words(
-                    &error,
-                    13.0,
-                    FontWeight::W400,
-                    crate::ui::destructive_color(),
-                )
-            })
-            .into_iter()
-            .collect();
-        parts.extend(sections.into_iter().map(|(title, rows)| {
-            let mut card: Vec<Widget> = Vec::new();
-            for row in rows {
-                if !card.is_empty() {
-                    card.push(
-                        Container::new()
-                            .height(1.0)
-                            .color(Color {
-                                alpha: 128,
-                                ..rule_color()
-                            })
-                            .into(),
-                    );
-                }
-                card.push(row.view(inset));
-            }
-            Column::new([
-                Widget::from(
-                    Container::new()
-                        .height(28.0)
-                        .padding(EdgeInsets::symmetric(inset, 0.0))
-                        .alignment(Alignment::CENTER_LEFT)
-                        .child(words(title, 16.0, FontWeight::W600, ink_color())),
-                ),
-                Container::new()
-                    .decoration(
-                        BoxDecoration::new()
-                            .color(crate::theme::white())
-                            .border(Border::new(1.0, rule_color()))
-                            .border_radius(BorderRadius::circular(12.0)),
-                    )
-                    .child(
-                        Column::new(card)
-                            .main_axis_size(MainAxisSize::Min)
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                    )
-                    .into(),
-            ])
-            .spacing(8.0)
-            .main_axis_size(MainAxisSize::Min)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .into()
-        }));
-        Column::new(parts)
-            .spacing(32.0)
-            .main_axis_size(MainAxisSize::Min)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .into()
+        page(compact, self.error.get(), sections)
     }
 
     /// Saved when the field loses focus or on Enter.
@@ -412,39 +351,13 @@ impl Preferences {
                 }
             })
         };
-        let entered = commit.clone();
-        let editor = EditableText::new(input.clone())
-            .placeholder(placeholder)
-            .placeholder_color(muted_color())
-            .size(Size::new(0.0, 30.0))
-            .content_padding(EdgeInsets::symmetric(10.0, 0.0))
-            .style(typography::interface().font_size(14.0).color(ink_color()))
-            .on_editing_complete(move || entered());
-        let control = GestureDetector::new(
-            Container::new()
-                .width(232.0)
-                .height(30.0)
-                .decoration(
-                    BoxDecoration::new()
-                        .border(Border::new(1.0, rule_color()))
-                        .border_radius(BorderRadius::circular(8.0)),
-                )
-                .child(editor),
-        )
-        .callbacks(GestureCallbacks {
-            on_focus_within: Some(Rc::new(move |focused| {
-                if !focused {
-                    commit();
-                }
-            })),
-            ..GestureCallbacks::default()
-        });
+        let control = text_field(&input, placeholder, commit);
         let standard = field(&mut Settings::default()).clone();
         let changed = *field(&mut (*self.get()).clone()) != standard;
         let preferences = self.clone();
         SettingsRow {
-            title,
-            description,
+            title: title.into(),
+            description: description.into(),
             reset: changed.then(|| {
                 let reset: Rc<dyn Fn()> = Rc::new(move || {
                     input.set_text(standard.clone());
@@ -452,7 +365,7 @@ impl Preferences {
                 });
                 reset
             }),
-            control: control.into(),
+            control,
         }
     }
 
@@ -467,8 +380,8 @@ impl Preferences {
         let changed = *field(&mut (*self.get()).clone()) != standard;
         let preferences = self.clone();
         SettingsRow {
-            title,
-            description,
+            title: title.into(),
+            description: description.into(),
             reset: changed.then(|| {
                 let reset: Rc<dyn Fn()> = Rc::new(move || {
                     preferences.update(|settings| *field(settings) = standard);
@@ -570,16 +483,120 @@ impl Preferences {
     }
 }
 
-struct SettingsRow {
-    title: &'static str,
-    description: &'static str,
-    reset: Option<Rc<dyn Fn()>>,
-    control: Widget,
+/// A field that commits on Enter and when it loses focus.
+pub(crate) fn text_field(
+    input: &TextEditingController,
+    placeholder: &str,
+    commit: Rc<dyn Fn()>,
+) -> Widget {
+    let entered = commit.clone();
+    let editor = EditableText::new(input.clone())
+        .placeholder(placeholder)
+        .placeholder_color(muted_color())
+        .size(Size::new(0.0, 30.0))
+        .content_padding(EdgeInsets::symmetric(10.0, 0.0))
+        .style(typography::interface().font_size(14.0).color(ink_color()))
+        .on_editing_complete(move || entered());
+    GestureDetector::new(
+        Container::new()
+            .width(232.0)
+            .height(30.0)
+            .decoration(
+                BoxDecoration::new()
+                    .border(Border::new(1.0, rule_color()))
+                    .border_radius(BorderRadius::circular(8.0)),
+            )
+            .child(editor),
+    )
+    .callbacks(GestureCallbacks {
+        on_focus_within: Some(Rc::new(move |focused| {
+            if !focused {
+                commit();
+            }
+        })),
+        ..GestureCallbacks::default()
+    })
+    .into()
+}
+
+/// One page of Settings: titled cards of rows, under any error.
+pub(crate) fn page(
+    compact: bool,
+    error: Option<String>,
+    sections: Vec<(&str, Vec<SettingsRow>)>,
+) -> Widget {
+    let inset = if compact { 12.0 } else { 16.0 };
+    let mut parts: Vec<Widget> = error
+        .map(|error| {
+            words(
+                &error,
+                13.0,
+                FontWeight::W400,
+                crate::ui::destructive_color(),
+            )
+        })
+        .into_iter()
+        .collect();
+    parts.extend(sections.into_iter().map(|(title, rows)| {
+        let mut card: Vec<Widget> = Vec::new();
+        for row in rows {
+            if !card.is_empty() {
+                card.push(
+                    Container::new()
+                        .height(1.0)
+                        .color(Color {
+                            alpha: 128,
+                            ..rule_color()
+                        })
+                        .into(),
+                );
+            }
+            card.push(row.view(inset));
+        }
+        Column::new([
+            Widget::from(
+                Container::new()
+                    .height(28.0)
+                    .padding(EdgeInsets::symmetric(inset, 0.0))
+                    .alignment(Alignment::CENTER_LEFT)
+                    .child(words(title, 16.0, FontWeight::W600, ink_color())),
+            ),
+            Container::new()
+                .decoration(
+                    BoxDecoration::new()
+                        .color(crate::theme::white())
+                        .border(Border::new(1.0, rule_color()))
+                        .border_radius(BorderRadius::circular(12.0)),
+                )
+                .child(
+                    Column::new(card)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                )
+                .into(),
+        ])
+        .spacing(8.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }));
+    Column::new(parts)
+        .spacing(32.0)
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+pub(crate) struct SettingsRow {
+    pub title: Cow<'static, str>,
+    pub description: Cow<'static, str>,
+    pub reset: Option<Rc<dyn Fn()>>,
+    pub control: Widget,
 }
 
 impl SettingsRow {
     fn view(self, inset: f32) -> Widget {
-        let mut heading = vec![words(self.title, 14.0, FontWeight::W500, ink_color())];
+        let mut heading = vec![words(&self.title, 14.0, FontWeight::W500, ink_color())];
         if let Some(reset) = self.reset {
             heading.push(
                 Button::with_child(
@@ -602,7 +619,7 @@ impl SettingsRow {
                 .spacing(6.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .into(),
-            words(self.description, 12.0, FontWeight::W400, muted_color()),
+            words(&self.description, 12.0, FontWeight::W400, muted_color()),
         ])
         .spacing(4.0)
         .main_axis_size(MainAxisSize::Min)

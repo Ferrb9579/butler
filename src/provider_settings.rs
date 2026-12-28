@@ -246,6 +246,7 @@ enum Section {
     Providers,
     Threads,
     Worktrees,
+    Projects,
     Diffs,
     About,
     Archive,
@@ -262,6 +263,7 @@ impl Section {
             Self::Providers => "Providers",
             Self::Threads => "Threads",
             Self::Worktrees => "Worktrees",
+            Self::Projects => "Projects",
             Self::Diffs => "Diffs & pull requests",
             Self::About => "About",
             Self::Archive => "Archive",
@@ -297,6 +299,7 @@ pub struct Navigation {
     keybindings: keybinding_settings::Keybindings,
     archive: crate::archive_settings::Archive,
     terminal_close: crate::terminal_close_setting::Preference,
+    projects: crate::project_settings::Projects,
 }
 
 impl Navigation {
@@ -309,8 +312,10 @@ impl Navigation {
         local_keys: crate::local_keybindings::LocalKeybindings,
         terminal_close: crate::terminal_close_setting::Preference,
         preferences: crate::preferences::Preferences,
+        projects: crate::project_settings::Projects,
     ) -> Self {
         Self {
+            projects,
             preferences,
             archive,
             terminal_close,
@@ -365,6 +370,10 @@ impl Navigation {
     fn navigate(&self, section: Section) {
         if self.section.get() != section {
             self.archive.dismiss_delete();
+            self.projects.close();
+            if section == Section::Projects {
+                self.projects.refresh();
+            }
             if section == Section::Archive {
                 self.archive.refresh();
             } else if section == Section::Keybindings {
@@ -397,6 +406,7 @@ pub fn overlay(
     let name_error = names.error.get();
     let device = device.to_owned();
     let archive = navigation.archive.clone();
+    let projects = navigation.projects.clone();
     let modal = LayoutBuilder::new(move |_, constraints| {
         let width = constraints.max_width();
         let height = constraints.max_height();
@@ -447,6 +457,7 @@ pub fn overlay(
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .main_axis_size(MainAxisSize::Min)
             .into(),
+            Section::Projects => navigation.projects.view(compact),
             Section::Worktrees => navigation.preferences.worktrees(compact),
             Section::Diffs => navigation.preferences.diffs(compact),
             Section::Archive => navigation.archive.view(device.clone(), compact),
@@ -534,7 +545,7 @@ pub fn overlay(
         .fit(StackFit::Expand)
         .into()
     });
-    archive.confirmation_overlay(modal.into())
+    projects.confirmation_overlay(archive.confirmation_overlay(modal.into()))
 }
 
 fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
@@ -605,6 +616,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
                 "Worktrees" => Some(Section::Worktrees),
+                "Projects" => Some(Section::Projects),
                 "Diffs & pull requests" => Some(Section::Diffs),
                 "About" => Some(Section::About),
                 "Archive" => Some(Section::Archive),

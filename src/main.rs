@@ -64,6 +64,7 @@ mod project_favicon;
 mod project_icon_view;
 mod project_identity;
 mod project_picker;
+mod project_settings;
 mod provider_programs;
 mod provider_settings;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -210,11 +211,13 @@ fn application_with_services(
     let composer_menus = agent_composer::Menus::new(state.clone(), preferences.clone());
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
+    let project_pages = project_settings::Projects::new(projects.clone());
     let settings_navigation = provider_settings::Navigation::new(
         archive_settings::Archive::new(history_store.clone(), projects.clone()),
         local_keys.clone(),
         terminal_close.clone(),
         preferences.clone(),
+        project_pages.clone(),
     );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
@@ -417,6 +420,35 @@ fn application_with_services(
     let error = Signal::new(completed.err().map(|error| error.to_string()));
     let agents_open = Signal::new(true);
     let scratch_open = Signal::new(false);
+    project_pages.on_change({
+        let (list, error) = (thread_history.clone(), history_error.clone());
+        let (active, selected) = (active_project.clone(), selected_thread.clone());
+        let scratch = scratch_open.clone();
+        let projects = projects.clone();
+        move |change| {
+            use project_settings::Change;
+            let current = active.get();
+            match change {
+                Change::Renamed(project) => {
+                    if current.is_some_and(|current| current.root == project.root) {
+                        active.set(Some(project));
+                    }
+                }
+                Change::Removed(root) => {
+                    if current.is_some_and(|current| current.root == root) {
+                        // The next project takes its place, as at startup.
+                        let next = projects
+                            .as_ref()
+                            .and_then(|projects| projects.list().ok()?.into_iter().next());
+                        scratch.set(false);
+                        selected.set(None);
+                        active.set(next);
+                    }
+                }
+            }
+            error.set(list.refresh());
+        }
+    });
     let options = WindowOptions::new("Butler");
     #[cfg(test)]
     let options = WindowOptions {
@@ -3980,6 +4012,57 @@ mod ui_tests {
             open_menu(&sim, "Open thread: Beta work");
             sim.focus("Unpin thread").unwrap();
         });
+    }
+
+    #[test]
+    fn settings_rename_and_remove_a_project_without_touching_its_folder() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        let projects = LocalProjects::new(&state);
+        let store = ThreadStore::new(&state);
+        for name in ["Alpha", "Beta"] {
+            fs::create_dir(tmp.0.join(name)).unwrap();
+            let project = projects.open(&tmp.0.join(name)).unwrap();
+            store
+                .save(&Conversation {
+                    id: uuid::Uuid::new_v4(),
+                    workspace: Workspace::Local(project.root),
+                    prompt: format!("{name} work"),
+                    reply: "Done".into(),
+                    follow_ups: Vec::new(),
+                    worktree: None,
+                })
+                .unwrap();
+        }
+        Profile::new(&state).complete_onboarding().unwrap();
+        let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Settings").unwrap();
+            sim.click("Projects").unwrap();
+            sim.click("Manage Beta").unwrap();
+            sim.focus("Project name").unwrap();
+            sim.key_down(Code::ControlLeft).unwrap();
+            sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
+                .unwrap();
+            sim.key_up(Code::ControlLeft).unwrap();
+            sim.type_text("Gamma").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.click("All projects").unwrap();
+            sim.click("Manage Gamma").unwrap();
+            sim.click("Remove project").unwrap();
+            sim.click("Cancel").unwrap();
+            sim.focus("Remove project").unwrap();
+            sim.click("Remove project").unwrap();
+            sim.click("Confirm").unwrap();
+            assert!(sim.focus("Manage Gamma").is_err());
+            sim.focus("Manage Alpha").unwrap();
+            sim.press(Code::Escape).unwrap();
+            // The project that is left is open, and only its thread is listed.
+            sim.focus("New thread in Alpha").unwrap();
+            assert!(sim.focus("Open thread: Beta work").is_err());
+        });
+        assert!(tmp.0.join("Beta").is_dir());
+        assert_eq!(projects.list().unwrap().len(), 1);
     }
 
     #[test]

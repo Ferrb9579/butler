@@ -29,6 +29,17 @@ impl LocalProject {
     }
 }
 
+fn valid_title(title: &str) -> io::Result<String> {
+    let title = title.trim();
+    if title.is_empty() || title.encode_utf16().count() > 200 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid project name.",
+        ));
+    }
+    Ok(title.to_owned())
+}
+
 pub fn normalize_absolute_folder_path(input: &Path) -> Option<PathBuf> {
     if !input.is_absolute() || input.to_str()?.contains(['\r', '\n']) {
         return None;
@@ -147,14 +158,46 @@ impl LocalProjects {
     }
 
     pub fn open_named(&self, input: &Path, title: &str) -> io::Result<LocalProject> {
-        let title = title.trim();
-        if title.is_empty() || title.encode_utf16().count() > 200 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid project name.",
-            ));
-        }
-        self.register(input, Some(title.to_owned()))
+        self.register(input, Some(valid_title(title)?))
+    }
+
+    /// Give a listed project another name. Its place in the list stays.
+    pub fn rename(&self, root: &Path, title: &str) -> io::Result<LocalProject> {
+        let title = valid_title(title)?;
+        self.change(|projects| {
+            let project = projects
+                .iter_mut()
+                .find(|project| project.root == root)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Unknown project."))?;
+            project.managed_title = Some(title);
+            Ok(project.clone())
+        })
+    }
+
+    /// Take a project off the list. Its folder is not touched.
+    pub fn remove(&self, root: &Path) -> io::Result<()> {
+        self.change(|projects| {
+            projects.retain(|project| project.root != root);
+            Ok(())
+        })
+    }
+
+    fn change<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<LocalProject>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        fs::create_dir_all(&self.state)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.state.join("local-projects.lock"))?;
+        lock.lock()?;
+        let mut projects = self.list()?;
+        let result = change(&mut projects)?;
+        self.save(&projects)?;
+        Ok(result)
     }
 
     fn register(&self, input: &Path, title: Option<String>) -> io::Result<LocalProject> {
@@ -181,29 +224,21 @@ impl LocalProjects {
                 "Unsupported characters in folder path.",
             ));
         }
-        fs::create_dir_all(&self.state)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.state.join("local-projects.lock"))?;
-        lock.lock()?;
-        let mut projects = self.list()?;
-        let managed_title = title.or_else(|| {
-            projects
-                .iter()
-                .find(|item| item.root == canonical)
-                .and_then(|item| item.managed_title.clone())
-        });
-        let project = LocalProject {
-            root: canonical,
-            managed_title,
-        };
-        projects.retain(|item| item.root != project.root);
-        projects.insert(0, project.clone());
-        self.save(&projects)?;
-        Ok(project)
+        self.change(|projects| {
+            let managed_title = title.or_else(|| {
+                projects
+                    .iter()
+                    .find(|item| item.root == canonical)
+                    .and_then(|item| item.managed_title.clone())
+            });
+            let project = LocalProject {
+                root: canonical,
+                managed_title,
+            };
+            projects.retain(|item| item.root != project.root);
+            projects.insert(0, project.clone());
+            Ok(project)
+        })
     }
 
     fn save(&self, projects: &[LocalProject]) -> io::Result<()> {
@@ -264,6 +299,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_project_is_renamed_in_place_and_removed_without_its_folder() {
+        let temp = Temp::new();
+        let projects = LocalProjects::new(temp.0.join("state"));
+        for name in ["one", "two"] {
+            fs::create_dir(temp.0.join(name)).unwrap();
+            projects.open(&temp.0.join(name)).unwrap();
+        }
+        let titles = || {
+            projects
+                .list()
+                .unwrap()
+                .iter()
+                .map(LocalProject::title)
+                .collect::<Vec<_>>()
+        };
+        let one = temp.0.join("one").canonicalize().unwrap();
+        assert_eq!(projects.rename(&one, " First ").unwrap().title(), "First");
+        assert_eq!(titles(), ["two", "First"]);
+        assert!(projects.rename(&one, "  ").is_err());
+        assert!(projects.rename(&temp.0, "Unknown").is_err());
+        projects.remove(&one).unwrap();
+        assert_eq!(titles(), ["two"]);
+        assert!(one.is_dir());
     }
 
     #[test]
