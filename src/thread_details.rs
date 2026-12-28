@@ -465,6 +465,8 @@ pub struct LocalDetails {
     pub branches: Option<crate::branch_menu::Branches>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub editors: Option<crate::open_in::Editors>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub actions: Option<crate::action_controls::Actions>,
     /// Offered when the project folder is not a repository yet.
     pub initialize_git: Option<std::rc::Rc<dyn Fn()>>,
 }
@@ -949,6 +951,12 @@ impl LocalDetails {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(editors) = &self.editors {
             let (row, height) = editors.row();
+            first.push(row);
+            first_height += height;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(actions) = &self.actions {
+            let (row, height) = actions.row();
             first.push(row);
             first_height += height;
         }

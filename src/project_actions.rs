@@ -1,0 +1,229 @@
+//! Commands a project keeps at hand, and the ones its checked-in `t3.json`
+//! offers. Pinned T3 projectScripts.ts and t3ProjectFile.ts.
+
+use serde::{Deserialize, Serialize};
+use std::{fs::File, io::Read, path::Path};
+
+/// The file that T3 Code reads, so a repository needs only one.
+pub const FILE: &str = "t3.json";
+const FILE_LIMIT: u64 = 1024 * 1024;
+const MAX_IMPORTED: usize = 50;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Icon {
+    #[default]
+    Play,
+    Test,
+    Lint,
+    Configure,
+    Build,
+    Debug,
+}
+
+impl Icon {
+    pub const ALL: [Self; 6] = [
+        Self::Play,
+        Self::Test,
+        Self::Lint,
+        Self::Configure,
+        Self::Build,
+        Self::Debug,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Play => "Play",
+            Self::Test => "Test",
+            Self::Lint => "Lint",
+            Self::Configure => "Configure",
+            Self::Build => "Build",
+            Self::Debug => "Debug",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAction {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub icon: Icon,
+    /// Runs by itself in each new worktree.
+    #[serde(default)]
+    pub run_on_worktree_create: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum Invalid {
+    #[error("Name is required.")]
+    Name,
+    #[error("Command is required.")]
+    Command,
+}
+
+impl ProjectAction {
+    pub fn checked(mut self) -> Result<Self, Invalid> {
+        self.name = self.name.trim().to_owned();
+        self.command = self.command.trim().to_owned();
+        if self.name.is_empty() {
+            Err(Invalid::Name)
+        } else if self.command.is_empty() {
+            Err(Invalid::Command)
+        } else {
+            Ok(self)
+        }
+    }
+
+    /// What to type into the terminal. Shells that ignore lines starting
+    /// with a space keep it out of their history.
+    pub fn input(&self) -> Vec<u8> {
+        format!(" {}\r", self.command).into_bytes()
+    }
+}
+
+/// The one a single press runs.
+pub fn primary(actions: &[ProjectAction]) -> Option<&ProjectAction> {
+    actions
+        .iter()
+        .find(|action| !action.run_on_worktree_create)
+        .or(actions.first())
+}
+
+pub fn setup(actions: &[ProjectAction]) -> Option<&ProjectAction> {
+    actions.iter().find(|action| action.run_on_worktree_create)
+}
+
+/// Put an action in its place, or at the end. Only one can set up worktrees.
+pub fn put(actions: &mut Vec<ProjectAction>, place: Option<usize>, action: ProjectAction) {
+    if action.run_on_worktree_create {
+        for other in actions.iter_mut() {
+            other.run_on_worktree_create = false;
+        }
+    }
+    match place.and_then(|place| actions.get_mut(place)) {
+        Some(slot) => *slot = action,
+        None => actions.push(action),
+    }
+}
+
+/// The variables that scripts written for T3 Code look for.
+pub fn environment(project: &Path, checkout: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut variables = vec![("T3CODE_PROJECT_ROOT", project.into())];
+    if checkout != project {
+        variables.push(("T3CODE_WORKTREE_PATH", checkout.into()));
+    }
+    variables
+}
+
+/// What `t3.json` offers. A file that cannot be read offers nothing.
+pub fn offered(project: &Path) -> Vec<ProjectAction> {
+    #[derive(Deserialize)]
+    struct ProjectFile {
+        #[serde(default)]
+        scripts: Vec<ProjectAction>,
+    }
+    let read = || {
+        let path = project.join(FILE);
+        if !std::fs::metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        File::open(path)
+            .ok()?
+            .take(FILE_LIMIT)
+            .read_to_string(&mut text)
+            .ok()?;
+        serde_json::from_str::<ProjectFile>(&text).ok()
+    };
+    read()
+        .map(|file| file.scripts)
+        .unwrap_or_default()
+        .into_iter()
+        .take(MAX_IMPORTED)
+        .filter_map(|action| action.checked().ok())
+        .collect()
+}
+
+/// The offered ones that the project does not have yet.
+pub fn importable(offered: &[ProjectAction], actions: &[ProjectAction]) -> Vec<ProjectAction> {
+    offered
+        .iter()
+        .filter(|offer| {
+            !actions.iter().any(|action| {
+                action.command == offer.command
+                    || action.name.to_lowercase() == offer.name.to_lowercase()
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action(name: &str, setup: bool) -> ProjectAction {
+        ProjectAction {
+            name: name.into(),
+            command: format!("run {name}"),
+            icon: Icon::Play,
+            run_on_worktree_create: setup,
+        }
+    }
+
+    #[test]
+    fn one_action_sets_up_worktrees_and_another_is_first() {
+        let mut actions = Vec::new();
+        put(&mut actions, None, action("install", true));
+        put(&mut actions, None, action("test", false));
+        assert_eq!(primary(&actions).unwrap().name, "test");
+        assert_eq!(setup(&actions).unwrap().name, "install");
+        put(&mut actions, Some(1), action("prepare", true));
+        assert_eq!(actions.len(), 2);
+        assert_eq!(setup(&actions).unwrap().name, "prepare");
+        assert_eq!(primary(&actions).unwrap().name, "install");
+    }
+
+    #[test]
+    fn an_action_needs_a_name_and_a_command() {
+        assert_eq!(action(" ", false).checked(), Err(Invalid::Name));
+        let mut blank = action("x", false);
+        blank.command = "\n".into();
+        assert_eq!(blank.checked(), Err(Invalid::Command));
+        assert_eq!(action("a", false).input(), b" run a\r");
+    }
+
+    #[test]
+    fn the_project_file_offers_what_is_not_there_yet() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(offered(folder.path()).is_empty());
+        std::fs::write(folder.path().join(FILE), "{").unwrap();
+        assert!(offered(folder.path()).is_empty());
+        std::fs::write(
+            folder.path().join(FILE),
+            r#"{"iconPath":"a.svg","scripts":[
+                {"name":" Test ","command":"npm test","icon":"test","previewUrl":"http://localhost"},
+                {"name":"","command":"x"},
+                {"name":"Setup","command":"npm i","runOnWorktreeCreate":true,"async":false}]}"#,
+        )
+        .unwrap();
+        let offers = offered(folder.path());
+        assert_eq!(offers.len(), 2);
+        assert_eq!(
+            (offers[0].name.as_str(), offers[0].icon),
+            ("Test", Icon::Test)
+        );
+        assert!(offers[1].run_on_worktree_create);
+        let mine = [action("TEST", false)];
+        assert_eq!(importable(&offers, &mine)[0].name, "Setup");
+    }
+
+    #[test]
+    fn scripts_learn_the_project_and_the_worktree() {
+        let (project, tree) = (Path::new("/p"), Path::new("/w"));
+        assert_eq!(environment(project, project).len(), 1);
+        assert_eq!(environment(project, tree)[1].1, "/w");
+    }
+}

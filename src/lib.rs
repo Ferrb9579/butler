@@ -33,6 +33,7 @@ pub mod managed_projects;
 pub mod onboarding;
 pub mod places;
 pub mod profile;
+pub mod project_actions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_file_edit;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

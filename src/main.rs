@@ -1,4 +1,6 @@
 mod about_settings;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod action_controls;
 mod agent_chat;
 mod agent_composer;
 mod agent_timeline;
@@ -263,6 +265,9 @@ fn application_with_services(
         .with_keybindings(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measured_drawer_thread = Cell::new(None);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let action_controls =
+        action_controls::ActionControls::new(preferences.clone(), drawer_terminals.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -634,6 +639,7 @@ fn application_with_services(
                                 let (error, saved) = (error.clone(), saved.clone());
                                 let (selected, hydrate) = (selected.clone(), hydrate.clone());
                                 let (project, active) = (root.clone(), active_project.clone());
+                                let actions = action_controls.clone();
                                 Rc::new(
                                     move |made: Result<butler::worktrees::Worktree, String>,
                                           text: &str,
@@ -650,6 +656,17 @@ fn application_with_services(
                                         });
                                         match begun {
                                             Ok(turn) => {
+                                                if let (Some(project), Some(tree)) =
+                                                    (&project, &turn.worktree)
+                                                {
+                                                    actions.set_up(
+                                                        project,
+                                                        &right_panel_layout::Scope {
+                                                            root: tree.clone(),
+                                                            thread: turn.id,
+                                                        },
+                                                    );
+                                                }
                                                 input.clear();
                                                 menus.typed();
                                                 // Someone who moved on stays where they are.
@@ -1005,6 +1022,18 @@ fn application_with_services(
                         .filter(|_| details_open)
                         .map(|(_, root)| root),
                 );
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let actions = action_controls.poll(
+                    cx,
+                    project
+                        .as_ref()
+                        .filter(|_| details_open)
+                        .map(|project| project.root.as_path()),
+                    local_thread.map(|(thread, root)| right_panel_layout::Scope {
+                        root: root.to_owned(),
+                        thread,
+                    }),
+                );
                 let details =
                     details_target
                         .zip(presentation)
@@ -1027,6 +1056,8 @@ fn application_with_services(
                                 branches,
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 editors,
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                actions,
                                 initialize_git,
                             },
                         );
@@ -2561,6 +2592,7 @@ fn application_with_services(
                 let submit_target = commit_target.clone();
                 let submit_controls = git_controls.clone();
                 let desktop = git_controls.overlay(desktop, commit_target.as_ref());
+                let desktop = action_controls.overlay(desktop);
                 git_commit_dialog::overlay(
                     desktop,
                     commit_load,
@@ -6725,7 +6757,7 @@ mod ui_tests {
                 .filter(|s| s.role == TransientRole::Menu)
                 .count()
         };
-        let wide_branch = Offset::new(1060.0, 156.0);
+        let wide_branch = Offset::new(1060.0, 188.0);
         let wide_path = Offset::new(1060.0, 75.0);
         let wait_for_branch = |app: &mut Application, width| {
             for _ in 0..500 {

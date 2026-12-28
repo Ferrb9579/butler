@@ -570,8 +570,31 @@ impl Panel {
     }
 
     pub fn open_after(&self, scope: Scope, slot: usize) -> std::io::Result<()> {
+        self.start(scope, slot, &[]).map(drop)
+    }
+
+    /// A new terminal with this typed into it.
+    pub fn run(
+        &self,
+        scope: &Scope,
+        environment: &[(&'static str, std::ffi::OsString)],
+        input: &[u8],
+    ) -> std::io::Result<()> {
+        let session = self.start(scope.clone(), 0, environment)?;
+        session
+            .worker
+            .send(input)
+            .map_err(|_| std::io::Error::other("The terminal took no input."))
+    }
+
+    fn start(
+        &self,
+        scope: Scope,
+        slot: usize,
+        environment: &[(&'static str, std::ffi::OsString)],
+    ) -> std::io::Result<Rc<Session>> {
         let id = self.next_member_id(&scope);
-        let session = Self::spawn(&scope)?;
+        let session = Self::spawn(&scope, environment)?;
         let key = self
             .sequence
             .get()
@@ -582,7 +605,7 @@ impl Panel {
             key,
             slot: Cell::new(slot),
             tabs: RefCell::new(TerminalSurface::new(id.clone())),
-            sessions: RefCell::new(BTreeMap::from([(id, session)])),
+            sessions: RefCell::new(BTreeMap::from([(id, session.clone())])),
         });
         {
             let mut workspaces = self.sessions.borrow_mut();
@@ -592,7 +615,7 @@ impl Panel {
         }
         self.activate(&scope);
         self.refresh();
-        Ok(())
+        Ok(session)
     }
 
     fn next_member_id(&self, scope: &Scope) -> String {
@@ -641,7 +664,10 @@ impl Panel {
         self.changed.set(self.changed.get().wrapping_add(1));
     }
 
-    fn spawn(scope: &Scope) -> std::io::Result<Rc<Session>> {
+    fn spawn(
+        scope: &Scope,
+        environment: &[(&'static str, std::ffi::OsString)],
+    ) -> std::io::Result<Rc<Session>> {
         let root = scope.root.canonicalize()?;
         if root != scope.root || !root.is_dir() {
             return Err(std::io::Error::new(
@@ -695,6 +721,9 @@ impl Panel {
         };
         command.cwd(root);
         command.env("TERM", "xterm-256color");
+        for (name, value) in environment {
+            command.env(name, value);
+        }
         let worker = TerminalWorker::start(command, INITIAL)?;
         let session = Rc::new(Session {
             worker,
@@ -731,7 +760,9 @@ impl Panel {
             return;
         }
         let id = self.next_member_id(scope);
-        let Ok(new) = Self::spawn(scope) else { return };
+        let Ok(new) = Self::spawn(scope, &[]) else {
+            return;
+        };
         if !group.tabs.borrow_mut().split(id.clone(), direction) {
             return;
         }

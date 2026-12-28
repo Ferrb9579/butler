@@ -612,3 +612,84 @@ done
     let store = ThreadStore::new(&window.state);
     assert_eq!(store.history(&Workspace::Scratch).unwrap().len(), 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn project_scripts_are_imported_added_and_run_in_the_terminal_drawer() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"read open
+read turn
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Done here."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+read forever
+"##,
+    );
+    let root = window._folder.0.join("work");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("t3.json"),
+        r#"{"scripts":[{"name":"Install","command":"npm i","runOnWorktreeCreate":true}]}"#,
+    )
+    .unwrap();
+    for words in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "."],
+        &["commit", "-q", "-m", "first"],
+    ] {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.com"])
+            .args(words)
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    LocalProjects::new(&window.state).open(&root).unwrap();
+    window.reopen();
+    window.wait_for("Project actions");
+    window.act(|sim| {
+        sim.click("Project actions").unwrap();
+        sim.click("Import Install").unwrap();
+    });
+    window.wait_for("Run Install");
+    window.act(|sim| {
+        sim.click("Workspace: Current checkout").unwrap();
+        sim.click("New worktree").unwrap();
+    });
+    window.send("Message New thread", "Why does the queue stop?");
+    window.wait_for("Done here.");
+    // The new worktree is set up without being asked.
+    window.wait_for("FixtureReply: npm i");
+
+    window.act(|sim| {
+        sim.click("Script actions").unwrap();
+        sim.click("Add project script").unwrap();
+        sim.focus("Action name").unwrap();
+        sim.type_text("Check").unwrap();
+        sim.click("Save action").unwrap();
+    });
+    window.wait_for("Command is required.");
+    window.act(|sim| {
+        sim.focus("Action command").unwrap();
+        sim.type_text("cargo test").unwrap();
+        sim.click("Lint").unwrap();
+        sim.click("Save action").unwrap();
+    });
+    window.wait_for("Run Check");
+    window.act(|sim| sim.click("Run Check").unwrap());
+    window.wait_for("FixtureReply: cargo test");
+
+    window.act(|sim| {
+        sim.click("Script actions").unwrap();
+        sim.click("Edit Check").unwrap();
+        sim.click("Delete").unwrap();
+    });
+    window.wait_for("Confirm");
+    window.act(|sim| sim.click("Confirm").unwrap());
+    window.wait_for("Run Install");
+    let saved = Profile::new(&window.state).settings().unwrap();
+    let actions = saved.project_actions.values().next().unwrap();
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].run_on_worktree_create);
+}

@@ -681,13 +681,13 @@ impl GitControls {
     }
 }
 
-fn footer_style(compact: bool) -> ButtonStyle {
+pub(crate) fn footer_style(compact: bool) -> ButtonStyle {
     ButtonStyle::new()
         .height(if compact { 32.0 } else { 28.0 })
         .padding(EdgeInsets::symmetric(9.0, 0.0))
 }
 
-fn primary_footer_style(compact: bool) -> ButtonStyle {
+pub(crate) fn primary_footer_style(compact: bool) -> ButtonStyle {
     footer_style(compact)
         .variant(ButtonVariant::Primary)
         .background(crate::theme::rgba(27, 78, 216, 255))

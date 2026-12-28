@@ -5,6 +5,7 @@
 use crate::{
     agent::{TurnOptions, catalog::ExtraModel},
     profile::Provider,
+    project_actions::ProjectAction,
     review_patch::DiffLayout,
 };
 use serde::{Deserialize, Serialize};
@@ -198,6 +199,9 @@ pub struct Settings {
     pub custom_models: BTreeMap<Provider, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_binaries: BTreeMap<Provider, PathBuf>,
+    /// By project folder.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_actions: BTreeMap<PathBuf, Vec<ProjectAction>>,
     #[serde(flatten)]
     unknown: BTreeMap<String, serde_json::Value>,
 }
@@ -227,6 +231,7 @@ impl Default for Settings {
             reported_models: Vec::new(),
             custom_models: BTreeMap::new(),
             provider_binaries: BTreeMap::new(),
+            project_actions: BTreeMap::new(),
             unknown: BTreeMap::new(),
         }
     }
