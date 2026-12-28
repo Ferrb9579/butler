@@ -44,6 +44,19 @@ impl AgentWindow {
         self.app = Self::open(&self.state);
     }
 
+    /// Move the pointer down the conversation until a message offers this.
+    #[track_caller]
+    fn hover_for(&mut self, label: &str) {
+        for y in (60..700).step_by(12) {
+            #[expect(clippy::cast_precision_loss)]
+            self.act(move |sim| sim.move_mouse_to(Offset::new(900.0, y as f32)).unwrap());
+            if has(&self.labels(), label) {
+                return;
+            }
+        }
+        panic!("no message offers {label}");
+    }
+
     fn labels(&mut self) -> Vec<String> {
         let window = self.app.primary_window();
         self.app.process_runtime_work();
@@ -527,4 +540,75 @@ read forever
     });
     window.wait("the folder is gone", |_| !tree.exists());
     assert!(git(&root, &["branch"]).contains("butler/queue-shutdown-failure"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_earlier_message_is_edited_and_a_reply_forked_with_the_conversation_retold() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"echo "$@" >> arguments
+read open
+while read turn; do
+echo "$turn" >> turns
+n=$(wc -l < turns)
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+echo '{"type":"assistant","message":{"id":"m'$n'","content":[{"type":"text","text":"Answer '$n'"}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+done
+"##,
+    );
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    window.send("Message New thread", "Alpha");
+    window.wait_for("Answer 1");
+    window.send("Message Alpha", "Bravo");
+    window.wait_for("Answer 2");
+    window.send("Message Alpha", "Charlie");
+    window.wait_for("Answer 3");
+
+    // Alpha starts the thread, so the first message that can be edited is Bravo.
+    window.hover_for("Edit from here");
+    window.act(|sim| sim.click("Edit from here").unwrap());
+    window.wait_for("Edit from here?");
+    window.act(|sim| sim.click("Confirm").unwrap());
+    let labels = window.wait("the later messages are gone", |labels| {
+        !labels.iter().any(|label| label == "Answer 2")
+    });
+    assert!(has(&labels, "Answer 1") && !has(&labels, "Answer 3"));
+    let saved = window.conversation();
+    assert!(saved.follow_ups.is_empty());
+
+    // The old text is back in the message box; send it on.
+    window.act(|sim| {
+        sim.focus("Message Alpha").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("Answer 4");
+    let turns = fs::read_to_string(window._folder.0.join("turns")).unwrap();
+    let last = turns.lines().last().unwrap();
+    assert!(last.contains("User: Alpha"), "{last}");
+    assert!(last.contains("You: Answer 1"), "{last}");
+    assert!(last.contains("Bravo") && !last.contains("Charlie"), "{last}");
+    assert_eq!(window.conversation().follow_ups[0].prompt, "Bravo");
+    let arguments = fs::read_to_string(window._folder.0.join("arguments")).unwrap();
+    assert!(!arguments.lines().last().unwrap().contains("native-1"), "a new session");
+
+    window.hover_for("Reply to this response");
+    window.act(|sim| sim.click("Reply to this response").unwrap());
+    window.send("Message Alpha", "Why");
+    window.wait_for("Answer 5");
+    assert_eq!(
+        window.conversation().follow_ups[1].prompt,
+        "> Answer 1\n\nWhy"
+    );
+
+    window.hover_for("Fork from this response");
+    window.act(|sim| sim.click("Fork from this response").unwrap());
+    window.wait("only the first exchange is copied", |labels| {
+        labels.iter().any(|label| label == "Answer 1")
+            && !labels.iter().any(|label| label == "Answer 4")
+    });
+    let store = ThreadStore::new(&window.state);
+    assert_eq!(store.history(&Workspace::Scratch).unwrap().len(), 2);
 }

@@ -785,6 +785,46 @@ fn application_with_services(
                     };
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let strip = None;
+                    let history = current.as_ref().map(|turn| {
+                        let edit = composer_menus.editing.clone();
+                        let (chat, thread) = (chat.clone(), turn.clone());
+                        let (saved, selected) =
+                            (conversation_saved.clone(), selected_thread.clone());
+                        let error = composer_menus.error.clone();
+                        let (quoted, field) = (turn.clone(), input.clone());
+                        let (editor, menus) = (saved_input.clone(), composer_menus.clone());
+                        agent_composer::HistoryActions {
+                            edit: Rc::new(move |exchange| {
+                                edit.set(Some((thread.id, exchange)));
+                            }),
+                            fork: {
+                                let turn = turn.clone();
+                                Rc::new(move |exchange| match chat.fork(&turn, exchange) {
+                                    Ok(copy) => {
+                                        error.set(None);
+                                        selected.set(Some(copy.clone()));
+                                        saved(copy);
+                                    }
+                                    Err(cause) => {
+                                        error.set(Some(format!("Could not fork: {cause}")));
+                                    }
+                                })
+                            },
+                            reply: Rc::new(move |exchange| {
+                                let reply = match exchange.checked_sub(1) {
+                                    None => &quoted.reply,
+                                    Some(later) => &quoted.follow_ups[later].reply,
+                                };
+                                let text = agent_composer::quote(reply, &field.text());
+                                field.set_text(text.clone());
+                                if let Some(editor) = &editor {
+                                    editor.changed(&text);
+                                    editor.focus.request_focus();
+                                }
+                                menus.typed();
+                            }),
+                        }
+                    });
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let reply_files =
                         current
@@ -811,6 +851,7 @@ fn application_with_services(
                         follow,
                         clipboard: clipboard_for_chat.clone(),
                         files: reply_files,
+                        history,
                     }
                 };
                 let viewport = cx.viewport();
@@ -1982,6 +2023,7 @@ fn application_with_services(
             let thread_history = thread_history.clone();
             let history_error = history_error.clone();
             let selected_thread = selected_thread.clone();
+            let editing_thread = selected_thread.clone();
             let search_for_project = sidebar_search.clone();
             let jump_for_project = message_jump.clone();
             let rename_for_project = thread_title_editor.clone();
@@ -2544,6 +2586,50 @@ fn application_with_services(
                         }
                     }),
                 )
+            };
+            let desktop = match (composer_menus.editing.get(), editing_thread.get()) {
+                (Some((thread, exchange)), Some(turn)) if turn.id == thread => {
+                    let (cancel, done) = (
+                        composer_menus.editing.clone(),
+                        composer_menus.editing.clone(),
+                    );
+                    let (chat, menus) = (chat.clone(), composer_menus.clone());
+                    let (saved, drafts) = (conversation_saved.clone(), unsent_saved_drafts.clone());
+                    archive_settings::destructive_confirmation_overlay(
+                        desktop,
+                        "Edit from here?".into(),
+                        "Rewind the chat to before this message. Your prompt returns to the message box. Files keep their changes.".into(),
+                        composer_menus.edit_focus.0.clone(),
+                        composer_menus.edit_focus.1.clone(),
+                        Rc::new(move || {
+                            cancel.set(None);
+                        }),
+                        Rc::new(move || {
+                            done.set(None);
+                            let Some(message) = exchange
+                                .checked_sub(1)
+                                .and_then(|later| turn.follow_ups.get(later))
+                            else {
+                                return;
+                            };
+                            match chat.rewind(&turn, exchange) {
+                                Ok(kept) => {
+                                    let editor = drafts.editor(kept.id);
+                                    editor.controller.set_text(message.prompt.clone());
+                                    editor.changed(&message.prompt);
+                                    editor.focus.request_focus();
+                                    menus.error.set(None);
+                                    menus.typed();
+                                    saved(kept);
+                                }
+                                Err(cause) => {
+                                    menus.error.set(Some(format!("Could not rewind: {cause}")));
+                                }
+                            }
+                        }),
+                    )
+                }
+                _ => desktop,
             };
             let show_settings = settings_open.get();
             settings_navigation.poll(cx, show_settings, refresh_archived_history);

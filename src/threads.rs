@@ -425,6 +425,26 @@ impl ThreadStore {
         Ok(stored.conversation)
     }
 
+    /// Drop everything from exchange `keep` on. The first one always stays.
+    pub fn rewind(&self, expected: &Conversation, keep: usize) -> io::Result<Conversation> {
+        let _lock = self.lock(expected.id)?;
+        let mut stored = self.load_record(expected.id)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "Conversation no longer exists.")
+        })?;
+        if stored.conversation.follow_ups.len() != expected.follow_ups.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Conversation has moved on. Reopen it before editing.",
+            ));
+        }
+        stored
+            .conversation
+            .follow_ups
+            .truncate(keep.saturating_sub(1));
+        self.write(&stored)?;
+        Ok(stored.conversation)
+    }
+
     /// Whether any saved thread, archived or not, works in this folder.
     pub fn uses_worktree(&self, path: &Path) -> io::Result<bool> {
         for (_, id) in self.listed_records()? {

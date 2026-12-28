@@ -63,6 +63,10 @@ pub struct Menus {
     /// The message under the pointer: thread, exchange, and whether it is
     /// the user's own.
     pub hovered: Signal<Option<(Uuid, usize, bool)>>,
+    /// The thread and exchange that "Edit from here" asks about.
+    pub editing: Signal<Option<(Uuid, usize)>>,
+    /// Cancel and Confirm of that question.
+    pub edit_focus: (FocusNode, FocusNode),
     follow: Rc<RefCell<Option<(Uuid, Follow)>>>,
 }
 
@@ -175,6 +179,16 @@ pub struct Pane {
     pub clipboard: crate::thread_details::ClipboardWriter,
     /// Files that replies name; `None` where they cannot be opened.
     pub files: Option<crate::chat_markdown_view::FileLinks>,
+    /// What the messages of the open thread offer.
+    pub history: Option<HistoryActions>,
+}
+
+/// Each takes the exchange's place in the conversation.
+#[derive(Clone)]
+pub struct HistoryActions {
+    pub edit: Rc<dyn Fn(usize)>,
+    pub fork: Rc<dyn Fn(usize)>,
+    pub reply: Rc<dyn Fn(usize)>,
 }
 
 impl Menus {
@@ -194,6 +208,8 @@ impl Menus {
             commands: CommandMenu::default(),
             preferences,
             hovered: Signal::new(None),
+            editing: Signal::new(None),
+            edit_focus: (FocusNode::new(), FocusNode::new()),
             error,
             follow: Rc::default(),
         }
@@ -644,6 +660,22 @@ fn provider_rail(providers: &[Provider], shown: Provider, menus: &Menus) -> Widg
                 .main_axis_size(MainAxisSize::Min),
         )
         .into()
+}
+
+/// What was typed, after the start of the reply it answers.
+pub fn quote(reply: &str, typed: &str) -> String {
+    const LINES: usize = 3;
+    let mut lines = reply.lines().filter(|line| !line.trim().is_empty());
+    let mut quoted = String::new();
+    for line in lines.by_ref().take(LINES) {
+        quoted.push_str("> ");
+        quoted.push_str(line.trim());
+        quoted.push('\n');
+    }
+    if lines.next().is_some() {
+        quoted.push_str("> …\n");
+    }
+    format!("{quoted}\n{typed}")
 }
 
 fn star_color() -> Color {

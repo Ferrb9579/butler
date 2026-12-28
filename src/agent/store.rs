@@ -26,6 +26,10 @@ pub struct AgentThread {
     pub turns: Vec<Turn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// The agent has to be told the conversation so far when it next starts,
+    /// because it was cut back or copied from another thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recap: bool,
 }
 
 impl AgentThread {
@@ -36,7 +40,19 @@ impl AgentThread {
             first_exchange,
             turns: Vec::new(),
             usage: None,
+            recap: false,
         }
+    }
+
+    /// Keep the first `exchanges` of the conversation, for an agent that no
+    /// longer remembers them.
+    pub fn cut(&mut self, exchanges: usize) {
+        self.turns
+            .truncate(exchanges.saturating_sub(self.first_exchange));
+        self.first_exchange = self.first_exchange.min(exchanges);
+        self.native_id = None;
+        self.usage = None;
+        self.recap = true;
     }
 
     pub fn turn(&self, exchange: usize) -> Option<&Turn> {

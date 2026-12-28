@@ -919,6 +919,26 @@ fn transcript(
         }
         let meta = |at, text: &str, mine| {
             let key = (turn.id, index, mine);
+            let action = |label, glyph, run: &Rc<dyn Fn(usize)>| {
+                let run = run.clone();
+                crate::agent_timeline::MessageAction {
+                    label,
+                    glyph,
+                    run: Rc::new(move || run(index)),
+                }
+            };
+            let working = pane.view.running && index == last;
+            let actions = match &pane.history {
+                // The first message is the thread; there is nothing before it.
+                Some(history) if mine && index > 0 && !pane.view.running => {
+                    vec![action("Edit from here", "pencil", &history.edit)]
+                }
+                Some(history) if !mine && !working => vec![
+                    action("Fork from this response", "git-fork", &history.fork),
+                    action("Reply to this response", "reply", &history.reply),
+                ],
+                _ => Vec::new(),
+            };
             let (hovered, clipboard, text) = (
                 pane.menus.hovered.clone(),
                 pane.clipboard.clone(),
@@ -926,7 +946,7 @@ fn transcript(
             );
             Widget::from(Builder::new(move |_| {
                 let shown = hovered.get() == Some(key);
-                crate::agent_timeline::message_meta(at, &text, mine, shown, &clipboard)
+                crate::agent_timeline::message_meta(at, &text, mine, shown, &clipboard, &actions)
             }))
         };
         let hoverable = |parts: Vec<Widget>, mine| {

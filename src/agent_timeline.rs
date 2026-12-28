@@ -24,7 +24,7 @@ use incular::{
         internal::{ActionInteractionController, ActionPolicy, ActionSurface},
     },
 };
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 use uuid::Uuid;
 
 /// text-secondary-label
@@ -117,6 +117,14 @@ pub fn rows(cx: &Context<'_>, turn: &Turn, view: &ThreadView, last: bool) -> Vec
     rows
 }
 
+/// A button under a message, beside the one that copies it.
+#[derive(Clone)]
+pub struct MessageAction {
+    pub label: &'static str,
+    pub glyph: &'static str,
+    pub run: Rc<dyn Fn()>,
+}
+
 /// What a message shows under it while the pointer is over it: when it was
 /// sent and a way to copy it. The room is kept, so nothing moves.
 pub fn message_meta(
@@ -125,10 +133,11 @@ pub fn message_meta(
     mine: bool,
     shown: bool,
     clipboard: &ClipboardWriter,
+    actions: &[MessageAction],
 ) -> Widget {
     let (clipboard, text) = (clipboard.clone(), text.to_owned());
-    let copy = Button::with_child("Copy message", icon("copy", 12.0, muted_color()))
-        .style(
+    let button = |label: &str, glyph: &str| {
+        Button::with_child(label, icon(glyph, 12.0, muted_color())).style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
                 .background(Color::TRANSPARENT)
@@ -136,17 +145,24 @@ pub fn message_meta(
                 .padding(EdgeInsets::ZERO)
                 .border_radius(8.0),
         )
-        .on_click(move || clipboard.write(text.clone()));
+    };
+    let copy = button("Copy message", "copy").on_click(move || clipboard.write(text.clone()));
     let time = at
         .and_then(|at| butler::places::message_time(at, &jiff::Zoned::now()))
         .map(|time| Widget::from(Text::new(time).style(css_text(12.0, 16.0).color(muted_color()))));
     let mut line = vec![Widget::from(copy)];
+    line.extend(actions.iter().map(|action| {
+        let run = action.run.clone();
+        button(action.label, action.glyph)
+            .on_click(move || run())
+            .into()
+    }));
     line.extend(time);
     if mine {
         line.reverse();
     }
     let line = Row::new(line)
-        .spacing(8.0)
+        .spacing(4.0)
         .main_axis_alignment(if mine {
             MainAxisAlignment::End
         } else {

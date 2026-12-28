@@ -629,6 +629,10 @@ impl Chat {
             }
             if let Some((_, session, used)) = &mut live.session {
                 *used = request.options.clone();
+                let mut request = request;
+                if live.record.recap && live.record.native_id.is_none() {
+                    request.text = with_recap(conversation, &request.text);
+                }
                 session.send(Command::Send(request));
             }
         }
@@ -825,9 +829,60 @@ impl Chat {
             live.session = None;
             live.record.native_id = None;
             live.record.usage = None;
+            live.record.recap = false;
         }
         self.save(thread);
         self.changed();
+    }
+
+    /// Go back to before this message, which the user wants to write again.
+    /// Files keep their changes.
+    pub fn rewind(&self, conversation: &Conversation, exchange: usize) -> io::Result<Conversation> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let id = conversation.id;
+        self.load(id);
+        if self.running(id) || exchange == 0 {
+            return Err(io::Error::other("Stop the agent before editing."));
+        }
+        let kept = ThreadStore::new(state).rewind(conversation, exchange)?;
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&id) {
+            live.session = None;
+            live.record.cut(exchange);
+        }
+        self.save(id);
+        self.changed();
+        Ok(kept)
+    }
+
+    /// A new thread with the conversation up to and including this reply.
+    pub fn fork(&self, conversation: &Conversation, exchange: usize) -> io::Result<Conversation> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        self.load(conversation.id);
+        let store = ThreadStore::new(state);
+        let id = Uuid::new_v4();
+        if conversation.workspace == Workspace::Scratch {
+            let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
+            ScratchWorkspaces::new(state).prepare(id, &today, &conversation.prompt)?;
+        }
+        let mut copy = Conversation {
+            id,
+            follow_ups: Vec::new(),
+            ..conversation.clone()
+        };
+        store.save(&copy)?;
+        for later in conversation.follow_ups.iter().take(exchange) {
+            copy = store.append(&copy, later.clone())?;
+        }
+        let mut record = self.0.live.borrow().get(&conversation.id).map_or_else(
+            || AgentThread::new(self.draft_options(), exchange + 1),
+            |live| live.record.clone(),
+        );
+        record.cut(exchange + 1);
+        self.0.live.borrow_mut().insert(id, Live::new(record));
+        self.save(id);
+        self.write_title(&copy);
+        self.changed();
+        Ok(copy)
     }
 
     /// Whether the agent remembers earlier messages of this thread.
@@ -985,6 +1040,40 @@ fn continues(used: &TurnOptions, wanted: &TurnOptions) -> bool {
 
 fn exchanges(conversation: &Conversation) -> usize {
     1 + conversation.follow_ups.len()
+}
+
+/// The newest part of a long conversation is what the next answer needs.
+const RECAP_LIMIT: usize = 100_000;
+
+/// The message, after the conversation that the agent has not seen.
+fn with_recap(conversation: &Conversation, message: &str) -> String {
+    let mut said = vec![(&conversation.prompt, &conversation.reply)];
+    said.extend(
+        conversation
+            .follow_ups
+            .iter()
+            .map(|exchange| (&exchange.prompt, &exchange.reply)),
+    );
+    // The last one is the message itself.
+    said.pop();
+    let mut room = RECAP_LIMIT;
+    let mut parts = Vec::new();
+    for (prompt, reply) in said.into_iter().rev() {
+        let part = format!("User: {prompt}\n\nYou: {reply}\n");
+        let Some(left) = room.checked_sub(part.len()) else {
+            break;
+        };
+        room = left;
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return message.to_owned();
+    }
+    parts.reverse();
+    format!(
+        "This continues an earlier conversation, repeated here because you have not seen it:\n\n<conversation>\n{}</conversation>\n\n{message}",
+        parts.join("\n")
+    )
 }
 
 fn no_profile() -> io::Error {
