@@ -2,6 +2,7 @@
 //! the `.chat-markdown` rules in T3 Code v0.1.11's index.css (light theme).
 
 use crate::{
+    code_colors::{self, Language},
     empty_workspace::{ink_color, muted_color, rule_color},
     file_markdown_view::{css_text, markdown_ink_color},
     thread_details::ClipboardWriter,
@@ -21,9 +22,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::LazyLock,
 };
-use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
 fn link_color() -> Color {
     crate::theme::rgba(27, 78, 216, 255)
@@ -526,38 +525,15 @@ fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
 }
 
 fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
-    static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
-    static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
-    let plain = || vec![(text.to_owned(), ink_color())];
-    if language.is_empty() || text.len() > HIGHLIGHT_LIMIT {
-        return plain();
-    }
-    // Names agents use that the bundled grammars list under another name.
-    let token = match language.to_ascii_lowercase().as_str() {
-        "typescript" | "ts" | "tsx" | "jsx" | "mjs" | "cjs" => "js".to_owned(),
-        "jsonc" | "json5" => "json".to_owned(),
-        "shell" | "console" | "zsh" | "fish" => "sh".to_owned(),
-        other => other.to_owned(),
-    };
-    let Some(syntax) = SYNTAXES.find_syntax_by_token(&token) else {
-        return plain();
-    };
-    let mut lines = HighlightLines::new(
-        syntax,
-        &THEMES.themes[if crate::theme::is_dark() {
-            "base16-ocean.dark"
-        } else {
-            "InspiredGitHub"
-        }],
-    );
     let mut pieces: Vec<(String, Color)> = Vec::new();
-    for line in syntect::util::LinesWithEndings::from(text) {
-        let Ok(ranges) = lines.highlight_line(line, &SYNTAXES) else {
-            return plain();
-        };
-        for (style, part) in ranges {
-            let ink = style.foreground;
-            let color = Color::rgba(ink.r, ink.g, ink.b, 255);
+    let language = Language::named(language).filter(|_| text.len() <= HIGHLIGHT_LIMIT);
+    let Some(mut reader) = language.map(Language::reader) else {
+        return vec![(text.to_owned(), ink_color())];
+    };
+    for line in text.split_inclusive('\n') {
+        let inks = reader.line(line.trim_end_matches('\n'));
+        for (part, color) in code_colors::cut(line, &inks) {
+            let color = color.unwrap_or_else(ink_color);
             match pieces.last_mut() {
                 Some((text, last)) if *last == color => text.push_str(part),
                 _ => pieces.push((part.to_owned(), color)),

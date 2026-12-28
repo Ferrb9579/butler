@@ -1,4 +1,5 @@
 //! Source-derived components for committed and working-tree diff rows.
+use crate::code_colors::{self, Language, Piece};
 use crate::empty_workspace::{ink_color, muted_color, page_color};
 use crate::review_word_marks::changed_spans;
 use crate::settings_icons::{diff_file_icon, icon};
@@ -11,7 +12,8 @@ use incular::widgets::internal::{
     ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface, ExplicitSemantics,
 };
 use std::{
-    cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::mpsc::Receiver, time::Duration,
+    cell::RefCell, collections::BTreeMap, ops::Range, path::Path, rc::Rc, sync::mpsc::Receiver,
+    time::Duration,
 };
 
 const FILE_HEADER_HEIGHT: f32 = 32.0;
@@ -311,6 +313,9 @@ pub fn file_header(
 struct HunkMarks {
     deletion: BTreeMap<u64, Vec<Range<usize>>>,
     addition: BTreeMap<u64, Vec<Range<usize>>>,
+    /// Code colors by old line number for deletions, else by the new one.
+    old_inks: BTreeMap<u64, Vec<Piece>>,
+    new_inks: BTreeMap<u64, Vec<Piece>>,
 }
 
 impl HunkMarks {
@@ -339,6 +344,32 @@ impl HunkMarks {
         marks
     }
 
+    fn color(&mut self, hunk: &Hunk<'_>, language: Language) {
+        let (mut old, mut new) = (language.reader(), language.reader());
+        for line in &hunk.lines {
+            let text = String::from_utf8_lossy(line.text);
+            if line.kind != LineKind::Addition {
+                let pieces = old.line(&text);
+                if let Some(number) = line.old.filter(|_| line.kind == LineKind::Deletion) {
+                    self.old_inks.insert(number, pieces);
+                }
+            }
+            if line.kind != LineKind::Deletion {
+                let pieces = new.line(&text);
+                self.new_inks
+                    .extend(line.new.map(|number| (number, pieces)));
+            }
+        }
+    }
+
+    fn inks(&self, line: &Line<'_>) -> &[Piece] {
+        match line.kind {
+            LineKind::Deletion => line.old.and_then(|number| self.old_inks.get(&number)),
+            _ => line.new.and_then(|number| self.new_inks.get(&number)),
+        }
+        .map_or(&[], Vec::as_slice)
+    }
+
     fn row(&self, line: &Line<'_>) -> &[Range<usize>] {
         match line.kind {
             LineKind::Deletion => line.old.and_then(|index| self.deletion.get(&index)),
@@ -353,20 +384,40 @@ impl HunkMarks {
 pub struct PreparedMarks(Vec<HunkMarks>);
 
 impl PreparedMarks {
-    pub fn from_patch(bytes: &[u8]) -> Self {
+    pub fn from_patch(bytes: &[u8], path: &Path) -> Self {
         let Ok(patch) = butler::review_patch::parse_file_patch(bytes) else {
             return Self::default();
         };
-        if patch
+        let lines = patch
             .hunks
             .iter()
             .map(|hunk| hunk.lines.len())
-            .sum::<usize>()
-            > 2_500
-        {
+            .sum::<usize>();
+        if lines > 2_500 {
             return Self::default();
         }
-        Self(patch.hunks.iter().map(HunkMarks::new).collect())
+        let mut marks: Vec<_> = patch.hunks.iter().map(HunkMarks::new).collect();
+        if let Some(language) = Language::of_file(path) {
+            for (marks, hunk) in marks.iter_mut().zip(&patch.hunks) {
+                marks.color(hunk, language);
+            }
+        }
+        Self(marks)
+    }
+
+    /// Only the colors, for a whole file around its changes.
+    pub fn inks_of(bytes: &[u8], path: &Path) -> Self {
+        let language = Language::of_file(path).filter(|_| bytes.len() <= code_colors::LARGEST_TEXT);
+        let Some((language, patch)) =
+            language.zip(butler::review_patch::parse_file_patch(bytes).ok())
+        else {
+            return Self::default();
+        };
+        let mut marks = HunkMarks::default();
+        for hunk in &patch.hunks {
+            marks.color(hunk, language);
+        }
+        Self(vec![marks])
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -374,6 +425,13 @@ impl PreparedMarks {
             .0
             .iter()
             .flat_map(|hunk| [&hunk.addition, &hunk.deletion]);
+        let inks = self
+            .0
+            .iter()
+            .flat_map(|hunk| [&hunk.old_inks, &hunk.new_inks])
+            .flat_map(BTreeMap::values)
+            .map(|pieces| 48 + pieces.capacity() * std::mem::size_of::<Piece>())
+            .sum::<usize>();
         maps.flat_map(|map| map.values())
             .map(|ranges| {
                 128usize.saturating_add(
@@ -383,6 +441,7 @@ impl PreparedMarks {
                 )
             })
             .sum::<usize>()
+            .saturating_add(inks)
             .saturating_add(self.0.capacity() * std::mem::size_of::<HunkMarks>())
     }
 }
@@ -410,6 +469,7 @@ fn stacked_side(kind: LineKind) -> Side {
 
 fn paint_code(
     raw: &str,
+    inks: &[Piece],
     marks: &[Range<usize>],
     found: &[FindPaint],
     kind: LineKind,
@@ -417,7 +477,7 @@ fn paint_code(
     palette: DiffPalette,
 ) -> Widget {
     let style = code(palette.text);
-    if marks.is_empty() && found.is_empty() {
+    if inks.is_empty() && marks.is_empty() && found.is_empty() {
         return Text::new(expand_code_tabs(raw))
             .style(style)
             .soft_wrap(wrap)
@@ -444,10 +504,15 @@ fn paint_code(
     {
         bounds.extend([range.start, range.end]);
     }
+    bounds.extend(
+        inks.iter()
+            .map(|piece| piece.end)
+            .filter(|end| *end < raw.len() && raw.is_char_boundary(*end)),
+    );
     bounds.sort_unstable();
     bounds.dedup();
     let mut spans = Vec::with_capacity(bounds.len());
-    let (mut column, mut marked, mut matched) = (0, 0, 0);
+    let (mut column, mut marked, mut matched, mut inked) = (0, 0, 0, 0);
     for pair in bounds.windows(2) {
         let start = pair[0];
         while marks.get(marked).is_some_and(|range| range.end <= start) {
@@ -456,6 +521,10 @@ fn paint_code(
         while found.get(matched).is_some_and(|hit| hit.range.end <= start) {
             matched += 1;
         }
+        while inks.get(inked).is_some_and(|piece| piece.end <= start) {
+            inked += 1;
+        }
+        let ink = inks.get(inked).and_then(Piece::color);
         let color = if let Some(hit) = found.get(matched).filter(|hit| hit.range.contains(&start)) {
             Some(if hit.anchor.is_some() {
                 crate::theme::rgba(0, 159, 255, 115)
@@ -469,8 +538,15 @@ fn paint_code(
                 .map(|_| word)
         };
         let mut span = TextSpan::new(expand_tab_piece(&raw[start..pair[1]], &mut column));
-        if let Some(color) = color {
-            span = span.style(TextStyle::new().background_color(color));
+        if ink.is_some() || color.is_some() {
+            let mut style = TextStyle::new();
+            if let Some(ink) = ink {
+                style = style.color(ink);
+            }
+            if let Some(color) = color {
+                style = style.background_color(color);
+            }
+            span = span.style(style);
         }
         spans.push(span);
     }
@@ -518,6 +594,7 @@ fn stacked_prepared(
             line_digits,
             wrap,
             palette,
+            marks.inks(line),
             marks.row(line),
             find_line(find, stacked_side(line.kind), line.new.or(line.old)),
         ));
@@ -529,6 +606,7 @@ fn stacked_prepared(
                 line_digits,
                 false,
                 palette,
+                &[],
                 &[],
                 &[],
             ));
@@ -575,6 +653,7 @@ fn split_prepared(
                 digits,
                 wrap,
                 palette,
+                marks.inks(line),
                 marks.row(line),
                 if old {
                     find_line(find, Side::Before, line.old)
@@ -604,6 +683,7 @@ fn split_prepared(
                 palette,
                 &[],
                 &[],
+                &[],
             ),
             None => side(None, false),
         }
@@ -627,6 +707,7 @@ pub struct ContextBand<'view, 'text> {
     pub before: &'view [Line<'text>],
     pub separator: Option<Widget>,
     pub after: &'view [Line<'text>],
+    pub inks: Option<&'view PreparedMarks>,
 }
 
 pub fn patch_with_context(
@@ -664,7 +745,9 @@ pub fn patch_with_context(
                         digits,
                         true,
                         palette,
-                        &neutral,
+                        band.inks
+                            .and_then(|inks| inks.0.first())
+                            .unwrap_or(&neutral),
                         find,
                     )
                 };
@@ -700,6 +783,7 @@ struct UnwrappedLine<'a> {
     number: Option<u64>,
     text: &'a [u8],
     kind: LineKind,
+    inks: Vec<Piece>,
     marks: Vec<Range<usize>>,
 }
 
@@ -748,6 +832,7 @@ fn unwrapped_with_context<'text>(
             number,
             text: value.text,
             kind: value.kind,
+            inks: marks.inks(value).to_vec(),
             marks: marks.row(value).to_vec(),
         }
     }
@@ -757,6 +842,7 @@ fn unwrapped_with_context<'text>(
             number: None,
             text: b"No newline at end of file",
             kind: value.kind,
+            inks: Vec::new(),
             marks: Vec::new(),
         }
     }
@@ -769,6 +855,10 @@ fn unwrapped_with_context<'text>(
     ) {
         let Some(band) = band else {
             return;
+        };
+        let inks = |line: &Line<'_>| {
+            let known = band.inks.and_then(|inks| inks.0.first());
+            known.map_or_else(Vec::new, |known| known.inks(line).to_vec())
         };
         for (index, group) in [band.before, band.after].into_iter().enumerate() {
             if index != 0
@@ -787,6 +877,7 @@ fn unwrapped_with_context<'text>(
                         number: value.old,
                         text: value.text,
                         kind: value.kind,
+                        inks: inks(value),
                         marks: Vec::new(),
                     }));
                 }
@@ -795,6 +886,7 @@ fn unwrapped_with_context<'text>(
                     number: value.new.or(value.old),
                     text: value.text,
                     kind: value.kind,
+                    inks: inks(value),
                     marks: Vec::new(),
                 }));
             }
@@ -1004,6 +1096,7 @@ fn unwrapped_lane(
                 .alignment(Alignment::CENTER_LEFT)
                 .child(paint_code(
                     &raw,
+                    &line.inks,
                     &line.marks,
                     find_line(find, line.side, line.number),
                     line.kind,
@@ -1231,6 +1324,7 @@ fn stacked_line(
     digits: u32,
     wrap: bool,
     palette: DiffPalette,
+    inks: &[Piece],
     marks: &[Range<usize>],
     found: &[FindPaint],
 ) -> Widget {
@@ -1288,6 +1382,7 @@ fn stacked_line(
                 .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
                 .child(paint_code(
                     &String::from_utf8_lossy(text),
+                    inks,
                     marks,
                     found,
                     kind,
@@ -1354,9 +1449,28 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_is_colored_by_the_name_of_its_file() {
+        let patch =
+            b"diff --git x y\n--- x\n+++ y\n@@ -1,2 +1,2 @@\n fn a() {\n-let b = 1;\n+let b = 2;\n";
+        for (path, colored) in [("src/one.rs", true), ("one", false)] {
+            let path = Path::new(path);
+            for marks in [
+                PreparedMarks::from_patch(patch, path),
+                PreparedMarks::inks_of(patch, path),
+            ] {
+                let inks = marks
+                    .0
+                    .first()
+                    .map(|hunk| (hunk.old_inks.len(), hunk.new_inks.len()));
+                assert_eq!(inks == Some((1, 2)), colored, "{}", path.display());
+            }
+        }
+    }
+
+    #[test]
     fn workers_prepare_marks_only_for_the_retained_patch_budget() {
         let patch = b"diff --git a/x b/x\n@@ -1 +1 @@\n-old word\n+new word\n";
-        let prepared = PreparedMarks::from_patch(patch);
+        let prepared = PreparedMarks::from_patch(patch, Path::new(""));
         assert_eq!(prepared.0[0].deletion[&1], [0..3]);
         assert_eq!(prepared.0[0].addition[&1], [0..3]);
         assert!(prepared.retained_bytes() >= 2 * std::mem::size_of::<Range<usize>>());
@@ -1364,7 +1478,7 @@ mod tests {
             "diff --git a/x b/x\n@@ -1,2501 +1,2501 @@\n{}",
             " old line\n".repeat(2501)
         );
-        let limit = PreparedMarks::from_patch(large.as_bytes());
+        let limit = PreparedMarks::from_patch(large.as_bytes(), Path::new(""));
         assert!(limit.0.is_empty());
         assert_eq!(limit.retained_bytes(), 0);
     }
@@ -1463,7 +1577,7 @@ mod tests {
                         patch_with_context(
                             &patch.hunks,
                             &[],
-                            &PreparedMarks::from_patch(PATCH),
+                            &PreparedMarks::from_patch(PATCH, Path::new("")),
                             &find,
                             layout,
                             1,

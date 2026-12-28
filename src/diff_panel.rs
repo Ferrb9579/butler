@@ -444,7 +444,7 @@ enum ContextStatus {
     Idle,
     Waiting,
     Reading,
-    Ready(Rc<Vec<u8>>),
+    Ready(Rc<PreparedPatch>),
     Unavailable,
     CacheLimit,
 }
@@ -454,9 +454,20 @@ struct PreparedPatch {
     marks: PreparedMarks,
 }
 
+/// Only the name matters, to know the language.
+fn named(path: &[u8]) -> &Path {
+    Path::new(std::str::from_utf8(path).unwrap_or_default())
+}
+
 impl PreparedPatch {
-    fn new(bytes: Vec<u8>) -> Self {
-        let marks = PreparedMarks::from_patch(&bytes);
+    fn new(bytes: Vec<u8>, path: &[u8]) -> Self {
+        let marks = PreparedMarks::from_patch(&bytes, named(path));
+        Self { bytes, marks }
+    }
+
+    /// A whole file around the changes that another patch marks.
+    fn around(bytes: Vec<u8>, path: &[u8]) -> Self {
+        let marks = PreparedMarks::inks_of(&bytes, named(path));
         Self { bytes, marks }
     }
 
@@ -469,7 +480,7 @@ impl PreparedPatch {
 
 enum PatchRead {
     Standard(Option<PreparedPatch>),
-    Context(Option<Vec<u8>>),
+    Context(Option<PreparedPatch>),
 }
 
 #[derive(Clone)]
@@ -490,13 +501,13 @@ impl PatchQueueState {
             .sum()
     }
 
-    fn finish_context(&mut self, path: &[u8], ticket: u64, bytes: Option<Vec<u8>>) {
+    fn finish_context(&mut self, path: &[u8], ticket: u64, around: Option<PreparedPatch>) {
         self.reading = self.reading.saturating_sub(1);
         let used: usize = self
             .slots
             .values()
             .filter_map(|slot| match &slot.context {
-                ContextStatus::Ready(bytes) => Some(bytes.len()),
+                ContextStatus::Ready(around) => Some(around.bytes.len()),
                 _ => None,
             })
             .sum();
@@ -510,17 +521,17 @@ impl PatchQueueState {
         let PatchStatus::Ready(Some(partial)) = &slot.status else {
             return;
         };
-        let Some(bytes) = bytes else {
+        let Some(around) = around else {
             slot.context = ContextStatus::Unavailable;
             return;
         };
-        if used.saturating_add(bytes.len()) > PATCH_CONTEXT_CACHE_BYTES {
+        if used.saturating_add(around.bytes.len()) > PATCH_CONTEXT_CACHE_BYTES {
             slot.context = ContextStatus::CacheLimit;
             return;
         }
         let verified = parse_file_patch(&partial.bytes)
             .ok()
-            .zip(parse_file_patch(&bytes).ok())
+            .zip(parse_file_patch(&around.bytes).ok())
             .and_then(|(partial, complete)| {
                 let gaps = expanded_gaps(&partial, &complete)?;
                 if let Some((region, intent)) = slot.pending_context.take()
@@ -531,7 +542,7 @@ impl PatchQueueState {
                 Some(())
             });
         slot.context = if verified.is_some() {
-            ContextStatus::Ready(Rc::new(bytes))
+            ContextStatus::Ready(Rc::new(around))
         } else {
             ContextStatus::Unavailable
         };
@@ -595,7 +606,7 @@ impl PatchQueue {
                 let Ok(partial) = parse_file_patch(&partial.bytes) else {
                     return;
                 };
-                let Ok(complete) = parse_file_patch(full) else {
+                let Ok(complete) = parse_file_patch(&full.bytes) else {
                     return;
                 };
                 let Some(gaps) = expanded_gaps(&partial, &complete) else {
@@ -707,9 +718,17 @@ impl PatchQueue {
             let _ = cx.spawn_blocking(
                 move || {
                     if context {
-                        PatchRead::Context(input.read_context(&file, &services))
+                        PatchRead::Context(
+                            input
+                                .read_context(&file, &services)
+                                .map(|bytes| PreparedPatch::around(bytes, &file.path)),
+                        )
                     } else {
-                        PatchRead::Standard(input.read(&file, &services).map(PreparedPatch::new))
+                        PatchRead::Standard(
+                            input
+                                .read(&file, &services)
+                                .map(|bytes| PreparedPatch::new(bytes, &file.path)),
+                        )
                     }
                 },
                 move |result, _| {
@@ -2203,8 +2222,8 @@ impl Pane {
                     remaining_rows -= visible_rows;
                     let cached = self.patches.context(&file.path);
                     let context = cached.as_ref().and_then(|(_, status, reveals)| {
-                        if let ContextStatus::Ready(bytes) = status {
-                            Some((parse_file_patch(bytes).ok()?, reveals))
+                        if let ContextStatus::Ready(around) = status {
+                            Some((parse_file_patch(&around.bytes).ok()?, reveals))
                         } else {
                             None
                         }
@@ -2606,7 +2625,11 @@ impl Pane {
                     );
                     let slot = can_reveal.then(|| self.patches.context(path)).flatten();
                     let complete = slot.as_ref().and_then(|(_, status, _)| match status {
-                        ContextStatus::Ready(bytes) => parse_file_patch(bytes).ok(),
+                        ContextStatus::Ready(around) => parse_file_patch(&around.bytes).ok(),
+                        _ => None,
+                    });
+                    let inks = slot.as_ref().and_then(|(_, status, _)| match status {
+                        ContextStatus::Ready(around) => Some(&around.marks),
                         _ => None,
                     });
                     let raw_gaps = complete
@@ -2653,6 +2676,7 @@ impl Pane {
                                 let visible = leading.len() + trailing.len();
                                 if visible <= *budget {
                                     *budget -= visible;
+                                    band.inks = inks;
                                     band.before = leading;
                                     band.after = trailing;
                                     if hidden == 0 {
@@ -3133,17 +3157,20 @@ mod tests {
                     change: Some(butler::diff_metadata::ChangeType::Change),
                 },
                 ticket: 9,
-                status: PatchStatus::Ready(Some(Rc::new(PreparedPatch::new(partial.to_vec())))),
+                status: PatchStatus::Ready(Some(Rc::new(PreparedPatch::new(
+                    partial.to_vec(),
+                    b"",
+                )))),
                 context: ContextStatus::Reading,
                 pending_context: Some((1, ContextIntent::FromStart)),
                 revealed_context: BTreeMap::new(),
             },
         );
-        state.finish_context(&path, 8, Some(full.to_vec()));
+        state.finish_context(&path, 8, Some(PreparedPatch::around(full.to_vec(), b"")));
         assert_eq!(state.reading, 1);
         assert!(matches!(state.slots[&path].context, ContextStatus::Reading));
         assert!(state.slots[&path].revealed_context.is_empty());
-        state.finish_context(&path, 9, Some(full.to_vec()));
+        state.finish_context(&path, 9, Some(PreparedPatch::around(full.to_vec(), b"")));
         assert_eq!(state.reading, 0);
         assert!(matches!(
             state.slots[&path].context,
@@ -3180,13 +3207,17 @@ mod tests {
                 revealed_context: BTreeMap::new(),
             },
         );
-        state.finish(&path, 1, Some(PreparedPatch::new(b"stale bytes".to_vec())));
+        state.finish(
+            &path,
+            1,
+            Some(PreparedPatch::new(b"stale bytes".to_vec(), b"")),
+        );
         assert_eq!(state.reading, 1);
         assert!(matches!(state.slots[&path].status, PatchStatus::Reading));
         state.finish(
             &path,
             2,
-            Some(PreparedPatch::new(vec![0; PATCH_CACHE_BYTES + 1])),
+            Some(PreparedPatch::new(vec![0; PATCH_CACHE_BYTES + 1], b"")),
         );
         assert_eq!(state.reading, 0);
         assert_eq!(state.retained_bytes(), 0);

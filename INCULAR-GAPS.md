@@ -118,13 +118,13 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 ### IG-014: Editable text has no public controller hook for caller-provided styled spans
 
-**Status:** Source-verified public API difference at Incular `f907b46e`, unchanged in `dd861ef`. This is about styling the real editable text while preserving selection, hit testing and IME, not applying a single style, drawing a background, or displaying read-only rich text.
+**Status:** Resolved in Incular `d7b2b74`: `EditableText::literal_text_spans` paints caller-given spans over the same editing, and Butler's file editor uses it for code colors (`src/file_editor.rs`). What remains: a composing (IME) text briefly shows plain, and `EditableTextController::build_text_span`, the closer match to Flutter, cannot be written through the `incular` facade because the `BuildContext` of `incular-widgets` that it takes is not exported. First seen as a source-verified public API difference at Incular `f907b46e`, unchanged in `dd861ef`. This is about styling the real editable text while preserving selection, hit testing and IME, not applying a single style, drawing a background, or displaying read-only rich text.
 
 **Reference:** Flutter's [TextEditingController.buildTextSpan](https://api.flutter.dev/flutter/widgets/TextEditingController/buildTextSpan.html) is explicitly overridable. An app can return a span tree with the current text and different styles per token, while the stock EditableText continues to own editing.
 
 **Evidence:** Incular's [TextEditingController](https://github.com/FabortLabs/incular/blob/f907b46e7eb450a8e1170dd99f79f44d5f9676d8/crates/incular-text/src/editing.rs#L583-L593) is concrete and exposes no public equivalent callback. [EditableText](https://github.com/FabortLabs/incular/blob/f907b46e7eb450a8e1170dd99f79f44d5f9676d8/crates/incular-widgets/src/tree/descriptors.rs#L1485-L1499) can paint behind the text, and its edit transform operates on editing values rather than display spans. [Internal styling](https://github.com/FabortLabs/incular/blob/f907b46e7eb450a8e1170dd99f79f44d5f9676d8/crates/incular-widgets/src/tree/layout/behavior/text.rs#L724-L765) supplies spell-check and composing runs; it is not a caller-owned span builder.
 
-**Butler impact:** The writable editor keeps native input and plain text. No overpainted syntax layer or separate shadow editor is used. A future Incular hook should let an app style spans without changing the underlying text or bypassing selection/composition.
+**Butler impact (before `d7b2b74`):** The writable editor kept native input and plain text. No overpainted syntax layer or separate shadow editor was used. A future Incular hook should let an app style spans without changing the underlying text or bypassing selection/composition.
 
 
 ### IG-015: The built-in byte-backed image path could not decode GIF

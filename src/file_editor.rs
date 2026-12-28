@@ -1,5 +1,6 @@
 //! Owner-scoped local editor state. T3 v0.1.11 debounces file saves by 500ms
 //! and keeps one serialized revision queue per workspace path.
+use crate::code_colors::{self, Language, Living};
 use butler::project_file_edit::{EditSnapshot, SavePhase, SaveSession};
 use incular::{
     prelude::*,
@@ -33,11 +34,36 @@ pub struct Editor {
     ready: Rc<Cell<bool>>,
     reload: Rc<Cell<Reload>>,
     on_saved: Option<Rc<dyn Fn()>>,
+    /// Waits for `poll`, because the first reading of a long file takes a while.
+    language: Rc<Cell<Option<Language>>>,
+    colors: Rc<RefCell<Option<Living>>>,
+}
+
+/// The text as spans in its code colors.
+fn painted(text: &str, colors: &mut Living) -> TextSpan {
+    let lines = colors.read(text);
+    let mut spans: Vec<(String, Option<Color>)> = Vec::new();
+    for (line, pieces) in text.split_inclusive('\n').zip(&lines) {
+        for (part, color) in code_colors::cut(line, pieces) {
+            match spans.last_mut() {
+                Some((text, last)) if *last == color => text.push_str(part),
+                _ => spans.push((part.to_owned(), color)),
+            }
+        }
+    }
+    TextSpan::empty().children(spans.into_iter().map(|(text, color)| {
+        let span = TextSpan::new(text);
+        match color {
+            Some(color) => span.style(TextStyle::new().color(color)),
+            None => span,
+        }
+    }))
 }
 
 impl Editor {
     pub fn new(snapshot: EditSnapshot) -> Self {
         let queue = SaveSession::new(snapshot);
+        let language = Language::of_file(&queue.target().1);
         let field = TextEditingController::new();
         field.set_text(queue.draft());
         Self {
@@ -52,6 +78,8 @@ impl Editor {
             ready: Default::default(),
             reload: Default::default(),
             on_saved: None,
+            language: Rc::new(Cell::new(language)),
+            colors: Rc::default(),
         }
     }
 
@@ -146,6 +174,23 @@ impl Editor {
     pub fn poll(&self, cx: &incular::runtime::BuildContext) {
         let revision = self.revision.get();
         self.phase_revision.get();
+        if let Some(language) = self.language.take() {
+            let editor = self.clone();
+            let text = self.field.text();
+            cx.spawn_blocking(
+                move || {
+                    let mut colors = Living::new(language);
+                    if text.len() <= code_colors::LARGEST_TEXT {
+                        colors.read(&text);
+                    }
+                    colors
+                },
+                move |colors, _| {
+                    editor.colors.replace(colors.ok());
+                    editor.notify();
+                },
+            );
+        }
         if self.reload.get() == Reload::Requested {
             self.reload.set(Reload::Reading);
             let (root, path) = self.queue.borrow().target();
@@ -264,6 +309,7 @@ impl Editor {
         reveal_positioned: &Cell<bool>,
         viewport: Size,
     ) -> Widget {
+        self.phase_revision.get();
         let inset = code_inset();
         use crate::empty_workspace::label;
         self.revision.get();
@@ -358,21 +404,25 @@ impl Editor {
             .child(numbers);
 
         let editor = self.clone();
-        let field = Widget::from(
-            EditableText::new(self.field.clone())
-                .focus_node(self.focus.clone())
-                .on_changed(move |text| editor.set_contents(text))
-                .input_type(TextInputTypeHint::Multiline)
-                .input_action(TextInputActionHint::Newline)
-                .min_lines(Some(1))
-                .max_lines(None)
-                .cursor_color(crate::theme::rgba(0, 159, 255, 255))
-                .cursor_width(CARET_WIDTH)
-                .autocorrect(false)
-                .enable_suggestions(false)
-                .style(monospace(13.0).color(crate::theme::rgba(10, 10, 10, 255))),
-        )
-        .accessibility_label(format!("Edit file: {relative}"));
+        let mut field = EditableText::new(self.field.clone())
+            .focus_node(self.focus.clone())
+            .on_changed(move |text| editor.set_contents(text))
+            .input_type(TextInputTypeHint::Multiline)
+            .input_action(TextInputActionHint::Newline)
+            .min_lines(Some(1))
+            .max_lines(None)
+            .cursor_color(crate::theme::rgba(0, 159, 255, 255))
+            .cursor_width(CARET_WIDTH)
+            .autocorrect(false)
+            .enable_suggestions(false)
+            .style(monospace(13.0).color(crate::theme::rgba(10, 10, 10, 255)));
+        if let Some(colors) = &mut *self.colors.borrow_mut() {
+            let text = self.field.text();
+            if text.len() <= code_colors::LARGEST_TEXT {
+                field = field.literal_text_spans(painted(&text, colors));
+            }
+        }
+        let field = Widget::from(field).accessibility_label(format!("Edit file: {relative}"));
         // The active-line tint belongs to the editor focus, not to an open
         // tab or a search result. This wrapper observes retained focus.
         let focused = self.focused.clone();

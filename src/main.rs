@@ -12,6 +12,7 @@ mod branch_lookup;
 mod branch_menu;
 mod chat_markdown_view;
 mod checkout;
+mod code_colors;
 mod composer_drafts;
 mod composer_menu;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

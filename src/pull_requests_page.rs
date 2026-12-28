@@ -1180,7 +1180,7 @@ fn lines_of(path: &str, changes: Option<&Result<Changes, String>>) -> Widget {
     let body = patch_with_context(
         &patch.hunks,
         &pieces,
-        &PreparedMarks::from_patch(raw.as_bytes()),
+        &PreparedMarks::from_patch(raw.as_bytes(), std::path::Path::new(path)),
         &FileFind::new(),
         DiffLayout::Stacked,
         last.max(1).ilog10() + 1,

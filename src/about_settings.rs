@@ -37,6 +37,9 @@ const SEARCH_LABEL: &str = "Search open-source licenses";
 // 76ch at 12px, using Liberation Mono's 0.6em digit advance.
 const NOTICE_MAX_WIDTH: f32 = 76.0 * 12.0 * 0.6;
 
+const LONG_NOTICE_LINES: usize = 300;
+const LONG_NOTICE_HEIGHT: f32 = 480.0;
+
 struct Notice {
     name: &'static str,
     version: Option<&'static str>,
@@ -45,7 +48,7 @@ struct Notice {
     text: &'static str,
 }
 
-const NOTICES: [Notice; 5] = [
+const NOTICES: [Notice; 7] = [
     Notice {
         name: "Inter",
         version: None,
@@ -66,6 +69,24 @@ const NOTICES: [Notice; 5] = [
         license: "MIT",
         bundle: "Desktop",
         text: include_str!("../LICENSES/T3-Code-MIT.txt"),
+    },
+    Notice {
+        name: "Pierre Theme",
+        version: Some("2.0.0"),
+        license: "Apache-2.0 · MIT",
+        bundle: "Assets",
+        text: concat!(
+            include_str!("../LICENSES/Pierre-Theme-NOTICE.txt"),
+            "\n",
+            include_str!("../LICENSES/Pierre-Theme-Apache-2.0.txt")
+        ),
+    },
+    Notice {
+        name: "Code grammars from bat",
+        version: Some("0.27.0"),
+        license: "Several",
+        bundle: "Desktop",
+        text: include_str!("../LICENSES/Bat-Grammars.txt"),
     },
     Notice {
         name: "Pulldown CMark",
@@ -264,12 +285,7 @@ fn license_contents(
                 Container::new()
                     .padding(EdgeInsets::from_ltrb(x + 24.0, 4.0, x + 24.0, 16.0))
                     .alignment(Alignment::CENTER_LEFT)
-                    .child(ConstrainedBox::new(
-                        Constraints::new(0.0, NOTICE_MAX_WIDTH, 0.0, f32::INFINITY),
-                        Text::new(notice.text)
-                            .style(mono(12.0, 20.0, FontWeight::W400, notice_ink_color()))
-                            .soft_wrap(true),
-                    ))
+                    .child(notice_text(notice.text))
                     .into(),
             );
         }
@@ -287,6 +303,39 @@ fn license_contents(
     .main_axis_size(MainAxisSize::Min)
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
     .into()
+}
+
+/// A card taller than the graphics card can draw at once would stop the
+/// window, so a very long notice scrolls in a box of its own.
+fn notice_text(text: &'static str) -> Widget {
+    let page = |text: &'static str| {
+        Text::new(text)
+            .style(mono(12.0, 20.0, FontWeight::W400, notice_ink_color()))
+            .soft_wrap(true)
+    };
+    if text.lines().count() <= LONG_NOTICE_LINES {
+        return ConstrainedBox::new(
+            Constraints::new(0.0, NOTICE_MAX_WIDTH, 0.0, f32::INFINITY),
+            page(text),
+        )
+        .into();
+    }
+    let mut pages = Vec::new();
+    let mut start = 0;
+    for (count, (end, _)) in text.match_indices('\n').enumerate() {
+        if count % 50 == 49 {
+            pages.push(&text[start..end]);
+            start = end + 1;
+        }
+    }
+    pages.push(&text[start..]);
+    SizedBox::new()
+        .width(NOTICE_MAX_WIDTH)
+        .height(LONG_NOTICE_HEIGHT)
+        .child(ListView::builder(pages.len(), move |index| {
+            Widget::from(page(pages[index]))
+        }))
+        .into()
 }
 
 fn matching_notices(query: &str) -> Vec<(usize, &'static Notice)> {
@@ -609,14 +658,14 @@ mod tests {
 
     #[test]
     fn filter_uses_all_terms_from_metadata_in_source_order() {
-        assert_eq!(indices(""), [0, 1, 2, 3, 4]);
-        assert_eq!(indices("  \u{feff}  "), [0, 1, 2, 3, 4]);
-        assert_eq!(indices("AsSeTs"), [0, 1]);
-        assert_eq!(indices("  MIT "), [1, 2, 3, 4]);
+        assert_eq!(indices(""), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(indices("  \u{feff}  "), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(indices("AsSeTs"), [0, 1, 3]);
+        assert_eq!(indices("  MIT "), [1, 2, 3, 5, 6]);
         assert_eq!(indices("ISC\u{feff}feather"), [1]);
         assert_eq!(indices("0.1.11 CODE desktop"), [2]);
-        assert_eq!(indices("cmark MIT"), [3]);
-        assert_eq!(indices("unicase 2.10.0"), [4]);
+        assert_eq!(indices("cmark MIT"), [5]);
+        assert_eq!(indices("unicase 2.10.0"), [6]);
         assert!(indices("assets 0.1.11").is_empty());
         assert!(indices("permission is hereby granted").is_empty());
     }

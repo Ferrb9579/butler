@@ -36,7 +36,7 @@ pub enum ButtonVariant {
 
 #[derive(Clone)]
 pub struct ButtonStyle {
-    background: Color,
+    background: Option<Color>,
     foreground: Color,
     border_color: Option<Color>,
     padding: EdgeInsets,
@@ -51,7 +51,7 @@ pub struct ButtonStyle {
 impl ButtonStyle {
     pub fn new() -> Self {
         Self {
-            background: crate::theme::rgba(255, 255, 255, 255),
+            background: None,
             foreground: crate::theme::rgba(24, 24, 27, 255),
             border_color: None,
             padding: EdgeInsets::symmetric(12.0, 0.0),
@@ -65,6 +65,14 @@ impl ButtonStyle {
                 .line_height_absolute(20.0)
                 .font_weight(FontWeight::W500),
         }
+    }
+
+    /// A quiet button shows what is behind it until it is pointed at.
+    fn fill(&self) -> Color {
+        self.background.unwrap_or(match self.variant {
+            ButtonVariant::Ghost => Color::TRANSPARENT,
+            _ => crate::theme::white(),
+        })
     }
 
     pub fn variant(mut self, value: ButtonVariant) -> Self {
@@ -81,7 +89,7 @@ impl ButtonStyle {
         self
     }
     pub fn background(mut self, value: Color) -> Self {
-        self.background = value;
+        self.background = Some(value);
         self
     }
     pub fn foreground(mut self, value: Color) -> Self {
@@ -172,7 +180,7 @@ impl From<Button> for Widget {
                         if s.hovered || s.pressed {
                             crate::theme::rgba(249, 249, 250, 255)
                         } else {
-                            style.background
+                            style.fill()
                         },
                         input_color(),
                     ),
@@ -180,7 +188,7 @@ impl From<Button> for Widget {
                         if s.hovered || s.pressed {
                             accent_color()
                         } else {
-                            style.background
+                            style.fill()
                         },
                         Color::TRANSPARENT,
                     ),
@@ -188,7 +196,7 @@ impl From<Button> for Widget {
                         if s.hovered || s.pressed {
                             crate::theme::rgba(50, 96, 220, 255)
                         } else {
-                            style.background
+                            style.fill()
                         },
                         primary_color(),
                     ),
@@ -197,12 +205,12 @@ impl From<Button> for Widget {
                             // button.tsx hover/data-pressed bg-destructive/90.
                             Color {
                                 alpha: 230,
-                                ..style.background
+                                ..style.fill()
                             }
                         } else {
-                            style.background
+                            style.fill()
                         },
-                        style.background,
+                        style.fill(),
                     ),
                     ButtonVariant::DestructiveOutline => {
                         if s.hovered || s.pressed {
@@ -218,7 +226,7 @@ impl From<Button> for Widget {
                                 },
                             )
                         } else {
-                            (style.background, input_color())
+                            (style.fill(), input_color())
                         }
                     }
                 };
