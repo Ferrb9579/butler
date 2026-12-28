@@ -502,7 +502,6 @@ impl GitControls {
             Rc::new(move || controls.cancel())
         };
         let (abort, controls) = (close.clone(), self.clone());
-        let shown = ask.visibility.get();
         dialog_shell(
             workspace,
             "Publish repository",
