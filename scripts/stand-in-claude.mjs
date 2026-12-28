@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// A stand-in for the Claude Code program, for paired screenshots in CI. It
+// speaks enough of the stream-json protocol for T3 Code and Butler to run the
+// same scripted conversation. It has no account and contacts nothing.
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.log("2.1.358 (Claude Code)");
+  process.exit(0);
+}
+if (args[0] === "auth") {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty" }));
+  process.exit(0);
+}
+const flag = (name) => args[args.indexOf(name) + 1];
+const session = args.includes("--resume")
+  ? flag("--resume")
+  : args.includes("--session-id") ? flag("--session-id") : randomUUID();
+const model = args.includes("--model") ? flag("--model") : "claude-opus-5-5";
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const emit = (value) => process.stdout.write(
+  `${JSON.stringify({ ...value, session_id: session, uuid: randomUUID() })}\n`,
+);
+const assistant = (id, ...content) => emit({
+  type: "assistant", parent_tool_use_id: null,
+  message: {
+    id, type: "message", role: "assistant", model, content, stop_reason: null, stop_sequence: null,
+    usage: { input_tokens: 24_000, output_tokens: 300 },
+  },
+});
+const result = (id, content) => emit({
+  type: "user", parent_tool_use_id: null,
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] },
+});
+const tool = (id, name, input) => ({ type: "tool_use", id, name, input });
+
+const commands = [
+  ["compact", "Summarize the conversation to free up context"],
+  ["init", "Create a CLAUDE.md file for this project"],
+  ["review", "Review a pull request"],
+].map(([name, description]) => ({ name, description, argumentHint: "" }));
+const answers = new Map();
+
+function control({ request_id, request }) {
+  const response = request.subtype === "initialize"
+    ? {
+        commands, agents: [], models: [], output_style: "default", available_output_styles: ["default"],
+        account: { email: "fixture@example.com", tokenSource: "claude.ai", subscriptionType: "max", apiProvider: "firstParty" },
+      }
+    : {};
+  process.stdout.write(`${JSON.stringify({
+    type: "control_response", response: { subtype: "success", request_id, response },
+  })}\n`);
+}
+
+function approve(id, name, input) {
+  const request_id = randomUUID();
+  process.stdout.write(`${JSON.stringify({
+    type: "control_request", request_id,
+    request: { subtype: "can_use_tool", tool_name: name, tool_use_id: id, input },
+  })}\n`);
+  return new Promise((done) => answers.set(request_id, done));
+}
+
+const reply = [
+  "## What changed", "", "The loop in `src/main.rs` now ends when the queue is empty:", "",
+  "- it checks the queue **before** waiting", "- a new test covers the empty case", "",
+  "```rust", "fn main() {", '    println!("hello {}", 42); // greet', "}", "```", "",
+  "| File | Change |", "| --- | --- |", "| `src/main.rs` | Loop ends |", "| `tests/queue.rs` | New test |", "",
+  "See [the guide](https://example.com/guide) for the rest.",
+].join("\n");
+
+let turns = 0;
+async function turn() {
+  const n = ++turns;
+  const started = Date.now();
+  emit({
+    type: "system", subtype: "init", model, cwd: process.cwd(), tools: ["Bash", "Read", "TodoWrite"],
+    mcp_servers: [], permissionMode: "default", slash_commands: commands.map(({ name }) => name),
+    apiKeySource: "none", claude_code_version: "2.1.358", output_style: "default", skills: [], plugins: [],
+  });
+  await wait(300);
+  assistant(`m${n}-1`, { type: "text", text: "I'll look at the queue first." },
+    tool(`t${n}-1`, "Bash", { command: "cargo test --lib", description: "Run the library tests" }));
+  await wait(300);
+  result(`t${n}-1`, "running 12 tests\ntest result: ok. 12 passed");
+  assistant(`m${n}-2`, tool(`t${n}-2`, "Read", { file_path: `${process.cwd()}/src/main.rs` }),
+    tool(`t${n}-3`, "TodoWrite", { todos: [
+      { content: "Read the queue code", status: "completed", activeForm: "Reading the queue code" },
+      { content: "Fix the loop", status: "in_progress", activeForm: "Fixing the loop" },
+      { content: "Run the tests", status: "pending", activeForm: "Running the tests" },
+    ] }));
+  result(`t${n}-2`, "fn main() {}");
+  result(`t${n}-3`, "Todos have been modified successfully.");
+  await wait(300);
+  const input = { command: "rm notes.txt", description: "Remove the notes file" };
+  assistant(`m${n}-3`, tool(`t${n}-4`, "Bash", input));
+  await approve(`t${n}-4`, "Bash", input);
+  result(`t${n}-4`, "");
+  // Hold the answer until the harness has its picture of the running turn.
+  const gate = process.env.STAND_IN_GATE;
+  for (let tick = 0; gate && !existsSync(gate) && tick < 300; tick++) await wait(100);
+  assistant(`m${n}-4`, { type: "text", text: reply });
+  emit({
+    type: "result", subtype: "success", is_error: false, result: reply, num_turns: 1,
+    duration_ms: Date.now() - started, duration_api_ms: 10, total_cost_usd: 0,
+    usage: { input_tokens: 24_000, output_tokens: 300 }, permission_denials: [],
+    modelUsage: { [model]: { inputTokens: 24_000, outputTokens: 300, cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0, contextWindow: 200_000 } },
+  });
+}
+
+let queue = Promise.resolve();
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const message = JSON.parse(line);
+  if (message.type === "control_request") control(message);
+  else if (message.type === "control_response") {
+    answers.get(message.response.request_id)?.();
+    answers.delete(message.response.request_id);
+  } else if (message.type === "user") queue = queue.then(turn);
+}
