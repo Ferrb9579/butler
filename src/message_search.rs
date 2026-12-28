@@ -504,6 +504,7 @@ mod tests {
             prompt: prompt.into(),
             reply: reply.into(),
             follow_ups: vec![],
+            worktree: None,
         }
     }
 
@@ -522,6 +523,7 @@ mod tests {
                 prompt: "ordinary prompt".into(),
                 reply: reply.into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             };
             store.save(&thread).unwrap();
             Candidate {

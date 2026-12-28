@@ -198,6 +198,7 @@ mod tests {
 
     fn saved() -> Conversation {
         Conversation {
+            worktree: None,
             id: Uuid::new_v4(),
             workspace: Workspace::Scratch,
             prompt: "Café first. cafe only.".into(),

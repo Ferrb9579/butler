@@ -127,13 +127,11 @@ impl Persistence {
         layout: &Layout,
         files: &crate::file_picker::Files,
     ) {
-        let (Some((_, saved)), butler::threads::Workspace::Local(root)) =
-            (&self.store, &turn.workspace)
-        else {
+        let (Some((_, saved)), Some(root)) = (&self.store, turn.checkout()) else {
             return;
         };
         let scope = Scope {
-            root: root.clone(),
+            root: root.to_owned(),
             thread: turn.id,
         };
         if self.restored.borrow_mut().insert(scope.clone()) {

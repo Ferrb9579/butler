@@ -9,6 +9,7 @@ use crate::{
     settings_icons::icon,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
+    worktree_choice::WorktreeChoice,
 };
 use butler::branches::{Branch, typed_name};
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
@@ -32,6 +33,16 @@ pub struct BranchMenu {
     controls: GitControls,
 }
 
+/// What picking a branch does.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Use {
+    Switch,
+    /// Start a worktree from it.
+    Base,
+}
+
+type Pick = Rc<dyn Fn(&BranchChoice)>;
+
 /// One checkout's branches, ready to show from any control.
 #[derive(Clone)]
 pub struct Branches {
@@ -50,14 +61,30 @@ impl Branches {
 
     /// `anchor` gets the action that opens the menu.
     pub fn menu(&self, anchor: impl FnOnce(Rc<dyn Fn()>) -> Widget) -> Widget {
+        let (menu, root) = (self.owner.clone(), self.root.clone());
+        let switch: Pick = Rc::new(move |choice| {
+            if !matches!(choice, BranchChoice::Existing(branch) if branch.current) {
+                menu.controls.switch_branch(root.clone(), choice.clone());
+            }
+        });
         self.owner
-            .view(self.root.clone(), self.list.clone(), anchor)
+            .view(self.list.clone(), Use::Switch, switch, anchor)
     }
 
     /// The strip under a new thread's message box.
-    pub fn strip(&self) -> Widget {
-        let name = self.current().unwrap_or("Select ref").to_owned();
-        let control = self.menu(move |open| {
+    pub fn strip(&self, place: &WorktreeChoice) -> Widget {
+        let apart = place.wanted(&self.root);
+        let name = if apart {
+            let base = place.base(&self.root, self.current());
+            let remote = place.from_remote()
+                && self.list.iter().any(|branch| {
+                    branch.name == base && (branch.tracked || branch.remote.is_some())
+                });
+            format!("From {base}{}", if remote { " (remote)" } else { "" })
+        } else {
+            self.current().unwrap_or("Select ref").to_owned()
+        };
+        let anchor = move |open: Rc<dyn Fn()>| {
             Button::with_child(
                 format!("Branch: {name}"),
                 Row::new([
@@ -79,17 +106,23 @@ impl Branches {
             )
             .on_click(move || open())
             .into()
-        });
-        let place = Row::new([
-            icon("folder", 12.0, muted_color()),
-            line_text("Local checkout", 12.0, muted_color()),
-        ])
-        .spacing(5.0)
-        .main_axis_size(MainAxisSize::Min)
-        .cross_axis_alignment(CrossAxisAlignment::Center);
+        };
+        let control = if apart {
+            let (place, root) = (place.clone(), self.root.clone());
+            let choose: Pick = Rc::new(move |choice| {
+                if let BranchChoice::Existing(branch) = choice {
+                    place.set_base(&root, &branch.name);
+                }
+            });
+            self.owner
+                .view(self.list.clone(), Use::Base, choose, anchor)
+        } else {
+            self.menu(anchor)
+        };
+        let place = Align::new(Alignment::CENTER_LEFT, place.picker(&self.root)).height_factor(1.0);
         let mut lines = vec![Widget::from(
             Container::new()
-                .padding(EdgeInsets::symmetric(8.0, 6.0))
+                .padding(EdgeInsets::symmetric(0.0, 0.0))
                 .child(
                     Row::new([Widget::from(Expanded::new(place)), control])
                         .cross_axis_alignment(CrossAxisAlignment::Center),
@@ -145,8 +178,9 @@ impl BranchMenu {
 
     fn view(
         &self,
-        root: PathBuf,
         branches: Rc<Vec<Branch>>,
+        purpose: Use,
+        pick: Pick,
         anchor: impl FnOnce(Rc<dyn Fn()>) -> Widget,
     ) -> Widget {
         let toggle: Rc<dyn Fn()> = {
@@ -167,22 +201,25 @@ impl BranchMenu {
         let size = Size::new(320.0, SEARCH + 8.0 + ROW * rows + 2.0);
         let menu = self.clone();
         popover::panel(&self.menu, size, anchor(toggle), move || {
-            let (menu, root, branches) = (menu.clone(), root.clone(), branches.clone());
-            Builder::new(move |_| menu.panel(&root, &branches)).into()
+            let (menu, pick, branches) = (menu.clone(), pick.clone(), branches.clone());
+            Builder::new(move |_| menu.panel(&branches, purpose, &pick)).into()
         })
     }
 
-    fn panel(&self, root: &Path, branches: &[Branch]) -> Widget {
+    fn panel(&self, branches: &[Branch], purpose: Use, choose: &Pick) -> Widget {
         let typed = typed_name(&self.query.text());
-        let choices = choices(branches, &typed);
+        let mut choices = choices(branches, &typed);
+        if purpose == Use::Base {
+            choices.retain(|choice| matches!(choice, BranchChoice::Existing(_)));
+        }
+        // Git keeps a branch in one folder at a time.
+        let blocked = move |branch: &Branch| purpose == Use::Switch && branch.elsewhere.is_some();
         let marked = self.marked.get().min(choices.len().saturating_sub(1));
         let pick = {
-            let (menu, root) = (self.clone(), root.to_owned());
+            let (menu, choose) = (self.menu.clone(), choose.clone());
             Rc::new(move |choice: &BranchChoice| {
-                menu.menu.close();
-                if !matches!(choice, BranchChoice::Existing(branch) if branch.current) {
-                    menu.controls.switch_branch(root.clone(), choice.clone());
-                }
+                menu.close();
+                choose(choice);
             })
         };
         let rows: Vec<Widget> = choices
@@ -191,11 +228,9 @@ impl BranchMenu {
             .map(|(index, choice)| {
                 let (pick, picked) = (pick.clone(), choice.clone());
                 let (label, badge, blocked) = match choice {
-                    BranchChoice::Existing(branch) => (
-                        branch.name.clone(),
-                        branch.badge(),
-                        branch.elsewhere.is_some(),
-                    ),
+                    BranchChoice::Existing(branch) => {
+                        (branch.name.clone(), branch.badge(), blocked(branch))
+                    }
                     BranchChoice::New(name) => (format!("Create new ref \"{name}\""), None, false),
                 };
                 let mut line = vec![Widget::from(Expanded::new(line_text(
@@ -225,7 +260,6 @@ impl BranchMenu {
                             Color::TRANSPARENT
                         }),
                 )
-                // Git keeps a branch in one folder at a time.
                 .enabled(!blocked)
                 .on_click(move || pick(&picked))
                 .into()
@@ -283,7 +317,7 @@ impl BranchMenu {
                     Code::ArrowUp => mark.set(if marked == 0 { last } else { marked - 1 }),
                     Code::Enter => {
                         if let Some(choice) = choices.get(marked)
-                            && !matches!(choice, BranchChoice::Existing(b) if b.elsewhere.is_some())
+                            && !matches!(choice, BranchChoice::Existing(b) if blocked(b))
                         {
                             pick(choice);
                         }
@@ -336,6 +370,7 @@ mod tests {
             remote: None,
             current: false,
             default: false,
+            tracked: false,
             elsewhere: None,
         };
         let all = [branch("main"), branch("Feature/login")];

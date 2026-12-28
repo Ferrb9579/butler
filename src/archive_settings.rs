@@ -5,8 +5,10 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
+    git_actions::Runner,
     projects::{LocalProject, LocalProjects},
     threads::{ArchivedThread, ThreadStore, Workspace},
+    worktrees,
 };
 use incular::{
     animation::scheduler::{FrameDeadlineHandle, schedule_frame_deadline},
@@ -106,10 +108,14 @@ struct Mutation {
     disposition: Disposition,
 }
 
+type Cleanup = Rc<dyn Fn(&std::path::Path) -> Option<Runner>>;
+
 #[derive(Clone)]
 pub struct Archive {
     store: Option<ThreadStore>,
     projects: Option<LocalProjects>,
+    /// Git for a project whose unused worktrees go with their threads.
+    cleanup: Rc<RefCell<Option<Cleanup>>>,
     state: Rc<RefCell<ViewState>>,
     clock: Rc<RefCell<Option<(u64, FrameDeadlineHandle)>>>,
     clock_revision: Signal<u64>,
@@ -133,10 +139,15 @@ pub struct Archive {
 }
 
 impl Archive {
+    pub fn clean_with(&self, cleanup: Cleanup) {
+        *self.cleanup.borrow_mut() = Some(cleanup);
+    }
+
     pub fn new(store: Option<ThreadStore>, projects: Option<LocalProjects>) -> Self {
         Self {
             store,
             projects,
+            cleanup: Rc::default(),
             state: Rc::default(),
             clock: Rc::default(),
             clock_revision: Signal::new(0),
@@ -437,12 +448,31 @@ impl Archive {
             let refresh_history = refresh_active_history.clone();
             let workspace = mutation.row.thread.workspace.clone();
             let completed = mutation.row.clone();
+            let git = match &workspace {
+                Workspace::Local(root) if mutation.disposition == Disposition::Delete => self
+                    .cleanup
+                    .borrow()
+                    .as_ref()
+                    .and_then(|cleanup| cleanup(root)),
+                _ => None,
+            };
             let _ = cx.spawn_blocking(
                 move || {
                     let store = store.ok_or_else(|| io::Error::other("No local profile."))?;
                     match mutation.disposition {
                         Disposition::Unarchive => store.restore_archived_snapshot(&mutation.row),
-                        Disposition::Delete => store.delete_archived_snapshot(&mutation.row),
+                        Disposition::Delete => {
+                            let saved = store.load(mutation.row.thread.summary.id)?;
+                            store.delete_archived_snapshot(&mutation.row)?;
+                            if let Some((git, saved)) = git.zip(saved)
+                                && let Some(path) = worktrees::unused(&store, &saved)?
+                                // Git keeps a folder that has changes.
+                                && let Err(error) = git.remove_worktree(&path, false)
+                            {
+                                eprintln!("Butler: kept the worktree: {error}");
+                            }
+                            Ok(())
+                        }
                     }
                 },
                 move |reply, _| {
@@ -2204,6 +2234,7 @@ mod tests {
             prompt: "Clock fixture".into(),
             reply: "Original content".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         store.save(&record).unwrap();
         store
@@ -2285,6 +2316,7 @@ mod tests {
             prompt: "First archived".into(),
             reply: "Original transcript".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         let other = Conversation {
             id: Uuid::new_v4(),
@@ -2441,6 +2473,7 @@ mod tests {
             prompt: "Compact archive fixture".into(),
             reply: "Keep this conversation".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         store.save(&record).unwrap();
         store
@@ -2672,6 +2705,7 @@ mod tests {
                 prompt: "Synthetic fixture".into(),
                 reply: "Never changed".into(),
                 follow_ups: vec![],
+                worktree: None,
             };
             threads.save(&turn).unwrap();
             if folder != &active_only {

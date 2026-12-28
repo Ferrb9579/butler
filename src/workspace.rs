@@ -817,10 +817,7 @@ fn transcript(
 ) -> Widget {
     let mut messages = Vec::new();
     let last = turn.follow_ups.len();
-    let root = match &turn.workspace {
-        butler::threads::Workspace::Local(root) => Some(root.as_path()),
-        butler::threads::Workspace::Scratch => None,
-    };
+    let root = turn.checkout();
     let pairs = std::iter::once((&turn.prompt, &turn.reply)).chain(
         turn.follow_ups
             .iter()
@@ -1261,6 +1258,7 @@ fn saved_assistant_paragraphs_paint_the_reference_gap_and_keep_it_during_find() 
         prompt: "question".into(),
         reply: "Lead\ncontinuation.\n\nSecond paragraph.".into(),
         follow_ups: Vec::new(),
+        worktree: None,
     };
     let measure = |jump: Option<&Jump>| {
         let row = assistant_message(&turn.reply, jump);

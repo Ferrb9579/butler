@@ -245,6 +245,7 @@ enum Section {
     Chat,
     Providers,
     Threads,
+    Worktrees,
     About,
     Archive,
     Keybindings,
@@ -259,6 +260,7 @@ impl Section {
             Self::Chat => "Chat",
             Self::Providers => "Providers",
             Self::Threads => "Threads",
+            Self::Worktrees => "Worktrees",
             Self::About => "About",
             Self::Archive => "Archive",
             Self::Keybindings => "Keybindings",
@@ -296,6 +298,10 @@ pub struct Navigation {
 }
 
 impl Navigation {
+    pub fn archive(&self) -> &crate::archive_settings::Archive {
+        &self.archive
+    }
+
     pub fn new(
         archive: crate::archive_settings::Archive,
         local_keys: crate::local_keybindings::LocalKeybindings,
@@ -431,7 +437,15 @@ pub fn overlay(
                 #[cfg(test)]
                 fixture_enabled.clone(),
             ),
-            Section::Threads => crate::thread_settings::view(project_base.clone(), compact),
+            Section::Threads => Column::new([
+                crate::thread_settings::view(project_base.clone(), compact),
+                navigation.preferences.new_threads(compact),
+            ])
+            .spacing(32.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .main_axis_size(MainAxisSize::Min)
+            .into(),
+            Section::Worktrees => navigation.preferences.worktrees(compact),
             Section::Archive => navigation.archive.view(device.clone(), compact),
             Section::Keybindings => Column::new([
                 navigation
@@ -587,6 +601,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Chat" => Some(Section::Chat),
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
+                "Worktrees" => Some(Section::Worktrees),
                 "About" => Some(Section::About),
                 "Archive" => Some(Section::Archive),
                 "Keybindings" => Some(Section::Keybindings),

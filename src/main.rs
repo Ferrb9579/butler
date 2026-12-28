@@ -9,6 +9,7 @@ mod branch_lookup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod branch_menu;
 mod chat_markdown_view;
+mod checkout;
 mod composer_drafts;
 mod composer_menu;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -93,6 +94,7 @@ mod typography;
 mod ui;
 mod welcome;
 mod workspace;
+mod worktree_choice;
 
 use butler::{
     clone_runner,
@@ -223,6 +225,7 @@ fn application_with_services(
     let posted_message_jump = Cell::new(None);
     let thread_find_input = TextEditingController::new();
     let thread_title_editor = thread_title::Editor::default();
+    let open_checkout = checkout::OpenCheckout::new(&selected_thread, &active_project);
     let details_visibility = thread_details::Visibility::new(details_profile);
     let picker_error = Signal::new(
         saved_project
@@ -259,6 +262,22 @@ fn application_with_services(
     let git_controls = git_controls::GitControls::for_chat(&chat);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let worktree_choice = worktree_choice::WorktreeChoice::new(
+        git_controls.clone(),
+        preferences.clone(),
+        projects
+            .as_ref()
+            .map(|projects| projects.data_dir().to_owned()),
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    settings_navigation.archive().clean_with({
+        let (git, preferences) = (git_controls.clone(), preferences.clone());
+        Rc::new(move |root| {
+            let clean = preferences.get().delete_unused_worktrees;
+            clean.then(|| git.runner(root).ok()).flatten()
+        })
+    });
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let commit_session = git_commit_session::Session::default();
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -353,21 +372,12 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_review_find({
         let review = diff_panel.clone();
-        let selected = selected_thread.clone();
-        let project = active_project.clone();
+        let open_checkout = open_checkout.clone();
         move |code, shift| {
-            let Some(turn) = selected.get() else {
-                return false;
-            };
-            let Workspace::Local(root) = turn.workspace else {
-                return false;
-            };
-            project.get().is_some_and(|row| row.root == root)
-                && review.active_in(&right_panel_layout::Scope {
-                    root,
-                    thread: turn.id,
-                })
-                && review.find_shortcut(code, shift)
+            open_checkout.thread().is_some_and(|(thread, root)| {
+                review.active_in(&right_panel_layout::Scope { root, thread })
+                    && review.find_shortcut(code, shift)
+            })
         }
     });
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -464,19 +474,14 @@ fn application_with_services(
         } else {
             let project = active_project.get();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let commit_target = selected_thread.get().and_then(|turn| {
-                let Workspace::Local(root) = turn.workspace else {
-                    return None;
-                };
-                if project.as_ref().is_none_or(|project| project.root != root) {
-                    return None;
-                }
-                Some(git_commit_session::Target {
-                    thread: turn.id,
-                    workspace_revision: files.workspace_revision(&root),
-                    root,
-                })
-            });
+            let commit_target =
+                open_checkout
+                    .thread()
+                    .map(|(thread, root)| git_commit_session::Target {
+                        thread,
+                        workspace_revision: files.workspace_revision(&root),
+                        root,
+                    });
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(target) = &commit_target {
                 right_persistence.record(
@@ -491,7 +496,7 @@ fn application_with_services(
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let commit_load = commit_session.poll(cx, commit_target.as_ref());
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let commit_selected_thread = selected_thread.clone();
+            let commit_checkout = open_checkout.clone();
             let show_sidebar = sidebar_open.get();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             files.poll(cx, picker.get() == Picker::Files);
@@ -525,6 +530,7 @@ fn application_with_services(
                 let rename_on_new = thread_title_editor.clone();
                 let rename_here = thread_title_editor.clone();
                 let current = selected_thread.get();
+                let checkout_root = open_checkout.root();
                 let saved_input = current
                     .as_ref()
                     .map(|turn| unsent_saved_drafts.editor(turn.id));
@@ -571,6 +577,53 @@ fn application_with_services(
                                 .collect::<Vec<_>>();
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let hydrate = hydrate_right_panel.clone();
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            let worktrees = worktree_choice.clone();
+                            // Once the worktree exists, the thread begins in it.
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            let start_apart = {
+                                let (chat, input, menus) =
+                                    (chat.clone(), input.clone(), menus.clone());
+                                let (error, saved) = (error.clone(), saved.clone());
+                                let (selected, hydrate) = (selected.clone(), hydrate.clone());
+                                let (project, active) = (root.clone(), active_project.clone());
+                                Rc::new(
+                                    move |made: Result<butler::worktrees::Worktree, String>,
+                                          text: &str,
+                                          images: Vec<PathBuf>| {
+                                        let kept = images.clone();
+                                        let begun = made.and_then(|made| {
+                                            chat.begin(
+                                                project.clone(),
+                                                Some(made.path),
+                                                text,
+                                                images,
+                                            )
+                                            .map_err(|error| error.to_string())
+                                        });
+                                        match begun {
+                                            Ok(turn) => {
+                                                input.clear();
+                                                menus.typed();
+                                                // Someone who moved on stays where they are.
+                                                if selected.get().is_none()
+                                                    && active.get().map(|row| row.root) == project
+                                                {
+                                                    hydrate(&turn);
+                                                    selected.set(Some(turn.clone()));
+                                                }
+                                                saved(turn);
+                                            }
+                                            Err(cause) => {
+                                                menus.pictures.restore(None, kept);
+                                                error.set(Some(format!(
+                                                    "Could not make the worktree: {cause}"
+                                                )));
+                                            }
+                                        }
+                                    },
+                                )
+                            };
                             move |opposite| {
                                 let text = input.text();
                                 let clear = || {
@@ -600,6 +653,24 @@ fn application_with_services(
                                 } else {
                                     text
                                 };
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                if current.is_none()
+                                    && let Some(root) =
+                                        root.as_ref().filter(|root| worktrees.wanted(root))
+                                {
+                                    if worktrees.making() {
+                                        menus.pictures.restore(owner, images);
+                                        return;
+                                    }
+                                    error.set(None);
+                                    let start = start_apart.clone();
+                                    let text = text.to_owned();
+                                    worktrees.start(
+                                        root.clone(),
+                                        Rc::new(move |made| start(made, &text, images.clone())),
+                                    );
+                                    return;
+                                }
                                 let kept = images.clone();
                                 // Feedback on a waiting approval declines it.
                                 if let Some(turn) = &current {
@@ -613,7 +684,7 @@ fn application_with_services(
                                 }
                                 let sent = match &current {
                                     Some(turn) => chat.send(turn, text, images, opposite),
-                                    None => chat.begin(root.clone(), text, images),
+                                    None => chat.begin(root.clone(), None, text, images),
                                 };
                                 match sent {
                                     Ok(turn) => {
@@ -640,7 +711,7 @@ fn application_with_services(
                             current.as_ref().map(|turn| turn.id),
                             &view,
                             &input,
-                            project.as_ref().map(|project| project.root.clone()),
+                            checkout_root.clone(),
                             Rc::new({
                                 let editor = saved_input.clone();
                                 move |text: &str| {
@@ -655,6 +726,7 @@ fn application_with_services(
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let strip = {
                         git_controls.poll(cx);
+                        worktree_choice.poll(cx);
                         let root = project
                             .as_ref()
                             .filter(|project| {
@@ -662,7 +734,7 @@ fn application_with_services(
                             })
                             .map(|project| project.root.as_path());
                         root.and_then(|root| branch_menu.poll(cx, Some(root)))
-                            .map(|branches| branches.strip())
+                            .map(|branches| branches.strip(&worktree_choice))
                     };
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let strip = None;
@@ -681,12 +753,9 @@ fn application_with_services(
                 let jump = message_jump
                     .get()
                     .filter(|jump| current.as_ref().is_some_and(|turn| turn.id == jump.thread));
-                let local_thread = current.as_ref().and_then(|turn| {
-                    let Workspace::Local(path) = &turn.workspace else {
-                        return None;
-                    };
-                    Some((turn.id, path))
-                });
+                let local_thread = current
+                    .as_ref()
+                    .and_then(|turn| Some((turn.id, turn.checkout()?)));
                 let details_mode = thread_details::mode_for_canvas(
                     viewport.width
                         - if show_sidebar {
@@ -711,7 +780,7 @@ fn application_with_services(
                     cx,
                     branch_lookup::visible_target(
                         current.as_ref(),
-                        project.as_ref().map(|project| project.root.as_path()),
+                        checkout_root.as_deref(),
                         details_open,
                     ),
                 );
@@ -719,23 +788,17 @@ fn application_with_services(
                 let open_review: Option<Rc<dyn Fn()>> = local_thread
                     .filter(|(_, path)| {
                         branch.is_some()
-                            && project
-                                .as_ref()
-                                .is_some_and(|project| &project.root == *path)
+                            && checkout_root.as_deref() == Some(*path)
                             && std::fs::symlink_metadata(path.join(".git"))
                                 .is_ok_and(|entry| entry.is_dir() || entry.is_file())
                     })
                     .map(|(thread, path)| {
-                        let path = path.clone();
+                        let path = path.to_owned();
                         let next = diff_panel.clone();
-                        let current = selected_thread.clone();
-                        let project = active_project.clone();
+                        let open_checkout = open_checkout.clone();
                         let visibility = details_visibility.clone();
                         let action: Rc<dyn Fn()> = Rc::new(move || {
-                            if current.get().is_some_and(|row| {
-                                row.id == thread && row.workspace == Workspace::Local(path.clone())
-                            }) && project.get().is_some_and(|row| row.root == path)
-                            {
+                            if open_checkout.shows(thread, &path) {
                                 if let Some(presentation) = presentation
                                     && presentation.mode == thread_details::Mode::Popover
                                 {
@@ -751,9 +814,7 @@ fn application_with_services(
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let changes = diff_panel.details_totals(
                     cx,
-                    local_thread
-                        .filter(|_| details_open && open_review.is_some())
-                        .map(|(thread, root)| (thread, root.as_path())),
+                    local_thread.filter(|_| details_open && open_review.is_some()),
                     local_thread.map_or(0, |(_, root)| {
                         files
                             .workspace_revision(root)
@@ -786,15 +847,10 @@ fn application_with_services(
                         let review = {
                             let target = target.clone();
                             let session = commit_session.clone();
-                            let selected = selected_thread.clone();
-                            let project = active_project.clone();
+                            let open_checkout = open_checkout.clone();
                             let visibility = details_visibility.clone();
                             Rc::new(move || {
-                                if !selected.get().is_some_and(|turn| {
-                                    turn.id == target.thread
-                                        && turn.workspace == Workspace::Local(target.root.clone())
-                                }) || !project.get().is_some_and(|row| row.root == target.root)
-                                {
+                                if !open_checkout.shows(target.thread, &target.root) {
                                     return;
                                 }
                                 if let Some(presentation) = presentation
@@ -823,12 +879,10 @@ fn application_with_services(
                     .filter(|(_, path)| {
                         details_open
                             && std::fs::symlink_metadata(path.join(".git")).is_err()
-                            && project
-                                .as_ref()
-                                .is_some_and(|project| &project.root == *path)
+                            && checkout_root.as_deref() == Some(*path)
                     })
                     .map(|(_, path)| {
-                        let (controls, path) = (git_controls.clone(), path.clone());
+                        let (controls, path) = (git_controls.clone(), path.to_owned());
                         let action: Rc<dyn Fn()> = Rc::new(move || controls.initialize(&path));
                         action
                     });
@@ -839,7 +893,7 @@ fn application_with_services(
                             |((thread, path), presentation)| thread_details::LocalDetails {
                                 thread,
                                 machine: device.clone(),
-                                path: path.clone(),
+                                path: path.to_owned(),
                                 presentation,
                                 inline_open: details_visibility.is_open(thread),
                                 popover_open: details_visibility.popover_open(presentation),
@@ -859,21 +913,15 @@ fn application_with_services(
                 // thread, not to whether the Details pane is currently shown.
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_diff_toggle(local_thread.and_then(|(thread, root)| {
-                    if !project
-                        .as_ref()
-                        .is_some_and(|project| project.root == *root)
-                    {
+                    if checkout_root.as_deref() != Some(root) {
                         return None;
                     }
-                    let root = root.clone();
+                    let root = root.to_owned();
                     let review = diff_panel.clone();
-                    let selected = selected_thread.clone();
-                    let active = active_project.clone();
+                    let open_checkout = open_checkout.clone();
                     let visibility = details_visibility.clone();
                     let action: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                        if !selected.get().is_some_and(|row| {
-                            row.id == thread && row.workspace == Workspace::Local(root.clone())
-                        }) || !active.get().is_some_and(|row| row.root == root)
+                        if !open_checkout.shows(thread, &root)
                             || !std::fs::symlink_metadata(root.join(".git"))
                                 .is_ok_and(|entry| entry.is_dir() || entry.is_file())
                         {
@@ -980,40 +1028,35 @@ fn application_with_services(
                     can_start_local.then(|| start_here.clone()),
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let right_control =
-                    project
-                        .as_ref()
-                        .zip(current.as_ref())
-                        .and_then(|(project, turn)| {
-                            (turn.workspace == Workspace::Local(project.root.clone())).then(|| {
-                                right_layout.control(
-                                    right_panel_layout::Scope {
-                                        root: project.root.clone(),
-                                        thread: turn.id,
-                                    },
-                                    viewport.width,
-                                    show_sidebar,
-                                )
-                            })
-                        });
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let file_panel = project.as_ref().and_then(|row| {
-                    files.panel_shell(
-                        &row.root,
-                        &row.title(),
-                        current.as_ref().map(|turn| turn.id),
+                let right_control = open_checkout.thread().map(|(thread, root)| {
+                    right_layout.control(
+                        right_panel_layout::Scope { root, thread },
                         viewport.width,
                         show_sidebar,
-                        saved_input.clone(),
-                        right_control.clone(),
                     )
                 });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel =
+                    project
+                        .as_ref()
+                        .zip(checkout_root.as_ref())
+                        .and_then(|(row, root)| {
+                            files.panel_shell(
+                                root,
+                                &row.title(),
+                                current.as_ref().map(|turn| turn.id),
+                                viewport.width,
+                                show_sidebar,
+                                saved_input.clone(),
+                                right_control.clone(),
+                            )
+                        });
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let file_panel = None;
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = {
                     use std::os::unix::ffi::OsStrExt;
-                    let registered = project.as_ref().map(|row| row.root.clone());
+                    let registered = checkout_root.clone();
                     let open_root = registered.clone();
                     let open_thread = current.as_ref().map(|turn| turn.id);
                     let open_files = files.clone();
@@ -1095,18 +1138,9 @@ fn application_with_services(
                     .is_some_and(|control| control.hidden());
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_toggle(right_control.clone().map(|control| {
-                    let project = active_project.clone();
-                    let selected = selected_thread.clone();
+                    let open_checkout = open_checkout.clone();
                     let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                        if !project
-                            .get()
-                            .is_some_and(|row| row.root == control.scope.root)
-                            || !selected.get().is_some_and(|turn| {
-                                turn.id == control.scope.thread
-                                    && turn.workspace
-                                        == Workspace::Local(control.scope.root.clone())
-                            })
-                        {
+                        if !open_checkout.shows(control.scope.thread, &control.scope.root) {
                             return false;
                         }
                         control.toggle_for_surfaces(has_right_surface);
@@ -1120,16 +1154,9 @@ fn application_with_services(
                         .as_ref()
                         .filter(|control| control.empty_open())?;
                     let scope = control.scope.clone();
-                    let project = active_project.clone();
-                    let selected = selected_thread.clone();
+                    let open_checkout = open_checkout.clone();
                     let intended = scope.clone();
-                    let current = move || {
-                        project.get().is_some_and(|row| row.root == intended.root)
-                            && selected.get().is_some_and(|turn| {
-                                turn.id == intended.thread
-                                    && turn.workspace == Workspace::Local(intended.root.clone())
-                            })
-                    };
+                    let current = move || open_checkout.shows(intended.thread, &intended.root);
                     let file_check = current.clone();
                     let file_scope = scope.clone();
                     let files = files.clone();
@@ -1197,14 +1224,9 @@ fn application_with_services(
                 });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_maximize(right_control.map(|control| {
-                    let project = active_project.clone();
-                    let selected = selected_thread.clone();
+                    let open_checkout = open_checkout.clone();
                     let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                        if !project.get().is_some_and(|p| p.root == control.scope.root)
-                            || !selected
-                                .get()
-                                .is_some_and(|turn| turn.id == control.scope.thread)
-                        {
+                        if !open_checkout.shows(control.scope.thread, &control.scope.root) {
                             return false;
                         }
                         control.toggle();
@@ -1213,20 +1235,16 @@ fn application_with_services(
                     run
                 }));
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                shell_keys.set_right_panel_close(project.as_ref().map(|project| {
-                    let expected_root = project.root.clone();
+                shell_keys.set_right_panel_close(checkout_root.clone().map(|expected_root| {
                     let current_thread = current.as_ref().map(|turn| turn.id);
-                    let active = active_project.clone();
+                    let open_checkout = open_checkout.clone();
                     let selected = selected_thread.clone();
                     let review = diff_panel.clone();
                     let file_views = files.clone();
                     let layout = right_layout.clone();
                     let close_terminal = terminals.clone();
                     let close: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                        if !active
-                            .get()
-                            .is_some_and(|project| project.root == expected_root)
-                        {
+                        if open_checkout.root().as_ref() != Some(&expected_root) {
                             return false;
                         }
                         let selection = selected.get();
@@ -1241,9 +1259,7 @@ fn application_with_services(
                         {
                             return false;
                         }
-                        if let Some(turn) = selection
-                            && turn.workspace == Workspace::Local(expected_root.clone())
-                        {
+                        if let Some(turn) = selection {
                             if close_terminal.request_close_active_tab(&right_panel_layout::Scope {
                                 root: expected_root.clone(),
                                 thread: turn.id,
@@ -1386,32 +1402,18 @@ fn application_with_services(
                 let hydrate_from_history = hydrate_right_panel.clone();
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let terminal_drawer = {
-                    let drawer_scope =
-                        current
-                            .as_ref()
-                            .zip(project.as_ref())
-                            .and_then(|(turn, project)| {
-                                (turn.workspace == Workspace::Local(project.root.clone())).then(
-                                    || right_panel_layout::Scope {
-                                        root: project.root.clone(),
-                                        thread: turn.id,
-                                    },
-                                )
-                            });
+                    let drawer_scope = open_checkout
+                        .thread()
+                        .map(|(thread, root)| right_panel_layout::Scope { root, thread });
                     shell_keys.set_drawer_scope(
                         drawer_terminals.clone(),
                         drawer_scope.clone(),
                         drawer_scope.as_ref().map(|scope| {
                             let drawer = drawer_terminals.clone();
                             let scope = scope.clone();
-                            let selected = selected_thread.clone();
-                            let project = active_project.clone();
+                            let open_checkout = open_checkout.clone();
                             let action: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                                if !selected.get().is_some_and(|turn| {
-                                    turn.id == scope.thread
-                                        && turn.workspace == Workspace::Local(scope.root.clone())
-                                }) || !project.get().is_some_and(|p| p.root == scope.root)
-                                {
+                                if !open_checkout.shows(scope.thread, &scope.root) {
                                     return false;
                                 }
                                 drawer.toggle_drawer(&scope).is_ok()
@@ -1689,7 +1691,7 @@ fn application_with_services(
             let begin_files = {
                 let state = files.clone();
                 let picker = picker.clone();
-                let root = active_root.clone();
+                let root = open_checkout.root();
                 let controls = root_palette.clone();
                 move |from_root, mode| {
                     if picker.get() == Picker::Files && state.mode() == mode {
@@ -2246,7 +2248,7 @@ fn application_with_services(
             );
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let desktop = if picker.get() == Picker::Files {
-                let current = active_root.clone();
+                let current = open_checkout.root();
                 let thread = file_thread;
                 let file_state = files.clone();
                 let selection = picker.clone();
@@ -2282,8 +2284,7 @@ fn application_with_services(
                 let dismiss = commit_session.clone();
                 let file_picker = files.clone();
                 let source = commit_target.clone();
-                let latest_thread = commit_selected_thread;
-                let latest_project = menu_active_project.clone();
+                let latest = commit_checkout;
                 let submit_session = commit_session.clone();
                 let submit_target = commit_target.clone();
                 let submit_controls = git_controls.clone();
@@ -2294,13 +2295,7 @@ fn application_with_services(
                     Rc::new(move |path| {
                         use std::os::unix::ffi::OsStrExt;
                         let Some(target) = &source else { return };
-                        if !latest_thread.get().is_some_and(|turn| {
-                            turn.id == target.thread
-                                && turn.workspace == Workspace::Local(target.root.clone())
-                        }) || !latest_project
-                            .get()
-                            .is_some_and(|row| row.root == target.root)
-                        {
+                        if !latest.shows(target.thread, &target.root) {
                             return;
                         }
                         file_picker.open_path(
@@ -2591,6 +2586,7 @@ mod offline_fixture {
                             prompt,
                             reply: "Offline test reply received.".into(),
                             follow_ups: vec![],
+                            worktree: None,
                         };
                         ThreadStore::new(state).save(&turn)?;
                         Ok::<_, io::Error>(turn)
@@ -3652,6 +3648,7 @@ mod ui_tests {
                     prompt: title.into(),
                     reply: format!("{title} reply"),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -3704,6 +3701,7 @@ mod ui_tests {
                     prompt: format!("{name} work"),
                     reply: format!("{name} reply"),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -3792,6 +3790,7 @@ mod ui_tests {
                     prompt: title.into(),
                     reply: reply.into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -3850,6 +3849,7 @@ mod ui_tests {
                 prompt: title.into(),
                 reply: "Initial reply".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             };
             store.save(&turn).unwrap();
             for exchange in follow_ups {
@@ -3933,6 +3933,7 @@ mod ui_tests {
                     prompt: prompt.into(),
                     reply: reply.into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -3985,6 +3986,7 @@ mod ui_tests {
             prompt: "Original saved question".into(),
             reply: "The saved response is unchanged.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&original).unwrap();
         let mut app =
@@ -4052,6 +4054,7 @@ mod ui_tests {
             prompt: "Needle first. needle twice.".into(),
             reply: "Café first.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&turn).unwrap();
         store
@@ -4189,6 +4192,7 @@ mod ui_tests {
             prompt: "Paragraph fixture".into(),
             reply: "First soft\ncontinuation.\n\nSecond paragraph.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         let store = ThreadStore::new(&state);
         store.save(&turn).unwrap();
@@ -4236,6 +4240,7 @@ mod ui_tests {
                     prompt: subject.into(),
                     reply: format!("{subject} reply"),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -4330,6 +4335,7 @@ mod ui_tests {
                 prompt: "Listed thread".into(),
                 reply: "A saved reply.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         Profile::new(&profile).complete_onboarding().unwrap();
@@ -4423,6 +4429,7 @@ mod ui_tests {
             prompt: title.into(),
             reply: "A saved reply.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         let first = make("First thread");
         let second = make("Second thread");
@@ -4543,6 +4550,7 @@ mod ui_tests {
             prompt: "An archive candidate".into(),
             reply: "This transcript stays intact.".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         let other = Conversation {
             id: uuid::Uuid::new_v4(),
@@ -4736,6 +4744,7 @@ mod ui_tests {
             prompt: "A needle".into(),
             reply: "The second needle".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&thread).unwrap();
         let mut app =
@@ -5046,6 +5055,7 @@ mod ui_tests {
                     prompt: "Review shortcut fixture".into(),
                     reply: "Local only".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
             let mut app = application_with_services(
@@ -5121,6 +5131,7 @@ mod ui_tests {
                 prompt: "Committed review fixture".into(),
                 reply: "Local only".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application_with_services(
@@ -5480,6 +5491,7 @@ mod ui_tests {
                 prompt: "Several diff rows".into(),
                 reply: "Review the two unchanged fixtures safely".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let saved = Profile::new(&state);
@@ -6041,6 +6053,7 @@ mod ui_tests {
             prompt: "Local review".into(),
             reply: String::new(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         typography::register();
         let mut app = Application::new({
@@ -6208,6 +6221,7 @@ mod ui_tests {
             prompt: "Branch details fixture".into(),
             reply: "Local only".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         let plain_thread = Conversation {
             id: uuid::Uuid::new_v4(),
@@ -6215,6 +6229,7 @@ mod ui_tests {
             prompt: "Other saved workspace".into(),
             reply: "Local only".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         let store = ThreadStore::new(&state);
         store.save(&plain_thread).unwrap();
@@ -6409,6 +6424,7 @@ mod ui_tests {
             prompt: "Saved scratch fixture".into(),
             reply: "Local only".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         let checkout = butler::scratch::ScratchWorkspaces::new(&state)
             .prepare(turn.id, "2026-11-24", &turn.prompt)
@@ -6484,6 +6500,7 @@ mod ui_tests {
                     prompt: prompt.into(),
                     reply: "The second needle".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -6638,6 +6655,7 @@ mod ui_tests {
                     prompt: prompt.into(),
                     reply: "An ordinary saved reply.".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -7115,6 +7133,7 @@ mod ui_tests {
             prompt: "Secondary integration notes".into(),
             reply: "Original secondary transcript.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&saved).unwrap();
         fs::write(first.root.join("sample.txt"), b"untouched").unwrap();
@@ -8076,6 +8095,7 @@ mod ui_tests {
                 prompt: "Right panel shortcut fixture".into(),
                 reply: "Keep this conversation.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application_with_services(
@@ -8149,6 +8169,7 @@ mod ui_tests {
                 prompt: "Review expands".into(),
                 reply: "Preserve this chat body.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application_with_services(
@@ -8248,6 +8269,7 @@ mod ui_tests {
                 prompt: "Painted launcher fixture".into(),
                 reply: "A saved chat beside the launcher.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -8444,6 +8466,7 @@ mod ui_tests {
                 prompt: "Launcher geometry fixture".into(),
                 reply: "Saved chat next to Files.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -9102,6 +9125,7 @@ mod ui_tests {
                 prompt: "Mixed review fixture".into(),
                 reply: "Saved chat next to the file.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let second_thread = uuid::Uuid::new_v4();
@@ -9112,6 +9136,7 @@ mod ui_tests {
                 prompt: "Independent review fixture".into(),
                 reply: "Independent saved conversation.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application_with_services(
@@ -9460,6 +9485,7 @@ mod ui_tests {
                     prompt: format!("{label} thread"),
                     reply: format!("{label} saved conversation."),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -9566,6 +9592,7 @@ mod ui_tests {
                 prompt: "Cold Files explorer".into(),
                 reply: "Saved conversation next to Files.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let viewport = Size::new(1280.0, 800.0);
@@ -9636,6 +9663,7 @@ mod ui_tests {
                     prompt: label.into(),
                     reply: format!("{label} saved conversation."),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -9709,6 +9737,7 @@ mod ui_tests {
                 prompt: "Drag fixture".into(),
                 reply: "Saved chat next to the tab strip.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -9998,6 +10027,7 @@ mod ui_tests {
                 prompt: "Mixed reorder persistence".into(),
                 reply: "Saved chat next to both files and review.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let viewport = Size::new(1280.0, 800.0);
@@ -10162,6 +10192,7 @@ mod ui_tests {
                 prompt: "Copy path fixture".into(),
                 reply: "Saved chat next to the file.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -10413,6 +10444,7 @@ mod ui_tests {
                     prompt: prompt.into(),
                     reply: "A saved thread.".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -10594,6 +10626,7 @@ mod ui_tests {
                 prompt: "Split terminal fixture".into(),
                 reply: "A saved thread.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -10791,6 +10824,7 @@ mod ui_tests {
                 prompt: "Terminal groups fixture".into(),
                 reply: "A saved thread.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -10940,6 +10974,7 @@ mod ui_tests {
                 prompt: "Terminal close preference fixture".into(),
                 reply: "A saved thread.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app =
@@ -11021,6 +11056,7 @@ mod ui_tests {
                 prompt: "Terminal history fixture".into(),
                 reply: "A saved thread.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -11258,6 +11294,7 @@ mod ui_tests {
                     prompt: name.into(),
                     reply: "A saved thread.".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
         }
@@ -11703,6 +11740,7 @@ mod ui_tests {
                 prompt: "Terminal named key fixture".into(),
                 reply: "A saved thread.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -11810,6 +11848,7 @@ mod ui_tests {
                 prompt: "Terminal paste fixture".into(),
                 reply: "A saved thread.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -11924,6 +11963,7 @@ mod ui_tests {
                     prompt: "Launcher fixture".into(),
                     reply: "Fresh saved chat.".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
             let mut app = application_with_services(
@@ -12055,6 +12095,7 @@ mod ui_tests {
                 prompt: "File expands".into(),
                 reply: "Preserve this other chat.".into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             })
             .unwrap();
         let mut app = application(Some(state), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -12375,6 +12416,7 @@ mod ui_tests {
             prompt: "Mention fixture".into(),
             reply: "A saved local reply.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&thread).unwrap();
         let mut app = application(
@@ -14495,6 +14537,7 @@ let preview_anchor = 73;
                 prompt: format!("Saved thread {}", index + 1),
                 reply: reply.into(),
                 follow_ups: Vec::new(),
+                worktree: None,
             };
             store.save(&saved).unwrap();
             let record = profile.join("threads").join(format!("{}.json", saved.id));
@@ -14576,6 +14619,7 @@ let preview_anchor = 73;
             prompt: "Release checklist".into(),
             reply: "Open the ordinary notes.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&saved).unwrap();
         let stored = store
@@ -14643,6 +14687,7 @@ let preview_anchor = 73;
             prompt: "Project planning".into(),
             reply: "This is the most recently used saved thread.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&saved).unwrap();
         let mut app =
@@ -14701,6 +14746,7 @@ let preview_anchor = 73;
             prompt: "Needle search route".into(),
             reply: "Needle appears again.".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         store.save(&saved).unwrap();
         let mut app =

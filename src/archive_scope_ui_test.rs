@@ -22,6 +22,7 @@ fn archive_scope_selects_registered_projects_and_the_local_environment() {
                 prompt: prompt.into(),
                 reply: "Keep this snapshot unchanged".into(),
                 follow_ups: vec![],
+                worktree: None,
             };
             store.save(&data).unwrap();
             store
@@ -168,6 +169,7 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
         prompt: "Archive delete target".into(),
         reply: "Local-only fixture".into(),
         follow_ups: vec![],
+        worktree: None,
     };
     let other = Conversation {
         id: uuid::Uuid::new_v4(),
@@ -665,6 +667,7 @@ fn archive_unarchive_waits_on_one_row_without_blocking_other_archive_actions() {
         prompt: "Busy archive entry".into(),
         reply: "Independent archived transcript".into(),
         follow_ups: vec![],
+        worktree: None,
     };
     let free = Conversation {
         id: uuid::Uuid::new_v4(),

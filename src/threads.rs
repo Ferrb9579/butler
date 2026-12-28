@@ -26,6 +26,20 @@ pub struct Conversation {
     pub reply: String,
     #[serde(default)]
     pub follow_ups: Vec<Exchange>,
+    /// A folder of the thread's own, in place of the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<PathBuf>,
+}
+
+impl Conversation {
+    /// Where a project's thread works. Scratch threads have a folder that
+    /// only the store can find.
+    pub fn checkout(&self) -> Option<&Path> {
+        match &self.workspace {
+            Workspace::Scratch => None,
+            Workspace::Local(root) => Some(self.worktree.as_deref().unwrap_or(root)),
+        }
+    }
 }
 
 // Both record versions retain [version, { conversation fields ... }]. An
@@ -411,6 +425,35 @@ impl ThreadStore {
         Ok(stored.conversation)
     }
 
+    /// Whether any saved thread, archived or not, works in this folder.
+    pub fn uses_worktree(&self, path: &Path) -> io::Result<bool> {
+        for (_, id) in self.listed_records()? {
+            match self.load_record(id) {
+                Ok(Some(stored)) if stored.conversation.worktree.as_deref() == Some(path) => {
+                    return Ok(true);
+                }
+                Ok(_) => {}
+                // It could be this one, so its folder is kept.
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(true),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Point a thread back at its project after its worktree is gone.
+    pub fn leave_worktree(&self, id: Uuid) -> io::Result<()> {
+        let _lock = self.lock(id)?;
+        let Some(mut stored) = self.load_record(id)? else {
+            return Ok(());
+        };
+        if stored.conversation.worktree.take().is_none() {
+            return Ok(());
+        }
+        let modified = fs::metadata(self.record(id))?.modified()?;
+        self.write_preserving_modified(&stored, Some(modified))
+    }
+
     /// Store the answer once its turn ends. An exchange is saved before the
     /// agent replies, so a crash cannot lose the message that was sent.
     pub fn set_reply(&self, id: Uuid, exchange: usize, reply: &str) -> io::Result<Conversation> {
@@ -701,7 +744,8 @@ impl ThreadStore {
                         "No scratch folder for this thread.",
                     )
                 }),
-            Workspace::Local(path) => {
+            Workspace::Local(project) => {
+                let path = turn.worktree.as_ref().unwrap_or(project);
                 if path.canonicalize()? != *path || !path.is_dir() {
                     Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -786,6 +830,7 @@ mod tests {
             prompt: "Archived fixture".into(),
             reply: "Keep this reply verbatim.".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         store.save(&thread).unwrap();
         store
@@ -858,6 +903,7 @@ mod tests {
             prompt: "Private fixture prompt".into(),
             reply: "Private fixture reply".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         let other = Conversation {
             id: Uuid::new_v4(),
@@ -917,6 +963,7 @@ mod tests {
             prompt: "Keep source history".into(),
             reply: "Keep exact bytes".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         store.save(&original).unwrap();
         let before = fs::read(store.record(original.id)).unwrap();
@@ -1012,6 +1059,7 @@ mod tests {
                     prompt: title.into(),
                     reply: "Fixture reply".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
             File::options()
@@ -1055,6 +1103,7 @@ mod tests {
             prompt: "Quoted: «bonjour»\nSecond line".into(),
             reply: "Offline result".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         assert!(store.save(&turn).is_err()); // draft has not claimed a directory
         assert_eq!(store.load(turn.id).unwrap(), None);
@@ -1223,6 +1272,7 @@ mod tests {
             prompt: "Original".into(),
             reply: "Original reply".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         store.save(&original).unwrap();
         let step = Exchange {
@@ -1256,6 +1306,7 @@ mod tests {
             prompt: "First".into(),
             reply: "Second".into(),
             follow_ups: vec![],
+            worktree: None,
         };
         store.save(&turn).unwrap();
         assert!(store.history(&Workspace::Scratch).unwrap().is_empty());

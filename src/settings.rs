@@ -110,6 +110,15 @@ choice!(NotificationMode {
     Notifications => "Notifications",
 });
 
+choice!(
+    /// Where a new thread of a Git project works.
+    ThreadPlace {
+        #[default]
+        Checkout => "Current checkout",
+        Worktree => "New worktree",
+    }
+);
+
 fn yes() -> bool {
     true
 }
@@ -128,6 +137,13 @@ pub struct Settings {
     pub follow_up_behavior: FollowUpBehavior,
     pub tool_call_visibility: ToolCallVisibility,
     pub notification_mode: NotificationMode,
+    pub new_thread_place: ThreadPlace,
+    /// Holds new worktrees. Empty means a folder beside Butler's own data.
+    pub worktree_location: String,
+    #[serde(default = "yes")]
+    pub worktrees_from_remote: bool,
+    pub branch_prefix: String,
+    pub delete_unused_worktrees: bool,
     /// The model and access controls last used, for new threads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer: Option<TurnOptions>,
@@ -148,6 +164,11 @@ impl Default for Settings {
             follow_up_behavior: FollowUpBehavior::default(),
             tool_call_visibility: ToolCallVisibility::default(),
             notification_mode: NotificationMode::default(),
+            new_thread_place: ThreadPlace::default(),
+            worktree_location: String::new(),
+            worktrees_from_remote: true,
+            branch_prefix: "butler".into(),
+            delete_unused_worktrees: false,
             composer: None,
             provider_binaries: BTreeMap::new(),
             unknown: BTreeMap::new(),

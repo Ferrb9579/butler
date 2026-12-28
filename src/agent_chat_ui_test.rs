@@ -16,7 +16,7 @@ impl AgentWindow {
         let folder = Fixture::new();
         let state = folder.0.join("profile");
         let program = folder.0.join("fake-agent");
-        fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}'\nif [ \"$1\" = -p ]; then case \"$*\" in *'{{\"title\"'*) cat title; exit;; esac; fi\n{script}", folder.0.display())).unwrap();
+        fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\nplace=$PWD\ncd '{}'\nif [ \"$1\" = -p ]; then case \"$*\" in *'{{\"title\"'*) cat title; exit;; esac; fi\n{script}", folder.0.display())).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let profile = Profile::new(&state);
         profile.complete_onboarding().unwrap();
@@ -396,6 +396,7 @@ echo '{"structured_output":{"subject":"Greet the reader","body":""}}'
             prompt: "Say hello".into(),
             reply: "Done".into(),
             follow_ups: Vec::new(),
+            worktree: None,
         })
         .unwrap();
     window.reopen();
@@ -445,4 +446,85 @@ fn a_new_thread_gets_a_short_title_unless_it_was_named_first() {
     store.rename(saved.id, &Workspace::Scratch, "Mine").unwrap();
     store.suggest_title(saved.id, &Workspace::Scratch, "Not mine").unwrap();
     assert_eq!(store.history(&Workspace::Scratch).unwrap()[0].title, "Mine");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_thread_works_in_its_own_worktree_and_takes_it_along_when_deleted() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"echo "$place" > place
+read open
+read turn
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Done here."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+read forever
+"##,
+    );
+    let answer = r#"{"structured_output":{"title":"Queue Shutdown Failure"}}"#;
+    fs::write(window._folder.0.join("title"), answer).unwrap();
+    let root = window._folder.0.join("work");
+    fs::create_dir(&root).unwrap();
+    let git = |folder: &Path, words: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.com"])
+            .args(words)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let root = LocalProjects::new(&window.state).open(&root).unwrap().root;
+    window.reopen();
+    window.wait_for("Branch: main");
+    window.act(|sim| {
+        sim.click("Workspace: Current checkout").unwrap();
+        sim.click("New worktree").unwrap();
+    });
+    window.wait_for("Branch: From main");
+    window.send("Message New thread", "Why does the queue stop?");
+    window.wait_for("Done here.");
+
+    let store = ThreadStore::new(&window.state);
+    let workspace = Workspace::Local(root.clone());
+    let id = store.history(&workspace).unwrap()[0].id;
+    let tree = store.load(id).unwrap().unwrap().worktree.expect("a worktree");
+    assert!(tree.starts_with(window.state.canonicalize().unwrap().join("worktrees/work")));
+    assert_eq!(
+        fs::read_to_string(window._folder.0.join("place")).unwrap().trim(),
+        tree.to_str().unwrap(),
+        "the agent runs there"
+    );
+    window.wait_for("Branch: butler/queue-shutdown-failure");
+    assert_eq!(git(&root, &["branch", "--show-current"]), "main");
+
+    // Its folder goes with it only when that is turned on.
+    window.act(|sim| {
+        sim.click("Settings").unwrap();
+        sim.click("Worktrees").unwrap();
+        sim.click("Delete worktrees with deleted threads").unwrap();
+        sim.click("Back to workspace").unwrap();
+    });
+    store.set_archived(id, &workspace, true).unwrap();
+    window.reopen();
+    window.act(|sim| {
+        sim.click("Settings").unwrap();
+        sim.move_mouse_to(Offset::new(135.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 320.0)).unwrap();
+        sim.focus("Archive").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait("the archive", |labels| labels.iter().any(|label| label.starts_with("Delete ")));
+    window.act(|sim| {
+        sim.click("Delete Queue Shutdown Failure").unwrap();
+    });
+    window.wait_for("Confirm");
+    window.act(|sim| {
+        sim.click("Confirm").unwrap();
+    });
+    window.wait("the folder is gone", |_| !tree.exists());
+    assert!(git(&root, &["branch"]).contains("butler/queue-shutdown-failure"));
 }

@@ -100,6 +100,7 @@ mod tests {
                     prompt: prompt.into(),
                     reply: "Fixture response".into(),
                     follow_ups: Vec::new(),
+                    worktree: None,
                 })
                 .unwrap();
             Entry {

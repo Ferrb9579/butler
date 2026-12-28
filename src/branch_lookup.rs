@@ -1,5 +1,5 @@
 //! One bounded branch lookup at a time for the currently visible details row.
-use butler::threads::{Conversation, Workspace};
+use butler::threads::Conversation;
 use incular::{prelude::Signal, runtime::BuildContext};
 use std::{
     cell::RefCell,
@@ -17,10 +17,8 @@ pub fn visible_target<'a>(
         return None;
     }
     let selected = selected?;
-    let Workspace::Local(root) = &selected.workspace else {
-        return None;
-    };
-    (registered == Some(root.as_path())).then_some((selected.id, root.as_path()))
+    let root = selected.checkout()?;
+    (registered == Some(root)).then_some((selected.id, root))
 }
 
 type Target = (Uuid, PathBuf);
@@ -109,6 +107,7 @@ impl Lookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::threads::Workspace;
 
     #[test]
     fn only_an_open_saved_local_thread_in_the_registered_project_can_probe() {
@@ -119,6 +118,7 @@ mod tests {
             prompt: String::new(),
             reply: String::new(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         assert_eq!(visible_target(Some(&thread), Some(registered), true), None);
         thread.workspace = Workspace::Local(registered.to_owned());

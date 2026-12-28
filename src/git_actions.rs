@@ -104,6 +104,10 @@ impl Runner {
         })
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Runs on a background thread. `progress` gets the line to show.
     pub fn run(&self, request: &Request, progress: &dyn Fn(&str)) -> Result<Outcome, ActionError> {
         if request.action == Action::Pull {
@@ -411,13 +415,17 @@ impl Runner {
         self.git(["init"]).map(drop)
     }
 
-    fn branch(&self) -> Option<String> {
+    pub fn current_branch(&self) -> Option<String> {
+        self.branch()
+    }
+
+    pub(crate) fn branch(&self) -> Option<String> {
         self.git(["symbolic-ref", "--quiet", "--short", "HEAD"])
             .ok()
             .filter(|name| !name.is_empty())
     }
 
-    fn branches(&self) -> Result<Vec<String>, ActionError> {
+    pub(crate) fn branches(&self) -> Result<Vec<String>, ActionError> {
         Ok(self
             .git(["for-each-ref", "--format=%(refname:short)", "refs/heads"])?
             .lines()

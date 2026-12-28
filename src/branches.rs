@@ -12,6 +12,8 @@ pub struct Branch {
     pub remote: Option<String>,
     pub current: bool,
     pub default: bool,
+    /// A remote has a branch of the same name.
+    pub tracked: bool,
     /// Another folder that has it checked out.
     pub elsewhere: Option<PathBuf>,
 }
@@ -100,6 +102,13 @@ impl Runner {
                     remote: None,
                     current: current.as_deref() == Some(name),
                     default: is_default(name),
+                    tracked: listed.lines().any(|line| {
+                        line.split('\t').next().is_some_and(|full| {
+                            remotes
+                                .lines()
+                                .any(|remote| full == format!("refs/remotes/{remote}/{name}"))
+                        })
+                    }),
                     elsewhere: elsewhere
                         .iter()
                         .find(|(other, _)| other == name)
@@ -116,6 +125,7 @@ impl Runner {
                     remote: Some(remote.into()),
                     current: false,
                     default: false,
+                    tracked: false,
                     elsewhere: None,
                 });
             }

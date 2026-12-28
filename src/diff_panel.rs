@@ -20,7 +20,7 @@ use butler::{
     review_index::WorktreeSummary,
     review_patch::{DiffLayout, parse_file_patch},
     review_search::{InvalidQuery, Query as ReviewQuery},
-    threads::{Conversation, Workspace},
+    threads::Conversation,
     workspace_branch::{
         CommitDiff, ComparisonRefs, GitActionFacts, ReviewCommitList, WorkingReview, WorkingScope,
         commit_file_patch, commit_file_patch_with_context, comparison_refs, git_action_facts,
@@ -1539,12 +1539,12 @@ impl Pane {
         mixed_title: Option<Widget>,
     ) -> Option<Widget> {
         let owner = root.zip(thread).and_then(|(root, thread)| {
-            (thread.workspace == Workspace::Local(root.to_owned())
-                && self.owns_visible_diff(thread.id, root))
-            .then(|| Owner {
-                thread: thread.id,
-                root: root.to_owned(),
-            })
+            (thread.checkout() == Some(root) && self.owns_visible_diff(thread.id, root)).then(
+                || Owner {
+                    thread: thread.id,
+                    root: root.to_owned(),
+                },
+            )
         });
         self.mounted_owner.replace(owner.clone());
         let options = self.selection.get();

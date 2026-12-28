@@ -58,3 +58,4 @@ pub mod terminal_view;
 pub mod terminal_worker;
 pub mod threads;
 pub mod workspace_branch;
+pub mod worktrees;

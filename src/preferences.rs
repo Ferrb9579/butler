@@ -14,12 +14,20 @@ use butler::{
     profile::Profile,
     settings::{Choice, ColorScheme, Settings},
 };
-use incular::{prelude::*, widgets::MenuController};
+use incular::{
+    gestures::GestureCallbacks,
+    prelude::*,
+    widgets::{GestureDetector, MenuController},
+};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 fn ink_color() -> Color {
     crate::theme::rgba(24, 24, 27, 255)
 }
+
+/// The settings that are typed keep their fields while the app runs.
+const LOCATION: &str = "Worktree location";
+const PREFIX: &str = "Branch prefix";
 
 #[derive(Clone)]
 pub struct Preferences {
@@ -27,6 +35,7 @@ pub struct Preferences {
     current: Signal<Rc<Settings>>,
     error: Signal<Option<String>>,
     menus: Rc<RefCell<HashMap<&'static str, MenuController>>>,
+    fields: Rc<HashMap<&'static str, TextEditingController>>,
 }
 
 impl Preferences {
@@ -40,11 +49,21 @@ impl Preferences {
             }
             None => Settings::default(),
         };
+        let field = |title, text: &str| {
+            let input = TextEditingController::new();
+            input.set_text(text);
+            (title, input)
+        };
+        let fields = HashMap::from([
+            field(LOCATION, &current.worktree_location),
+            field(PREFIX, &current.branch_prefix),
+        ]);
         Self {
             profile,
             current: Signal::new(Rc::new(current)),
             error: Signal::new(error),
             menus: Rc::default(),
+            fields: Rc::new(fields),
         }
     }
 
@@ -155,6 +174,61 @@ impl Preferences {
         )
     }
 
+    pub fn new_threads(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![(
+                "New threads",
+                vec![self.select(
+                    "Workspace",
+                    "Where new threads start. A new worktree keeps the thread's changes in a folder and branch of its own.",
+                    |settings| &mut settings.new_thread_place,
+                )],
+            )],
+        )
+    }
+
+    pub fn worktrees(&self, compact: bool) -> Widget {
+        self.page(
+            compact,
+            vec![
+                (
+                    "Creation",
+                    vec![
+                        self.text(
+                            LOCATION,
+                            "Folder where new worktrees are created, on any drive, such as ~/worktrees. Existing worktrees stay where they are. Leave empty to use Butler's own folder.",
+                            "Butler's own folder",
+                            |settings| &mut settings.worktree_location,
+                        ),
+                        self.switch(
+                            "Start from remote",
+                            "Uses the latest commit of the base branch's remote branch. Uses your local branch if that remote branch is missing.",
+                            |settings| &mut settings.worktrees_from_remote,
+                        ),
+                    ],
+                ),
+                (
+                    "Branches",
+                    vec![self.text(
+                        PREFIX,
+                        "For example, butler or butler/ produces butler/add-search. Leave empty for no prefix.",
+                        "No prefix",
+                        |settings| &mut settings.branch_prefix,
+                    )],
+                ),
+                (
+                    "Cleanup",
+                    vec![self.switch(
+                        "Delete worktrees with deleted threads",
+                        "Remove unused worktrees when archived threads are deleted. Worktrees with local changes are kept.",
+                        |settings| &mut settings.delete_unused_worktrees,
+                    )],
+                ),
+            ],
+        )
+    }
+
     pub fn notifications(&self, compact: bool) -> Widget {
         self.page(
             compact,
@@ -232,6 +306,68 @@ impl Preferences {
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
+    }
+
+    /// Saved when the field loses focus or on Enter.
+    fn text(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        placeholder: &'static str,
+        field: fn(&mut Settings) -> &mut String,
+    ) -> SettingsRow {
+        let input = self.fields[title].clone();
+        let commit: Rc<dyn Fn()> = {
+            let (preferences, input) = (self.clone(), input.clone());
+            Rc::new(move || {
+                let typed = input.text().trim().to_owned();
+                if *field(&mut (*preferences.get()).clone()) != typed {
+                    preferences.update(|settings| *field(settings) = typed);
+                }
+            })
+        };
+        let entered = commit.clone();
+        let editor = EditableText::new(input.clone())
+            .placeholder(placeholder)
+            .placeholder_color(muted_color())
+            .size(Size::new(0.0, 30.0))
+            .content_padding(EdgeInsets::symmetric(10.0, 0.0))
+            .style(typography::interface().font_size(14.0).color(ink_color()))
+            .on_editing_complete(move || entered());
+        let control = GestureDetector::new(
+            Container::new()
+                .width(232.0)
+                .height(30.0)
+                .decoration(
+                    BoxDecoration::new()
+                        .border(Border::new(1.0, rule_color()))
+                        .border_radius(BorderRadius::circular(8.0)),
+                )
+                .child(editor),
+        )
+        .callbacks(GestureCallbacks {
+            on_focus_within: Some(Rc::new(move |focused| {
+                if !focused {
+                    commit();
+                }
+            })),
+            ..GestureCallbacks::default()
+        });
+        let standard = field(&mut Settings::default()).clone();
+        let changed = *field(&mut (*self.get()).clone()) != standard;
+        let preferences = self.clone();
+        SettingsRow {
+            title,
+            description,
+            reset: changed.then(|| {
+                let reset: Rc<dyn Fn()> = Rc::new(move || {
+                    input.set_text(standard.clone());
+                    preferences.update(|settings| *field(settings) = standard.clone());
+                });
+                reset
+            }),
+            control: control.into(),
+        }
     }
 
     fn row<T: PartialEq + Copy + 'static>(

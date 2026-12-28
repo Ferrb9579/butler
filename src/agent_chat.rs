@@ -12,6 +12,7 @@ use butler::{
         store::{AgentStore, AgentThread},
         writer::Writer,
     },
+    git_actions::Runner,
     profile::Provider,
     scratch::ScratchWorkspaces,
     settings::{FollowUpBehavior, NotificationMode},
@@ -428,6 +429,7 @@ impl Chat {
     pub fn begin(
         &self,
         project: Option<PathBuf>,
+        worktree: Option<PathBuf>,
         text: &str,
         images: Vec<PathBuf>,
     ) -> io::Result<Conversation> {
@@ -447,6 +449,7 @@ impl Chat {
             prompt: text.to_owned(),
             reply: String::new(),
             follow_ups: Vec::new(),
+            worktree,
         };
         ThreadStore::new(state).save(&conversation)?;
         let record = AgentThread::new(self.draft_options(), 0);
@@ -487,9 +490,18 @@ impl Chat {
             Workspace::Scratch => None,
         };
         let (send, conversation) = (self.0.titles.0.clone(), conversation.clone());
+        let branch = conversation.worktree.as_ref().and_then(|_| {
+            let git = Runner::new(&programs.tools(), &folder, None).ok()?;
+            Some((git, self.0.preferences.get().branch_prefix.clone()))
+        });
         std::thread::spawn(move || {
             match writer.thread_title(&folder, &conversation.prompt, project.as_deref()) {
                 Ok(title) => {
+                    if let Some((git, prefix)) = &branch
+                        && let Err(error) = git.name_worktree_branch(prefix, &title)
+                    {
+                        eprintln!("Butler: could not name the branch: {error}");
+                    }
                     let _ = send.send_blocking((conversation, title));
                 }
                 Err(error) => eprintln!("Butler: could not name the thread: {error}"),

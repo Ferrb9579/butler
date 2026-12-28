@@ -1,7 +1,7 @@
 //! Off-thread committed diff data for the native pane. A completion can
 //! never display under a different thread, repository, scope or refresh.
 use butler::diff_selection::DiffSelection;
-use butler::threads::{Conversation, Workspace};
+use butler::threads::Conversation;
 use butler::workspace_branch::{CommitDiff, commit_diff};
 use incular::{prelude::Signal, runtime::BuildContext};
 use std::{
@@ -32,10 +32,8 @@ pub fn committed_target(
         return None;
     }
     let thread = selected?;
-    let Workspace::Local(root) = &thread.workspace else {
-        return None;
-    };
-    if registered != Some(root.as_path()) {
+    let root = thread.checkout()?;
+    if registered != Some(root) {
         return None;
     }
     let DiffSelection::Commit { sha, .. } = scope else {
@@ -43,7 +41,7 @@ pub fn committed_target(
     };
     Some(Target {
         thread: thread.id,
-        root: root.clone(),
+        root: root.to_owned(),
         sha: sha.clone(),
         ignore_whitespace,
         request,
@@ -132,6 +130,7 @@ impl CommitLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::threads::Workspace;
 
     #[test]
     fn scopes_and_stale_replies_are_isolated_when_the_same_tab_reopens() {
@@ -143,6 +142,7 @@ mod tests {
             prompt: String::new(),
             reply: String::new(),
             follow_ups: Vec::new(),
+            worktree: None,
         };
         let scope = DiffSelection::Commit {
             sha: "a".repeat(40),
