@@ -772,3 +772,16 @@ esac
     window.wait_for("Message New thread");
     crate::provider_programs::TEST_TOOLS.set(None);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_usage_page_opens_beside_settings_and_goes_back() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.act(|sim| sim.click("Usage").unwrap());
+    window.wait_for("No activity in this window.");
+    window.act(|sim| sim.click("7 days").unwrap());
+    window.wait_for("Usage period: 7 days");
+    window.act(|sim| sim.click("Back to threads").unwrap());
+    window.wait_for("Message New thread");
+}

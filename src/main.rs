@@ -101,6 +101,7 @@ mod thread_title;
 mod trail;
 mod typography;
 mod ui;
+mod usage_page;
 mod welcome;
 mod workspace;
 mod worktree_choice;
@@ -140,6 +141,7 @@ type CloneTransport = fn(&str, &CloneWorkspace) -> std::io::Result<()>;
 enum SidePage {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     PullRequests,
+    Usage,
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +276,11 @@ fn application_with_services(
         .with_keybindings(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measured_drawer_thread = Cell::new(None);
+    let usage_page = usage_page::UsagePage::new(if cfg!(test) {
+        butler::usage::Places::default()
+    } else {
+        butler::usage::Places::of_user()
+    });
     // The page that is open in place of a thread. Choosing a thread leaves it.
     let side_page = Signal::new(None::<(SidePage, Option<uuid::Uuid>)>);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1738,6 +1745,7 @@ fn application_with_services(
                     pages: vec![
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         page_button("Pull requests", "git-pull-request", SidePage::PullRequests),
+                        page_button("Usage", "chart-no-axes-column", SidePage::Usage),
                     ],
                     leave: open_page.map(|_| {
                         let side_page = side_page.clone();
@@ -1754,6 +1762,7 @@ fn application_with_services(
                         if show_sidebar { 16.0 } else { 52.0 },
                         &clipboard_for_rows,
                     ),
+                    SidePage::Usage => usage_page.view(cx, if show_sidebar { 16.0 } else { 52.0 }),
                 });
                 let run_command: Rc<dyn Fn(Command) -> bool> = {
                     let order = shown_threads.order(&history);

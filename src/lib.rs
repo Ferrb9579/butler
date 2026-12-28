@@ -59,5 +59,6 @@ pub mod terminal_view;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod terminal_worker;
 pub mod threads;
+pub mod usage;
 pub mod workspace_branch;
 pub mod worktrees;
