@@ -190,6 +190,21 @@ impl ThreadStore {
     /// transcript. The title shares the record transaction and lock used by
     /// append, so concurrent message writes cannot discard the rename.
     pub fn rename(&self, id: Uuid, workspace: &Workspace, title: &str) -> io::Result<()> {
+        self.set_title(id, workspace, title, true)
+    }
+
+    /// Give a thread a generated title, unless it was named meanwhile.
+    pub fn suggest_title(&self, id: Uuid, workspace: &Workspace, title: &str) -> io::Result<()> {
+        self.set_title(id, workspace, title, false)
+    }
+
+    fn set_title(
+        &self,
+        id: Uuid,
+        workspace: &Workspace,
+        title: &str,
+        replace: bool,
+    ) -> io::Result<()> {
         let title = trim_title(title);
         if title.is_empty() {
             return Err(io::Error::new(
@@ -208,7 +223,7 @@ impl ThreadStore {
                 )
             })?;
         self.workspace_directory(&stored.conversation)?;
-        if stored.display_title() == title {
+        if stored.display_title() == title || !replace && stored.title.is_some() {
             return Ok(());
         }
         stored.title = Some(title.to_owned());

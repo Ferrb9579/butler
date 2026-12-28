@@ -16,7 +16,7 @@ impl AgentWindow {
         let folder = Fixture::new();
         let state = folder.0.join("profile");
         let program = folder.0.join("fake-agent");
-        fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}'\n{script}", folder.0.display())).unwrap();
+        fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\ncd '{}'\nif [ \"$1\" = -p ]; then case \"$*\" in *'{{\"title\"'*) cat title; exit;; esac; fi\n{script}", folder.0.display())).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let profile = Profile::new(&state);
         profile.complete_onboarding().unwrap();
@@ -419,4 +419,21 @@ echo '{"structured_output":{"subject":"Greet the reader","body":""}}'
     window.wait_for("Switched to main");
     window.wait_for("Branch: main");
     assert_eq!(git(&["branch", "--show-current"]), "main");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_thread_gets_a_short_title_unless_it_was_named_first() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    let answer = r#"{"structured_output":{"title":"Queue Shutdown Failure"}}"#;
+    fs::write(window._folder.0.join("title"), answer).unwrap();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    window.send("Message New thread", "please look at why the queue never ever stops");
+    window.wait_for("Open thread: Queue Shutdown Failure");
+    let saved = window.conversation();
+    let store = ThreadStore::new(&window.state);
+    store.rename(saved.id, &Workspace::Scratch, "Mine").unwrap();
+    store.suggest_title(saved.id, &Workspace::Scratch, "Not mine").unwrap();
+    assert_eq!(store.history(&Workspace::Scratch).unwrap()[0].title, "Mine");
 }

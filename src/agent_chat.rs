@@ -10,6 +10,7 @@ use butler::{
         catalog,
         program::Programs,
         store::{AgentStore, AgentThread},
+        writer::Writer,
     },
     profile::Provider,
     scratch::ScratchWorkspaces,
@@ -112,6 +113,8 @@ pub struct ThreadView {
     pub locked: bool,
 }
 
+/// A generated title for a new conversation.
+type Title = (Conversation, String);
 type Saved = Rc<dyn Fn(Conversation)>;
 
 struct Inner {
@@ -126,6 +129,8 @@ struct Inner {
     send: async_channel::Sender<(Tag, AgentEvent)>,
     receive: async_channel::Receiver<(Tag, AgentEvent)>,
     listening: Cell<bool>,
+    titles: (async_channel::Sender<Title>, async_channel::Receiver<Title>),
+    awaiting_title: Cell<bool>,
     ticking: Cell<bool>,
     revision: Signal<u64>,
     open_thread: Cell<Option<Uuid>>,
@@ -155,6 +160,8 @@ impl Chat {
             send,
             receive,
             listening: Cell::new(false),
+            titles: async_channel::unbounded(),
+            awaiting_title: Cell::new(false),
             ticking: Cell::new(false),
             revision: Signal::new(0),
             open_thread: Cell::new(None),
@@ -214,6 +221,16 @@ impl Chat {
                     chat.changed();
                 },
             );
+        }
+        if !self.0.awaiting_title.replace(true) {
+            let (receive, chat) = (self.0.titles.1.clone(), self.clone());
+            cx.spawn_into(async move { receive.recv().await.ok() }, move |title, _| {
+                chat.0.awaiting_title.set(false);
+                if let Ok(Some(title)) = title {
+                    chat.name(title);
+                }
+                chat.changed();
+            });
         }
         let running = open.is_some_and(|id| self.running(id));
         if running && !self.0.ticking.replace(true) {
@@ -434,8 +451,67 @@ impl Chat {
         ThreadStore::new(state).save(&conversation)?;
         let record = AgentThread::new(self.draft_options(), 0);
         self.0.live.borrow_mut().insert(id, Live::new(record));
+        self.write_title(&conversation);
         self.start_turn(&conversation, self.request(id, text, images));
         Ok(conversation)
+    }
+
+    /// Ask a small model for a title in the background. Until it answers, and
+    /// if it cannot, the thread is named after its first message.
+    fn write_title(&self, conversation: &Conversation) {
+        let programs = &self.0.programs;
+        let mut candidates = self.available();
+        let own = self.draft_options().model.provider;
+        candidates.sort_by_key(|provider| *provider != own);
+        let writer = Writer::choose(
+            programs.programs(),
+            candidates
+                .into_iter()
+                .map(|provider| (provider, programs.chosen(provider))),
+        );
+        let folder = self
+            .0
+            .state
+            .as_ref()
+            .and_then(|state| ThreadStore::new(state).workspace_directory(conversation).ok());
+        let (Some(writer), Some(folder)) = (writer, folder) else {
+            return;
+        };
+        if conversation.prompt.trim().is_empty() {
+            return;
+        }
+        let project = match &conversation.workspace {
+            Workspace::Local(root) => root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            Workspace::Scratch => None,
+        };
+        let (send, conversation) = (self.0.titles.0.clone(), conversation.clone());
+        std::thread::spawn(move || {
+            match writer.thread_title(&folder, &conversation.prompt, project.as_deref()) {
+                Ok(title) => {
+                    let _ = send.send_blocking((conversation, title));
+                }
+                Err(error) => eprintln!("Butler: could not name the thread: {error}"),
+            }
+        });
+    }
+
+    fn name(&self, (conversation, title): Title) {
+        let Some(state) = &self.0.state else { return };
+        let store = ThreadStore::new(state);
+        let named = store
+            .suggest_title(conversation.id, &conversation.workspace, &title)
+            .and_then(|()| store.load_active(conversation.id));
+        match named {
+            Ok(Some(conversation)) => {
+                if let Some(saved) = self.0.saved.borrow().clone() {
+                    saved(conversation);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("Butler: could not name the thread: {error}"),
+        }
     }
 
     /// Add a message to a saved conversation. While the agent is working,
