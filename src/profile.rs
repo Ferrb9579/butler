@@ -1008,7 +1008,8 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Provider {
     Codex,
     Claude,
