@@ -1051,3 +1051,12 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - Completed validation on exact Incular Git `887cd2a86d656d954a491b63beb9a3f87f1124da`: locked build and 551 tests passed, with five opt-in cases skipped. The earlier diff-panel timeout did not recur in the full locked run using two test threads. There was no paired native screenshot check.
 - Retested the PR models on exact Incular Git `b586a9644acd8c013127a5c3fc0d64084b90ba7e`: the locked build and all 551 default tests passed, with five opt-in cases skipped. No paired native screenshots in this checkpoint.
 - On Incular Git `d7b2b74f70e1172dda0430f8012ff64b11c676b4`, the locked desktop build, format check and 554 tests passed (five opt-in cases skipped). Verified the seven supplemental PR glyphs against the exact T3 lockfile and that Butler resolves each expected native glyph. The list model now waits 150 ms before prefetching and cancels when an unfocused row is left or removed. Two focused tests cover the delay and cancellation. No live reads, app route, or paired native PR screenshots yet.
+
+## 2026-12-29 (IST): Agents, source control and the remaining daily screens
+
+- Butler now runs Claude Code, Codex and Cursor sessions itself (`src/agent/`), with streaming, stop, resume, approvals, questions, plan mode, follow-ups, editing an earlier message, forking and quoting. CI plays one conversation in the released T3 Code app and in Butler with the same stand-in agent.
+- Added commit, push, pull, pull request and publish from the details card, branches, worktrees, project scripts, the Pull requests, Issues and Usage pages, dark mode, and the General, Appearance, Chat, Diffs, Threads, Projects, Source control and Worktrees settings.
+- Code in chats, diffs, pull requests and files has T3 Code's colors. [IG-014](INCULAR-GAPS.md) no longer blocks the file editor.
+- Fixed line numbers in wrapped diffs, which showed only their first digit from line 10 on.
+- `cargo test --locked`: 305 library and 343 application tests passed. Agent chat runs [52407436174](https://github.com/Ferrb9579/butler/actions/runs/52407436174) and Native startup runs [52406557915](https://github.com/Ferrb9579/butler/actions/runs/52406557915) succeeded on earlier commits of this day.
+- Not checked: any signed-in agent or GitHub account, macOS, Windows. [PARITY.md](PARITY.md) ranks what still differs.

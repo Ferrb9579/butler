@@ -1,30 +1,81 @@
-# T3 Code parity checklist
+# T3 Code parity
 
-Butler's native reference is T3 Code v0.1.11, pinned to
+Reference: T3 Code v0.1.11, pinned to
 [`59651c17`](https://github.com/pingdotgg/t3code/tree/59651c1761f6c63e9b6056839067066968e6a406).
-This checklist tracks evidence by surface. A passing app test verifies the
-specific interaction it checks. A native fixture verifies the state it
-captures on Linux; it does not establish identical pixels or platform parity.
-See [status-report.md](status-report.md) for dated changes and
-[INCULAR-GAPS.md](INCULAR-GAPS.md) for verified Flutter/Incular differences.
+Last reviewed 2026-12-29.
 
-| Surface | Existing evidence | Remaining parity work |
+Butler covers T3 Code's everyday local work on Linux: projects, agent chats,
+files, diffs, Git, pull requests, issues and terminals. It is **not** all of
+T3 Code. The second list says what is missing, most noticeable first.
+
+How a row is checked:
+
+- **Pair**: CI ran the released T3 Code app and Butler on the same data and kept
+  both pictures ([Agent chat](.github/workflows/agent-chat.yml),
+  [Native startup](.github/workflows/native-startup.yml)). It shows that the
+  states match in content, not that every pixel is the same.
+- **Test**: a test drives the real window and checks what happened.
+- **Looked**: a screenshot of Butler was compared by eye with T3 Code's source.
+
+Agents in tests are stand-in programs that speak the real protocols, and `gh`
+is a stand-in too. No signed-in account has been used.
+
+## What works
+
+| Area | What it does | Checked by |
 | --- | --- | --- |
-| Startup, project setup and sidebar | Onboarding, local import and create, reviewed local Git URL and sidebar history have app tests and native fixtures. | Native folder picker (IG-012), platform-specific dialogs, additional error and interrupted flows. |
-| New and saved threads | Synthetic saved transcripts, composer drafts, rename, search, Find and local thread details have app tests. Native captures cover representative Find and Details states. | End-to-end agent replies and tool updates, streaming/cancel, connection and device lifecycle. |
-| Command and project palettes | Keyboard navigation, recent items, local file/content search and scoped dialogs have app tests. | Audit command groups, project and environment switch behavior, all generated action menus and error cases. |
-| File surfaces | Preview, editing, media samples, Markdown, large read-only source, tab retention, explorer and breadcrumb navigation have app tests. [Linux run 46234687442](https://github.com/Ferrb9579/butler/actions/runs/46234687442) verified both full hidden paths on hover, with the same fixture bytes. | Remaining screenshot deltas; the file-tab and bulk file-tree optional fixtures did not verify in that run. Missing preview formats, editor controls and broader desktop input remain open. |
-| Source control and diff views | Local branch display and reviewed clone have app tests and native fixtures. Changes, Uncommitted and committed review open from saved Git threads. [Linux run 46245411748](https://github.com/Ferrb9579/butler/actions/runs/46245411748) verified the same committed and Uncommitted contents, changed-word colors, two expanded working files, and revealed context in both apps. Butler required a Commits click where the reference opened on hover. App tests cover split geometry, scope and comparison-target switching, per-comparison Details line totals, local-only read-only Commit preview, commit rename labels, clipboard safety, whitespace and test-file filtering, changed-word spans, unchanged-context expansion, read-only Find on mounted diff rows, and the Changes Files reveal, resize, and basic keyboard controls; disposable Git tests cover commit ranges, staging mode, exact working-tree moves and first-commit review. | Remaining visual deltas, native Files sidebar resizing, modifier selection and keyboard/scroll edge cases, similarity-based renames, special/large repositories, turn scopes, native Commits hover, paired native toolbar and Find, viewport-relative initial match, full ECMAScript regex and virtualized review, branch switching, worktrees, complete Git action confirmation and execution, excluded staging semantics, and pull requests. |
-| Terminal right panel | Mounted disposable PTY tests cover launch, thread scope, tab/split focus, real shell output, resize, close confirmation and preference persistence, scrollback, and platform clipboard paste chords, and legacy navigation and function keys with exact terminal byte checks. | Paired native screenshots and real desktop clipboard verification, text selection/copy, context menu and primary selection paste, mouse reporting, history capacity, Windows, and the bottom drawer. |
-| Bottom terminal drawer | Mounted Linux fixture verifies separate ownership from the right panel, Mod+J, scoped shell output after hide/reopen or switching threads, default height and drag, split and close confirmation. | Fully matched group/sidebar chrome, touch resize, remote/draft sessions and paired native captures. |
-| Other right-panel surfaces | File panel routes are covered above. | Browser/ports and the settings or permission prompts they require. |
-| Settings | Provider configuration, selected settings pages, and the disconnected read-only Keybindings default catalog have app tests. | Multi-environment/checkout scope, the complete settings route set, connected Keybindings editing and full command dispatch, theme and global keyboard behavior, usage, system menus and notifications remain open. |
-| Archive | Mounted tests cover local archived reads, Unarchive, exact-receipt Delete and Cancel, scope radio controls, keyboard/assistive activation, typeahead, and compact layout. [Linux run 46278997519](https://github.com/Ferrb9579/butler/actions/runs/46278997519) verified the Cancel → Confirm → Cancel focus ring on open, Tab and Shift+Tab in both apps and Escape preserved the synthetic row. | Native scope keyboard, exact focus-ring raster, box-shadow and border-box checks remain open. The native Archive row right-click is not implemented ([IG-019](INCULAR-GAPS.md#ig-019-contextmenucontroller-content-does-not-receive-the-root-overlays-tight-bounds)); matching T3's OS-native popup appearance and multi-environment archive remain separate from mounted behavior. |
-| Platforms, appearance and accessibility | Current paired fixtures are Linux X11, generally light theme at specific window sizes. | Dark theme, alternate scale and reduced-motion settings, keyboard/focus and screen-reader walkthroughs, macOS and Windows evidence. |
+| Agent chats | Claude Code, Codex and Cursor sessions: streaming, stop, resume after a restart, steering or queueing a follow-up, approvals with feedback, questions, tool activity, tasks, errors | Pair, Test |
+| Messages | Markdown with colored code, times, copy, edit an earlier message, fork from a reply, quote, open files a reply names | Pair (reply, tools, code), Test |
+| Message box | `/` commands, `$` skills, `@` files, pictures, model, effort and permission choices, plan mode, drafts per thread | Pair, Test |
+| Threads | Every project's threads in one list, search, rename, pin, settle (also after some days), snooze, archive, back and forward, short titles | Pair, Test |
+| Projects | Open, create, clone, rename, remove; scripts from the details card or `t3.json`, one of them on each new worktree | Test, Looked |
+| Worktrees and branches | Threads in their own worktree, branch switch and create, unused ones deleted | Test |
+| Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
+| Diffs | Uncommitted, branch and commit views, split or stacked, wrap, whitespace, find, more context, word marks, colored code | Pair, Test |
+| Pull requests and issues | List with search and filters, detail with checks, changed lines and conversation; merge, close, reopen, draft, review, comment; start a thread from an issue | Test, Looked |
+| Files | Tree, tabs, colored editor that saves by itself, Markdown preview, pictures, content search | Pair, Test |
+| Terminals | Tabs, splits, drawer, scrollback, copy and paste | Test |
+| Usage | Tokens by day, provider and model, from the agents' own local records | Test, Looked |
+| Palettes and shortcuts | Commands, files, threads and messages; shortcuts can be changed | Test |
+| Settings | General, Appearance, Chat, Diffs, Keybindings, Providers, Threads, Projects, Source control, Worktrees, About, Archive | Test, Looked |
+| Look | Light and dark, T3 Code's fonts, icons, code and diff colors | Pair (light), Looked (dark) |
 
-For a closing parity claim, keep the exact commit, pinned reference, fixture,
-matched screenshot states and input/expected result together. Treat optional
-`*-unverified` markers and unavailable integrations as open items, even when
-the parent CI job succeeds. Fixtures must be disposable; do not use a live
-provider account, run untrusted file content or mutate external repositories
-to prove behavior.
+## What is still different
+
+Ranked by how soon someone who knows T3 Code would notice.
+
+1. **Never tried with a signed-in agent.** Real Claude Code, Codex and Cursor
+   turns, and `gh` against real repositories, still need one run each on a
+   computer that is signed in.
+2. **Panels on a thread that has not started.** Files, diffs and the terminal
+   open only once the first message is sent.
+3. **Browser panel.** No built-in browser, dev-server preview or ports list, and
+   no browser tools for the agent. Script preview addresses are missing with it.
+4. **Voice input.** The Voice page is only a label.
+5. **Appearance.** No font, font size, custom theme, theme import or sidebar
+   grouping settings, and no other interface language.
+6. **Model list.** T3 Code refreshes its list online. Butler shows a bundled list,
+   what the agent reports and ids typed in Providers.
+7. **Pull requests page.** No line comments, reviewer or label editing, checkout,
+   stacks or sort menu. Files show one below another, not in their own tab.
+8. **Usage page.** No cost, and no plan limits.
+9. **Several accounts per provider** and environment variables per provider.
+10. **Other machines.** No remote, SSH or WSL environments, sharing, phone
+    pairing or guests. Their settings pages are labels.
+11. **Scheduled tasks, SnapShots, Devices, Secrets, Integrations, Labs and
+    Maintenance.** Labels or absent.
+12. **Smaller ones.** Snooze to a chosen time, settling when a pull request is
+    merged, shortcuts and settling roles for scripts, issue trackers other than
+    GitHub, pull requests on GitLab and other hosts, an archive confirmation setting, native
+    folder picker ([IG-012](INCULAR-GAPS.md)), Commits menu on hover.
+13. **macOS and Windows.** Only Linux X11 has been run. The Git, terminal and
+    file parts are not built for Windows.
+
+## Where to go on
+
+Start with 1, because it can turn up faults that no stand-in shows. Then 2 and
+5: both are local work that needs nothing new from Incular.
+
+Source mappings are in [docs/t3-source-parity.md](docs/t3-source-parity.md),
+dated work in [status-report.md](status-report.md), and framework limits in
+[INCULAR-GAPS.md](INCULAR-GAPS.md).

@@ -458,3 +458,17 @@ that message. Older records and cross-project indexing are still unported.
   A deep-path application fixture proves the active filename is
   actually painted after horizontal scrolling and the full path
   remains exposed. Folder navigation and the dropdown remain open.
+
+## Sources for the parts added in December 2026
+
+| Butler | T3 Code v0.1.11 |
+| --- | --- |
+| `src/agent/`, `src/agent_chat.rs` | `packages/contracts`, the server's Claude, Codex and ACP adapters |
+| `src/agent_timeline.rs`, `src/chat_markdown_view.rs` | `MessagesTimeline.tsx`, `ChatMarkdown.tsx`, `index.css` |
+| `src/composer_menu.rs` | `composerTrigger.ts`, `ComposerCommandMenu.tsx`, `useComposerMenuItems.ts` |
+| `src/action_controls.rs`, `src/project_actions.rs` | `projectScripts.ts`, `t3ProjectFile.ts` |
+| `src/pull_requests_page.rs`, `src/issues_page.rs` | `PullRequestsPage.tsx`, `PullRequestDetailPanel.tsx`, `IssuesPage.tsx`, `IssueDetailPanel.tsx` |
+| `src/code_colors.rs`, `assets/code-colors.json` | `readableSyntaxTheme.ts`, `@pierre/theme` 2.0.0, `@pierre/highlights` 0.5.1 |
+
+T3 Code reads code with other grammars than Butler (bat's, through `two-face`), so
+the colors are the same but a word can now and then get another role.
