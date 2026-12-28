@@ -463,6 +463,8 @@ pub struct LocalDetails {
     /// The checkout's branches, once they are read.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub branches: Option<crate::branch_menu::Branches>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub editors: Option<crate::open_in::Editors>,
     /// Offered when the project folder is not a repository yet.
     pub initialize_git: Option<std::rc::Rc<dyn Fn()>>,
 }
@@ -938,7 +940,20 @@ impl LocalDetails {
                 .child(row)
                 .into()
         };
-        let mut sections = vec![section(workspace)];
+        let mut first = vec![workspace];
+        let mut first_height = 52.0;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(editors) = &self.editors {
+            let (row, height) = editors.row();
+            first.push(row);
+            first_height += height;
+        }
+        let mut sections = vec![section(
+            Column::new(first)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into(),
+        )];
         if let Some(branch) = &self.branch {
             let row = Self::branch_row(branch);
             // The chevron and the click only come with something to choose.
@@ -967,7 +982,7 @@ impl LocalDetails {
             );
             sections.push(section(row));
         }
-        let mut content_height = if sections.len() == 1 { 52.0 } else { 103.0 };
+        let mut content_height = first_height + if sections.len() == 1 { 0.0 } else { 51.0 };
         let mut git_rows = Vec::new();
         let mut git_height = 0.0;
         if let Some(start) = &self.initialize_git {
@@ -1166,7 +1181,12 @@ fn detail_label(text: &str, color: Color, size: f32) -> Widget {
         .into()
 }
 
-fn detail_button(name: &str, icon_name: &str, text: &str, action: impl Fn() + 'static) -> Widget {
+pub(crate) fn detail_button(
+    name: &str,
+    icon_name: &str,
+    text: &str,
+    action: impl Fn() + 'static,
+) -> Widget {
     Button::with_child(
         name,
         Row::new([

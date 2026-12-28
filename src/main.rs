@@ -55,6 +55,8 @@ mod large_file_pane;
 mod local_keybindings;
 mod message_jump;
 mod message_search;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod open_in;
 mod pictures;
 mod popover;
 mod preferences;
@@ -323,6 +325,8 @@ fn application_with_services(
     let sidebar_search = sidebar_search::Search::new();
     let shelves = thread_rows::Shelves::default();
     let trail = trail::Trail::default();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let open_in = open_in::OpenIn::new(profile.clone());
     let message_lookup = message_search::Lookup::default();
     let palette_message_lookup = message_search::Lookup::default();
     let project_icon_lookup = project_icon_view::Lookup::default();
@@ -921,6 +925,13 @@ fn application_with_services(
                         let action: Rc<dyn Fn()> = Rc::new(move || controls.initialize(&path));
                         action
                     });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let editors = open_in.poll(
+                    cx,
+                    details_target
+                        .filter(|_| details_open)
+                        .map(|(_, root)| root),
+                );
                 let details =
                     details_target
                         .zip(presentation)
@@ -941,6 +952,8 @@ fn application_with_services(
                                 git,
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 branches,
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                editors,
                                 initialize_git,
                             },
                         );
@@ -6514,7 +6527,7 @@ mod ui_tests {
                 .filter(|s| s.role == TransientRole::Menu)
                 .count()
         };
-        let wide_branch = Offset::new(1060.0, 124.0);
+        let wide_branch = Offset::new(1060.0, 156.0);
         let wide_path = Offset::new(1060.0, 75.0);
         let wait_for_branch = |app: &mut Application, width| {
             for _ in 0..500 {
