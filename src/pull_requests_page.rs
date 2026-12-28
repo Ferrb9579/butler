@@ -19,8 +19,8 @@ use butler::{
     projects::LocalProjects,
     pull_request_query,
     pull_requests::{
-        self, Act, Check, CheckState, Decision, Detail, Entry, Group, Listing, Method, Shown,
-        State, Summary, overall,
+        self, Act, Check, CheckState, Decision, Detail, Entry, Group, Listing, Method, Reply,
+        Shown, State, Summary, overall,
     },
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
@@ -29,7 +29,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 type Chosen = (PathBuf, u64);
 type Read = Result<Detail, String>;
 
-const HEADER: f32 = 40.0;
+pub(crate) const HEADER: f32 = 40.0;
 const DETAIL: f32 = 0.5;
 
 /// Why the buttons rest, or what one of them asks first.
@@ -65,7 +65,7 @@ struct Inner {
     waiting: RefCell<Option<(Chosen, Act)>>,
 }
 
-fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
+pub(crate) fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
     Text::new(text)
         .style(
             typography::interface()
@@ -79,11 +79,11 @@ fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
         .into()
 }
 
-fn small(text: &str) -> Widget {
+pub(crate) fn small(text: &str) -> Widget {
     say(text, 12.0, FontWeight::W400, muted_color())
 }
 
-fn prose(text: &str) -> Widget {
+pub(crate) fn prose(text: &str) -> Widget {
     Text::new(text)
         .style(
             typography::interface()
@@ -94,7 +94,7 @@ fn prose(text: &str) -> Widget {
         .into()
 }
 
-fn green() -> Color {
+pub(crate) fn green() -> Color {
     crate::theme::rgba(5, 150, 105, 255)
 }
 
@@ -128,7 +128,7 @@ fn decision_words(decision: Decision) -> (&'static str, Color) {
 }
 
 /// "3h" for a time that GitHub wrote.
-fn since(at: &str) -> Option<String> {
+pub(crate) fn since(at: &str) -> Option<String> {
     let at = at.parse::<jiff::Timestamp>().ok()?.as_millisecond();
     Some(age(u64::try_from(at).ok()?, now_millis()))
 }
@@ -149,7 +149,7 @@ fn counts(additions: u64, deletions: u64) -> Widget {
     .into()
 }
 
-fn field(
+pub(crate) fn field(
     input: &TextEditingController,
     label: &str,
     placeholder: &str,
@@ -186,7 +186,7 @@ fn field(
         .into()
 }
 
-fn square(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
+pub(crate) fn square(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
     Button::with_child(label, icon(glyph, 16.0, muted_color()))
         .style(
             ButtonStyle::new()
@@ -198,7 +198,7 @@ fn square(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
         .into()
 }
 
-fn choice_menu<T: Copy + PartialEq + 'static>(
+pub(crate) fn choice_menu<T: Copy + PartialEq + 'static>(
     menu: &MenuController,
     width: f32,
     trigger: Widget,
@@ -248,7 +248,7 @@ fn choice_menu<T: Copy + PartialEq + 'static>(
     })
 }
 
-fn notice(title: &str, detail: &str) -> Widget {
+pub(crate) fn notice(title: &str, detail: &str) -> Widget {
     Container::new()
         .padding(EdgeInsets::symmetric(24.0, 72.0))
         .child(
@@ -271,7 +271,7 @@ fn notice(title: &str, detail: &str) -> Widget {
         .into()
 }
 
-fn problem_line(problem: &str) -> Widget {
+pub(crate) fn problem_line(problem: &str) -> Widget {
     Text::new(problem)
         .style(
             typography::interface()
@@ -282,7 +282,7 @@ fn problem_line(problem: &str) -> Widget {
         .into()
 }
 
-fn heading(text: &str) -> Widget {
+pub(crate) fn heading(text: &str) -> Widget {
     Container::new()
         .padding(EdgeInsets::from_ltrb(0.0, 16.0, 0.0, 8.0))
         .child(say(text, 12.0, FontWeight::W500, muted_color()))
@@ -431,26 +431,7 @@ impl PullRequests {
             return list;
         };
         let panel = self.panel(&chosen, read.as_deref(), clipboard);
-        LayoutBuilder::new(move |_, room| {
-            let width = room.max_width();
-            // Beside the list where both fit, otherwise over it.
-            let panel_width = if width < 720.0 { width } else { width * DETAIL };
-            let mut parts: Vec<Widget> = Vec::new();
-            if panel_width < width {
-                parts.push(Expanded::new(list.clone()).into());
-                parts.push(Container::new().width(1.0).color(rule_color()).into());
-            }
-            parts.push(
-                SizedBox::new()
-                    .width((panel_width - 1.0).max(0.0))
-                    .child(panel.clone())
-                    .into(),
-            );
-            Row::new(parts)
-                .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .into()
-        })
-        .into()
+        beside(list, panel)
     }
 
     fn list(
@@ -593,29 +574,12 @@ impl PullRequests {
             if members.is_empty() {
                 continue;
             }
-            rows.push(
-                Container::new()
-                    .padding(EdgeInsets::from_ltrb(12.0, 4.0, 0.0, 4.0))
-                    .child(
-                        Row::new([
-                            icon(
-                                match group {
-                                    Group::Authored => "pen-line",
-                                    Group::ReviewRequested => "eye",
-                                    Group::Others => "users",
-                                },
-                                14.0,
-                                muted_color(),
-                            ),
-                            say(group.label(), 12.0, FontWeight::W500, muted_color()),
-                            small(&members.len().to_string()),
-                            Expanded::new(Container::new().height(1.0).color(rule_color())).into(),
-                        ])
-                        .spacing(8.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Center),
-                    )
-                    .into(),
-            );
+            let glyph = match group {
+                Group::Authored => "pen-line",
+                Group::ReviewRequested => "eye",
+                Group::Others => "users",
+            };
+            rows.push(group_heading(glyph, group.label(), members.len()));
             rows.extend(members.into_iter().map(|entry| self.row(entry, chosen)));
             rows.push(SizedBox::new().height(12.0).into());
         }
@@ -839,38 +803,7 @@ impl PullRequests {
                 .into()
         }));
         parts.push(heading("Conversation"));
-        let conversation = detail.conversation();
-        if conversation.is_empty() {
-            parts.push(prose("No comments yet."));
-        }
-        for reply in &conversation {
-            let mut line = vec![
-                say(&reply.author, 12.0, FontWeight::W500, ink_color()),
-                Expanded::new(small(reply.did)).into(),
-            ];
-            line.extend(since(&reply.at).map(|since| small(&since)));
-            let mut card = vec![Widget::from(Row::new(line).spacing(6.0))];
-            if !reply.body.trim().is_empty() {
-                card.push(chat_markdown_view::view(&reply.body, false, &markdown));
-            }
-            parts.push(
-                Container::new()
-                    .padding(EdgeInsets::all(12.0))
-                    .margin(EdgeInsets::only(0.0, 0.0, 0.0, 8.0))
-                    .decoration(
-                        BoxDecoration::new()
-                            .border(Border::new(1.0, rule_color()))
-                            .border_radius(BorderRadius::circular(8.0)),
-                    )
-                    .child(
-                        Column::new(card)
-                            .spacing(6.0)
-                            .main_axis_size(MainAxisSize::Min)
-                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                    )
-                    .into(),
-            );
-        }
+        parts.extend(conversation(&detail.conversation(), &markdown));
         parts.push(self.reply_form(chosen, request));
         Column::new(parts)
             .main_axis_size(MainAxisSize::Min)
@@ -1022,7 +955,7 @@ impl PullRequests {
 }
 
 /// Buttons at their own width, on more lines where there is no room.
-fn row_of(buttons: Vec<Widget>) -> Widget {
+pub(crate) fn row_of(buttons: Vec<Widget>) -> Widget {
     let buttons = buttons
         .into_iter()
         .map(|button| Row::new([button]).main_axis_size(MainAxisSize::Min).into());
@@ -1032,14 +965,14 @@ fn row_of(buttons: Vec<Widget>) -> Widget {
         .into()
 }
 
-fn plain() -> ButtonStyle {
+pub(crate) fn plain() -> ButtonStyle {
     ButtonStyle::new()
         .variant(ButtonVariant::Outline)
         .height(28.0)
         .padding(EdgeInsets::symmetric(10.0, 0.0))
 }
 
-fn ghost(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
+pub(crate) fn ghost(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
     Button::with_child(label, icon(glyph, 16.0, muted_color()))
         .style(
             ButtonStyle::new()
@@ -1050,6 +983,78 @@ fn ghost(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
         )
         .on_click(press)
         .into()
+}
+
+/// The chosen one beside the list where both fit, otherwise over it.
+pub(crate) fn beside(list: Widget, panel: Widget) -> Widget {
+    LayoutBuilder::new(move |_, room| {
+        let width = room.max_width();
+        let panel_width = if width < 720.0 { width } else { width * DETAIL };
+        let mut parts: Vec<Widget> = Vec::new();
+        if panel_width < width {
+            parts.push(Expanded::new(list.clone()).into());
+            parts.push(Container::new().width(1.0).color(rule_color()).into());
+        }
+        parts.push(
+            SizedBox::new()
+                .width((panel_width - 1.0).max(0.0))
+                .child(panel.clone())
+                .into(),
+        );
+        Row::new(parts)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .into()
+    })
+    .into()
+}
+
+pub(crate) fn group_heading(glyph: &str, label: &str, count: usize) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::from_ltrb(12.0, 4.0, 0.0, 4.0))
+        .child(
+            Row::new([
+                icon(glyph, 14.0, muted_color()),
+                say(label, 12.0, FontWeight::W500, muted_color()),
+                small(&count.to_string()),
+                Expanded::new(Container::new().height(1.0).color(rule_color())).into(),
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        )
+        .into()
+}
+
+pub(crate) fn conversation(replies: &[Reply], page: &chat_markdown_view::Page<'_>) -> Vec<Widget> {
+    if replies.is_empty() {
+        return vec![prose("No comments yet.")];
+    }
+    let cards = replies.iter().map(|reply| {
+        let mut line = vec![
+            say(&reply.author, 12.0, FontWeight::W500, ink_color()),
+            Expanded::new(small(reply.did)).into(),
+        ];
+        line.extend(since(&reply.at).map(|since| small(&since)));
+        let mut card = vec![Widget::from(Row::new(line).spacing(6.0))];
+        if !reply.body.trim().is_empty() {
+            card.push(chat_markdown_view::view(&reply.body, false, page));
+        }
+        Container::new()
+            .padding(EdgeInsets::all(12.0))
+            .margin(EdgeInsets::only(0.0, 0.0, 0.0, 8.0))
+            .decoration(
+                BoxDecoration::new()
+                    .border(Border::new(1.0, rule_color()))
+                    .border_radius(BorderRadius::circular(8.0)),
+            )
+            .child(
+                Column::new(card)
+                    .spacing(6.0)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+            .into()
+    });
+    cards.collect()
 }
 
 fn check_row(check: &Check) -> Widget {

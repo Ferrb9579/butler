@@ -53,6 +53,8 @@ mod git_commit_session;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod git_controls;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod issues_page;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod large_file_pane;
 mod local_keybindings;
 mod message_jump;
@@ -141,6 +143,8 @@ type CloneTransport = fn(&str, &CloneWorkspace) -> std::io::Result<()>;
 enum SidePage {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     PullRequests,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Issues,
     Usage,
 }
 
@@ -300,6 +304,8 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let pull_requests =
         pull_requests_page::PullRequests::new(git_controls.clone(), projects.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let issues = issues_page::Issues::new(git_controls.clone(), projects.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1747,6 +1753,8 @@ fn application_with_services(
                     pages: vec![
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         page_button("Pull requests", "git-pull-request", SidePage::PullRequests),
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        page_button("Issues", "circle-dot", SidePage::Issues),
                         page_button("Usage", "chart-no-axes-column", SidePage::Usage),
                     ],
                     leave: open_page.map(|_| {
@@ -1764,6 +1772,35 @@ fn application_with_services(
                         if show_sidebar { 16.0 } else { 52.0 },
                         &clipboard_for_rows,
                     ),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    SidePage::Issues => {
+                        let (projects, active) = (projects.clone(), active_project.clone());
+                        let (scratch, selected) = (scratch_open.clone(), selected_thread.clone());
+                        let (icons, error) = (project_icon_revision.clone(), history_error.clone());
+                        let (draft, side_page) = (composer_menus.draft.clone(), side_page.clone());
+                        let start: issues_page::StartThread = Rc::new(move |root, prompt| {
+                            let Some(projects) = &projects else { return };
+                            match projects.open(&root) {
+                                Ok(project) => {
+                                    side_page.set(None);
+                                    scratch.set(false);
+                                    active.set(Some(project));
+                                    icons.set(icons.get().wrapping_add(1));
+                                    selected.set(None);
+                                    draft.set_text(prompt);
+                                }
+                                Err(cause) => {
+                                    error.set(Some(format!("Could not open project: {cause}")));
+                                }
+                            }
+                        });
+                        issues.view(
+                            cx,
+                            if show_sidebar { 16.0 } else { 52.0 },
+                            &clipboard_for_rows,
+                            &start,
+                        )
+                    }
                     SidePage::Usage => usage_page.view(cx, if show_sidebar { 16.0 } else { 52.0 }),
                 });
                 let run_command: Rc<dyn Fn(Command) -> bool> = {

@@ -21,6 +21,7 @@ pub mod git_action_state;
 pub mod git_actions;
 pub mod git_commit_selection;
 pub mod git_partial_commit;
+pub mod issues;
 pub mod keybinding_conditions;
 pub mod keybinding_config;
 pub mod keybinding_rows;

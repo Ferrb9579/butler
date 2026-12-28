@@ -816,3 +816,72 @@ fn settings_for_the_clock_sleep_shelves_and_commit_texts_are_kept() {
     assert_eq!(saved.writing_style, WritingStyle::Custom);
     assert!(!saved.keep_awake);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_issue_is_read_commented_on_and_becomes_a_threads_first_message() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"read open
+read turn
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"On it."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+read forever
+"##,
+    );
+    let folder = window._folder.0.clone();
+    let tools = folder.join("tools");
+    fs::create_dir(&tools).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/git", tools.join("git")).unwrap();
+    let gh = tools.join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+PATH=/usr/bin:/bin
+here=$(dirname "$0")
+one='"number":4,"title":"Queue stops","url":"https://github.com/o/r/issues/4","state":"OPEN","author":{"login":"ann"}'
+case "$*" in
+"api user"*) echo me ;;
+"issue list"*) echo "[{$one}]" ;;
+"issue view"*) echo "{$one,\"body\":\"It hangs.\"}" ;;
+*) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::provider_programs::TEST_TOOLS.set(Some(tools.clone()));
+    let root = folder.join("work");
+    fs::create_dir(&root).unwrap();
+    for words in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/o/r"]] {
+        let git = std::process::Command::new("git").args(words).current_dir(&root).status();
+        assert!(git.unwrap().success());
+    }
+    LocalProjects::new(&window.state).open(&root).unwrap();
+    window.reopen();
+    window.act(|sim| sim.click("Issues").unwrap());
+    window.wait_for("Open issue 4: Queue stops");
+    window.act(|sim| sim.click("Open issue 4: Queue stops").unwrap());
+    window.wait_for("It hangs.");
+    window.act(|sim| {
+        sim.focus("Issue comment").unwrap();
+        sim.type_text("Looking").unwrap();
+    });
+    window.act(|sim| sim.click("Start thread").unwrap());
+    window.wait_for("Message New thread");
+    window.act(|sim| {
+        sim.focus("Message New thread").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("On it.");
+    assert!(!tools.join("acts").exists(), "nothing was posted");
+    let store = ThreadStore::new(&window.state);
+    let root = root.canonicalize().unwrap();
+    let id = store.history(&Workspace::Local(root)).unwrap()[0].id;
+    assert_eq!(
+        store.load(id).unwrap().unwrap().prompt,
+        "Work on issue #4: Queue stops\nhttps://github.com/o/r/issues/4\n\nIt hangs."
+    );
+    crate::provider_programs::TEST_TOOLS.set(None);
+}

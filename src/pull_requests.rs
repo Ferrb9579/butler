@@ -219,6 +219,28 @@ impl Group {
     }
 }
 
+impl Filters {
+    /// The part of a search that is about people and labels.
+    pub(crate) fn fits(&self, author: &str, labels: &[Label], viewer: Option<&str>) -> bool {
+        let labeled = |wanted: &String| {
+            labels
+                .iter()
+                .any(|label| label.name.eq_ignore_ascii_case(wanted))
+        };
+        self.labels.iter().all(|group| group.iter().any(labeled))
+            && !self.excluded_labels.iter().any(labeled)
+            && self.author.as_ref().is_none_or(|wanted| {
+                let wanted = wanted.trim_start_matches('@');
+                let wanted = if wanted.eq_ignore_ascii_case("me") {
+                    viewer.unwrap_or(wanted)
+                } else {
+                    wanted
+                };
+                author.eq_ignore_ascii_case(wanted)
+            })
+    }
+}
+
 impl Listing {
     pub fn group(&self, entry: &Entry) -> Group {
         let Some(viewer) = &self.viewer else {
@@ -262,26 +284,13 @@ impl Listing {
     }
 
     fn passes(&self, request: &Summary, filters: &Filters) -> bool {
-        let labeled = |wanted: &String| {
-            request
-                .labels
-                .iter()
-                .any(|label| label.name.eq_ignore_ascii_case(wanted))
-        };
-        filters.labels.iter().all(|group| group.iter().any(labeled))
-            && !filters.excluded_labels.iter().any(labeled)
-            && filters.author.as_ref().is_none_or(|author| {
-                let author = author.trim_start_matches('@');
-                let wanted = if author.eq_ignore_ascii_case("me") {
-                    self.viewer.as_deref().unwrap_or(author)
-                } else {
-                    author
-                };
-                request.author.login.eq_ignore_ascii_case(wanted)
-            })
-            && filters
-                .draft
-                .is_none_or(|draft| request.is_draft == (draft == Draft::Only))
+        filters.fits(
+            &request.author.login,
+            &request.labels,
+            self.viewer.as_deref(),
+        ) && filters
+            .draft
+            .is_none_or(|draft| request.is_draft == (draft == Draft::Only))
             && filters.review.is_none_or(|review| {
                 request.review_decision
                     == match review {
@@ -312,12 +321,27 @@ pub struct ChangedFile {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
-struct Remark {
+pub(crate) struct Remark {
     author: Actor,
     body: String,
     created_at: Option<String>,
     submitted_at: Option<String>,
     state: Option<String>,
+}
+
+impl Remark {
+    pub(crate) fn said(&self, did: &'static str) -> Reply {
+        Reply {
+            author: self.author.login.clone(),
+            did,
+            body: self.body.clone(),
+            at: self
+                .created_at
+                .clone()
+                .or_else(|| self.submitted_at.clone())
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// A comment or a review, in the order they were made.
@@ -366,20 +390,10 @@ impl Detail {
     }
 
     pub fn conversation(&self) -> Vec<Reply> {
-        let said = |remark: &Remark, did| Reply {
-            author: remark.author.login.clone(),
-            did,
-            body: remark.body.clone(),
-            at: remark
-                .created_at
-                .clone()
-                .or_else(|| remark.submitted_at.clone())
-                .unwrap_or_default(),
-        };
         let mut replies = self
             .comments
             .iter()
-            .map(|comment| said(comment, "commented"))
+            .map(|comment| comment.said("commented"))
             .collect::<Vec<_>>();
         replies.extend(self.reviews.iter().filter_map(|review| {
             let did = match review.state.as_deref()? {
@@ -390,7 +404,7 @@ impl Detail {
                 "COMMENTED" if !review.body.trim().is_empty() => "reviewed",
                 _ => return None,
             };
-            Some(said(review, did))
+            Some(review.said(did))
         }));
         // GitHub's times sort as text.
         replies.sort_by(|a, b| a.at.cmp(&b.at));
@@ -501,17 +515,27 @@ impl Runner {
     }
 }
 
-fn unreadable(_: serde_json::Error) -> ActionError {
+pub(crate) fn unreadable(_: serde_json::Error) -> ActionError {
     ActionError::Command(
         "GitHub CLI gave an answer that Butler cannot read. Updating gh may help.".into(),
     )
 }
 
-/// Reads every project's pull requests at the same time. Two projects on one
-/// repository count once.
-pub fn list(projects: Vec<(PathBuf, String, Runner)>, shown: Shown) -> Listing {
+pub(crate) struct Hosted<T> {
+    pub viewer: Option<String>,
+    pub found: Vec<(PathBuf, String, T)>,
+    pub problems: Vec<String>,
+    pub hosted: bool,
+}
+
+/// Reads every project's GitHub repository at the same time. Two projects on
+/// one repository count once.
+pub(crate) fn hosted<T: Send>(
+    projects: Vec<(PathBuf, String, Runner)>,
+    read: impl Fn(&Runner) -> Result<Vec<T>, ActionError> + Sync,
+) -> Hosted<T> {
     let mut seen = BTreeSet::new();
-    let hosted = projects
+    let projects = projects
         .into_iter()
         .filter(|(_, _, runner)| {
             runner
@@ -519,37 +543,56 @@ pub fn list(projects: Vec<(PathBuf, String, Runner)>, shown: Shown) -> Listing {
                 .is_some_and(|repository| seen.insert(repository.slug().to_lowercase()))
         })
         .collect::<Vec<_>>();
-    let mut listing = Listing {
-        hosted: !hosted.is_empty(),
-        ..Listing::default()
+    let mut all = Hosted {
+        viewer: None,
+        found: Vec::new(),
+        problems: Vec::new(),
+        hosted: !projects.is_empty(),
     };
     std::thread::scope(|scope| {
-        let viewer = hosted
+        let viewer = projects
             .first()
             .map(|(_, _, runner)| scope.spawn(move || runner.viewer()));
-        let reads = hosted
+        let read = &read;
+        let reads = projects
             .iter()
-            .map(|project| (project, scope.spawn(|| project.2.pull_requests(shown))))
+            .map(|project| (project, scope.spawn(move || read(&project.2))))
             .collect::<Vec<_>>();
-        for ((root, title, _), read) in reads {
-            match read.join() {
-                Ok(Ok(found)) => {
-                    listing
-                        .entries
-                        .extend(found.into_iter().map(|request| Entry {
-                            project: root.clone(),
-                            project_title: title.clone(),
-                            request,
-                        }));
-                }
-                Ok(Err(error)) => listing.problems.push(format!("{title}: {error}")),
-                Err(_) => listing
+        for ((root, title, _), reading) in reads {
+            match reading.join() {
+                Ok(Ok(found)) => all.found.extend(
+                    found
+                        .into_iter()
+                        .map(|item| (root.clone(), title.clone(), item)),
+                ),
+                Ok(Err(error)) => all.problems.push(format!("{title}: {error}")),
+                Err(_) => all
                     .problems
                     .push(format!("{title}: The read stopped early.")),
             }
         }
-        listing.viewer = viewer.and_then(|viewer| viewer.join().ok().flatten());
+        all.viewer = viewer.and_then(|viewer| viewer.join().ok().flatten());
     });
+    all
+}
+
+/// Every project's pull requests, newest first.
+pub fn list(projects: Vec<(PathBuf, String, Runner)>, shown: Shown) -> Listing {
+    let read = hosted(projects, |runner| runner.pull_requests(shown));
+    let mut listing = Listing {
+        viewer: read.viewer,
+        entries: read
+            .found
+            .into_iter()
+            .map(|(project, project_title, request)| Entry {
+                project,
+                project_title,
+                request,
+            })
+            .collect(),
+        problems: read.problems,
+        hosted: read.hosted,
+    };
     listing
         .entries
         .sort_by(|a, b| b.request.updated_at.cmp(&a.request.updated_at));
