@@ -273,7 +273,7 @@ fn spaced_absolute_file_path(path: &str, root: &str) -> bool {
 /// Advisory classification from the pinned T3 inline-code path heuristic.
 /// This does not authorize a path or change explicit Markdown destinations.
 /// The eventual open still runs the independent workspace-only path parser.
-pub(crate) fn inline_code_candidate(raw: &str) -> Option<String> {
+pub fn inline_code_candidate(raw: &str) -> Option<String> {
     use regex::Regex;
     use std::sync::LazyLock;
     static POSITION: LazyLock<Regex> =

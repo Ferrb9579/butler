@@ -842,7 +842,10 @@ fn transcript(
                     .child(crate::chat_markdown_view::view(
                         body,
                         false,
-                        &pane.clipboard,
+                        &crate::chat_markdown_view::Page {
+                            clipboard: &pane.clipboard,
+                            files: pane.files.as_ref(),
+                        },
                     ))
                     .into()
             } else {
@@ -915,6 +918,7 @@ fn transcript(
                     exchange: index,
                     root,
                     clipboard: &pane.clipboard,
+                    files: pane.files.as_ref(),
                     tools: pane.menus.preferences.get().tool_call_visibility,
                 };
                 let rows =
@@ -964,6 +968,25 @@ fn transcript(
     if pane.controls.is_some() {
         scroll = scroll.controller(pane.follow.scroll.clone());
     }
+    let scroll: Widget = if pane.controls.is_some() {
+        Stack::new([
+            Widget::from(scroll),
+            Positioned::new(
+                Row::new([pane.follow.button()])
+                    .main_axis_alignment(MainAxisAlignment::Center)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+            )
+            .left(0.0)
+            .right(0.0)
+            .bottom(8.0)
+            .height(32.0)
+            .into(),
+        ])
+        .fit(incular::widgets::StackFit::Expand)
+        .into()
+    } else {
+        scroll.into()
+    };
     let scroll = Expanded::new(scroll);
     let rows = vec![Widget::from(scroll)];
     #[cfg(test)]

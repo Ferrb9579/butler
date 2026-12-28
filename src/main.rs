@@ -744,6 +744,22 @@ fn application_with_services(
                     };
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let strip = None;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let reply_files =
+                        current
+                            .as_ref()
+                            .zip(checkout_root.as_ref())
+                            .map(|(turn, root)| {
+                                let (files, thread, root) = (files.clone(), turn.id, root.clone());
+                                chat_markdown_view::FileLinks {
+                                    root: root.clone(),
+                                    open: Rc::new(move |path, line| {
+                                        files.open_path(root.clone(), Some(thread), path, line);
+                                    }),
+                                }
+                            });
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let reply_files = None;
                     agent_composer::Pane {
                         strip,
                         chat: chat.clone(),
@@ -753,6 +769,7 @@ fn application_with_services(
                         error: composer_menus.error.get(),
                         follow,
                         clipboard: clipboard_for_chat.clone(),
+                        files: reply_files,
                     }
                 };
                 let viewport = cx.viewport();

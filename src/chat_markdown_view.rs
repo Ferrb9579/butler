@@ -7,7 +7,10 @@ use crate::{
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::chat_markdown::{Alert, Align as ColumnAlign, Block, ListItem, Span, parse};
+use butler::{
+    chat_markdown::{Alert, Align as ColumnAlign, Block, ListItem, Span, parse},
+    file_markdown_links::{FileReference, LocalTarget, inline_code_candidate},
+};
 use incular::{
     prelude::*,
     text::{TextSpanGesture, TextSpanGestureKind},
@@ -16,6 +19,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::LazyLock,
 };
@@ -93,8 +97,53 @@ pub fn wrap_code(wrap: bool) {
     }
 }
 
+/// What a reply can reach outside its own text.
+#[derive(Clone, Copy)]
+pub struct Page<'a> {
+    pub clipboard: &'a ClipboardWriter,
+    pub files: Option<&'a FileLinks>,
+}
+
+/// Opens the project files that a reply names, beside the chat.
+#[derive(Clone)]
+pub struct FileLinks {
+    pub root: PathBuf,
+    pub open: Rc<dyn Fn(PathBuf, Option<usize>)>,
+}
+
+impl FileLinks {
+    /// The words shown for a file of this project and where it is. The path
+    /// is checked again when it is opened.
+    fn target(&self, span: &Span) -> Option<(String, LocalTarget)> {
+        let written = match &span.link {
+            Some(link) => link.strip_prefix("file://").unwrap_or(link).to_owned(),
+            None if span.style.code => inline_code_candidate(&span.text)?,
+            None => return None,
+        };
+        let inside = Path::new(&written)
+            .strip_prefix(&self.root)
+            .ok()
+            .and_then(Path::to_str)
+            .map(|path| format!("./{path}"));
+        let reference = FileReference::parse(inside.as_deref().unwrap_or(&written))?;
+        let target = reference.resolve_in(Path::new(""))?;
+        let label = if span.link.is_none() || reference.label_names_file(&span.text) {
+            reference.chip_label()
+        } else {
+            span.text.clone()
+        };
+        Some((label, target))
+    }
+}
+
+thread_local! {
+    // A span's tap handler has to be Send, which the window's state is not
+    // (INCULAR-GAPS.md, IG-025). One chat is on screen, so one slot is enough.
+    static OPEN_FILE: RefCell<Option<Rc<dyn Fn(PathBuf, Option<usize>)>>> = const { RefCell::new(None) };
+}
+
 /// `live` text changes with every delta, so it is not worth remembering.
-pub fn view(source: &str, live: bool, clipboard: &ClipboardWriter) -> Widget {
+pub fn view(source: &str, live: bool, page: &Page<'_>) -> Widget {
     let blocks = if live {
         Rc::new(parse(source))
     } else {
@@ -104,7 +153,10 @@ pub fn view(source: &str, live: bool, clipboard: &ClipboardWriter) -> Widget {
             || Rc::new(parse(source)),
         )
     };
-    flow(&blocks, clipboard)
+    if let Some(files) = page.files {
+        OPEN_FILE.set(Some(files.open.clone()));
+    }
+    flow(&blocks, page)
 }
 
 /// CSS margins collapse: the gap is the larger of the two neighbours'.
@@ -116,7 +168,7 @@ fn margins(block: &Block) -> (f32, f32) {
     }
 }
 
-fn flow(blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
+fn flow(blocks: &[Block], page: &Page<'_>) -> Widget {
     let mut previous = 0.0_f32;
     let rows = blocks.iter().enumerate().map(|(index, item)| {
         let (top, bottom) = margins(item);
@@ -124,7 +176,7 @@ fn flow(blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
         previous = bottom;
         Container::new()
             .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
-            .child(block(item, clipboard))
+            .child(block(item, page))
             .into()
     });
     Column::new(rows.collect::<Vec<Widget>>())
@@ -133,9 +185,13 @@ fn flow(blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
         .into()
 }
 
-fn block(block: &Block, clipboard: &ClipboardWriter) -> Widget {
+fn block(block: &Block, page: &Page<'_>) -> Widget {
     match block {
-        Block::Paragraph(spans) => inline(spans, css_text(14.0, 22.75).color(markdown_ink_color())),
+        Block::Paragraph(spans) => inline(
+            spans,
+            css_text(14.0, 22.75).color(markdown_ink_color()),
+            page.files,
+        ),
         Block::Heading { level, spans } => {
             let size = match level {
                 1 => 20.0,
@@ -152,24 +208,25 @@ fn block(block: &Block, clipboard: &ClipboardWriter) -> Widget {
                     } else {
                         ink_color()
                     }),
+                page.files,
             )
             .semantics(incular::widgets::internal::ExplicitSemantics::new(
                 SemanticRole::Heading,
             ))
         }
-        Block::List { start, items } => list(*start, items, clipboard),
-        Block::Quote { alert, blocks } => quote(*alert, blocks, clipboard),
-        Block::Code { language, text } => code(language, text, clipboard),
+        Block::List { start, items } => list(*start, items, page),
+        Block::Quote { alert, blocks } => quote(*alert, blocks, page),
+        Block::Code { language, text } => code(language, text, page),
         Block::Table {
             align,
             header,
             rows,
-        } => table(align, header, rows),
+        } => table(page.files, align, header, rows),
         Block::Rule => Container::new().height(1.0).color(rule_color()).into(),
     }
 }
 
-fn inline(spans: &[Span], base: TextStyle) -> Widget {
+fn inline(spans: &[Span], base: TextStyle, files: Option<&FileLinks>) -> Widget {
     if let [only] = spans
         && only.style == Default::default()
         && only.link.is_none()
@@ -178,6 +235,17 @@ fn inline(spans: &[Span], base: TextStyle) -> Widget {
     }
     let size = base.size;
     let children = spans.iter().map(|span| {
+        if let Some((label, target)) = files.and_then(|files| files.target(span)) {
+            return TextSpan::new(label)
+                .style(TextStyle::new().color(link_color()))
+                .mouse_cursor(MouseCursor::Click)
+                .recognizer(TextSpanGesture::new(TextSpanGestureKind::Tap, move || {
+                    let open = OPEN_FILE.with_borrow(Clone::clone);
+                    if let Some(open) = open {
+                        open(target.path.clone(), target.line);
+                    }
+                }));
+        }
         let mut style = TextStyle::new();
         if span.style.strong {
             style = style.font_weight(FontWeight::W600);
@@ -221,7 +289,7 @@ fn external(link: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.into())
 }
 
-fn list(start: Option<u64>, items: &[ListItem], clipboard: &ClipboardWriter) -> Widget {
+fn list(start: Option<u64>, items: &[ListItem], page: &Page<'_>) -> Widget {
     let digits = start.map_or(0, |start| (start + items.len() as u64).to_string().len());
     let gutter = if start.is_some() {
         12.0 + 8.0 * digits as f32
@@ -243,7 +311,7 @@ fn list(start: Option<u64>, items: &[ListItem], clipboard: &ClipboardWriter) -> 
         };
         Row::new([
             Widget::from(Container::new().width(gutter).child(marker)),
-            Expanded::new(flow(&item.blocks, clipboard)).into(),
+            Expanded::new(flow(&item.blocks, page)).into(),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .into()
@@ -287,7 +355,7 @@ pub(crate) fn checkbox(done: bool) -> Widget {
     face.into()
 }
 
-fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) -> Widget {
+fn quote(alert: Option<Alert>, blocks: &[Block], page: &Page<'_>) -> Widget {
     let mut rows = Vec::new();
     let line = match alert {
         None => crate::theme::rgba(47, 47, 49, 89),
@@ -323,7 +391,7 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
             crate::theme::rgba(r, g, b, 179)
         }
     };
-    rows.push(flow(blocks, clipboard));
+    rows.push(flow(blocks, page));
     let body = Container::new()
         .padding(EdgeInsets::only(12.0, 0.0, 0.0, 0.0))
         .decoration(
@@ -343,7 +411,7 @@ fn quote(alert: Option<Alert>, blocks: &[Block], clipboard: &ClipboardWriter) ->
     body.into()
 }
 
-fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
+fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
     let scheme = if crate::theme::is_dark() {
         "dark"
     } else {
@@ -363,7 +431,7 @@ fn code(language: &str, text: &str, clipboard: &ClipboardWriter) -> Widget {
     }
     .to_owned();
     let payload = text.to_owned();
-    let clipboard = clipboard.clone();
+    let clipboard = page.clipboard.clone();
     Builder::new(move |_| {
         let wrap = wrapped.get();
         let toggle = wrapped.clone();
@@ -499,13 +567,19 @@ fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
     pieces
 }
 
-fn table(align: &[ColumnAlign], header: &[Vec<Span>], rows: &[Vec<Vec<Span>>]) -> Widget {
+fn table(
+    files: Option<&FileLinks>,
+    align: &[ColumnAlign],
+    header: &[Vec<Span>],
+    rows: &[Vec<Vec<Span>>],
+) -> Widget {
     let cell = |spans: &[Span], column: usize, weight: FontWeight| -> Widget {
         let text = inline(
             spans,
             css_text(13.0, 20.0)
                 .font_weight(weight)
                 .color(markdown_ink_color()),
+            files,
         );
         Expanded::new(
             Container::new()
@@ -576,6 +650,49 @@ mod tests {
     }
 
     #[test]
+    fn replies_name_project_files_but_not_ones_outside() {
+        let files = FileLinks {
+            root: "/work/app".into(),
+            open: Rc::new(|_, _| {}),
+        };
+        let target = |text: &str, code, link: Option<&str>| {
+            files
+                .target(&Span {
+                    text: text.into(),
+                    style: butler::chat_markdown::Style {
+                        code,
+                        ..Default::default()
+                    },
+                    link: link.map(Into::into),
+                })
+                .map(|(label, target)| (label, target.path, target.line))
+        };
+        let main = |label: &str, line| Some((label.to_owned(), "src/main.rs".into(), line));
+        assert_eq!(target("src/main.rs", true, None), main("main.rs", None));
+        assert_eq!(
+            target("src/main.rs:7", true, None),
+            main("main.rs · L7", Some(7))
+        );
+        assert_eq!(
+            target("/work/app/src/main.rs", true, None),
+            main("main.rs", None)
+        );
+        assert_eq!(
+            target("the entry point", false, Some("/work/app/src/main.rs#L3")),
+            main("the entry point", Some(3))
+        );
+        for (text, code, link) in [
+            ("src/main.rs", false, None),
+            ("cargo test", true, None),
+            ("/etc/passwd", true, None),
+            ("../secret.txt", true, None),
+            ("site", false, Some("https://example.com/a.txt")),
+        ] {
+            assert_eq!(target(text, code, link), None, "{text}");
+        }
+    }
+
+    #[test]
     fn known_languages_are_colored_and_no_text_is_lost() {
         let source = "fn main() {\n    let x = \"é\";\n}";
         for language in ["rust", "ts", "unknown-language", ""] {
@@ -598,7 +715,11 @@ mod tests {
             "word ".repeat(60)
         );
         let clipboard = ClipboardWriter::default();
-        let reply = view(&source, false, &clipboard);
+        let page = Page {
+            clipboard: &clipboard,
+            files: None,
+        };
+        let reply = view(&source, false, &page);
         let mut runtime = Runtime::new(
             Directionality::new(TextDirection::Ltr, SingleChildScrollView::new(reply)).into(),
         )
@@ -618,7 +739,10 @@ mod tests {
         let block = view(
             &format!("```rust\n{}\n```", "word ".repeat(60)),
             false,
-            &clipboard,
+            &Page {
+                clipboard: &clipboard,
+                files: None,
+            },
         );
         let mut runtime = Runtime::new(
             Directionality::new(TextDirection::Ltr, SingleChildScrollView::new(block)).into(),

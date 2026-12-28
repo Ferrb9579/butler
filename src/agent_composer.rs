@@ -71,6 +71,8 @@ pub struct Menus {
 pub struct Follow {
     pub scroll: ScrollController,
     released: Rc<Cell<bool>>,
+    /// The same for the button, which alone redraws when it changes.
+    away: Signal<bool>,
     _watch: Rc<ScrollNotificationSubscription>,
 }
 
@@ -78,14 +80,19 @@ impl Default for Follow {
     fn default() -> Self {
         let scroll = ScrollController::new();
         let released = Rc::new(Cell::new(false));
+        let away = Signal::new(false);
         // Watched rather than read while building, so scrolling does not
         // rebuild the window. Growing content is not a scroll update.
         let watch = scroll.add_listener({
-            let released = released.clone();
+            let (released, away) = (released.clone(), away.clone());
             move |notification| {
                 if notification.kind == ScrollNotificationType::Update {
                     let metrics = &notification.metrics;
-                    released.set(metrics.max_scroll_extent - metrics.pixels > 4.0);
+                    let left = metrics.max_scroll_extent - metrics.pixels;
+                    released.set(left > 4.0);
+                    if away.get() != (left > 40.0) {
+                        away.set(left > 40.0);
+                    }
                 }
                 false
             }
@@ -93,6 +100,7 @@ impl Default for Follow {
         Self {
             scroll,
             released,
+            away,
             _watch: Rc::new(watch),
         }
     }
@@ -103,6 +111,42 @@ impl Follow {
         if !self.released.get() {
             self.to_end();
         }
+    }
+
+    /// Returns to the newest message once the user has scrolled away from it.
+    pub fn button(&self) -> Widget {
+        let follow = self.clone();
+        Builder::new(move |_| {
+            if !follow.away.get() {
+                return SizedBox::shrink().into();
+            }
+            let press = follow.clone();
+            Button::with_child(
+                "Scroll to end",
+                Row::new([
+                    icon("chevron-down", 14.0, muted_color()),
+                    text("Scroll to end", 12.0, FontWeight::W500, ink_color()),
+                ])
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
+                .into(),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Outline)
+                    .background(white_color())
+                    .height(28.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0))
+                    .border_radius(8.0),
+            )
+            .on_click(move || {
+                press.away.set(false);
+                press.to_end();
+            })
+            .into()
+        })
+        .into()
     }
 
     pub fn to_end(&self) {
@@ -129,6 +173,8 @@ pub struct Pane {
     pub strip: Option<Widget>,
     pub follow: Follow,
     pub clipboard: crate::thread_details::ClipboardWriter,
+    /// Files that replies name; `None` where they cannot be opened.
+    pub files: Option<crate::chat_markdown_view::FileLinks>,
 }
 
 impl Menus {

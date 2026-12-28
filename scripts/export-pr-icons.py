@@ -34,7 +34,6 @@ SETS = {
         (
             "alarm-clock",
             "alarm-clock-off",
-            "arrow-down",
             "bell",
             "brain",
             "circle-check",

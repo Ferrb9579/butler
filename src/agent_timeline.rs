@@ -5,7 +5,7 @@
 
 use crate::{
     agent_chat::{Chat, ThreadView, now},
-    chat_markdown_view::{self, checkbox, mono},
+    chat_markdown_view::{self, FileLinks, Page, checkbox, mono},
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
     file_markdown_view::css_text,
     settings_icons::icon,
@@ -41,7 +41,17 @@ pub struct Context<'a> {
     pub exchange: usize,
     pub root: Option<&'a Path>,
     pub clipboard: &'a ClipboardWriter,
+    pub files: Option<&'a FileLinks>,
     pub tools: ToolCallVisibility,
+}
+
+impl<'a> Context<'a> {
+    fn page(&self) -> Page<'a> {
+        Page {
+            clipboard: self.clipboard,
+            files: self.files,
+        }
+    }
 }
 
 /// The rows between the user's message and the reply, and after it. `None`
@@ -204,7 +214,7 @@ fn visible_items(cx: &Context<'_>, items: &[Item], live: bool) -> Vec<Widget> {
         match &items[index] {
             Item::Assistant { text, .. } => {
                 let live = live && index + 1 == items.len();
-                rows.push(chat_markdown_view::view(text, live, cx.clipboard));
+                rows.push(chat_markdown_view::view(text, live, &cx.page()));
             }
             Item::Plan { id, markdown } => rows.push(plan(cx, id.as_str(), markdown)),
             Item::Todos { steps } => rows.push(todos(cx, index, steps)),
@@ -825,7 +835,7 @@ fn plan(cx: &Context<'_>, id: &str, markdown: &str) -> Widget {
         .spacing(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .into(),
-        chat_markdown_view::view(&shown, false, cx.clipboard),
+        chat_markdown_view::view(&shown, false, &cx.page()),
     ];
     if long {
         let (chat, thread, exchange) = (cx.chat.clone(), cx.thread, cx.exchange);
