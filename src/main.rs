@@ -6,6 +6,8 @@ mod archive_notice;
 mod archive_settings;
 mod assistant_markdown;
 mod branch_lookup;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod branch_menu;
 mod chat_markdown_view;
 mod composer_drafts;
 mod composer_menu;
@@ -265,6 +267,8 @@ fn application_with_services(
         .with_panel_layout(right_layout.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let git_controls = git_controls::GitControls::for_chat(&chat);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let commit_session = git_commit_session::Session::default();
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -658,7 +662,22 @@ fn application_with_services(
                             submit,
                         )
                     });
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let strip = {
+                        git_controls.poll(cx);
+                        let root = project
+                            .as_ref()
+                            .filter(|project| {
+                                current.is_none() && project.root.join(".git").exists()
+                            })
+                            .map(|project| project.root.as_path());
+                        root.and_then(|root| branch_menu.poll(cx, Some(root)))
+                            .map(|branches| branches.strip())
+                    };
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let strip = None;
                     agent_composer::Pane {
+                        strip,
                         chat: chat.clone(),
                         menus: composer_menus.clone(),
                         view,
@@ -755,7 +774,6 @@ fn application_with_services(
                 let changes = None;
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let git = {
-                    git_controls.poll(cx);
                     let target = commit_target
                         .clone()
                         .filter(|_| details_open && open_review.is_some());
@@ -805,6 +823,12 @@ fn application_with_services(
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let initialize_git = None;
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let branches = branch
+                    .as_ref()
+                    .filter(|_| details_open && open_review.is_some())
+                    .and(commit_target.as_ref())
+                    .and_then(|target| branch_menu.poll(cx, Some(&target.root)));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let initialize_git = local_thread
                     .filter(|(_, path)| {
                         details_open
@@ -836,6 +860,8 @@ fn application_with_services(
                                 changes,
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 git,
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                branches,
                                 initialize_git,
                             },
                         );

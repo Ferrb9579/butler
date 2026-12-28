@@ -409,4 +409,14 @@ echo '{"structured_output":{"subject":"Greet the reader","body":""}}'
     assert!(prompt.is_ok_and(|prompt| prompt.contains("+hello")));
     // The branch and the clean checkout are read again.
     window.wait_for("Branch: feature/greet-the-reader");
+    // Moving back to the first branch from the same card.
+    window.act(|sim| sim.click("Branch: feature/greet-the-reader").unwrap());
+    window.wait_for("main");
+    window.act(|sim| {
+        sim.type_text("mai").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("Switched to main");
+    window.wait_for("Branch: main");
+    assert_eq!(git(&["branch", "--show-current"]), "main");
 }

@@ -466,7 +466,7 @@ impl Runner {
         })
     }
 
-    fn git<S: AsRef<OsStr>>(
+    pub(crate) fn git<S: AsRef<OsStr>>(
         &self,
         args: impl IntoIterator<Item = S>,
     ) -> Result<String, ActionError> {

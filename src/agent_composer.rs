@@ -122,6 +122,8 @@ pub struct Pane {
     pub controls: Option<Controls>,
     pub menus: Menus,
     pub error: Option<String>,
+    /// Under a new thread's message box.
+    pub strip: Option<Widget>,
     pub follow: Follow,
     pub clipboard: crate::thread_details::ClipboardWriter,
 }

@@ -683,6 +683,7 @@ fn composer(
             Some(controls.clone()),
             |_| {},
         ));
+        parts.extend(pane.strip.clone());
         return Column::new(parts)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)

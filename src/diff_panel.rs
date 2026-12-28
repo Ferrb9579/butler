@@ -205,9 +205,12 @@ struct State<Key, Value> {
     key: Option<Key>,
     busy: bool,
     result: Query<Value>,
+    /// The last answer, kept while the next one is read.
+    last: Option<Rc<Value>>,
 }
 
-struct Lookup<Key, Value> {
+/// One background read at a time for what is on screen.
+pub struct Lookup<Key, Value> {
     revision: Signal<u64>,
     state: Rc<RefCell<State<Key, Value>>>,
 }
@@ -229,6 +232,7 @@ impl<Key, Value> Default for Lookup<Key, Value> {
                 key: None,
                 busy: false,
                 result: Query::Hidden,
+                last: None,
             })),
         }
     }
@@ -259,13 +263,38 @@ impl<Key: Clone + Eq + 'static, Value: Send + 'static> Lookup<Key, Value> {
                 let mut state = next.state.borrow_mut();
                 state.busy = false;
                 if state.generation == generation {
-                    state.result = Query::Done(result.ok().flatten().map(Rc::new));
+                    let value = result.ok().flatten().map(Rc::new);
+                    state.last = value.clone();
+                    state.result = Query::Done(value);
                 }
                 drop(state);
                 next.revision.set(next.revision.get().wrapping_add(1));
             });
         }
         state.result.clone()
+    }
+}
+
+impl<Part: Clone + Eq + 'static, Value: Send + 'static> Lookup<(Part, u64), Value> {
+    /// The newest answer for this place, even while a later revision is read.
+    pub fn latest(
+        &self,
+        cx: &BuildContext,
+        key: Option<(Part, u64)>,
+        read: impl FnOnce() -> Option<Value> + Send + 'static,
+    ) -> Option<Rc<Value>> {
+        {
+            let mut state = self.state.borrow_mut();
+            let same = state.key.as_ref().map(|(part, _)| part) == key.as_ref().map(|(p, _)| p);
+            if !same {
+                state.last = None;
+            }
+        }
+        match self.poll(cx, key, read) {
+            Query::Done(value) => value,
+            Query::Loading => self.state.borrow().last.clone(),
+            Query::Hidden => None,
+        }
     }
 }
 

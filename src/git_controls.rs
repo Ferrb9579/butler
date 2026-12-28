@@ -9,6 +9,7 @@ use crate::{
 };
 use butler::{
     agent::writer::Writer,
+    branches::Branch,
     git_action_state::{
         Action, ChangeRequest, MenuItem, Quick, Status, default_branch_prompt,
         feature_branch_disabled, menu, menu_disabled_reason, quick,
@@ -28,6 +29,7 @@ use std::{
 const SUCCESS_VISIBLE: Duration = Duration::from_secs(10);
 
 /// Where a run gets its programs. Tests replace the whole thing.
+type Job = Box<dyn FnOnce(&Runner, &dyn Fn(&str)) -> Result<Outcome, ActionError> + Send>;
 type Prepare = Rc<dyn Fn(&Path) -> Result<Runner, ActionError>>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,9 +49,16 @@ struct Pending {
 /// A running action's messages, listened to one at a time.
 struct Channel {
     root: PathBuf,
-    pull: bool,
+    /// Shown when it fails.
+    failure: &'static str,
     receive: async_channel::Receiver<Update>,
     listening: Cell<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub enum BranchChoice {
+    Existing(Branch),
+    New(String),
 }
 
 enum Update {
@@ -61,7 +70,7 @@ struct Inner {
     prepare: Prepare,
     /// By checkout, so an action keeps its place when threads are switched.
     notes: RefCell<HashMap<PathBuf, Note>>,
-    waiting: RefCell<Vec<(PathBuf, Request)>>,
+    waiting: RefCell<Vec<(PathBuf, &'static str, Job)>>,
     channels: RefCell<Vec<Rc<Channel>>>,
     pending: RefCell<Option<Pending>>,
     changed: Signal<u64>,
@@ -210,6 +219,61 @@ impl GitControls {
     }
 
     fn start(&self, root: PathBuf, request: Request) {
+        let failure = if request.action == Action::Pull {
+            "Pull failed"
+        } else {
+            "Action failed"
+        };
+        self.start_job(
+            root,
+            failure,
+            Box::new(move |runner, progress| runner.run(&request, progress)),
+        );
+    }
+
+    /// Moves the checkout to another branch, or to a new one.
+    pub fn switch_branch(&self, root: PathBuf, choice: BranchChoice) {
+        if self.running(&root) {
+            return;
+        }
+        let failure = match &choice {
+            BranchChoice::Existing(_) => "Could not switch branch",
+            BranchChoice::New(_) => "Could not create the branch",
+        };
+        self.start_job(
+            root,
+            failure,
+            Box::new(move |runner, progress| {
+                let name = match &choice {
+                    BranchChoice::Existing(branch) => {
+                        progress("Switching branch...");
+                        runner.switch_branch(branch)?;
+                        &branch.name
+                    }
+                    BranchChoice::New(name) => {
+                        progress("Creating branch...");
+                        runner.create_branch(name)?;
+                        name
+                    }
+                };
+                Ok(Outcome {
+                    title: format!("Switched to {name}"),
+                    ..Outcome::default()
+                })
+            }),
+        );
+    }
+
+    /// The reason the last action on this checkout failed, until dismissed.
+    pub fn failure(&self, root: &Path) -> Option<String> {
+        self.0.changed.get();
+        match self.0.notes.borrow().get(root) {
+            Some(Note::Failed { title, reason }) => Some(format!("{title}: {reason}")),
+            _ => None,
+        }
+    }
+
+    fn start_job(&self, root: PathBuf, failure: &'static str, job: Job) {
         self.0.notes.borrow_mut().insert(
             root.clone(),
             Note::Running {
@@ -217,21 +281,21 @@ impl GitControls {
                 since: Instant::now(),
             },
         );
-        self.0.waiting.borrow_mut().push((root, request));
+        self.0.waiting.borrow_mut().push((root, failure, job));
         self.change();
     }
 
     /// Runs on every build of the window.
     pub fn poll(&self, cx: &BuildContext) {
         self.0.changed.get();
-        for (root, request) in self.0.waiting.take() {
+        for (root, failure, job) in self.0.waiting.take() {
             let runner = match (self.0.prepare)(&root) {
                 Ok(runner) => runner,
                 Err(error) => {
                     self.0.notes.borrow_mut().insert(
                         root,
                         Note::Failed {
-                            title: "Action failed".into(),
+                            title: failure.into(),
                             reason: error.to_string(),
                         },
                     );
@@ -239,17 +303,16 @@ impl GitControls {
                 }
             };
             let (send, receive) = async_channel::unbounded();
-            let pull = request.action == Action::Pull;
             std::thread::spawn(move || {
                 let steps = send.clone();
-                let result = runner.run(&request, &move |step| {
+                let result = job(&runner, &move |step| {
                     let _ = steps.send_blocking(Update::Step(step.to_owned()));
                 });
                 let _ = send.send_blocking(Update::Done(result.map_err(|e| e.to_string())));
             });
             self.0.channels.borrow_mut().push(Rc::new(Channel {
                 root,
-                pull,
+                failure,
                 receive,
                 listening: Cell::new(false),
             }));
@@ -305,7 +368,7 @@ impl GitControls {
                             Some(Update::Done(result)) => result,
                             _ => Err("The action stopped early.".into()),
                         };
-                        controls.finish(root.clone(), channel.pull, result);
+                        controls.finish(root.clone(), channel.failure, result);
                         controls
                             .0
                             .channels
@@ -318,7 +381,7 @@ impl GitControls {
         );
     }
 
-    fn finish(&self, root: PathBuf, pull: bool, result: Result<Outcome, String>) {
+    fn finish(&self, root: PathBuf, failure: &'static str, result: Result<Outcome, String>) {
         self.0.finished.set(self.0.finished.get().wrapping_add(1));
         let note = match result {
             Ok(outcome) => Note::Succeeded {
@@ -326,7 +389,7 @@ impl GitControls {
                 until: Instant::now() + SUCCESS_VISIBLE,
             },
             Err(reason) => Note::Failed {
-                title: if pull { "Pull failed" } else { "Action failed" }.into(),
+                title: failure.into(),
                 reason,
             },
         };

@@ -458,6 +458,9 @@ pub struct LocalDetails {
     pub changes: Option<std::rc::Rc<butler::git_action_state::ChangesTotals>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub git: Option<crate::git_controls::Row>,
+    /// The checkout's branches, once they are read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub branches: Option<crate::branch_menu::Branches>,
     /// Offered when the project folder is not a repository yet.
     pub initialize_git: Option<std::rc::Rc<dyn Fn()>>,
 }
@@ -936,6 +939,19 @@ impl LocalDetails {
         let mut sections = vec![section(workspace)];
         if let Some(branch) = &self.branch {
             let row = Self::branch_row(branch);
+            // The chevron and the click only come with something to choose.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let row = match &self.branches {
+                Some(branches) => branches.menu(|open| {
+                    detail_select(
+                        &format!("Branch: {branch}"),
+                        "git-branch",
+                        branch,
+                        move || open(),
+                    )
+                }),
+                None => row,
+            };
             let row = if contextual_copy {
                 self.copy_menu(row, CopyAction::BranchName, branch.clone())
             } else {
@@ -1174,6 +1190,31 @@ fn open_link(url: &str) {
     if let Err(error) = open::that_detached(url) {
         eprintln!("Butler: could not open the browser: {error}");
     }
+}
+
+/// A row that opens a menu, with its chevron at the end.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn detail_select(name: &str, icon_name: &str, text: &str, action: impl Fn() + 'static) -> Widget {
+    Button::with_child(
+        name,
+        Row::new([
+            icon(icon_name, 16.0, muted_color()),
+            Expanded::new(detail_label(text, strong_color(), 13.0)).into(),
+            icon("chevron-down", 14.0, muted_color()),
+        ])
+        .spacing(10.0)
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into(),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .height(32.0)
+            .padding(EdgeInsets::symmetric(10.0, 0.0))
+            .alignment(Alignment::CENTER_LEFT),
+    )
+    .on_click(action)
+    .into()
 }
 
 fn note_button(label: &str, action: impl Fn() + 'static) -> Widget {
