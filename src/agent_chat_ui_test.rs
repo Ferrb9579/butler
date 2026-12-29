@@ -616,6 +616,7 @@ done
 #[cfg(target_os = "linux")]
 #[test]
 fn project_scripts_are_imported_added_and_run_in_the_terminal_drawer() {
+    use std::os::unix::fs::PermissionsExt;
     let mut window = AgentWindow::new(
         butler::profile::Provider::Claude,
         r##"read open
@@ -679,6 +680,52 @@ read forever
     window.wait_for("Run Check");
     window.act(|sim| sim.click("Run Check").unwrap());
     window.wait_for("FixtureReply: cargo test");
+
+    // Its shortcut is recorded from the keys, and runs it.
+    let shortcut = |sim: &Simulation| {
+        sim.key_down(Code::ControlLeft).unwrap();
+        sim.key_down(Code::ShiftLeft).unwrap();
+        sim.press_key(KeyboardKey::Character("U".into()), Code::KeyU).unwrap();
+        sim.key_up(Code::ShiftLeft).unwrap();
+        sim.key_up(Code::ControlLeft).unwrap();
+    };
+    window.act(move |sim| {
+        sim.click("Script actions").unwrap();
+        sim.click("Edit Check").unwrap();
+        sim.focus("Action command").unwrap();
+        sim.type_text("echo again; ").unwrap();
+        sim.focus("Action shortcut").unwrap();
+        shortcut(&sim);
+        sim.click("Run when a thread with its own worktree settles").unwrap();
+        sim.click("Save changes").unwrap();
+    });
+    window.wait("the form is closed", |labels| !has(labels, "Edit Action"));
+    let saved = Profile::new(&window.state).settings().unwrap();
+    let check = &saved.project_actions.values().next().unwrap()[1];
+    assert_eq!(check.shortcut.as_deref(), Some("mod+shift+u"));
+    assert!(check.run_on_settle && !check.stop_on_settle);
+    let command = check.command.clone();
+    window.act(move |sim| shortcut(&sim));
+    window.wait("the shortcut ran it", |labels| {
+        has(labels, &format!("FixtureReply: {command}"))
+    });
+
+    // Once its pull request is merged, the thread settles by itself.
+    let tools = window._folder.0.join("tools");
+    fs::create_dir(&tools).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/git", tools.join("git")).unwrap();
+    let gh = tools.join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\nPATH=/usr/bin:/bin\nprintf '{\"state\":\"MERGED\",\"headRefOid\":\"%s\"}' \"$(git rev-parse HEAD)\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::provider_programs::TEST_TOOLS.set(Some(tools));
+    window.reopen();
+    window.wait_for("Settled threads: 1");
+    crate::provider_programs::TEST_TOOLS.set(None);
+    window.act(|sim| sim.click("Settled threads: 1").unwrap());
 
     window.act(|sim| {
         sim.click("Script actions").unwrap();

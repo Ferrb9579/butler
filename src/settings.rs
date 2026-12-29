@@ -266,6 +266,8 @@ pub struct Settings {
     pub notification_mode: NotificationMode,
     pub time_format: TimeFormat,
     pub auto_settle: AutoSettle,
+    /// Settle a thread when the pull request of its worktree is merged.
+    pub settle_on_merge: bool,
     #[serde(default = "yes")]
     pub keep_awake: bool,
     pub writing_style: WritingStyle,
@@ -323,6 +325,7 @@ impl Default for Settings {
             notification_mode: NotificationMode::default(),
             time_format: TimeFormat::default(),
             auto_settle: AutoSettle::default(),
+            settle_on_merge: true,
             keep_awake: true,
             writing_style: WritingStyle::default(),
             writing_instructions: String::new(),

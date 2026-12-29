@@ -507,7 +507,11 @@ impl Preferences {
             compact,
             vec![(
                 "Auto-settle",
-                vec![self.select(
+                vec![self.switch(
+                    "Settle threads when their pull request merges",
+                    "For threads with their own worktree and no newer commits. Un-settle one to keep it open.",
+                    |settings| &mut settings.settle_on_merge,
+                ), self.select(
                     "Auto-settle inactive threads",
                     "Sidebar threads with no activity for this long settle automatically. Any new activity un-settles a thread.",
                     |settings| &mut settings.auto_settle,

@@ -65,6 +65,7 @@ pub struct PullRequests(Rc<Inner>);
 struct Inner {
     git: GitControls,
     projects: Option<LocalProjects>,
+    merged: Rc<dyn Fn()>,
     search: TextEditingController,
     typed: Signal<String>,
     shown: Signal<Shown>,
@@ -339,10 +340,12 @@ impl PullRequests {
         self.0.git.runner(root).map_err(|error| error.to_string())
     }
 
-    pub fn new(git: GitControls, projects: Option<LocalProjects>) -> Self {
+    /// `merged` is told after each merge made here.
+    pub fn new(git: GitControls, projects: Option<LocalProjects>, merged: Rc<dyn Fn()>) -> Self {
         Self(Rc::new(Inner {
             git,
             projects,
+            merged,
             search: TextEditingController::new(),
             typed: Signal::new(String::new()),
             shown: Signal::new(Shown::Open),
@@ -423,6 +426,7 @@ impl PullRequests {
             Act::Comment(_) | Act::Approve(_) | Act::RequestChanges(_)
         );
         let noted = matches!(act, Act::Note { .. } | Act::Answer { .. });
+        let merge = matches!(act, Act::Merge(_));
         let page = self.clone();
         let _ = cx.spawn_blocking(
             move || {
@@ -438,6 +442,9 @@ impl PullRequests {
                     Ok(()) => {
                         if spoken {
                             page.0.comment.clear();
+                        }
+                        if merge {
+                            (page.0.merged)();
                         }
                         if noted {
                             page.write(None);

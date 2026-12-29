@@ -11,7 +11,7 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::places::{self, Move, Section};
+use butler::places::{self, Move, Section, Span};
 use incular::{
     core::SECONDARY_POINTER_BUTTON,
     prelude::*,
@@ -39,6 +39,8 @@ pub struct Actions {
 enum Page {
     Main,
     Snooze,
+    /// A date and time, or a length, that the user types.
+    Custom,
 }
 
 /// Sidebar state that outlives a rebuild.
@@ -54,6 +56,32 @@ pub struct Shelves {
     minute: Signal<u64>,
     ticking: Rc<Cell<bool>>,
     icons: project_icon_view::Icons,
+    custom: Custom,
+}
+
+/// The form behind "Custom…" in the snooze menu.
+#[derive(Clone)]
+struct Custom {
+    /// A length instead of a date and time.
+    length: Signal<bool>,
+    date: TextEditingController,
+    time: TextEditingController,
+    amount: TextEditingController,
+    span: Signal<Span>,
+    wrong: Signal<bool>,
+}
+
+impl Default for Custom {
+    fn default() -> Self {
+        Self {
+            length: Signal::new(false),
+            date: TextEditingController::new(),
+            time: TextEditingController::new(),
+            amount: TextEditingController::new(),
+            span: Signal::new(Span::default()),
+            wrong: Signal::new(false),
+        }
+    }
 }
 
 /// The one project whose threads are listed. `None` inside is "No project".
@@ -67,6 +95,7 @@ impl Default for Shelves {
             snoozed_open: Signal::new(false),
             settled_open: Signal::new(false),
             filter: Signal::new(None),
+            custom: Custom::default(),
             filter_menu: MenuController::new(),
             minute: Signal::new(0),
             ticking: Rc::new(Cell::new(false)),
@@ -432,6 +461,7 @@ impl Shown {
             let lines = match page.get() {
                 Page::Main => shown.main_page(&item, &dismiss),
                 Page::Snooze => shown.snooze_page(id, &dismiss),
+                Page::Custom => shown.custom_page(id, &dismiss),
             };
             let height = lines.iter().map(|(height, _)| height).sum::<f32>() + 10.0;
             let margin = 4.0;
@@ -565,6 +595,119 @@ impl Shown {
     }
 
     fn snooze_page(&self, id: Uuid, menu: &MenuController) -> Vec<(f32, Widget)> {
+        let mut lines = self.snooze_choices(id, menu);
+        lines.push(divider());
+        let (page, form) = (self.shelves.page.clone(), self.shelves.custom.clone());
+        lines.push(entry("Custom…", "calendar-clock", None, move || {
+            // An hour from now is where the form starts.
+            let soon = Zoned::now().saturating_add(jiff::Span::new().hours(1));
+            form.date.set_text(soon.strftime("%Y-%m-%d").to_string());
+            form.time.set_text(soon.strftime("%H:%M").to_string());
+            form.amount.set_text("2");
+            form.wrong.set(false);
+            page.set(Page::Custom);
+        }));
+        lines
+    }
+
+    fn custom_page(&self, id: Uuid, menu: &MenuController) -> Vec<(f32, Widget)> {
+        let form = self.shelves.custom.clone();
+        let length = form.length.get();
+        let tab = |label: &str, value: bool| {
+            let (kind, wrong) = (form.length.clone(), form.wrong.clone());
+            Widget::from(Expanded::new(choice_button(
+                label,
+                length == value,
+                move || {
+                    kind.set(value);
+                    wrong.set(false);
+                },
+            )))
+        };
+        let mut lines = vec![(
+            32.0,
+            Row::new([tab("Date and time", false), tab("Duration", true)])
+                .spacing(4.0)
+                .into(),
+        )];
+        let box_line = |input: &TextEditingController, label: &str, hint: &str| {
+            let field = crate::pull_requests_page::field(input, label, hint, 28.0, None);
+            (
+                34.0,
+                Container::new()
+                    .height(34.0)
+                    .padding(EdgeInsets::only(0.0, 3.0, 0.0, 3.0))
+                    .child(field)
+                    .into(),
+            )
+        };
+        if length {
+            lines.push(box_line(&form.amount, "Snooze length", "2"));
+            let span = form.span.get();
+            let spans = Span::ALL.map(|choice| {
+                let picked = form.span.clone();
+                Widget::from(Expanded::new(choice_button(
+                    choice.label(),
+                    choice == span,
+                    move || {
+                        picked.set(choice);
+                    },
+                )))
+            });
+            lines.push((32.0, Row::new(spans).spacing(4.0).into()));
+        } else {
+            lines.push(box_line(&form.date, "Snooze date", "2026-12-31"));
+            lines.push(box_line(&form.time, "Snooze time", "09:00"));
+        }
+        if form.wrong.get() {
+            let words = if length {
+                "Enter a positive duration."
+            } else {
+                "Choose a valid time in the future."
+            };
+            lines.push((
+                20.0,
+                text(
+                    words,
+                    11.0,
+                    FontWeight::W400,
+                    crate::ui::destructive_color(),
+                ),
+            ));
+        }
+        let (arrange, close) = (self.actions.arrange.clone(), menu.clone());
+        lines.push((
+            36.0,
+            Container::new()
+                .height(36.0)
+                .padding(EdgeInsets::only(0.0, 6.0, 0.0, 0.0))
+                .child(
+                    Button::new("Snooze until then")
+                        .style(ButtonStyle::new().height(28.0))
+                        .on_click(move || {
+                            let now = Zoned::now();
+                            let until = if form.length.get() {
+                                places::snooze_for(&form.amount.text(), form.span.get(), &now)
+                            } else {
+                                places::snooze_at(&form.date.text(), &form.time.text(), &now)
+                            };
+                            match until {
+                                Some(until) => {
+                                    close.close();
+                                    arrange(id, Move::Snooze { until });
+                                }
+                                None => {
+                                    form.wrong.set(true);
+                                }
+                            }
+                        }),
+                )
+                .into(),
+        ));
+        lines
+    }
+
+    fn snooze_choices(&self, id: Uuid, menu: &MenuController) -> Vec<(f32, Widget)> {
         places::snoozes(&Zoned::now())
             .into_iter()
             .map(|choice| {
@@ -738,6 +881,31 @@ fn entry(
         .spacing(8.0)
         .cross_axis_alignment(CrossAxisAlignment::Center);
     (MENU_ROW, menu_button(label, line.into(), click))
+}
+
+fn choice_button(label: &str, on: bool, click: impl Fn() + 'static) -> Widget {
+    Button::with_child(
+        label,
+        text(
+            label,
+            12.0,
+            FontWeight::W500,
+            if on { ink_color() } else { muted_color() },
+        ),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .height(28.0)
+            .padding(EdgeInsets::ZERO)
+            .background(if on {
+                crate::theme::rgba(244, 244, 245, 255)
+            } else {
+                Color::TRANSPARENT
+            }),
+    )
+    .on_click(click)
+    .into()
 }
 
 fn divider() -> (f32, Widget) {

@@ -59,6 +59,7 @@ mod issues_page;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod large_file_pane;
 mod local_keybindings;
+mod merge_watch;
 mod message_jump;
 mod message_search;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -230,6 +231,7 @@ fn application_with_services(
     let account_clipboard = chat.programs().clipboard().clone();
     let composer_menus = agent_composer::Menus::new(state.clone(), preferences.clone());
     let shelf = state.clone().map(butler::online::Shelf::new);
+    let threads_state = state.clone();
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let project_pages = project_settings::Projects::new(projects.clone());
@@ -311,8 +313,13 @@ fn application_with_services(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let git_controls = git_controls::GitControls::for_chat(&chat);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let merge_watch = merge_watch::MergeWatch::new(git_controls.clone(), threads_state.clone());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let pull_requests =
-        pull_requests_page::PullRequests::new(git_controls.clone(), projects.clone());
+        pull_requests_page::PullRequests::new(git_controls.clone(), projects.clone(), {
+            let watch = merge_watch.clone();
+            Rc::new(move || watch.look_soon())
+        });
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let issues = issues_page::Issues::new(git_controls.clone(), projects.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1075,6 +1082,17 @@ fn application_with_services(
                         .map(|(_, root)| root),
                 );
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                shell_keys.set_scripts(project.as_ref().map(|project| {
+                    let (controls, root) = (action_controls.clone(), project.root.clone());
+                    let scope = place.map(|(thread, root)| right_panel_layout::Scope {
+                        root: root.to_owned(),
+                        thread,
+                    });
+                    let press: Rc<dyn Fn(&KeyboardEvent) -> bool> =
+                        Rc::new(move |event| controls.press(&root, scope.as_ref(), event));
+                    press
+                }));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let actions = action_controls.poll(
                     cx,
                     project
@@ -1530,6 +1548,49 @@ fn application_with_services(
                     archive_revision.set(archive_revision.get().wrapping_add(1));
                     archive_error.set(None);
                 };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    let (actions, state) = (action_controls.clone(), threads_state.clone());
+                    thread_history.set_on_settle(Rc::new(move |id| {
+                        let found = state
+                            .as_ref()
+                            .and_then(|state| ThreadStore::new(state).load_active(id).ok()?);
+                        if let Some(found) = found {
+                            let project = match &found.workspace {
+                                butler::threads::Workspace::Local(root) => Some(root.as_path()),
+                                butler::threads::Workspace::Scratch => None,
+                            };
+                            actions.settled(project, id, found.worktree.as_deref());
+                        }
+                    }));
+                    if preferences.get().settle_on_merge {
+                        let now = butler::places::now_millis();
+                        let idle = preferences.get().auto_settle.millis();
+                        let resting = history
+                            .iter()
+                            .filter(|row| {
+                                let section = row.thread.place.section(
+                                    row.thread.changed_at_millis,
+                                    now,
+                                    idle,
+                                );
+                                let open = matches!(
+                                    section,
+                                    butler::places::Section::Active
+                                        | butler::places::Section::Pinned
+                                );
+                                // One that the user took back stays open.
+                                open && row.thread.place.kept_at.is_none()
+                                    && !chat.running(row.id())
+                            })
+                            .map(thread_list::Row::id)
+                            .collect();
+                        let list = thread_history.clone();
+                        merge_watch.poll(cx, resting, move |id| {
+                            let _ = list.arrange(id, Move::Settle);
+                        });
+                    }
+                }
                 let shown_threads = shelves.poll(
                     cx,
                     &history,
@@ -4245,6 +4306,22 @@ mod ui_tests {
             sim.click("Snoozed threads: 1").unwrap();
             menu(&sim, "Open thread: Beta work", "Wake thread");
             assert!(sim.focus("Snoozed threads: 1").is_err());
+
+            // A length can be typed. What cannot be one is said.
+            open_menu(&sim, "Open thread: Beta work");
+            sim.click("Snooze").unwrap();
+            sim.click("Custom…").unwrap();
+            sim.click("Duration").unwrap();
+            sim.focus("Snooze length").unwrap();
+            sim.press(Code::Delete).unwrap();
+            sim.press(Code::Backspace).unwrap();
+            sim.click("Snooze until then").unwrap();
+            sim.focus("Snooze length").unwrap();
+            sim.type_text("3").unwrap();
+            sim.click("days").unwrap();
+            sim.click("Snooze until then").unwrap();
+            sim.focus("Snoozed threads: 1").unwrap();
+            menu(&sim, "Open thread: Beta work", "Wake thread");
 
             menu(&sim, "Open thread: Beta work", "Pin thread");
             menu(&sim, "Open thread: Beta work", "Filter by Beta");
@@ -12589,7 +12666,7 @@ mod ui_tests {
                     .unwrap();
                 sim.key_up(primary).unwrap();
                 sim.click("Select Claude").unwrap();
-                sim.click("Claude keeps its own sign-in. To sign in, run \"claude auth login\" in a terminal.")
+                sim.click("Claude keeps its own sign-in. To sign in, run this in a terminal:")
                     .unwrap();
                 sim.click("Enable offline test provider").unwrap();
                 sim.click("Back to workspace").unwrap();
@@ -15810,7 +15887,7 @@ let preview_anchor = 73;
             sim.press("Enter".parse().unwrap()).unwrap();
             sim.focus("Providers").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
-            sim.click("Claude keeps its own sign-in. To sign in, run \"claude auth login\" in a terminal.")
+            sim.click("Claude keeps its own sign-in. To sign in, run this in a terminal:")
                 .unwrap();
             sim.click("Back to workspace").unwrap();
             sim.focus("Open provider settings").unwrap();
@@ -15856,7 +15933,7 @@ let preview_anchor = 73;
             sim.click("Start without a project").unwrap();
             sim.click("Open provider settings").unwrap();
             sim.click("Enable Claude").unwrap();
-            sim.click("Cursor keeps its own sign-in. To sign in, run \"cursor-agent login\" in a terminal.")
+            sim.click("Cursor keeps its own sign-in. To sign in, run this in a terminal:")
                 .unwrap();
             sim.focus("Enable Cursor").unwrap();
             sim.press("Space".parse().unwrap()).unwrap();
@@ -15888,7 +15965,7 @@ let preview_anchor = 73;
             sim.click("Open provider settings").unwrap();
             sim.focus("Select Claude").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
-            sim.click("Claude keeps its own sign-in. To sign in, run \"claude auth login\" in a terminal.")
+            sim.click("Claude keeps its own sign-in. To sign in, run this in a terminal:")
                 .unwrap();
             sim.click("Enable offline test provider").unwrap();
             sim.click("Back to workspace").unwrap();

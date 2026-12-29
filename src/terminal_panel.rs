@@ -584,18 +584,20 @@ impl Panel {
         self.start(scope, slot, &[]).map(drop)
     }
 
-    /// A new terminal with this typed into it.
+    /// A new terminal with this typed into it. Returns its tab.
     pub fn run(
         &self,
         scope: &Scope,
         environment: &[(&'static str, std::ffi::OsString)],
         input: &[u8],
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<u64> {
         let session = self.start(scope.clone(), 0, environment)?;
+        let key = self.sequence.get();
         session
             .worker
             .send(input)
-            .map_err(|_| std::io::Error::other("The terminal took no input."))
+            .map_err(|_| std::io::Error::other("The terminal took no input."))?;
+        Ok(key)
     }
 
     fn start(

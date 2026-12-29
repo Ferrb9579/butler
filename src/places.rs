@@ -163,6 +163,75 @@ pub fn snoozes(now: &Zoned) -> Vec<Snooze> {
         .collect()
 }
 
+/// A length that the snooze form offers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Span {
+    Minutes,
+    #[default]
+    Hours,
+    Days,
+}
+
+impl Span {
+    pub const ALL: [Self; 3] = [Self::Minutes, Self::Hours, Self::Days];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minutes => "minutes",
+            Self::Hours => "hours",
+            Self::Days => "days",
+        }
+    }
+}
+
+fn millis(at: &Zoned) -> Option<u64> {
+    u64::try_from(at.timestamp().as_millisecond()).ok()
+}
+
+/// "2026-12-31" and "9:30", "21:30" or "9:30 pm", if that is still ahead.
+pub fn snooze_at(date: &str, time: &str, now: &Zoned) -> Option<u64> {
+    let date = date.trim().parse::<jiff::civil::Date>().ok()?;
+    let time = time.trim().to_lowercase();
+    let (time, half) = match time.strip_suffix("pm") {
+        Some(time) => (time, Some(12)),
+        None => time
+            .strip_suffix("am")
+            .map_or((time.as_str(), None), |time| (time, Some(0))),
+    };
+    let (hour, minute) = time.trim().split_once(':').unwrap_or((time.trim(), "0"));
+    let (mut hour, minute) = (hour.parse::<i8>().ok()?, minute.parse::<i8>().ok()?);
+    if let Some(half) = half {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + half;
+    }
+    let time = jiff::civil::Time::new(hour, minute, 0, 0).ok()?;
+    let at = date
+        .to_datetime(time)
+        .to_zoned(now.time_zone().clone())
+        .ok()?;
+    millis(&at).filter(|_| at > *now)
+}
+
+/// "2" or "1.5" of a span from now.
+pub fn snooze_for(amount: &str, span: Span, now: &Zoned) -> Option<u64> {
+    let amount = amount.trim().parse::<f64>().ok()?;
+    let minutes = amount
+        * match span {
+            Span::Minutes => 1.0,
+            Span::Hours => 60.0,
+            Span::Days => 1_440.0,
+        };
+    // A year is as far as a snooze goes.
+    if !minutes.is_finite() || minutes <= 0.0 || minutes > 527_040.0 {
+        return None;
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "at most a year")]
+    let seconds = (minutes * 60.0).round() as i64;
+    millis(&now.checked_add(seconds.max(1).seconds()).ok()?)
+}
+
 /// "now", "5m", "3h", "2d" and so on, as sidebar rows show a thread's age.
 pub fn age(then: u64, now: u64) -> String {
     let seconds = now.saturating_sub(then) / 1_000;
@@ -305,6 +374,30 @@ mod tests {
         assert_eq!(idle.section(10, 61, Some(50)), Section::Active);
         idle.apply(Move::Pin, 60);
         assert_eq!(idle.section(10, 999, Some(50)), Section::Pinned);
+    }
+
+    #[test]
+    fn a_snooze_can_be_typed_as_a_time_or_a_length() {
+        let now: Zoned = "2026-12-29T10:00[UTC]".parse().unwrap();
+        let start = millis(&now).unwrap();
+        let hours = |hours: u64| Some(start + hours * 3_600_000);
+        assert_eq!(snooze_at("2026-12-29", "12:00", &now), hours(2));
+        assert_eq!(snooze_at(" 2026-12-29 ", "9:00 PM", &now), hours(11));
+        assert_eq!(snooze_at("2026-12-30", "12am", &now), hours(14));
+        for (date, time) in [
+            ("2026-12-29", "9:00"),
+            ("2026-12-32", "9:00"),
+            ("2026-12-30", "25:00"),
+            ("2026-12-30", "13 pm"),
+            ("tomorrow", "9:00"),
+        ] {
+            assert_eq!(snooze_at(date, time, &now), None, "{date} {time}");
+        }
+        assert_eq!(snooze_for("1.5", Span::Days, &now), hours(36));
+        assert_eq!(snooze_for("120", Span::Minutes, &now), hours(2));
+        for amount in ["0", "-1", "x", "", "NaN", "9999999"] {
+            assert_eq!(snooze_for(amount, Span::Hours, &now), None);
+        }
     }
 
     #[test]

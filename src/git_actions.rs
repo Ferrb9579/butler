@@ -516,6 +516,26 @@ impl Runner {
             .filter(|found| found.state == "OPEN" && found.url.starts_with("https://"))
     }
 
+    /// Whether the branch that is checked out has a merged pull request and
+    /// nothing newer than it.
+    pub fn is_merged(&self) -> bool {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Found {
+            state: String,
+            head_ref_oid: String,
+        }
+        let read = || {
+            let found = self
+                .github(&["pr", "view", "--json", "state,headRefOid"], None)
+                .ok()?;
+            let found = serde_json::from_str::<Found>(&found).ok()?;
+            let head = self.git(&["rev-parse", "HEAD"]).ok()?;
+            Some(found.state == "MERGED" && head.trim() == found.head_ref_oid)
+        };
+        read().unwrap_or(false)
+    }
+
     /// Makes a GitHub repository of this one, named `origin`, and pushes the
     /// branch to it.
     pub fn publish(&self, name: &str, visibility: Visibility) -> Result<Outcome, ActionError> {

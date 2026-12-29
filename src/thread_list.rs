@@ -6,7 +6,10 @@ use butler::{
     threads::{ListedThread, ThreadStore, Workspace},
 };
 use incular::prelude::Signal;
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::PathBuf,
+    {cell::RefCell, rc::Rc},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,6 +41,8 @@ pub struct ThreadList {
     store: Option<ThreadStore>,
     projects: Option<LocalProjects>,
     rows: Signal<Rc<[Row]>>,
+    /// Told about each thread that is settled.
+    on_settle: Rc<RefCell<Option<Rc<dyn Fn(Uuid)>>>>,
 }
 
 impl ThreadList {
@@ -46,6 +51,7 @@ impl ThreadList {
             store,
             projects,
             rows: Signal::new(Rc::new([])),
+            on_settle: Rc::default(),
         }
     }
 
@@ -119,10 +125,20 @@ impl ThreadList {
             .map(|row| row.thread.place)
     }
 
+    pub fn set_on_settle(&self, told: Rc<dyn Fn(Uuid)>) {
+        *self.on_settle.borrow_mut() = Some(told);
+    }
+
     pub fn arrange(&self, id: Uuid, change: Move) -> Option<String> {
         let store = self.store.as_ref()?;
         match store.place(id, change) {
-            Ok(()) => self.refresh(),
+            Ok(()) => {
+                let told = self.on_settle.borrow().clone();
+                if let Some(told) = told.filter(|_| change == Move::Settle) {
+                    told(id);
+                }
+                self.refresh()
+            }
             Err(error) => Some(format!("Could not move the thread: {error}")),
         }
     }

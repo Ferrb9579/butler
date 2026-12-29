@@ -18,9 +18,17 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::project_actions::{self, Icon, ProjectAction};
-use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
+use butler::{
+    keybindings::record_input,
+    project_actions::{self, Icon, ProjectAction},
+};
+use incular::{
+    prelude::*,
+    runtime::BuildContext,
+    widgets::{KeyboardListener, MenuController},
+};
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -37,6 +45,9 @@ struct Editing {
     command: TextEditingController,
     icon: Signal<Icon>,
     setup: Signal<bool>,
+    run_on_settle: Signal<bool>,
+    stop_on_settle: Signal<bool>,
+    shortcut: TextEditingController,
     problem: Signal<Option<String>>,
     deleting: Signal<bool>,
 }
@@ -56,6 +67,8 @@ pub struct ActionControls {
     editing: Signal<Option<Editing>>,
     error: Signal<Option<String>>,
     delete_focus: (FocusNode, FocusNode),
+    /// Terminals to close when their thread settles.
+    stopping: Rc<RefCell<Vec<(Scope, u64)>>>,
 }
 
 /// One thread's project and checkout.
@@ -89,6 +102,7 @@ impl ActionControls {
             editing: Signal::new(None),
             error: Signal::new(None),
             delete_focus: (FocusNode::new(), FocusNode::new()),
+            stopping: Rc::default(),
         }
     }
 
@@ -144,11 +158,56 @@ impl ActionControls {
             &project_actions::environment(project, &scope.root),
             &action.input(),
         );
-        self.error.set(
-            started
-                .err()
-                .map(|error| format!("Could not run {}: {error}", action.name)),
-        );
+        match started {
+            Ok(key) => {
+                if action.stop_on_settle {
+                    self.stopping.borrow_mut().push((scope.clone(), key));
+                }
+                self.error.set(None);
+            }
+            Err(error) => {
+                self.error
+                    .set(Some(format!("Could not run {}: {error}", action.name)));
+            }
+        }
+    }
+
+    /// A thread was settled. Only one with its own worktree runs anything.
+    pub fn settled(&self, project: Option<&Path>, thread: uuid::Uuid, worktree: Option<&Path>) {
+        let (stopping, kept) = self
+            .stopping
+            .take()
+            .into_iter()
+            .partition::<Vec<_>, _>(|(scope, _)| scope.thread == thread);
+        self.stopping.replace(kept);
+        for (scope, key) in stopping {
+            self.terminals.close_drawer_group(&scope, key);
+        }
+        let (Some(project), Some(worktree)) = (project, worktree) else {
+            return;
+        };
+        let scope = Scope {
+            root: worktree.to_owned(),
+            thread,
+        };
+        for action in self.list(project) {
+            if action.run_on_settle {
+                self.run(project, &scope, &action);
+            }
+        }
+    }
+
+    /// Runs the open project's action with this shortcut, if there is one.
+    pub fn press(&self, project: &Path, scope: Option<&Scope>, event: &KeyboardEvent) -> bool {
+        let actions = self.list(project);
+        let Some(action) = project_actions::pressed(&actions, event, cfg!(target_os = "macos"))
+        else {
+            return false;
+        };
+        if let Some(scope) = scope {
+            self.run(project, scope, action);
+        }
+        scope.is_some()
     }
 
     fn edit(&self, project: &Path, place: Option<usize>, action: &ProjectAction) {
@@ -165,6 +224,9 @@ impl ActionControls {
             command: field(&action.command),
             icon: Signal::new(action.icon),
             setup: Signal::new(action.run_on_worktree_create),
+            run_on_settle: Signal::new(action.run_on_settle),
+            stop_on_settle: Signal::new(action.stop_on_settle),
+            shortcut: field(action.shortcut.as_deref().unwrap_or_default()),
             problem: Signal::new(None),
             deleting: Signal::new(false),
         }));
@@ -176,6 +238,9 @@ impl ActionControls {
             command: form.command.text(),
             icon: form.icon.get(),
             run_on_worktree_create: form.setup.get(),
+            run_on_settle: form.run_on_settle.get(),
+            stop_on_settle: form.stop_on_settle.get(),
+            shortcut: Some(form.shortcut.text()),
         };
         match action.checked() {
             Ok(action) => {
@@ -264,11 +329,15 @@ impl ActionControls {
                 }),
             ))
         });
-        let setup = form.setup.get();
-        let flip = form.setup.clone();
-        let label = "Run automatically on worktree creation";
+        let switches = [
+            ("Run automatically on worktree creation", &form.setup),
+            (
+                "Run when a thread with its own worktree settles",
+                &form.run_on_settle,
+            ),
+            ("Stop when its thread settles", &form.stop_on_settle),
+        ];
         let automatic = Container::new()
-            .height(38.0)
             .padding(EdgeInsets::symmetric(12.0, 0.0))
             .decoration(
                 BoxDecoration::new()
@@ -276,14 +345,41 @@ impl ActionControls {
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(
-                Row::new([
-                    Widget::from(Expanded::new(paragraph(label, 14.0, false))),
-                    settings_switch(label.into(), setup, false, true, move || {
-                        flip.set(!setup);
-                    }),
-                ])
-                .cross_axis_alignment(CrossAxisAlignment::Center),
+                Column::new(switches.map(|(label, value)| {
+                    let (on, flip) = (value.get(), value.clone());
+                    Widget::from(
+                        Container::new().height(38.0).child(
+                            Row::new([
+                                Widget::from(Expanded::new(paragraph(label, 14.0, false))),
+                                settings_switch(label.into(), on, false, true, move || {
+                                    flip.set(!on);
+                                }),
+                            ])
+                            .cross_axis_alignment(CrossAxisAlignment::Center),
+                        ),
+                    )
+                }))
+                .main_axis_size(MainAxisSize::Min),
             );
+        // Press the keys, or type them.
+        let recorded = form.shortcut.clone();
+        let shortcut = KeyboardListener::new(field(
+            &form.shortcut,
+            "Action shortcut",
+            "Press keys, for example Ctrl+Shift+T",
+            false,
+        ))
+        .on_key(move |event| {
+            let modified =
+                event.modifiers.ctrl() || event.modifiers.alt() || event.modifiers.meta();
+            let keys = Some(event)
+                .filter(|_| modified)
+                .and_then(|event| record_input(&event, cfg!(target_os = "macos"), false));
+            if let Some(keys) = &keys {
+                recorded.set_text(keys.clone());
+            }
+            keys.is_some()
+        });
         let mut buttons = Vec::new();
         if form.place.is_some() {
             let deleting = form.deleting.clone();
@@ -327,6 +423,7 @@ impl ActionControls {
                 "Command",
                 field(&form.command, "Action command", "bun test", true),
             ),
+            labeled("Shortcut", shortcut.into()),
             automatic.into(),
         ];
         if let Some(problem) = form.problem.get() {
@@ -413,16 +510,8 @@ impl Actions {
     }
 
     fn add(&self) {
-        self.owner.edit(
-            &self.project,
-            None,
-            &ProjectAction {
-                name: String::new(),
-                command: String::new(),
-                icon: Icon::Play,
-                run_on_worktree_create: false,
-            },
-        );
+        self.owner
+            .edit(&self.project, None, &ProjectAction::default());
     }
 
     /// The row, and its height.

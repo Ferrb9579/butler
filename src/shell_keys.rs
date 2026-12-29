@@ -40,6 +40,8 @@ struct Actions {
     right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
     archive_undo: Option<Rc<dyn Fn(bool) -> bool>>,
     commands: Option<Rc<dyn Fn(Command) -> bool>>,
+    /// A project's own shortcuts. The app's shortcuts come first.
+    scripts: Option<Rc<dyn Fn(&KeyboardEvent) -> bool>>,
     models_open: Option<Rc<dyn Fn() -> bool>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     terminal_scope: Option<TerminalScope>,
@@ -313,6 +315,12 @@ impl ShellKeys {
                 if !allowed(command.and_then(shell_route_code).unwrap_or(event.code)) {
                     return false;
                 }
+                if command.is_none() && !event.repeat && !terminal_focus && !plain_escape {
+                    let scripts = actions.borrow().scripts.clone();
+                    if scripts.is_some_and(|press| press(event)) {
+                        return true;
+                    }
+                }
                 if matches!(
                     command,
                     Some(
@@ -531,6 +539,10 @@ impl ShellKeys {
         let mut actions = self.actions.borrow_mut();
         actions.commands = Some(run);
         actions.models_open = Some(Rc::new(models_open));
+    }
+
+    pub fn set_scripts(&self, handler: Option<Rc<dyn Fn(&KeyboardEvent) -> bool>>) {
+        self.actions.borrow_mut().scripts = handler;
     }
 
     pub fn set_archive_undo(&self, handler: Option<Rc<dyn Fn(bool) -> bool>>) {

@@ -1,6 +1,7 @@
 //! Commands a project keeps at hand, and the ones its checked-in `t3.json`
 //! offers. Pinned T3 projectScripts.ts and t3ProjectFile.ts.
 
+use crate::keybindings::{Rule, Shortcut, resolve_native};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path};
 
@@ -43,7 +44,7 @@ impl Icon {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectAction {
     pub name: String,
@@ -53,6 +54,15 @@ pub struct ProjectAction {
     /// Runs by itself in each new worktree.
     #[serde(default)]
     pub run_on_worktree_create: bool,
+    /// Runs in a thread's own worktree each time the thread settles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_on_settle: bool,
+    /// Its terminal is closed when the thread that ran it settles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_on_settle: bool,
+    /// As in keybindings.json: "mod+shift+t".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -61,16 +71,28 @@ pub enum Invalid {
     Name,
     #[error("Command is required.")]
     Command,
+    #[error("Write the shortcut as mod+shift+t.")]
+    Shortcut,
 }
 
 impl ProjectAction {
     pub fn checked(mut self) -> Result<Self, Invalid> {
         self.name = self.name.trim().to_owned();
         self.command = self.command.trim().to_owned();
+        self.shortcut = self
+            .shortcut
+            .map(|keys| keys.trim().to_owned())
+            .filter(|keys| !keys.is_empty());
         if self.name.is_empty() {
             Err(Invalid::Name)
         } else if self.command.is_empty() {
             Err(Invalid::Command)
+        } else if self
+            .shortcut
+            .as_ref()
+            .is_some_and(|keys| Shortcut::parse(keys).is_none())
+        {
+            Err(Invalid::Shortcut)
         } else {
             Ok(self)
         }
@@ -83,11 +105,28 @@ impl ProjectAction {
     }
 }
 
+/// The action whose shortcut this key is.
+pub fn pressed<'a>(
+    actions: &'a [ProjectAction],
+    event: &incular::prelude::KeyboardEvent,
+    mac: bool,
+) -> Option<&'a ProjectAction> {
+    let rules = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, action)| {
+            Rule::compile(index.to_string(), action.shortcut.as_deref()?, None)
+        })
+        .collect::<Vec<_>>();
+    let index = resolve_native(&rules, event, mac, &|_| false)?;
+    actions.get(index.parse::<usize>().ok()?)
+}
+
 /// The one a single press runs.
 pub fn primary(actions: &[ProjectAction]) -> Option<&ProjectAction> {
     actions
         .iter()
-        .find(|action| !action.run_on_worktree_create)
+        .find(|action| !action.run_on_worktree_create && !action.run_on_settle)
         .or(actions.first())
 }
 
@@ -168,8 +207,8 @@ mod tests {
         ProjectAction {
             name: name.into(),
             command: format!("run {name}"),
-            icon: Icon::Play,
             run_on_worktree_create: setup,
+            ..ProjectAction::default()
         }
     }
 
@@ -193,6 +232,11 @@ mod tests {
         blank.command = "\n".into();
         assert_eq!(blank.checked(), Err(Invalid::Command));
         assert_eq!(action("a", false).input(), b" run a\r");
+        let mut keys = action("a", false);
+        keys.shortcut = Some(" ".into());
+        assert_eq!(keys.clone().checked().unwrap().shortcut, None);
+        keys.shortcut = Some("mod+shift".into());
+        assert_eq!(keys.checked(), Err(Invalid::Shortcut));
     }
 
     #[test]
