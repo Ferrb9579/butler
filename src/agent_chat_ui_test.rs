@@ -1219,6 +1219,7 @@ fn a_scheduled_task_is_added_and_starts_a_thread() {
     }
     window.act(|sim| sim.click("Repeating").unwrap());
     window.wait_for("Minutes between runs");
+    window.act(|sim| sim.click("One thread, continuing the conversation").unwrap());
     window.act(|sim| sim.click("Add scheduled task").unwrap());
     window.wait_for("Edit Nightly");
     window.act(|sim| sim.click("Edit Nightly").unwrap());
@@ -1253,6 +1254,24 @@ fn a_scheduled_task_is_added_and_starts_a_thread() {
     assert_eq!(runs(), 1);
     let after = fs::read_to_string(&file).unwrap();
     assert!(!after.contains("2026-01-01T00:00:00Z") && after.contains("\"last\": \"2"));
+
+    // The second run joins the first one's thread.
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.act(|sim| sim.click("Scheduled tasks").unwrap());
+    window.act(|sim| sim.click("Run now").unwrap());
+    let mut thread = None;
+    window.wait("the run waits in the thread", |_| {
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        thread = after[0]["thread"].as_str().map(str::to_owned);
+        thread.is_some()
+    });
+    let threads = ThreadStore::new(&window.state).listed(&[Workspace::Scratch]).unwrap();
+    assert_eq!(threads.len(), 1);
+    window.act(|sim| sim.click("Back to workspace").unwrap());
+    window.wait_for("Open thread: Tidy the notes");
+    window.act(|sim| sim.click("Open thread: Tidy the notes").unwrap());
+    window.wait_for("Edit queued message");
 }
 
 #[cfg(unix)]

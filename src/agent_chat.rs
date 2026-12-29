@@ -647,6 +647,25 @@ impl Chat {
         self.append(conversation, request)
     }
 
+    /// Send a message to a thread that need not be open, to a new session with
+    /// the agent if it should start over. `None` if there is no such thread.
+    pub fn send_to(&self, id: Uuid, text: &str, fresh: bool) -> io::Result<Option<Conversation>> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let Some(conversation) = ThreadStore::new(state).load_active(id)? else {
+            return Ok(None);
+        };
+        self.load(id);
+        if fresh {
+            self.fresh_session(id);
+        }
+        let conversation = self.send(&conversation, text, Vec::new(), false)?;
+        let saved = self.0.saved.borrow().clone();
+        if let Some(saved) = saved {
+            saved(conversation.clone());
+        }
+        Ok(Some(conversation))
+    }
+
     /// Whether a message sent while this agent works joins the running turn.
     /// Only Codex can take one; the others get it as their next turn.
     pub fn steers(&self, provider: Provider) -> bool {

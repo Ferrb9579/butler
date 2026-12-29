@@ -32,6 +32,18 @@ pub enum Schedule {
     },
 }
 
+/// Where the runs of a task go. T3 Code's ScheduledTaskThreadMode.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadMode {
+    #[default]
+    NewThread,
+    /// One thread, whose conversation goes on.
+    Continue,
+    /// One thread, where the agent starts over each time.
+    FreshSession,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
@@ -44,11 +56,40 @@ pub struct Task {
     pub enabled: bool,
     /// The model and permissions that were chosen when it was made.
     pub options: TurnOptions,
+    #[serde(default)]
+    pub thread_mode: ThreadMode,
+    /// The thread that its first run started, in the modes with one thread.
+    #[serde(default)]
+    pub thread: Option<Uuid>,
     pub next: Option<Timestamp>,
     #[serde(default)]
     pub last: Option<Timestamp>,
     #[serde(default)]
     pub problem: Option<String>,
+}
+
+/// What the user fills in for a task.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub title: String,
+    pub prompt: String,
+    pub project: Option<PathBuf>,
+    pub schedule: Schedule,
+    pub thread_mode: ThreadMode,
+}
+
+impl Plan {
+    /// Its words without space around them, and its first run.
+    fn checked(mut self, now: &Zoned) -> Result<(Self, Timestamp), ScheduleError> {
+        for words in [&mut self.title, &mut self.prompt] {
+            *words = words.trim().to_owned();
+            if words.is_empty() {
+                return Err(ScheduleError::Words);
+            }
+        }
+        let next = self.schedule.next(now).ok_or(ScheduleError::Past)?;
+        Ok((self, next))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -172,26 +213,21 @@ impl Schedules {
 
     pub fn add(
         &mut self,
-        title: &str,
-        prompt: &str,
-        project: Option<PathBuf>,
-        schedule: Schedule,
+        plan: Plan,
         options: TurnOptions,
         now: &Zoned,
     ) -> Result<(), ScheduleError> {
-        let (title, prompt) = (title.trim(), prompt.trim());
-        if title.is_empty() || prompt.is_empty() {
-            return Err(ScheduleError::Words);
-        }
-        let next = schedule.next(now).ok_or(ScheduleError::Past)?;
+        let (plan, next) = plan.checked(now)?;
         let task = Task {
             id: Uuid::new_v4(),
-            title: title.into(),
-            prompt: prompt.into(),
-            project,
-            schedule,
+            title: plan.title,
+            prompt: plan.prompt,
+            project: plan.project,
+            schedule: plan.schedule,
             enabled: true,
             options,
+            thread_mode: plan.thread_mode,
+            thread: None,
             next: Some(next),
             last: None,
             problem: None,
@@ -200,27 +236,20 @@ impl Schedules {
     }
 
     /// Its model and permissions stay as they were.
-    pub fn replace(
-        &mut self,
-        id: Uuid,
-        title: &str,
-        prompt: &str,
-        project: Option<PathBuf>,
-        schedule: Schedule,
-        now: &Zoned,
-    ) -> Result<(), ScheduleError> {
-        let (title, prompt) = (title.trim(), prompt.trim());
-        if title.is_empty() || prompt.is_empty() {
-            return Err(ScheduleError::Words);
-        }
-        let next = schedule.next(now).ok_or(ScheduleError::Past)?;
+    pub fn replace(&mut self, id: Uuid, plan: Plan, now: &Zoned) -> Result<(), ScheduleError> {
+        let (plan, next) = plan.checked(now)?;
         self.edit(id, |task| {
-            title.clone_into(&mut task.title);
-            prompt.clone_into(&mut task.prompt);
-            task.project = project;
+            // A thread stays in its project.
+            if task.project != plan.project {
+                task.thread = None;
+            }
+            task.title = plan.title;
+            task.prompt = plan.prompt;
+            task.project = plan.project;
+            task.thread_mode = plan.thread_mode;
             // The same times keep a run that is already waiting.
-            if task.schedule != schedule || !task.enabled {
-                task.schedule = schedule;
+            if task.schedule != plan.schedule || !task.enabled {
+                task.schedule = plan.schedule;
                 task.next = Some(next);
                 task.enabled = true;
             }
@@ -237,6 +266,11 @@ impl Schedules {
             task.next = task.schedule.next(now).filter(|_| on);
             task.enabled = task.next.is_some();
         })
+    }
+
+    /// The task's later runs go to this thread.
+    pub fn keeps(&mut self, id: Uuid, thread: Uuid) -> Result<(), ScheduleError> {
+        self.edit(id, |task| task.thread = Some(thread))
     }
 
     pub fn failed(&mut self, id: Uuid, problem: String) -> Result<(), ScheduleError> {
@@ -305,6 +339,16 @@ impl Schedules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(title: &str, prompt: &str, schedule: Schedule) -> Plan {
+        Plan {
+            title: title.into(),
+            prompt: prompt.into(),
+            project: None,
+            schedule,
+            thread_mode: ThreadMode::default(),
+        }
+    }
     use crate::{agent::catalog, profile::Provider};
 
     fn at(text: &str) -> Zoned {
@@ -360,15 +404,12 @@ mod tests {
             ("every", Schedule::every("5").unwrap()),
             ("once", once),
         ] {
-            all.add(title, "Do it", None, schedule, options.clone(), &start)
+            all.add(plan(title, "Do it", schedule), options.clone(), &start)
                 .unwrap();
         }
         assert!(matches!(
             all.add(
-                " ",
-                "x",
-                None,
-                Schedule::every("5").unwrap(),
+                plan(" ", "x", Schedule::every("5").unwrap()),
                 options,
                 &start
             ),
@@ -393,12 +434,12 @@ mod tests {
         let same = later.tasks[1].schedule.clone();
         let now = at("2026-12-29T15:02");
         later
-            .replace(id, "Often", "Do more", None, same, &now)
+            .replace(id, plan("Often", "Do more", same), &now)
             .unwrap();
         assert_eq!(later.tasks[1].next, waiting, "the same times stay");
         let hourly = Schedule::every("60").unwrap();
         later
-            .replace(id, "Often", "Do more", None, hourly, &now)
+            .replace(id, plan("Often", "Do more", hourly), &now)
             .unwrap();
         let task = &later.tasks[1];
         assert_eq!((task.title.as_str(), &task.options), ("Often", &options));

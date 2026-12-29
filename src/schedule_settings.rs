@@ -13,7 +13,7 @@ use crate::{
 use butler::{
     places,
     projects::LocalProjects,
-    schedules::{Schedule, ScheduleError, Schedules, Task},
+    schedules::{Plan, Schedule, ScheduleError, Schedules, Task, ThreadMode},
 };
 use incular::{prelude::*, runtime::BuildContext};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
@@ -51,6 +51,7 @@ struct Inner {
     kind: Signal<Kind>,
     days: Signal<BTreeSet<i8>>,
     project: Signal<Option<PathBuf>>,
+    thread_mode: Signal<ThreadMode>,
 }
 
 impl ScheduledTasks {
@@ -89,6 +90,7 @@ impl ScheduledTasks {
             kind: Signal::new(Kind::Daily),
             days: Signal::new(BTreeSet::new()),
             project: Signal::new(None),
+            thread_mode: Signal::new(ThreadMode::default()),
         }))
     }
 
@@ -139,21 +141,34 @@ impl ScheduledTasks {
         );
     }
 
+    fn run(&self, task: &Task) -> std::io::Result<()> {
+        let chat = &self.0.chat;
+        let fresh = task.thread_mode == ThreadMode::FreshSession;
+        let kept = task
+            .thread
+            .filter(|_| task.thread_mode != ThreadMode::NewThread);
+        if let Some(thread) = kept
+            && chat.send_to(thread, &task.prompt, fresh)?.is_some()
+        {
+            return Ok(());
+        }
+        let started = chat.begin_as(
+            Uuid::new_v4(),
+            task.project.clone(),
+            &task.prompt,
+            task.options.clone(),
+        )?;
+        if task.thread_mode != ThreadMode::NewThread {
+            self.change(|all| all.keeps(task.id, started.id));
+        }
+        Ok(())
+    }
+
     fn start(&self, task: &Task) {
         let gone = task.project.as_ref().filter(|root| !root.is_dir());
         let started = match gone {
             Some(root) => Err(format!("{} is not there.", root.display())),
-            None => self
-                .0
-                .chat
-                .begin_as(
-                    Uuid::new_v4(),
-                    task.project.clone(),
-                    &task.prompt,
-                    task.options.clone(),
-                )
-                .map(drop)
-                .map_err(|error| error.to_string()),
+            None => self.run(task).map_err(|error| error.to_string()),
         };
         match started {
             Ok(()) => {
@@ -179,11 +194,17 @@ impl ScheduledTasks {
         };
         let options = form.chat.draft_options();
         let added = self.change(|all| {
-            let (title, prompt) = (form.title.text(), form.prompt.text());
-            let (project, now) = (form.project.get(), Zoned::now());
+            let plan = Plan {
+                title: form.title.text(),
+                prompt: form.prompt.text(),
+                project: form.project.get(),
+                schedule: schedule?,
+                thread_mode: form.thread_mode.get(),
+            };
+            let now = Zoned::now();
             match form.editing.get() {
-                Some(id) => all.replace(id, &title, &prompt, project, schedule?, &now),
-                None => all.add(&title, &prompt, project, schedule?, options, &now),
+                Some(id) => all.replace(id, plan, &now),
+                None => all.add(plan, options, &now),
             }
         });
         if added.is_some() {
@@ -199,6 +220,7 @@ impl ScheduledTasks {
         form.title.set_text(task.title.clone());
         form.prompt.set_text(task.prompt.clone());
         form.project.set(task.project.clone());
+        form.thread_mode.set(task.thread_mode);
         match &task.schedule {
             Schedule::Every { minutes } => {
                 form.kind.set(Kind::Every);
@@ -221,7 +243,7 @@ impl ScheduledTasks {
 
     pub fn view(&self) -> Widget {
         let mut parts = vec![prose(
-            "A scheduled task starts a new thread with its prompt. Tasks run only while Butler is open.",
+            "A scheduled task sends its prompt to an agent. Tasks run only while Butler is open.",
         )];
         if let Some(problem) = self.0.problem.get() {
             parts.push(problem_line(&problem));
@@ -394,6 +416,33 @@ impl ScheduledTasks {
                 })
             });
         parts.push(row_of(names.collect()));
+        let mode = form.thread_mode.get();
+        let modes = [
+            ("New thread each run", ThreadMode::NewThread),
+            (
+                "One thread, continuing the conversation",
+                ThreadMode::Continue,
+            ),
+            (
+                "One thread, fresh session each run",
+                ThreadMode::FreshSession,
+            ),
+        ];
+        parts.push(row_of(
+            modes
+                .map(|(label, value)| {
+                    let pick = form.thread_mode.clone();
+                    toggle(label, mode == value, move || {
+                        pick.set(value);
+                    })
+                })
+                .into(),
+        ));
+        if mode != ThreadMode::NewThread {
+            parts.push(small(
+                "The first run starts the thread. If it is gone, the next run starts another.",
+            ));
+        }
         let options =
             all_options(&form.all.get(), editing).unwrap_or_else(|| form.chat.draft_options());
         let model = butler::agent::catalog::find(&options.model)
