@@ -65,8 +65,9 @@ Ranked by how soon someone who knows T3 Code would notice.
    or absent.
 10. **Smaller ones.** Scheduled tasks cannot be started by a webhook. Agents
     other than Claude Code, Codex and Cursor cannot be added. Shortcuts for
-    switching machines, previews, dictation, the previous worktree and moving
-    between window areas do nothing. The agent does not suggest a next prompt.
+    switching machines, previews and dictation do nothing, because Butler has
+    none of those. The agent does not suggest a next prompt, which is a beta
+    setting and off in T3 Code too.
 @@PLATFORMS@@
 
 ## Where to go on

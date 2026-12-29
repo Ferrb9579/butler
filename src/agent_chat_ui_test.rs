@@ -515,6 +515,49 @@ read forever
     window.wait_for("Branch: butler/queue-shutdown-failure");
     assert_eq!(git(&root, &["branch", "--show-current"]), "main");
 
+    // The next thread can work in the same one.
+    window.act(|sim| sim.click("New thread").unwrap());
+    window.wait_for("Workspace: Current checkout");
+    window.act(|sim| {
+        sim.key_down(PRIMARY).unwrap();
+        sim.key_down(Code::ShiftLeft).unwrap();
+        sim.press_key(KeyboardKey::Character("L".into()), Code::KeyL).unwrap();
+        sim.key_up(Code::ShiftLeft).unwrap();
+        sim.key_up(PRIMARY).unwrap();
+    });
+    window.wait_for("Workspace: Previous worktree");
+    window.act(|sim| {
+        sim.click("Workspace: Previous worktree").unwrap();
+        sim.click("Current checkout").unwrap();
+    });
+    window.wait_for("Workspace: Current checkout");
+    window.act(|sim| {
+        sim.click("Workspace: Current checkout").unwrap();
+        sim.click("Previous worktree (butler/queue-shutdown-failure)").unwrap();
+    });
+    window.wait_for("Branch: butler/queue-shutdown-failure");
+    // From the sidebar the keyboard goes on to the message box, and back.
+    window.act(|sim| {
+        sim.focus("Settings").unwrap();
+        sim.press_key(KeyboardKey::Named(NamedKey::F6), Code::F6).unwrap();
+        sim.type_text("And the workers").unwrap();
+        sim.key_down(Code::ShiftLeft).unwrap();
+        sim.press_key(KeyboardKey::Named(NamedKey::F6), Code::F6).unwrap();
+        sim.key_up(Code::ShiftLeft).unwrap();
+        sim.type_text("lost").unwrap();
+        sim.press_key(KeyboardKey::Named(NamedKey::F6), Code::F6).unwrap();
+        sim.type_text("?").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait("a second thread", |_| store.history(&workspace).unwrap().len() == 2);
+    let history = store.history(&workspace).unwrap();
+    let second = history.iter().find(|thread| thread.id != id).unwrap().id;
+    let second = store.load(second).unwrap().unwrap();
+    assert_eq!(second.prompt, "And the workers?");
+    assert_eq!(second.worktree.as_ref(), Some(&tree));
+    window.wait_for("Done here.");
+    store.leave_worktree(second.id).unwrap();
+
     // Its folder goes with it only when that is turned on.
     window.act(|sim| {
         sim.click("Settings").unwrap();

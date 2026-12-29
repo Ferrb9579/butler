@@ -446,6 +446,23 @@ impl ThreadStore {
         Ok(stored.conversation)
     }
 
+    /// The worktree of the project's thread that changed last. Pinned T3
+    /// resolvePreviousWorktreeSeed.
+    pub fn latest_worktree(&self, project: &Path) -> io::Result<Option<PathBuf>> {
+        let mut threads = self.listed(&[Workspace::Local(project.to_owned())])?;
+        threads.sort_by_key(|thread| std::cmp::Reverse(thread.changed_at_millis));
+        for thread in threads {
+            let tree = self
+                .load_active(thread.summary.id)?
+                .and_then(|turn| turn.worktree)
+                .filter(|tree| tree.is_dir());
+            if tree.is_some() {
+                return Ok(tree);
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether any saved thread, archived or not, works in this folder.
     pub fn uses_worktree(&self, path: &Path) -> io::Result<bool> {
         for (_, id) in self.listed_records()? {

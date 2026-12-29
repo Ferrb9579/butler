@@ -43,6 +43,8 @@ pub struct Search {
     query_change: Signal<u64>,
     hovered: Rc<Cell<bool>>,
     focused: Rc<Cell<bool>>,
+    /// The whole sidebar, for moving the keyboard to it.
+    pub area: FocusNode,
 }
 
 impl Default for Search {
@@ -60,6 +62,7 @@ impl Search {
             query_change: Signal::new(0),
             hovered: Rc::new(Cell::new(false)),
             focused: Rc::new(Cell::new(false)),
+            area: FocusNode::new(),
         }
     }
 

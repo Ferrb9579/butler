@@ -109,7 +109,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
-use thread_commands::Command;
+use thread_commands::{Command, Step};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     incular::run(application(profile_root(), local_home(), machine_label())?)?;
@@ -644,6 +644,7 @@ fn application_with_services(
                                 let (selected, hydrate) = (selected.clone(), hydrate.clone());
                                 let (project, active) = (root.clone(), active_project.clone());
                                 let actions = action_controls.clone();
+                                let places = worktree_choice.clone();
                                 let naming = naming.clone();
                                 Rc::new(
                                     move |made: Result<butler::worktrees::Worktree, String>,
@@ -654,6 +655,10 @@ fn application_with_services(
                                         let begun = made.and_then(|made| {
                                             let id = naming.start(project.as_deref());
                                             let ended = project.as_ref().and_then(|project| {
+                                                // An earlier thread set this one up.
+                                                if places.reused(project).is_some() {
+                                                    return None;
+                                                }
                                                 let scope = right_panel_layout::Scope {
                                                     root: made.path.clone(),
                                                     thread: id,
@@ -1380,6 +1385,9 @@ fn application_with_services(
                         panel
                     }
                 });
+                let panel_area = right_control
+                    .as_ref()
+                    .map(right_panel_layout::Control::area);
                 shell_keys.set_right_panel_maximize(right_control.map(|control| {
                     let open_checkout = open_checkout.clone();
                     let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
@@ -1918,6 +1926,13 @@ fn application_with_services(
                     let (requests, files) = (pull_requests.clone(), files.clone());
                     let (places, branches) = (worktree_choice.clone(), branch_menu.clone());
                     let chooses_place = pane.strip.is_some();
+                    let sidebar_area = show_sidebar.then(|| sidebar_search.area.clone());
+                    let panel_area = panel_area.clone();
+                    let drawer = open_checkout
+                        .thread()
+                        .map(|(thread, root)| right_panel_layout::Scope { root, thread })
+                        .filter(|scope| drawer_terminals.is_active(scope))
+                        .map(|scope| (drawer_terminals.clone(), scope));
                     Rc::new(move |command| {
                         let arrange = |change: fn(butler::places::Place) -> Move| {
                             let Some((id, place)) =
@@ -1949,6 +1964,37 @@ fn application_with_services(
                                 Some(_) => Move::Unsettle,
                                 None => Move::Settle,
                             }),
+                            Command::Area(step) => {
+                                type Area = (bool, Box<dyn Fn()>);
+                                let part = |node: FocusNode| -> Area {
+                                    (node.has_focus(), Box::new(move || node.request_focus()))
+                                };
+                                let mut areas = Vec::new();
+                                areas.extend(sidebar_area.clone().map(part));
+                                if open_page.is_none() {
+                                    areas.extend(menus.field_focus().map(part));
+                                }
+                                if let Some((terminals, scope)) = drawer.clone() {
+                                    areas.push((
+                                        terminals.has_focus(&scope),
+                                        Box::new(move || {
+                                            terminals.activate(&scope);
+                                        }),
+                                    ));
+                                }
+                                areas.extend(panel_area.clone().map(part));
+                                let at = areas.iter().position(|(here, _)| *here);
+                                let count = areas.len();
+                                let next = match (step, at) {
+                                    (_, _) if count == 0 => return false,
+                                    (Step::Next, None) => 0,
+                                    (Step::Next, Some(at)) => (at + 1) % count,
+                                    (Step::Previous, None) => count - 1,
+                                    (Step::Previous, Some(at)) => (at + count - 1) % count,
+                                };
+                                areas[next].1();
+                                true
+                            }
                             Command::Stop => current.is_some_and(|id| {
                                 let running = chat.running(id);
                                 if running {
@@ -2022,9 +2068,14 @@ fn application_with_services(
                                     })
                             }
                             Command::Place if chooses_place => {
-                                places.toggle();
+                                if let Some(root) = &root {
+                                    places.toggle(root);
+                                }
                                 true
                             }
+                            Command::PreviousTree if chooses_place => root
+                                .as_ref()
+                                .is_some_and(|root| places.reuse_previous(root)),
                             Command::Branch if chooses_place || details_open => {
                                 branches.toggle();
                                 true

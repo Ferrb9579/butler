@@ -50,6 +50,9 @@ pub enum Command {
     /// Opens the menu that says where a new thread works.
     Place,
     Branch,
+    PreviousTree,
+    /// Moves the keyboard between the parts of the window.
+    Area(Step),
     /// Opens the project in the editor picked last.
     Favorite,
     EditQueued,
@@ -101,6 +104,9 @@ impl Command {
             "composer.stash" => Self::Stash,
             "composer.workspace" => Self::Place,
             "composer.branch" => Self::Branch,
+            "workspace.focusNext" => Self::Area(Step::Next),
+            "workspace.focusPrevious" => Self::Area(Step::Previous),
+            "composer.previousWorktree" => Self::PreviousTree,
             "composer.sendAlternate" => Self::SendOther,
             "composer.sendBackground" | "composer.sendAndNewThread" => Self::SendAndNew,
             "editor.openFavorite" => Self::Favorite,

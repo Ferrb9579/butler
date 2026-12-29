@@ -74,7 +74,10 @@ impl Branches {
     /// The strip under a new thread's message box.
     pub fn strip(&self, place: &WorktreeChoice) -> Widget {
         let apart = place.wanted(&self.root);
-        let name = if apart {
+        let reused = place.reused(&self.root);
+        let name = if let Some(tree) = &reused {
+            tree.branch.clone()
+        } else if apart {
             let base = place.base(&self.root, self.current());
             let remote = place.from_remote()
                 && self.list.iter().any(|branch| {
@@ -107,7 +110,10 @@ impl Branches {
             .on_click(move || open())
             .into()
         };
-        let control = if apart {
+        let control = if reused.is_some() {
+            // Its branch is its own; the project's branches do not apply.
+            anchor(Rc::new(|| {}))
+        } else if apart {
             let (place, root) = (place.clone(), self.root.clone());
             let choose: Pick = Rc::new(move |choice| {
                 if let BranchChoice::Existing(branch) = choice {

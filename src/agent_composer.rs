@@ -358,6 +358,13 @@ impl Menus {
         )
     }
 
+    pub fn field_focus(&self) -> Option<FocusNode> {
+        self.field
+            .borrow()
+            .as_ref()
+            .map(|field| field.focus.clone())
+    }
+
     /// Takes a waiting message back into the message box.
     pub fn edit_queued(&self, chat: &Chat, thread: Uuid, index: usize) -> bool {
         let field = self.field.borrow().clone();

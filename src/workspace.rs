@@ -223,6 +223,7 @@ pub fn draft(
         let choose_thread = open_thread.clone();
         let search_title_editor = title_editor.clone();
         let query = search.query();
+        let area = search.area.clone();
         let mut controls = vec![shelves.filter_control(&history)];
         controls.extend(
             add_project
@@ -234,7 +235,7 @@ pub fn draft(
             "square-pen",
             new_thread.clone(),
         ));
-        sidebar(
+        let bar = sidebar(
             controls,
             Some(sidebar_search::field(
                 search.clone(),
@@ -254,7 +255,8 @@ pub fn draft(
             sidebar_settings.clone(),
             archive_notice.clone(),
             Some(&visits),
-        )
+        );
+        Focus::new(bar).node(area).include_semantics(false).into()
     });
     let header = Container::new()
         .height(HEADER_HEIGHT)

@@ -521,6 +521,11 @@ impl Control {
             .into()
     }
 
+    /// The panel, for moving the keyboard to it.
+    pub fn area(&self) -> FocusNode {
+        self.layout.panel_focus.clone()
+    }
+
     pub fn panel_focus(&self, panel: Widget) -> Widget {
         Focus::new(panel)
             .node(self.layout.panel_focus.clone())
