@@ -47,7 +47,7 @@ fn built_in(provider: Provider) -> &'static [(&'static str, &'static str)] {
                 "Review the pending changes for security problems",
             ),
         ],
-        Provider::Codex | Provider::Cursor => &[],
+        _ => &[],
     }
 }
 
@@ -68,6 +68,12 @@ pub fn find(provider: Provider, home: Option<&Path>, project: Option<&Path>) -> 
         Provider::Claude => (&[".claude/commands"], &[".claude/skills"]),
         Provider::Codex => (&[], &[".codex/skills", ".agents/skills"]),
         Provider::Cursor => (&[".cursor/commands"], &[".cursor/skills", ".agents/skills"]),
+        Provider::Grok => (&[], &[".grok/skills", ".agents/skills"]),
+        Provider::OpenCode => (
+            &[".opencode/command", ".opencode/commands"],
+            &[".opencode/skills", ".agents/skills"],
+        ),
+        Provider::Kiro => (&[], &[".kiro/skills"]),
     };
     for base in [home, project].into_iter().flatten() {
         for folder in commands {

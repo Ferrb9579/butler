@@ -1022,13 +1022,29 @@ pub enum Provider {
     Codex,
     Claude,
     Cursor,
+    Grok,
+    OpenCode,
+    Kiro,
 }
 
 impl Provider {
-    pub const ALL: [Self; 3] = [Self::Codex, Self::Claude, Self::Cursor];
+    pub const COUNT: usize = 6;
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Codex,
+        Self::Claude,
+        Self::Cursor,
+        Self::Grok,
+        Self::OpenCode,
+        Self::Kiro,
+    ];
+
+    /// Agents that Butler talks to over the Agent Client Protocol.
+    pub fn speaks_acp(self) -> bool {
+        !matches!(self, Self::Codex | Self::Claude)
+    }
 
     pub fn enabled_by_default(self) -> bool {
-        !matches!(self, Self::Cursor)
+        !self.speaks_acp()
     }
 
     fn enabled_filename(self) -> &'static str {
@@ -1036,6 +1052,9 @@ impl Provider {
             Self::Codex => "provider-enabled-codex",
             Self::Claude => "provider-enabled-claude",
             Self::Cursor => "provider-enabled-cursor",
+            Self::Grok => "provider-enabled-grok",
+            Self::OpenCode => "provider-enabled-opencode",
+            Self::Kiro => "provider-enabled-kiro",
         }
     }
 
@@ -1044,6 +1063,9 @@ impl Provider {
             Self::Codex => "Codex",
             Self::Claude => "Claude",
             Self::Cursor => "Cursor",
+            Self::Grok => "Grok",
+            Self::OpenCode => "OpenCode",
+            Self::Kiro => "Kiro",
         }
     }
 
@@ -1052,6 +1074,9 @@ impl Provider {
             Self::Codex => "provider-name-codex",
             Self::Claude => "provider-name-claude",
             Self::Cursor => "provider-name-cursor",
+            Self::Grok => "provider-name-grok",
+            Self::OpenCode => "provider-name-opencode",
+            Self::Kiro => "provider-name-kiro",
         }
     }
 }

@@ -130,7 +130,7 @@ pub const DESCRIPTION: &str = "Show this provider's usage limits";
 
 /// Whether a provider says what is left of its plan.
 pub fn offered(provider: Provider) -> bool {
-    provider != Provider::Cursor
+    !provider.speaks_acp()
 }
 
 /// When it was asked, and the answer.

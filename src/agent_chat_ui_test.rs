@@ -706,11 +706,12 @@ read forever
     // The new worktree is set up without being asked, and the agent waits.
     let mut ended = None;
     let labels = window.wait("the setup runs", |labels| {
-        let line = labels.iter().find(|label| label.contains("butler-setup-"));
-        ended = line.map(|line| {
-            let words = line.split(['\'', ' ', '\\']).find(|word| word.contains("butler-setup-"));
-            PathBuf::from(words.unwrap())
-        });
+        // A long path goes on in the terminal's next line.
+        let screen = labels.concat();
+        let name = screen
+            .find("butler-setup-")
+            .and_then(|at| screen.get(at..at + "butler-setup-".len() + 36));
+        ended = name.map(|name| std::env::temp_dir().join(name));
         ended.is_some()
     });
     assert!(!has(&labels, "Done here."));

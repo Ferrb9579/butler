@@ -138,13 +138,13 @@ impl Drop for Asked {
     }
 }
 
-/// Slow: starts the agent. Cursor's program tells no limits.
+/// Slow: starts the agent. The others' programs tell no limits.
 pub fn read(
     programs: &Programs,
     provider: Provider,
     chosen: Option<&Path>,
 ) -> Result<Limits, LimitsError> {
-    if provider == Provider::Cursor {
+    if provider.speaks_acp() {
         return Err(LimitsError::NoPlan);
     }
     let mut command = Command::new(programs.find(provider, chosen)?);
@@ -180,7 +180,7 @@ pub fn read(
             lines.push(json!({ "method": "initialized" }));
             lines.push(json!({ "id": 2, "method": "account/rateLimits/read", "params": null }));
         }
-        Provider::Cursor => {}
+        Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => {}
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);

@@ -1067,6 +1067,7 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - Moved to Incular `e59b46e2a7caffd94c6a3e52cff8b103b343ebda`. Its single-line fields start at the top, so each of Butler's now asks for the middle.
 - Added themes (T3 Code's six, its files, VS Code's files, and new ones from two colors), fonts and sizes, contrast, accounts and variables for each provider, limits, prices and costs, scheduled tasks, line comments, labels, reviewers, sorting and stacks for pull requests, the prompt stash, the missing shortcuts, dev servers, and waiting for a worktree's script.
 - The colors that follow from two others are the same as `createVividThemeColors` gives for the same input; a test holds them.
+- Added Grok, OpenCode and Kiro over the Agent Client Protocol, stacks that merge or rebase as one, saved searches, and the previous worktree for a new thread. OpenCode 1.19.6 was started for real: opening a session and naming its models needs no sign-in. No message was sent to it.
 - Files, Git, clones, terminals and editors no longer call Unix directly. `src/folder.rs` opens each part of a path without following links on Linux, macOS and Windows.
 - On Windows a terminal starts PowerShell. The console asks where the cursor is and shows nothing until it is told; Butler answers it.
 - Not checked: any signed-in agent or GitHub account, or a Mac or Windows window by eye.

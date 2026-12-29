@@ -474,6 +474,9 @@ that message. Older records and cross-project indexing are still unported.
 | `src/stash.rs`, `src/stash_drawer.rs` | `promptStashStore.ts`, `ComposerStashMenu.tsx`, `ComposerStashBadge.tsx` |
 | `src/schedules.rs`, `src/schedule_settings.rs` | `scheduledTask.ts`, `ScheduledTasksSettings.tsx` |
 | `src/themes.rs`, `assets/themes.json` | `themePalettes.ts`, `themePalette.ts` |
+| `src/stacks.rs` | `githubStackActions.ts`, `githubStackRebase.ts`, `PullRequestStackMenu.tsx` |
+| `src/saved_views.rs`, `src/saved_view_menu.rs` | `SavedViewsMenu.tsx` |
+| `src/agent/acp.rs` | `acpSupport.ts` of `provider-grok` and `provider-kiro`; T3 Code drives OpenCode through its server, Butler through `opencode acp` |
 | `src/theme_maker.rs` | `createVividThemeColors` in `themePalette.ts`, `vscodeThemeImport.ts` |
 | `src/dev_servers.rs` | `ThreadServersPanel.tsx`; it reads `/proc`, so it finds nothing outside Linux |
 

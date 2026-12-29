@@ -3,7 +3,7 @@
 
 use super::{AgentError, AgentEvent, Decision, RequestId, TurnRequest};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 /// Lines for the agent's stdin and events for the app, in order.
 #[derive(Debug, Default)]
@@ -43,6 +43,15 @@ pub(crate) trait Protocol: Send {
         out: &mut Outbox,
     ) -> Result<(), AgentError>;
     fn receive(&mut self, line: &str, out: &mut Outbox) -> Result<(), AgentError>;
+
+    /// How long a silence counts as an answer, while one is waited for.
+    fn quiet_limit(&self) -> Option<Duration> {
+        None
+    }
+
+    fn went_quiet(&mut self, _: &mut Outbox) -> Result<(), AgentError> {
+        Ok(())
+    }
 }
 
 /// Both providers take only these still formats.

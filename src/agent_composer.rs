@@ -527,6 +527,9 @@ pub fn brand(provider: Provider) -> &'static str {
         Provider::Codex => "codex",
         Provider::Claude => "claudeAgent",
         Provider::Cursor => "cursor",
+        Provider::Grok => "grok",
+        Provider::OpenCode => "opencode",
+        Provider::Kiro => "kiro",
     }
 }
 

@@ -101,8 +101,8 @@ impl AgentSession {
                 process.arg("app-server");
                 Box::new(Codex::new(&config))
             }
-            Provider::Cursor => {
-                process.arg("acp");
+            Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => {
+                process.args(super::acp::arguments(provider, config.options.runtime));
                 Box::new(Acp::new(&config))
             }
         };
@@ -195,6 +195,8 @@ impl<T: Clone + Send + Sync> Worker<T> {
             failure = Some(error);
         }
         while failure.is_none() {
+            let quiet = self.protocol.quiet_limit();
+            let quiet = quiet.map(|limit| tokio::time::Instant::now() + limit);
             let mut out = Outbox::default();
             let outcome = tokio::select! {
                 line = lines.next_line() => match line {
@@ -225,6 +227,7 @@ impl<T: Clone + Send + Sync> Worker<T> {
                         self.protocol.answer(&request, answers, &mut out)
                     }
                 },
+                () = wait_until(quiet) => self.protocol.went_quiet(&mut out),
                 () = wait_until(stop_deadline) => {
                     self.finish(TurnOutcome::Interrupted).await;
                     break;

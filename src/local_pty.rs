@@ -236,8 +236,18 @@ impl LocalPty {
         validate_size(size)?;
         let pair = native_pty_system().openpty(size).map_err(pty_error)?;
         let (writer, reader) = channels(pair.master.as_ref())?;
-        let child = pair.slave.spawn_command(command).map_err(pty_error)?;
+        let child = pair.slave.spawn_command(command).map_err(pty_error);
         drop(pair.slave);
+        let child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                // A console ends its output only once it is gone, and the
+                // reader waits for that when it is dropped.
+                drop(writer);
+                drop(pair.master);
+                return Err(error);
+            }
+        };
         Ok((
             Self {
                 writer: Some(writer),

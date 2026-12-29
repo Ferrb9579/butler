@@ -24,8 +24,8 @@ struct Inner {
     preferences: Preferences,
     known: RefCell<HashMap<(Provider, Option<PathBuf>), State>>,
     changed: Signal<u64>,
-    inputs: [TextEditingController; 3],
-    models: [TextEditingController; 3],
+    inputs: [TextEditingController; Provider::COUNT],
+    models: [TextEditingController; Provider::COUNT],
     accounts: Signal<Rc<Accounts>>,
     settings: AccountSettings,
     clipboard: ClipboardWriter,
@@ -246,6 +246,9 @@ impl ProviderPrograms {
             Provider::Codex => "codex login",
             Provider::Claude => "claude auth login",
             Provider::Cursor => "cursor-agent login",
+            Provider::Grok => "grok login",
+            Provider::OpenCode => "opencode auth login",
+            Provider::Kiro => "kiro-cli login",
         }
     }
 }

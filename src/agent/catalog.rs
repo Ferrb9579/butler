@@ -261,6 +261,35 @@ pub static MODELS: &[Model] = &[
         false,
     ),
     model(Provider::Cursor, "auto", "Auto", false, &[], None, false),
+    // Each stands for what the agent itself is set to. The rest are offered
+    // once it has named them.
+    model(
+        Provider::Grok,
+        "grok-build",
+        "Grok Build",
+        false,
+        &[],
+        None,
+        false,
+    ),
+    model(
+        Provider::OpenCode,
+        "default",
+        "OpenCode default",
+        false,
+        &[],
+        None,
+        false,
+    ),
+    model(
+        Provider::Kiro,
+        "default",
+        "Kiro default",
+        false,
+        &[],
+        None,
+        false,
+    ),
 ];
 
 /// A model that this list does not know: one that the installed agent
@@ -286,7 +315,7 @@ impl ExtraModel {
             efforts: match provider {
                 Provider::Codex => CODEX,
                 Provider::Claude => &[Low, Medium, High, Xhigh, Max],
-                Provider::Cursor => &[],
+                Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => &[],
             }
             .to_vec(),
             fast: false,

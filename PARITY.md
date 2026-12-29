@@ -24,7 +24,7 @@ is a stand-in too. No signed-in account has been used.
 
 | Area | What it does | Checked by |
 | --- | --- | --- |
-| Agent chats | Claude Code, Codex and Cursor sessions: streaming, stop, resume after a restart, steering or queueing a follow-up, approvals with feedback, questions, tool activity, tasks, errors | Pair, Test |
+| Agent chats | Claude Code, Codex, Cursor, Grok, OpenCode and Kiro sessions: streaming, stop, resume after a restart, steering or queueing a follow-up, approvals with feedback, questions, tool activity, tasks, errors | Pair, Test |
 | Messages | Markdown with colored code, times, copy, edit an earlier message, fork from a reply, quote, open files a reply names | Pair (reply, tools, code), Test |
 | Message box | `/` commands, `$` skills, `@` files, pictures, model, effort and permission choices, plan mode, drafts per thread, prompts stashed for later, what is left of the plan (`/usage-limits`) | Pair, Test |
 | Threads | Files, diffs and terminals beside a thread, also before its first message; every project's threads in one list, search, rename, pin, settle (also after some days or when its pull request merges), snooze (also to a typed time), mark unread, new title, copy, archive or delete with an optional question, back and forward, short titles | Pair, Test |
@@ -44,8 +44,7 @@ is a stand-in too. No signed-in account has been used.
 
 Ranked by how soon someone who knows T3 Code would notice.
 
-1. **Never tried with a signed-in agent.** Real Claude Code, Codex and Cursor
-   turns, and `gh` against real repositories, still need one run each on a
+1. **Never tried with a signed-in agent.** Real turns with each agent, and `gh` against real repositories, still need one run each on a
    computer that is signed in.
 2. **Browser panel.** Incular cannot show a web page inside a window on Linux,
    so there is no built-in browser or preview, and no browser tools for the
@@ -63,8 +62,9 @@ Ranked by how soon someone who knows T3 Code would notice.
    pairing or guests. Their settings pages are labels.
 9. **SnapShots, Devices, Secrets, Integrations, Labs and Maintenance.** Labels
    or absent.
-10. **Smaller ones.** Scheduled tasks cannot be started by a webhook. Agents
-    other than Claude Code, Codex and Cursor cannot be added. Shortcuts for
+10. **Smaller ones.** Scheduled tasks cannot be started by a webhook. Pi, fx,
+    Muse, Antigravity and other agents of T3 Code's registry cannot be added, and
+    the limits and usage of Cursor, Grok, OpenCode and Kiro are not read. Shortcuts for
     switching machines, previews and dictation do nothing, because Butler has
     none of those. The agent does not suggest a next prompt, which is a beta
     setting and off in T3 Code too.

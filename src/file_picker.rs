@@ -4251,7 +4251,7 @@ fn file_breadcrumbs(
             } else {
                 crate::file_breadcrumb_menu::passive_arrow()
             });
-            folder.push(name);
+            folder = butler::folder::below(&folder, name.as_ref());
         }
         let style = crate::typography::interface()
             .font_size(12.0)

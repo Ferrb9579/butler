@@ -704,7 +704,11 @@ impl Panel {
             #[cfg(windows)]
             let mut command = {
                 let git = which::which("git").unwrap();
-                let tools = git.ancestors().nth(2).unwrap().join("usr").join("bin");
+                let tools = git
+                    .ancestors()
+                    .map(|folder| folder.join("usr").join("bin"))
+                    .find(|folder| folder.join("sh.exe").is_file())
+                    .unwrap();
                 let mut command = CommandBuilder::new(tools.join("sh.exe"));
                 command.env("PATH", tools);
                 command

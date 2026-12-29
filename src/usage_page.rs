@@ -109,17 +109,17 @@ pub fn color(provider: Provider) -> Color {
     match provider {
         Provider::Claude => crate::theme::rgba(217, 119, 87, 255),
         Provider::Codex => ink_color(),
-        Provider::Cursor => muted_color(),
+        Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => muted_color(),
     }
 }
 
 pub fn mark(provider: Provider, size: f32) -> Widget {
-    let driver = match provider {
-        Provider::Claude => "claude",
-        Provider::Codex => "codex",
-        Provider::Cursor => "cursor",
-    };
-    provider_brand(driver, size, ink_color(), crate::theme::is_dark())
+    provider_brand(
+        crate::agent_composer::brand(provider),
+        size,
+        ink_color(),
+        crate::theme::is_dark(),
+    )
 }
 
 pub fn column(parts: Vec<Widget>, gap: f32) -> Widget {

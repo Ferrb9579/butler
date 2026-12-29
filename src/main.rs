@@ -8221,6 +8221,8 @@ mod ui_tests {
         assert_eq!(fs::read(&source).unwrap(), original);
     }
 
+    // It looks for glyphs of the code font that Linux has.
+    #[cfg(not(windows))]
     #[test]
     fn content_palette_exposes_a_real_match_past_the_editable_preview_limit() {
         use std::{io::Write, thread, time::Duration};
@@ -8546,6 +8548,8 @@ mod ui_tests {
         assert_eq!(fs::read(&entry).unwrap(), initial);
     }
 
+    // It looks for glyphs of the code font that Linux has.
+    #[cfg(not(windows))]
     #[test]
     fn content_search_opens_the_exact_match_below_the_file_viewport() {
         use std::{thread, time::Duration};

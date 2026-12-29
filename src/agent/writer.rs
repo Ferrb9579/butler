@@ -87,7 +87,7 @@ impl Writer {
     ) -> Option<Self> {
         candidates
             .into_iter()
-            .filter(|(provider, _)| *provider != Provider::Cursor)
+            .filter(|(provider, _)| !provider.speaks_acp())
             .find_map(|(provider, chosen)| {
                 let program = programs.find(provider, chosen.as_deref()).ok()?;
                 Some(Self {

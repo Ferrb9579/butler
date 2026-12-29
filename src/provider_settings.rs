@@ -123,16 +123,16 @@ fn modal_geometry(width: f32, height: f32) -> ModalGeometry {
 #[derive(Clone)]
 pub struct Names {
     profile: Option<Profile>,
-    committed: Signal<[String; 3]>,
-    enabled: Signal<[bool; 3]>,
-    inputs: [TextEditingController; 3],
-    names_on_focus: Rc<RefCell<[Option<String>; 3]>>,
+    committed: Signal<[String; Provider::COUNT]>,
+    enabled: Signal<[bool; Provider::COUNT]>,
+    inputs: [TextEditingController; Provider::COUNT],
+    names_on_focus: Rc<RefCell<[Option<String>; Provider::COUNT]>>,
     error: Signal<Option<String>>,
 }
 
 impl Names {
     /// Whether each provider is enabled, in `Provider::ALL` order.
-    pub fn enabled(&self) -> [bool; 3] {
+    pub fn enabled(&self) -> [bool; Provider::COUNT] {
         self.enabled.get()
     }
 
@@ -964,8 +964,8 @@ fn details(
     card_scroll: ScrollController,
     names: Names,
     programs: &ProviderPrograms,
-    saved: &[String; 3],
-    enabled: [bool; 3],
+    saved: &[String; Provider::COUNT],
+    enabled: [bool; Provider::COUNT],
     name_error: Option<&str>,
     #[cfg(test)] fixture_enabled: Signal<bool>,
 ) -> Widget {

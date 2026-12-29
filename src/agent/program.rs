@@ -22,6 +22,9 @@ impl Provider {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Cursor => "cursor-agent",
+            Self::Grok => "grok",
+            Self::OpenCode => "opencode",
+            Self::Kiro => "kiro-cli",
         }
     }
 }
@@ -48,6 +51,8 @@ impl Default for Programs {
                     ".npm-global/bin",
                     ".volta/bin",
                     ".cargo/bin",
+                    ".grok/bin",
+                    ".opencode/bin",
                     "bin",
                 ]
                 .map(|folder| home.join(folder)),

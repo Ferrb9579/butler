@@ -134,7 +134,7 @@ struct Inner {
     preferences: Preferences,
     programs: ProviderPrograms,
     available: RefCell<Vec<Provider>>,
-    enabled: Cell<Option<[bool; 3]>>,
+    enabled: Cell<Option<[bool; Provider::COUNT]>>,
     live: RefCell<HashMap<Uuid, Live>>,
     draft: RefCell<Option<TurnOptions>>,
     sessions: Cell<u64>,
@@ -198,7 +198,7 @@ impl Chat {
     }
 
     /// Runs on every build of the window. `enabled` follows Provider::ALL.
-    pub fn poll(&self, cx: &BuildContext, enabled: [bool; 3], open: Option<Uuid>) {
+    pub fn poll(&self, cx: &BuildContext, enabled: [bool; Provider::COUNT], open: Option<Uuid>) {
         self.0.revision.get();
         self.stay_awake();
         let binaries = self.0.preferences.get().provider_binaries.clone();
@@ -1204,7 +1204,9 @@ fn continues(used: &TurnOptions, wanted: &TurnOptions) -> bool {
                 };
                 launched(used) == launched(wanted)
             }
-            Provider::Cursor => used == wanted,
+            Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => {
+                used == wanted
+            }
         }
 }
 
