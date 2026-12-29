@@ -54,6 +54,7 @@ SETS = {
             "image",
             "list-checks",
             "mail-open",
+            "square",
             "timer",
             "list-plus",
             "list-todo",

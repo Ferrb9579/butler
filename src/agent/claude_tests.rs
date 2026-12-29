@@ -43,6 +43,7 @@ fn sent(out: &Outbox) -> Vec<Value> {
 #[test]
 fn arguments_follow_the_access_mode_and_resume_the_saved_session() {
     let mut config = SessionConfig {
+        thread: None,
         cwd: "/work".into(),
         resume: None,
         options: options(RuntimeMode::FullAccess),

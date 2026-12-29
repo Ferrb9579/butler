@@ -467,6 +467,7 @@ pub struct LocalDetails {
     pub editors: Option<crate::open_in::Editors>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub actions: Option<crate::action_controls::Actions>,
+    pub servers: Option<crate::server_list::Shown>,
     /// Offered when the project folder is not a repository yet.
     pub initialize_git: Option<std::rc::Rc<dyn Fn()>>,
 }
@@ -1129,6 +1130,16 @@ impl LocalDetails {
                     .into(),
             ));
         }
+        if let Some((rows, height)) = self.servers.as_ref().and_then(|servers| servers.section()) {
+            content_height += 19.0 + height;
+            sections.push(
+                Container::new()
+                    .height(1.0)
+                    .color(crate::theme::rgba(24, 24, 27, 17))
+                    .into(),
+            );
+            sections.push(section(rows));
+        }
         let content = Column::new(sections)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
@@ -1171,11 +1182,11 @@ impl LocalDetails {
     }
 }
 
-fn strong_color() -> Color {
+pub(crate) fn strong_color() -> Color {
     crate::theme::rgba(24, 24, 27, 204)
 }
 
-fn detail_label(text: &str, color: Color, size: f32) -> Widget {
+pub(crate) fn detail_label(text: &str, color: Color, size: f32) -> Widget {
     Text::new(text)
         .style(
             typography::interface()
@@ -1220,7 +1231,7 @@ pub(crate) fn detail_button(
     .into()
 }
 
-fn open_link(url: &str) {
+pub(crate) fn open_link(url: &str) {
     if let Err(error) = open::that_detached(url) {
         eprintln!("Butler: could not open the browser: {error}");
     }

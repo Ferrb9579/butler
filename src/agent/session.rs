@@ -29,6 +29,8 @@ pub struct SessionConfig {
     pub options: TurnOptions,
     /// The binary path from provider settings.
     pub program: Option<PathBuf>,
+    /// Whose servers are started by what the agent runs.
+    pub thread: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +67,11 @@ impl AgentSession {
             .current_dir(&config.cwd)
             .env("PATH", programs.search_path())
             .envs(programs.environment(provider))
+            .envs(
+                config
+                    .thread
+                    .map(|thread| (crate::dev_servers::THREAD, thread.to_string())),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

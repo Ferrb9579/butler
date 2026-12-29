@@ -22,6 +22,7 @@ impl Fake {
         let session = AgentSession::start(
             &Programs::only_in(&self.folder),
             SessionConfig {
+                thread: None,
                 cwd: self.folder.clone(),
                 resume: None,
                 options: options(),
@@ -118,6 +119,7 @@ fn a_missing_folder_or_program_is_reported_before_anything_starts() {
     let fake = Fake::new("claude", "");
     let (send, _events) = async_channel::unbounded();
     let mut config = SessionConfig {
+        thread: None,
         cwd: fake.folder.join("missing"),
         resume: None,
         options: options(),

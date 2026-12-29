@@ -84,6 +84,7 @@ mod right_panel_layout;
 mod root_palette;
 mod saved_composer;
 mod schedule_settings;
+mod server_list;
 mod settings_icons;
 mod shell_keys;
 mod sidebar_search;
@@ -384,6 +385,7 @@ fn application_with_services(
     let thread_projects = ThreadProjects::new();
     let sidebar_search = sidebar_search::Search::new();
     let shelves = thread_rows::Shelves::default();
+    let servers = server_list::Servers::default();
     let thread_question = question::Question::default();
     let trail = trail::Trail::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1117,6 +1119,9 @@ fn application_with_services(
                         thread,
                     }),
                 );
+                // A draft's terminals are marked with the thread it will become.
+                let servers =
+                    servers.poll(cx, place.filter(|_| details_open).map(|(thread, _)| thread));
                 let details =
                     details_target
                         .zip(presentation)
@@ -1141,6 +1146,7 @@ fn application_with_services(
                                 editors,
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 actions,
+                                servers,
                                 initialize_git,
                             },
                         );

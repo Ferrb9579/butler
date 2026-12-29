@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 fn agent(runtime: RuntimeMode, resume: Option<&str>) -> Acp {
     Acp::new(&SessionConfig {
+        thread: None,
         cwd: "/work".into(),
         resume: resume.map(str::to_owned),
         options: options(runtime),

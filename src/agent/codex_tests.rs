@@ -18,6 +18,7 @@ fn options(runtime: RuntimeMode) -> TurnOptions {
 
 fn codex(resume: Option<&str>) -> Codex {
     Codex::new(&SessionConfig {
+        thread: None,
         cwd: "/work".into(),
         resume: resume.map(str::to_owned),
         options: options(RuntimeMode::ApprovalRequired),

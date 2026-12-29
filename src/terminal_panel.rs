@@ -734,6 +734,8 @@ impl Panel {
         };
         command.cwd(root);
         command.env("TERM", "xterm-256color");
+        command.env(butler::dev_servers::THREAD, scope.thread.to_string());
+        command.env(butler::dev_servers::TERMINAL, "1");
         for (name, value) in environment {
             command.env(name, value);
         }

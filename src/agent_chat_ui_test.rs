@@ -1227,3 +1227,29 @@ fn a_thread_is_marked_unread_kept_open_and_deleted_after_a_question() {
     let labels = window.labels();
     assert!(!labels.iter().any(|label| label.contains("Old thread") || label.contains("Undo")));
 }
+
+#[test]
+fn a_server_that_the_agent_started_is_listed_and_can_be_stopped() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        "read open\nread turn\n(cd \"$HOME\"; exec setsid python3 -m http.server 0) >/dev/null 2>&1 &\necho $! > server\nread forever\n",
+    );
+    let root = window._folder.0.join("work");
+    fs::create_dir(&root).unwrap();
+    LocalProjects::new(&window.state).open(&root).unwrap();
+    window.reopen();
+    window.wait_for("Claude Opus 5.5, Medium");
+    window.send("Message New thread", "Serve it");
+    let labels = window.wait("the server is listed", |labels| {
+        labels.iter().any(|label| label.starts_with("Open localhost:"))
+    });
+    let stop = labels
+        .iter()
+        .find(|label| label.starts_with("Stop localhost:"))
+        .unwrap()
+        .clone();
+    window.act(move |sim| sim.click(&stop).unwrap());
+    window.wait("it is gone", |labels| {
+        !labels.iter().any(|label| label.starts_with("Open localhost:"))
+    });
+}

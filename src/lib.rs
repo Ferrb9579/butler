@@ -8,6 +8,7 @@ pub mod changed_file_kind;
 pub mod chat_markdown;
 pub mod clone_runner;
 pub mod clone_stage;
+pub mod dev_servers;
 pub mod diff_metadata;
 pub mod diff_selection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

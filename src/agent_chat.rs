@@ -729,6 +729,7 @@ impl Chat {
                 resume: live.record.native_id.clone(),
                 options: options.clone(),
                 program: self.0.programs.chosen(options.model.provider),
+                thread: Some(conversation.id),
             },
             Tag {
                 thread: conversation.id,
