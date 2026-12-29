@@ -176,6 +176,18 @@ impl BranchMenu {
         })
     }
 
+    pub fn toggle(&self) {
+        if self.menu.is_open() {
+            self.menu.close();
+        } else {
+            self.query.clear();
+            self.marked.set(0);
+            self.opened.update(|count| *count = count.wrapping_add(1));
+            self.menu.open(None);
+            self.focus.request_focus();
+        }
+    }
+
     fn view(
         &self,
         branches: Rc<Vec<Branch>>,
@@ -185,17 +197,7 @@ impl BranchMenu {
     ) -> Widget {
         let toggle: Rc<dyn Fn()> = {
             let menu = self.clone();
-            Rc::new(move || {
-                if menu.menu.is_open() {
-                    menu.menu.close();
-                } else {
-                    menu.query.clear();
-                    menu.marked.set(0);
-                    menu.opened.update(|count| *count = count.wrapping_add(1));
-                    menu.menu.open(None);
-                    menu.focus.request_focus();
-                }
-            })
+            Rc::new(move || menu.toggle())
         };
         let rows = branches.len().clamp(2, VISIBLE_ROWS) as f32;
         let size = Size::new(320.0, SEARCH + 8.0 + ROW * rows + 2.0);

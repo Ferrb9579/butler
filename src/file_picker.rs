@@ -422,6 +422,8 @@ pub struct Files {
     mixed_review: Option<crate::diff_panel::Pane>,
     terminals: Option<crate::terminal_panel::Panel>,
     add_launcher: Rc<RefCell<Option<AddPanelLauncher>>>,
+    /// Closed tabs, the last one at the end.
+    closed: Rc<RefCell<Vec<FileKey>>>,
     selected_files: Signal<Vec<FileKey>>,
     preview_scrolls: Rc<RefCell<std::collections::HashMap<FileKey, FileViewport>>>,
     image_zoom: Signal<Vec<(FileKey, f32)>>,
@@ -483,6 +485,7 @@ impl Files {
             mixed_review: None,
             terminals: None,
             add_launcher: Default::default(),
+            closed: Default::default(),
             selected_files: Signal::new(Vec::new()),
             preview_scrolls: Default::default(),
             image_zoom: Signal::new(Vec::new()),
@@ -1393,7 +1396,38 @@ impl Files {
         true
     }
 
+    /// Opens the menu that adds a surface to the panel.
+    pub fn open_add_menu(&self, root: &Path, thread: uuid::Uuid) {
+        let launcher = self.launcher_for(root, thread);
+        if !launcher.menu.is_open() {
+            launcher.menu.open(None);
+            launcher.popup.request_focus();
+        }
+    }
+
+    /// Brings back the file of this thread that was closed last.
+    pub fn reopen_closed(&self, root: &Path, thread: Option<uuid::Uuid>) -> bool {
+        let file = {
+            let mut closed = self.closed.borrow_mut();
+            let Some(at) = closed.iter().rposition(|file| file.in_scope(root, thread)) else {
+                return false;
+            };
+            closed.remove(at)
+        };
+        self.open_path(file.root, file.thread, file.path, None);
+        true
+    }
+
     fn close_file(&self, key: &FileKey) {
+        {
+            let mut closed = self.closed.borrow_mut();
+            closed.retain(|file| file != key);
+            closed.push(key.clone());
+            // T3's closedViewStore keeps this many too.
+            if closed.len() > 20 {
+                closed.remove(0);
+            }
+        }
         self.large_files.borrow_mut().remove(key);
         let mut tabs = self.opened.get();
         let Some(index) = tabs.iter().position(|file| &file.key == key) else {

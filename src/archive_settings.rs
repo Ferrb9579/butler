@@ -2180,7 +2180,7 @@ fn next_relative_update(now: u64, date: u64) -> u64 {
         .min(now.saturating_add(86_400_000))
 }
 
-fn elapsed(now: u64, date: u64) -> String {
+pub(crate) fn elapsed(now: u64, date: u64) -> String {
     let elapsed = now.saturating_sub(date) / 1_000;
     match elapsed {
         ..60 => "just now".into(),

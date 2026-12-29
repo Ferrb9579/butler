@@ -126,6 +126,14 @@ impl WorktreeChoice {
         );
     }
 
+    pub fn toggle(&self) {
+        if self.menu.is_open() {
+            self.menu.close();
+        } else if !self.making() {
+            self.menu.open(None);
+        }
+    }
+
     /// "Current checkout" or "New worktree", as a menu.
     pub fn picker(&self, root: &Path) -> Widget {
         let current = if self.wanted(root) {

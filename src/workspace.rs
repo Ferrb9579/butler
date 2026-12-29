@@ -1042,7 +1042,7 @@ fn transcript(
             .queued
             .iter()
             .enumerate()
-            .map(|(index, text)| queued_message(&pane.chat, turn.id, index, text, lane_width)),
+            .map(|(index, text)| queued_message(pane, turn.id, index, text, lane_width)),
     );
     if pane.controls.is_some() || !pane.view.turns.is_empty() {
         messages.push(space(24.0));
@@ -1109,36 +1109,70 @@ fn transcript(
 }
 
 fn queued_message(
-    chat: &crate::agent_chat::Chat,
+    pane: &Pane,
     thread: uuid::Uuid,
     index: usize,
     text: &str,
     lane_width: f32,
 ) -> Widget {
-    let chat = chat.clone();
-    let remove = Button::with_child("Remove queued message", icon("x", 14.0, muted_color()))
-        .style(
-            ButtonStyle::new()
-                .variant(ButtonVariant::Ghost)
-                .background(Color::TRANSPARENT)
-                .fixed_size(Size::new(24.0, 24.0))
-                .padding(EdgeInsets::ZERO)
-                .border_radius(6.0),
+    let action = |label: &str, glyph, press: Rc<dyn Fn()>| {
+        Widget::from(
+            Button::with_child(label, icon(glyph, 14.0, muted_color()))
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .background(Color::TRANSPARENT)
+                        .fixed_size(Size::new(24.0, 24.0))
+                        .padding(EdgeInsets::ZERO)
+                        .border_radius(6.0),
+                )
+                .on_click(move || press()),
         )
-        .on_click(move || chat.unqueue(thread, index));
+    };
+    let (chat, menus) = (pane.chat.clone(), pane.menus.clone());
+    let edit = action(
+        "Edit queued message",
+        "pencil",
+        Rc::new(move || {
+            menus.edit_queued(&chat, thread, index);
+        }),
+    );
+    // Only Codex takes a message into a turn that is already running.
+    let steer = (pane.view.options.model.provider == butler::profile::Provider::Codex).then(|| {
+        let chat = pane.chat.clone();
+        action(
+            "Send queued message now",
+            "corner-up-right",
+            Rc::new(move || {
+                chat.steer_queued(thread, index);
+            }),
+        )
+    });
+    let (chat, menus) = (pane.chat.clone(), pane.menus.clone());
+    let remove = action(
+        "Remove queued message",
+        "x",
+        Rc::new(move || {
+            if let Some((_, images)) = chat.unqueue(thread, index) {
+                menus.pictures.discard(&images);
+            }
+        }),
+    );
+    let mut line = vec![
+        Widget::from(Spacer::new()),
+        label("Queued", 12.0, FontWeight::W400, muted_color()),
+    ];
+    line.extend(steer);
+    line.extend([edit, remove]);
     Container::new()
         .padding(EdgeInsets::only(0.0, 12.0, 0.0, 0.0))
         .child(
             Column::new([
                 user_message(text, lane_width, None),
-                Row::new([
-                    Widget::from(Spacer::new()),
-                    label("Queued", 12.0, FontWeight::W400, muted_color()),
-                    remove.into(),
-                ])
-                .spacing(4.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .into(),
+                Row::new(line)
+                    .spacing(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into(),
             ])
             .spacing(4.0)
             .main_axis_size(MainAxisSize::Min)

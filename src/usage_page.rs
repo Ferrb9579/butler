@@ -22,8 +22,8 @@ use butler::{
     usage_prices::{Cost, OwnPrice, Prices, dollars},
 };
 use incular::widgets::internal::ExplicitSemantics;
-use incular::{prelude::*, runtime::BuildContext};
-use std::rc::Rc;
+use incular::{gestures::GestureCallbacks, prelude::*, runtime::BuildContext};
+use std::{cell::Cell, rc::Rc};
 
 const CHART: f32 = 180.0;
 const WIDTH: f32 = 960.0;
@@ -38,6 +38,8 @@ pub struct UsagePage {
     revision: (Signal<u64>, Signal<u64>),
     by_day: Signal<bool>,
     own: OwnPrices,
+    /// The boxes for a price have the keyboard.
+    typing: Rc<Cell<bool>>,
     limits: Lookup<((), u64), Asked>,
     read: Lookup<((), u64), Vec<(Period, Summary)>>,
 }
@@ -187,9 +189,24 @@ impl UsagePage {
             revision: (Signal::new(0), Signal::new(0)),
             by_day: Signal::new(false),
             own: OwnPrices::default(),
+            typing: Rc::default(),
             limits: Lookup::default(),
             read: Lookup::default(),
         }
+    }
+
+    pub fn typing(&self) -> bool {
+        self.typing.get()
+    }
+
+    pub fn show(&self, metric: Metric) {
+        self.preferences
+            .update(|settings| settings.usage_metric = metric);
+    }
+
+    pub fn show_period(&self, period: Period) {
+        self.preferences
+            .update(|settings| settings.usage_period = period);
     }
 
     pub fn refresh(&self) {
@@ -436,7 +453,13 @@ impl UsagePage {
                 "Enter a model id, and its input and output prices as numbers.",
             ));
         }
-        column(parts, 10.0)
+        let typing = self.typing.clone();
+        GestureDetector::new(column(parts, 10.0))
+            .callbacks(GestureCallbacks {
+                on_focus_within: Some(Rc::new(move |focused| typing.set(focused))),
+                ..GestureCallbacks::default()
+            })
+            .into()
     }
 
     fn set_price(&self) {

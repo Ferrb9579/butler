@@ -2,6 +2,7 @@
 //! names that T3 Code's keybindings use.
 
 use crate::trail::Direction;
+use butler::usage::{Metric, Period};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -44,6 +45,28 @@ pub enum Command {
     Model(usize),
     Provider(Step),
     Appearance,
+    /// Sets the message aside, or brings one back.
+    Stash,
+    /// Opens the menu that says where a new thread works.
+    Place,
+    Branch,
+    /// Opens the project in the editor picked last.
+    Favorite,
+    EditQueued,
+    SteerQueued,
+    /// Sends with the other follow-up behavior.
+    SendOther,
+    /// Sends, and leaves an empty new thread on screen.
+    SendAndNew,
+    Retitle,
+    AddPanel,
+    Reopen,
+    CopyReference,
+    CopyNumber,
+    Themes,
+    Usage,
+    UsageMetric(Metric),
+    UsagePeriod(Period),
 }
 
 impl Command {
@@ -75,6 +98,28 @@ impl Command {
             "modelPicker.nextProvider" => Self::Provider(Step::Next),
             "modelPicker.previousProvider" => Self::Provider(Step::Previous),
             "appearance.cycle" => Self::Appearance,
+            "composer.stash" => Self::Stash,
+            "composer.workspace" => Self::Place,
+            "composer.branch" => Self::Branch,
+            "composer.sendAlternate" => Self::SendOther,
+            "composer.sendBackground" | "composer.sendAndNewThread" => Self::SendAndNew,
+            "editor.openFavorite" => Self::Favorite,
+            "thread.editQueuedMessage" => Self::EditQueued,
+            "thread.steerQueuedMessage" => Self::SteerQueued,
+            "thread.regenerateTitle" => Self::Retitle,
+            "rightPanel.new" => Self::AddPanel,
+            "view.reopenClosed" => Self::Reopen,
+            "thread.copyReference" => Self::CopyReference,
+            "pullRequest.copyNumber" => Self::CopyNumber,
+            "theme.select" => Self::Themes,
+            "usage.open" => Self::Usage,
+            "usage.cost" => Self::UsageMetric(Metric::Cost),
+            "usage.tokens" => Self::UsageMetric(Metric::Tokens),
+            "usage.limits" => Self::UsageMetric(Metric::Limits),
+            "usage.period.day" => Self::UsagePeriod(Period::Day),
+            "usage.period.week" => Self::UsagePeriod(Period::Week),
+            "usage.period.month" => Self::UsagePeriod(Period::Month),
+            "usage.period.quarter" => Self::UsagePeriod(Period::Quarter),
             _ => return None,
         })
     }

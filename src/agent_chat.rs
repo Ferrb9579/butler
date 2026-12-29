@@ -1090,13 +1090,50 @@ impl Chat {
         self.changed();
     }
 
-    pub fn unqueue(&self, thread: Uuid, index: usize) {
-        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
-            && index < live.queue.len()
+    pub fn unqueue(&self, thread: Uuid, index: usize) -> Option<(String, Vec<PathBuf>)> {
+        let request = {
+            let mut threads = self.0.live.borrow_mut();
+            let queue = &mut threads.get_mut(&thread)?.queue;
+            (index < queue.len()).then(|| queue.remove(index))?
+        };
+        self.changed();
+        Some((request.text, request.images))
+    }
+
+    pub fn queued(&self, thread: Uuid) -> usize {
+        let threads = self.0.live.borrow();
+        threads.get(&thread).map_or(0, |live| live.queue.len())
+    }
+
+    /// Hands a waiting message to the running turn, where the agent can take
+    /// one.
+    pub fn steer_queued(&self, thread: Uuid, index: usize) -> bool {
         {
-            live.queue.remove(index);
+            let mut threads = self.0.live.borrow_mut();
+            let Some(live) = threads.get_mut(&thread) else {
+                return false;
+            };
+            if !live.running()
+                || live.stopping
+                || live
+                    .queue
+                    .get(index)
+                    .is_none_or(|request| request.options.model.provider != Provider::Codex)
+            {
+                return false;
+            }
+            let (Some((_, session, _)), Some(turn)) = (&live.session, live.record.turns.last_mut())
+            else {
+                return false;
+            };
+            let request = live.queue.remove(index);
+            turn.items.push(butler::agent::Item::Steer {
+                text: request.text.clone(),
+            });
+            session.send(Command::Send(request));
         }
         self.changed();
+        true
     }
 
     /// Rows the user has opened or closed against their default.

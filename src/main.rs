@@ -16,6 +16,7 @@ mod checkout;
 mod code_colors;
 mod composer_drafts;
 mod composer_menu;
+mod dialogs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_base_refs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -88,6 +89,7 @@ mod server_list;
 mod settings_icons;
 mod shell_keys;
 mod sidebar_search;
+mod stash_drawer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tab_drag;
 mod terminal_close_setting;
@@ -415,6 +417,10 @@ fn application_with_services(
     });
     let project_busy = Signal::new(false);
     let queued_project = Rc::new(RefCell::new(None::<ProjectWork>));
+    // Where the computer's own folder chooser should open, once asked for.
+    let folder_wanted = Signal::new(None::<Option<PathBuf>>);
+    // A folder to open in the editor picked last.
+    let favorite_wanted = Signal::new(None::<PathBuf>);
     let completed = profile
         .as_ref()
         .map(Profile::onboarding_completed)
@@ -674,7 +680,7 @@ fn application_with_services(
                         message_jump.get().is_some(),
                     );
                     let controls = usable.then(|| {
-                        let submit: Rc<dyn Fn(bool)> = Rc::new({
+                        let submit: Rc<dyn Fn(agent_composer::Sending)> = Rc::new({
                             let (chat, input) = (chat.clone(), input.clone());
                             let (editor, current) = (saved_input.clone(), current.clone());
                             let root = project.as_ref().map(|project| project.root.clone());
@@ -707,7 +713,8 @@ fn application_with_services(
                                 Rc::new(
                                     move |made: Result<butler::worktrees::Worktree, String>,
                                           text: &str,
-                                          images: Vec<PathBuf>| {
+                                          images: Vec<PathBuf>,
+                                          stay: bool| {
                                         let kept = images.clone();
                                         let begun = made.and_then(|made| {
                                             let id = naming.start(project.as_deref());
@@ -733,7 +740,8 @@ fn application_with_services(
                                                 input.clear();
                                                 menus.typed();
                                                 // Someone who moved on stays where they are.
-                                                if selected.get().is_none()
+                                                if !stay
+                                                    && selected.get().is_none()
                                                     && active.get().map(|row| row.root) == project
                                                 {
                                                     hydrate(&turn);
@@ -751,7 +759,9 @@ fn application_with_services(
                                     },
                                 )
                             };
-                            move |opposite| {
+                            move |sending| {
+                                let stay = sending == agent_composer::Sending::AndNew;
+                                let opposite = sending == agent_composer::Sending::OtherWay;
                                 let text = input.text();
                                 let clear = || {
                                     input.clear();
@@ -794,7 +804,9 @@ fn application_with_services(
                                     let text = text.to_owned();
                                     worktrees.start(
                                         root.clone(),
-                                        Rc::new(move |made| start(made, &text, images.clone())),
+                                        Rc::new(move |made| {
+                                            start(made, &text, images.clone(), stay)
+                                        }),
                                     );
                                     return;
                                 }
@@ -824,7 +836,10 @@ fn application_with_services(
                                         error.set(None);
                                         clear();
                                         follow.to_end();
-                                        if current.is_none() {
+                                        if stay {
+                                            // Saved first, or the list would open it again.
+                                            selected.set(None);
+                                        } else if current.is_none() {
                                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                                             hydrate(&turn);
                                             selected.set(Some(turn.clone()));
@@ -844,6 +859,9 @@ fn application_with_services(
                             current.as_ref().map(|turn| turn.id),
                             &view,
                             &input,
+                            saved_input
+                                .as_ref()
+                                .map_or(&composer_menus.draft_focus, |editor| &editor.focus),
                             checkout_root.clone(),
                             Rc::new({
                                 let editor = saved_input.clone();
@@ -2009,6 +2027,17 @@ fn application_with_services(
                     let (chat, menus) = (chat.clone(), composer_menus.clone());
                     let preferences = preferences.clone();
                     let open_thread = open_thread.clone();
+                    let (usage, side_page) = (usage_page.clone(), side_page.clone());
+                    let (retitle, store) = (chat.clone(), history_store.clone());
+                    let clipboard = clipboard_for_rows.clone();
+                    let (route, settings) = (settings_navigation.clone(), settings_open.clone());
+                    let (favorite, root) = (favorite_wanted.clone(), checkout_root.clone());
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let (requests, files) = (pull_requests.clone(), files.clone());
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let (places, branches) = (worktree_choice.clone(), branch_menu.clone());
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let chooses_place = pane.strip.is_some();
                     Rc::new(move |command| {
                         let arrange = |change: fn(butler::places::Place) -> Move| {
                             let Some((id, place)) =
@@ -2058,14 +2087,119 @@ fn application_with_services(
                                 });
                                 true
                             }
+                            Command::Usage => {
+                                side_page.set(Some((SidePage::Usage, current)));
+                                true
+                            }
+                            Command::UsageMetric(metric) => {
+                                usage.show(metric);
+                                true
+                            }
+                            Command::UsagePeriod(period) => {
+                                usage.show_period(period);
+                                true
+                            }
+                            Command::Themes => {
+                                route.open_from_palette(provider_settings::PaletteTarget::Themes);
+                                settings.set(true);
+                                true
+                            }
+                            Command::Retitle => {
+                                let turn =
+                                    current.and_then(|id| store.as_ref()?.load_active(id).ok()?);
+                                turn.is_some_and(|turn| {
+                                    retitle.write_title(&turn, true);
+                                    true
+                                })
+                            }
+                            Command::Favorite => root.clone().is_some_and(|root| {
+                                favorite.set(Some(root));
+                                true
+                            }),
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            Command::CopyReference | Command::CopyNumber
+                                if open_page == Some(SidePage::PullRequests) =>
+                            {
+                                requests
+                                    .reference(command == Command::CopyNumber)
+                                    .is_some_and(|words| {
+                                        clipboard.write(words);
+                                        true
+                                    })
+                            }
+                            Command::CopyReference => current.is_some_and(|id| {
+                                clipboard.write(id.to_string());
+                                true
+                            }),
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            Command::Reopen => root
+                                .as_deref()
+                                .is_some_and(|root| files.reopen_closed(root, panel_thread)),
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            Command::AddPanel => {
+                                root.as_deref()
+                                    .zip(panel_thread)
+                                    .is_some_and(|(root, thread)| {
+                                        files.open_add_menu(root, thread);
+                                        true
+                                    })
+                            }
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            Command::Place if chooses_place => {
+                                places.toggle();
+                                true
+                            }
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            Command::Branch if chooses_place || details_open => {
+                                branches.toggle();
+                                true
+                            }
+                            // The message box is out of sight behind a page.
+                            _ if open_page.is_some() => false,
                             command => menus.run(command, &chat, current),
                         }
                     })
                 };
-                shell_keys.set_commands(run_command, {
-                    let menus = composer_menus.clone();
-                    move || menus.model.is_open()
-                });
+                shell_keys.set_commands(
+                    run_command,
+                    {
+                        let menus = composer_menus.clone();
+                        move || menus.model.is_open()
+                    },
+                    {
+                        let (menus, usage) = (composer_menus.clone(), usage_page.clone());
+                        let new = current.is_none();
+                        let running = pane.view.running;
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let panel_open = file_panel.is_some();
+                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                        let panel_open = false;
+                        move |condition| match condition {
+                            "usagePageOpen" => {
+                                open_page == Some(SidePage::Usage) && !usage.typing()
+                            }
+                            "rightPanelOpen" => panel_open,
+                            "draftThreadRoute" => new,
+                            "turnRunning" => running,
+                            "composerFocus" => open_page.is_none() && menus.typing().is_some(),
+                            "composerRequiresModifier" => menus.typing() == Some(true),
+                            _ => false,
+                        }
+                    },
+                );
+                if let Some(root) = favorite_wanted.get() {
+                    let wanted = favorite_wanted.clone();
+                    let _ = cx.spawn_blocking(
+                        || (),
+                        move |_, _| {
+                            wanted.set(None);
+                        },
+                    );
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    open_in.open_favorite(cx, root);
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let _ = open::that_detached(root);
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let panel_toggles = if place.is_some() {
                     let (drawer, panel) = (shell_keys.clone(), shell_keys.clone());
@@ -2390,6 +2524,28 @@ fn application_with_services(
                     }
                 }
             };
+            if let Some(start) = folder_wanted.get() {
+                let (wanted, work) = (folder_wanted.clone(), queued_project.clone());
+                let (busy, error) = (project_busy.clone(), picker_error.clone());
+                // A build cannot change a signal, so the ask ends after it.
+                let _ = cx.spawn_blocking(
+                    || (),
+                    move |_, _| {
+                        wanted.set(None);
+                    },
+                );
+                dialogs::folder(cx, "Open a project", start, move |chosen| match chosen {
+                    Ok(Some(folder)) => {
+                        error.set(None);
+                        *work.borrow_mut() = Some(ProjectWork::AddFolder(folder));
+                        busy.set(true);
+                    }
+                    Ok(None) => {}
+                    Err(cause) => {
+                        error.set(Some(format!("Could not ask for a folder: {cause}")));
+                    }
+                });
+            }
             let creating = project_busy.get();
             if creating && let Some(job) = queued_project.borrow_mut().take() {
                 let store = projects.clone();
@@ -2572,6 +2728,7 @@ fn application_with_services(
             let menu_find_input = thread_find_input.clone();
             let menu_settings_route = settings_navigation.clone();
             let menu_settings_open = settings_open.clone();
+            let menu_folder_wanted = folder_wanted.clone();
             let desktop = project_picker::overlay(
                 workspace,
                 picker.clone(),
@@ -2599,6 +2756,10 @@ fn application_with_services(
                         return;
                     }
                     match request {
+                        ProjectRequest::PickFolder(start) => {
+                            clear_error.set(None);
+                            menu_folder_wanted.set(Some(start));
+                        }
                         ProjectRequest::RootAction(action) => {
                             if menu_step.get() != Picker::Root {
                                 return;

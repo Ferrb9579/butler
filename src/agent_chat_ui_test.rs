@@ -1309,3 +1309,138 @@ fn a_server_that_the_agent_started_is_listed_and_can_be_stopped() {
         !labels.iter().any(|label| label.starts_with("Open localhost:"))
     });
 }
+
+#[cfg(target_os = "linux")]
+fn chord(sim: &Simulation, held: &[Code], key: Code) {
+    for code in held {
+        sim.key_down(*code).unwrap();
+    }
+    sim.press(key).unwrap();
+    for code in held.iter().rev() {
+        sim.key_up(*code).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_prompt_is_stashed_listed_restored_and_kept_over_a_restart() {
+    const NEW: &str = "Message New thread";
+    let stash = |window: &mut AgentWindow| {
+        window.act(|sim| {
+            sim.focus(NEW).unwrap();
+            chord(&sim, &[Code::ControlLeft], Code::KeyS);
+        });
+    };
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read open");
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    for text in ["First idea", "Second idea"] {
+        window.act(move |sim| {
+            sim.focus(NEW).unwrap();
+            sim.type_text(text).unwrap();
+        });
+        stash(&mut window);
+    }
+    window.wait_for("Stashed prompts: 2. Open stash.");
+
+    window.reopen();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Stashed prompts: 2. Open stash.");
+    // With nothing written and two to choose from, the shortcut lists them.
+    stash(&mut window);
+    let labels = window.wait_for("Restore stashed prompt: First idea");
+    assert!(has(&labels, "Restore stashed prompt: Second idea"));
+    window.act(|sim| {
+        sim.press(Code::ArrowDown).unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("Stashed prompts: 1. Open stash.");
+    // The first one is back in the box, and goes away again.
+    stash(&mut window);
+    window.wait_for("Stashed prompts: 2. Open stash.");
+    window.act(|sim| sim.click("Stashed prompts: 2. Open stash.").unwrap());
+    window.wait_for("Restore stashed prompt: First idea");
+    window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::Backspace));
+    window.wait("one is deleted", |labels| {
+        !has(labels, "Restore stashed prompt: First idea")
+            && has(labels, "Restore stashed prompt: Second idea")
+    });
+    window.act(|sim| sim.press(Code::Escape).unwrap());
+    window.wait_for("Stashed prompts: 1. Open stash.");
+    // The only one comes straight back.
+    stash(&mut window);
+    window.wait("nothing is left in the stash", |labels| {
+        !labels.iter().any(|label| label.starts_with("Stashed prompts"))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queued_message_returns_to_the_box_and_a_thread_starts_in_the_background() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"read open
+read turn
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Busy."}]}}'
+while [ ! -e go ]; do sleep 0.02; done
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Busy."}'
+read turn
+echo "$turn" > second
+"##,
+    );
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Submit message");
+    window.act(|sim| {
+        sim.focus("Message New thread").unwrap();
+        sim.type_text("Behind").unwrap();
+        chord(&sim, &[Code::ControlLeft], Code::Enter);
+    });
+    let labels = window.wait_for("Open thread: Behind");
+    assert!(has(&labels, "Message New thread"), "a new thread stays open");
+    window.act(|sim| sim.click("Open thread: Behind").unwrap());
+    window.wait_for("Busy.");
+    window.send("Message Behind", "Later");
+    let labels = window.wait_for("Edit queued message");
+    assert!(!has(&labels, "Send queued message now"), "Claude cannot take it");
+    window.act(|sim| {
+        sim.focus("Message Behind").unwrap();
+        chord(&sim, &[Code::AltLeft], Code::ArrowUp);
+    });
+    window.wait("the message is no longer queued", |labels| {
+        !has(labels, "Edit queued message")
+    });
+    window.act(|sim| {
+        sim.type_text(" today").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("Edit queued message");
+    fs::write(window._folder.0.join("go"), "").unwrap();
+    let folder = window._folder.0.clone();
+    window.wait("the edited message", |_| {
+        fs::read_to_string(folder.join("second")).is_ok_and(|sent| sent.contains("Later today"))
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shortcuts_open_and_steer_the_usage_page_but_not_while_a_price_is_typed() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read open");
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Message New thread");
+    window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::KeyU));
+    window.wait_for("Usage metric: Limits");
+    window.act(|sim| sim.press(Code::KeyC).unwrap());
+    window.wait_for("Usage metric: Cost");
+    window.act(|sim| chord(&sim, &[Code::ControlLeft, Code::ShiftLeft], Code::Digit2));
+    window.wait_for("Usage period: 7 days");
+    window.act(|sim| {
+        sim.focus("Model id").unwrap();
+        sim.press(Code::KeyT).unwrap();
+    });
+    assert!(has(&window.labels(), "Usage metric: Cost"));
+    window.act(|sim| sim.click("Back to threads").unwrap());
+    window.wait_for("Message New thread");
+    window.act(|sim| sim.press(Code::KeyT).unwrap());
+    window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::KeyU));
+    window.wait_for("Usage metric: Cost");
+}

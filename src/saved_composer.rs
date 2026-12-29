@@ -1,8 +1,11 @@
 //! Local, unsent saved-thread composer. T3 v0.1.11 ChatView.tsx,
 //! ComposerSurface.tsx, ChatComposer.tsx and ComposerPrimaryActions.tsx.
 
-use crate::{agent_composer::Controls, settings_icons::compose_send, typography};
-use butler::settings::SendShortcut;
+use crate::{
+    agent_composer::{Controls, Sending},
+    settings_icons::compose_send,
+    typography,
+};
 use incular::{
     prelude::*,
     widgets::{BackdropFilter, TextInputFormatter, internal::ActionSurface},
@@ -109,21 +112,11 @@ pub fn view(
                 } else {
                     event.modifiers.ctrl()
                 };
-                let shift = event.modifiers.shift();
-                let needs_command = match shortcut {
-                    SendShortcut::Enter => false,
-                    SendShortcut::ModEnterMultiline => keys.text().contains('\n'),
-                    SendShortcut::ModEnter => true,
-                };
-                // With Shift as well, the message takes the other follow-up
-                // behavior. Shift alone always adds a line.
-                let sends = if needs_command {
-                    command
-                } else {
-                    command || !shift
-                };
+                // Shortcuts of the window have had the key before this.
+                let sends =
+                    !event.modifiers.shift() && (command || !shortcut.needs_command(&keys.text()));
                 if sends {
-                    submit(command && (shift || !needs_command));
+                    submit(Sending::Plain);
                 }
                 sends
             })

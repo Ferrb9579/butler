@@ -66,6 +66,8 @@ pub enum ProjectRequest {
         create_if_missing: bool,
     },
     StartThread(PathBuf),
+    /// Asks for a folder with the computer's own chooser, from this one on.
+    PickFolder(Option<PathBuf>),
     Create(String),
     Clone {
         remote: RemoteProject,
@@ -1440,6 +1442,7 @@ pub fn overlay(
     error: Option<String>,
     submit: impl Fn(ProjectRequest) + Clone + 'static,
 ) -> Widget {
+    let footer_submit = submit.clone();
     let current = step.get();
     let relative_without_project = current == Picker::Local && local_browse.needs_active_project();
     let local_target = (current == Picker::Local)
@@ -2625,6 +2628,7 @@ pub fn overlay(
         local_folder_footer(
             root.selected_index(&root_matches).is_some(),
             false,
+            None,
             move || {
                 close.set(Picker::Closed);
             },
@@ -2639,7 +2643,26 @@ pub fn overlay(
         } else {
             remote.highlighted.get().is_some()
         };
-        local_folder_footer(show_select, true, move || {
+        let chooser = (current == Picker::Local).then(|| {
+            let (submit, start) = (
+                footer_submit,
+                local_browse.listing.get().map(|listing| listing.directory),
+            );
+            Button::new(if cfg!(target_os = "macos") {
+                "Open in Finder"
+            } else {
+                "Open in Files"
+            })
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .height(24.0)
+                    .padding(EdgeInsets::symmetric(8.0, 0.0)),
+            )
+            .on_click(move || submit(ProjectRequest::PickFolder(start.clone())))
+            .into()
+        });
+        local_folder_footer(show_select, true, chooser, move || {
             close.set(Picker::Closed);
         })
     } else if current == Picker::New {
@@ -2806,7 +2829,12 @@ pub fn overlay(
     .into()
 }
 
-fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 'static) -> Widget {
+fn local_folder_footer(
+    show_select: bool,
+    show_back: bool,
+    chooser: Option<Widget>,
+    close: impl Fn() + 'static,
+) -> Widget {
     let text = |value| {
         Text::new(value)
             .style(
@@ -2882,10 +2910,14 @@ fn local_folder_footer(show_select: bool, show_back: bool, close: impl Fn() + 's
                     .into(),
                 row(
                     40.0,
-                    Row::new(hints)
-                        .main_axis_size(MainAxisSize::Min)
-                        .spacing(12.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Center),
+                    Row::new({
+                        if let Some(chooser) = chooser {
+                            hints.extend([Spacer::new().into(), chooser]);
+                        }
+                        hints
+                    })
+                    .spacing(12.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
                 ),
             ])
             .main_axis_size(MainAxisSize::Min)

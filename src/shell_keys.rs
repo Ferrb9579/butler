@@ -43,6 +43,8 @@ struct Actions {
     /// A project's own shortcuts. The app's shortcuts come first.
     scripts: Option<Rc<dyn Fn(&KeyboardEvent) -> bool>>,
     models_open: Option<Rc<dyn Fn() -> bool>>,
+    /// Conditions of shortcuts that only the page on screen knows.
+    holds: Option<Rc<dyn Fn(&str) -> bool>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     terminal_scope: Option<TerminalScope>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -303,11 +305,13 @@ impl ShellKeys {
                 let terminal_focus = false;
                 let models_open = actions.borrow().models_open.clone();
                 let models_open = models_open.is_some_and(|open| open());
+                let holds = actions.borrow().holds.clone();
                 let command = resolved.as_ref().and_then(|rules| {
                     resolve_native(rules, event, cfg!(target_os = "macos"), &|condition| {
                         condition == "isDesktop"
                             || condition == "terminalFocus" && terminal_focus
                             || condition == "modelPickerOpen" && models_open
+                            || holds.as_ref().is_some_and(|holds| holds(condition))
                     })
                 });
                 // The legacy gate is a window/page guard, not a binding.
@@ -535,10 +539,12 @@ impl ShellKeys {
         &self,
         run: Rc<dyn Fn(Command) -> bool>,
         models_open: impl Fn() -> bool + 'static,
+        holds: impl Fn(&str) -> bool + 'static,
     ) {
         let mut actions = self.actions.borrow_mut();
         actions.commands = Some(run);
         actions.models_open = Some(Rc::new(models_open));
+        actions.holds = Some(Rc::new(holds));
     }
 
     pub fn set_scripts(&self, handler: Option<Rc<dyn Fn(&KeyboardEvent) -> bool>>) {
@@ -611,6 +617,7 @@ impl ShellKeys {
         let mut actions = self.actions.borrow_mut();
         actions.commands = None;
         actions.models_open = None;
+        actions.holds = None;
         actions.new_thread = None;
         actions.new_here = None;
         actions.find_thread = None;

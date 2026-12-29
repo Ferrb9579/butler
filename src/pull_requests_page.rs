@@ -73,6 +73,8 @@ struct Inner {
     merge_menu: MenuController,
     method: Signal<Method>,
     chosen: Signal<Option<Chosen>>,
+    /// The address of the last one that was shown.
+    url: RefCell<Option<(Chosen, String)>>,
     /// Changes when the list or the open one should be read again.
     revision: Signal<u64>,
     listing: Lookup<(&'static str, u64), Listing>,
@@ -354,6 +356,7 @@ impl PullRequests {
             merge_menu: MenuController::new(),
             method: Signal::new(Method::Squash),
             chosen: Signal::new(None),
+            url: RefCell::default(),
             revision: Signal::new(0),
             listing: Lookup::default(),
             detail: Lookup::default(),
@@ -378,6 +381,20 @@ impl PullRequests {
             problem: Signal::new(None),
             waiting: RefCell::default(),
         }))
+    }
+
+    /// The address, or only the number, of the one that is open.
+    pub fn reference(&self, number: bool) -> Option<String> {
+        let chosen = self.0.chosen.get()?;
+        if number {
+            return Some(chosen.1.to_string());
+        }
+        self.0
+            .url
+            .borrow()
+            .clone()
+            .filter(|(of, _)| *of == chosen)
+            .map(|(_, url)| url)
     }
 
     pub fn refresh(&self) {
@@ -860,6 +877,7 @@ impl PullRequests {
 
     fn detail(&self, chosen: &Chosen, detail: &Detail, with: &Parts<'_>) -> Widget {
         let request = &detail.summary;
+        *self.0.url.borrow_mut() = Some((chosen.clone(), request.url.clone()));
         let (glyph, color, state) = state_mark(request);
         let markdown = chat_markdown_view::Page {
             clipboard: with.clipboard,

@@ -11,6 +11,7 @@ use crate::{
     popover,
     preferences::Preferences,
     settings_icons::{compose_send, icon, provider_brand},
+    stash_drawer::{Choice, StashDrawer},
     thread_commands::Command,
     typography,
     ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
@@ -43,6 +44,41 @@ fn secondary_color() -> Color {
     crate::theme::rgba(24, 24, 27, 204)
 }
 
+/// How one message goes out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sending {
+    Plain,
+    /// Queued where it would steer the running turn, or the reverse.
+    OtherWay,
+    /// In the background, with an empty new thread on screen.
+    AndNew,
+}
+
+/// The message box on screen, for shortcuts that act on it.
+#[derive(Clone)]
+struct Field {
+    owner: Option<Uuid>,
+    input: TextEditingController,
+    focus: FocusNode,
+    changed: Rc<dyn Fn(&str)>,
+    submit: Rc<dyn Fn(Sending)>,
+}
+
+impl Field {
+    /// Puts text under what is already written.
+    fn append(&self, text: &str) {
+        let written = self.input.text();
+        let whole = match (written.trim_end(), text) {
+            (_, "") => return,
+            ("", text) => text.to_owned(),
+            (written, text) => format!("{written}\n\n{text}"),
+        };
+        self.input.set_text(whole.clone());
+        (self.changed)(&whole);
+        self.focus.request_focus();
+    }
+}
+
 /// Menu state outlives rebuilds, so an open menu survives streamed updates.
 #[derive(Clone)]
 pub struct Menus {
@@ -60,6 +96,10 @@ pub struct Menus {
     pub error: Signal<Option<String>>,
     pub pictures: Pictures,
     pub commands: CommandMenu,
+    stash: StashDrawer,
+    field: Rc<RefCell<Option<Field>>>,
+    /// A shortcut used this key press, which the message box sees as well.
+    claimed: Rc<Cell<bool>>,
     pub preferences: Preferences,
     /// The message under the pointer: thread, exchange, and whether it is
     /// the user's own.
@@ -205,6 +245,9 @@ impl Menus {
             typed: Signal::new(0),
             draft: TextEditingController::new(),
             draft_focus: FocusNode::new(),
+            stash: StashDrawer::new(profile.as_deref()),
+            field: Rc::default(),
+            claimed: Rc::default(),
             pictures: Pictures::new(profile, error.clone()),
             commands: CommandMenu::default(),
             preferences,
@@ -266,9 +309,120 @@ impl Menus {
                 };
                 self.provider.set(Some(next));
             }
+            Command::Stash => self.put_aside(),
+            Command::EditQueued => {
+                let at_start = self.field.borrow().as_ref().is_some_and(|field| {
+                    let caret = field.input.selection();
+                    caret.is_collapsed() && caret.start() == 0
+                });
+                return at_start
+                    && thread.is_some_and(|thread| {
+                        let last = chat.queued(thread).checked_sub(1);
+                        last.is_some_and(|last| self.edit_queued(chat, thread, last))
+                    });
+            }
+            Command::SteerQueued => {
+                let used = thread.is_some_and(|thread| chat.steer_queued(thread, 0));
+                self.claimed.set(used);
+                return used;
+            }
+            Command::SendOther | Command::SendAndNew => {
+                let Some(field) = self.field.borrow().clone() else {
+                    return false;
+                };
+                self.claimed.set(true);
+                (field.submit)(if command == Command::SendOther {
+                    Sending::OtherWay
+                } else {
+                    Sending::AndNew
+                });
+            }
             _ => return false,
         }
         true
+    }
+
+    /// Whether the message box on screen has the keyboard, and whether its
+    /// shortcut for sending needs Ctrl for what is written now.
+    pub fn typing(&self) -> Option<bool> {
+        let field = self.field.borrow();
+        let field = field.as_ref().filter(|field| field.focus.has_focus())?;
+        Some(
+            self.preferences
+                .get()
+                .send_shortcut
+                .needs_command(&field.input.text()),
+        )
+    }
+
+    /// Takes a waiting message back into the message box.
+    pub fn edit_queued(&self, chat: &Chat, thread: Uuid, index: usize) -> bool {
+        let field = self.field.borrow().clone();
+        let Some(field) = field.filter(|field| field.owner == Some(thread)) else {
+            return false;
+        };
+        let Some((text, images)) = chat.unqueue(thread, index) else {
+            return false;
+        };
+        let mut attached = self.pictures.take(Some(thread));
+        attached.extend(images);
+        self.pictures.restore(Some(thread), attached);
+        field.append(if text == PICTURES_ONLY { "" } else { &text });
+        true
+    }
+
+    /// T3's stash shortcut: sets the message aside. With nothing written it
+    /// brings the only stashed one back, or opens the list.
+    fn put_aside(&self) {
+        let Some(field) = self.field.borrow().clone() else {
+            return;
+        };
+        let text = field.input.text().trim().to_owned();
+        let images = self.pictures.take(field.owner);
+        if text.is_empty() && images.is_empty() {
+            match self.stash.only() {
+                Some(id) => self.choose_stashed(Choice::Restore(id)),
+                None => self.stash.toggle(),
+            }
+            return;
+        }
+        match self.stash.add(text, images.clone()) {
+            Ok(dropped) => {
+                field.input.clear();
+                (field.changed)("");
+                self.error.set(None);
+                self.pictures.discard(&dropped);
+            }
+            Err(cause) => {
+                self.pictures.restore(field.owner, images);
+                self.error
+                    .set(Some(format!("Could not stash this prompt: {cause}")));
+            }
+        }
+    }
+
+    fn choose_stashed(&self, choice: Choice) {
+        let (Choice::Restore(id) | Choice::Delete(id)) = choice;
+        let taken = match self.stash.take(id) {
+            Ok(taken) => taken,
+            Err(cause) => {
+                self.error
+                    .set(Some(format!("Could not change the stash: {cause}")));
+                return;
+            }
+        };
+        let Some(prompt) = taken else { return };
+        if matches!(choice, Choice::Delete(_)) {
+            self.pictures.discard(&prompt.images);
+            return;
+        }
+        self.stash.close();
+        if let Some(field) = self.field.borrow().clone() {
+            let mut attached = self.pictures.take(field.owner);
+            attached.extend(prompt.images);
+            self.pictures.restore(field.owner, attached);
+            field.append(&prompt.text);
+        }
     }
 
     /// The models listed for a provider now, favorites first.
@@ -322,8 +476,7 @@ pub struct Controls {
     pub trailing: Vec<Widget>,
     pub leading: Vec<Widget>,
     pub primary: Widget,
-    /// `true` asks for the other follow-up behavior for this one message.
-    pub submit: Rc<dyn Fn(bool)>,
+    pub submit: Rc<dyn Fn(Sending)>,
     pub shortcut: SendShortcut,
     /// Sees each key first; `true` means that it was used.
     pub keys: Rc<dyn Fn(&KeyboardEvent) -> bool>,
@@ -407,9 +560,10 @@ pub fn controls(
     thread: Option<Uuid>,
     view: &ThreadView,
     input: &TextEditingController,
+    focus: &FocusNode,
     root: Option<PathBuf>,
     changed: Rc<dyn Fn(&str)>,
-    submit: Rc<dyn Fn(bool)>,
+    submit: Rc<dyn Fn(Sending)>,
 ) -> Controls {
     let change: Rc<dyn Fn(TurnOptions)> = {
         let chat = chat.clone();
@@ -441,13 +595,30 @@ pub fn controls(
             })
         },
     };
+    *menus.field.borrow_mut() = Some(Field {
+        owner: thread,
+        input: input.clone(),
+        focus: focus.clone(),
+        changed: scope.changed.clone(),
+        submit: submit.clone(),
+    });
     let suggestions = {
         let (menus, scope) = (menus.clone(), scope.clone());
+        let choose: Rc<dyn Fn(Choice)> = {
+            let menus = menus.clone();
+            Rc::new(move |choice| menus.choose_stashed(choice))
+        };
+        let focus = focus.clone();
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘S"
+        } else {
+            "Ctrl+S"
+        };
         Builder::new(move |_| {
             menus.typed.get();
-            menus
-                .commands
-                .view(&scope)
+            let suggested = menus.commands.view(&scope);
+            suggested
+                .or_else(|| menus.stash.view(&choose, shortcut, &focus))
                 .unwrap_or_else(|| SizedBox::shrink().into())
         })
     };
@@ -469,8 +640,17 @@ pub fn controls(
     let keys = {
         let menus = menus.clone();
         Rc::new(move |event: &KeyboardEvent| {
+            if menus.claimed.replace(false) {
+                return true;
+            }
             if !event.state.is_down() {
                 return false;
+            }
+            if let Some(choice) = menus.stash.key(event) {
+                if let Some(choice) = choice {
+                    menus.choose_stashed(choice);
+                }
+                return true;
             }
             let command = if cfg!(target_os = "macos") {
                 event.modifiers.meta()
@@ -1212,7 +1392,7 @@ fn primary(
     thread: Option<Uuid>,
     view: &ThreadView,
     input: &TextEditingController,
-    submit: Rc<dyn Fn(bool)>,
+    submit: Rc<dyn Fn(Sending)>,
 ) -> Widget {
     if let (Some(asked), Some(thread)) = (&view.asked, thread) {
         let mut buttons = Vec::new();
@@ -1241,7 +1421,7 @@ fn primary(
                         .border_radius(14.0)
                         .padding(EdgeInsets::symmetric(16.0, 0.0)),
                 )
-                .on_click(move || submit(false))
+                .on_click(move || submit(Sending::Plain))
                 .into(),
         );
         buttons.push(stop(chat, thread, view.stopping));
@@ -1281,7 +1461,7 @@ fn primary(
             glyph.map_or_else(|| compose_send(ink), |name| icon(name, 16.0, ink)),
             filled.then(|| {
                 let submit = submit.clone();
-                let press: Rc<dyn Fn()> = Rc::new(move || submit(false));
+                let press: Rc<dyn Fn()> = Rc::new(move || submit(Sending::Plain));
                 press
             }),
         )

@@ -480,7 +480,7 @@ fn words(value: &str, weight: FontWeight, color: Color) -> Widget {
 }
 
 /// A drawer whose bottom edge meets the top of the message box.
-fn framed(child: Widget, height: f32) -> Widget {
+pub(crate) fn framed(child: Widget, height: f32) -> Widget {
     let corner = Radius::circular(12.0);
     let shape = BorderRadius::only(corner, corner, Radius::ZERO, Radius::ZERO);
     Container::new()

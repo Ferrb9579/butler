@@ -291,6 +291,7 @@ pub enum PaletteTarget {
     OpenSourceLicenses,
     Providers,
     Keybindings,
+    Themes,
 }
 
 #[derive(Clone)]
@@ -356,6 +357,7 @@ impl Navigation {
             PaletteTarget::OpenSourceLicenses => Section::About,
             PaletteTarget::Providers => Section::Providers,
             PaletteTarget::Keybindings => Section::Keybindings,
+            PaletteTarget::Themes => Section::Appearance,
         };
         self.navigate(section);
     }

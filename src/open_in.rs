@@ -66,6 +66,36 @@ impl OpenIn {
         })
     }
 
+    /// Opens a folder in the editor picked last, or else the first one found.
+    pub fn open_favorite(&self, cx: &BuildContext, root: PathBuf) {
+        let (owner, preferred) = (self.clone(), self.preferred.get());
+        let folder = root.clone();
+        let _ = cx.spawn_blocking(
+            move || {
+                let host = Host::local(&folder.canonicalize().ok()?)?;
+                let found = host.available();
+                let editor = found
+                    .iter()
+                    .find(|editor| Some(editor.id) == preferred)
+                    .or(found.first())
+                    .filter(|_| preferred != Some(FILES))
+                    .copied()?;
+                Some(host.open_folder(editor))
+            },
+            move |opened, _| {
+                let opened = opened
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| open::that_detached(&root));
+                owner.error.set(
+                    opened
+                        .err()
+                        .map(|error| format!("Could not open the folder: {error}")),
+                );
+            },
+        );
+    }
+
     fn remember(&self, id: &'static str) {
         self.preferred.set(Some(id));
         if let Some(profile) = &self.profile

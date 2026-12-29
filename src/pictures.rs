@@ -3,6 +3,7 @@
 //! ComposerAttachmentStrip.tsx.
 
 use crate::{
+    dialogs,
     empty_workspace::{muted_color, rule_color, white_color},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -112,6 +113,15 @@ impl Pictures {
         }
     }
 
+    /// Deletes the copies of pictures that no message will use.
+    pub fn discard(&self, images: &[PathBuf]) {
+        if let Some(store) = &self.0.store {
+            for image in images {
+                store.discard(image);
+            }
+        }
+    }
+
     fn remove(&self, owner: Owner, path: &Path) {
         if let Some(images) = self.0.attached.borrow_mut().get_mut(&owner) {
             images.retain(|image| image != path);
@@ -200,9 +210,6 @@ impl Pictures {
     }
 
     fn open_dialog(&self, cx: &BuildContext, owner: Owner) {
-        let Some(dialogs) = cx.file_dialogs() else {
-            return;
-        };
         let options = FileDialogOptions::new().title("Attach pictures");
         let filter = FileDialogFilter::extensions(
             "pictures",
@@ -214,17 +221,18 @@ impl Pictures {
             Err(_) => options,
         };
         let pictures = self.clone();
-        cx.spawn_into(
-            async move { dialogs.open_files(options).await },
-            move |picked, _| match picked {
-                Ok(Ok(Some(files))) => pictures.import(
+        dialogs::ask(
+            cx,
+            move |dialogs| async move { dialogs.open_files(options).await },
+            move |picked| match picked {
+                Ok(Some(files)) => pictures.import(
                     owner,
                     files.into_iter().map(|file| file.into_path()).collect(),
                 ),
-                Ok(Err(error)) => {
+                Ok(None) => {}
+                Err(error) => {
                     pictures.0.error.set(Some(error.to_string()));
                 }
-                _ => {}
             },
         );
     }

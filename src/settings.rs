@@ -93,6 +93,17 @@ choice!(
     }
 );
 
+impl SendShortcut {
+    /// Whether Enter alone adds a line to this message instead of sending it.
+    pub fn needs_command(self, text: &str) -> bool {
+        match self {
+            Self::Enter => false,
+            Self::ModEnterMultiline => text.contains('\n'),
+            Self::ModEnter => true,
+        }
+    }
+}
+
 choice!(
     /// What a message does while the agent works.
     FollowUpBehavior {
