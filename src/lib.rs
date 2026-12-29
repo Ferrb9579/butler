@@ -60,6 +60,7 @@ pub mod terminal_surface;
 pub mod terminal_view;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod terminal_worker;
+pub mod themes;
 pub mod threads;
 pub mod usage;
 pub mod workspace_branch;

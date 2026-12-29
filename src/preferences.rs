@@ -14,13 +14,14 @@ use butler::{
     agent::catalog::{self, ExtraModel},
     profile::{Profile, Provider},
     settings::{Choice, ColorScheme, Settings, WritingStyle},
+    themes::{self, Library},
 };
 use incular::{
     gestures::GestureCallbacks,
     prelude::*,
     widgets::{GestureDetector, MenuController},
 };
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 
 fn ink_color() -> Color {
     crate::theme::rgba(24, 24, 27, 255)
@@ -29,6 +30,9 @@ fn ink_color() -> Color {
 /// The settings that are typed keep their fields while the app runs.
 const LOCATION: &str = "Worktree location";
 const PREFIX: &str = "Branch prefix";
+const THEME_FILE: &str = "Add a theme";
+const INTERFACE_FONT: &str = "Interface font";
+const CODE_FONT: &str = "Monospace font";
 const INSTRUCTIONS: &str = "Custom instructions";
 
 #[derive(Clone)]
@@ -38,6 +42,7 @@ pub struct Preferences {
     error: Signal<Option<String>>,
     menus: Rc<RefCell<HashMap<&'static str, MenuController>>>,
     fields: Rc<HashMap<&'static str, TextEditingController>>,
+    themes: Rc<RefCell<Library>>,
 }
 
 impl Preferences {
@@ -71,11 +76,16 @@ impl Preferences {
             (title, input)
         };
         let fields = HashMap::from([
+            field(THEME_FILE, ""),
+            field(INTERFACE_FONT, &current.interface_font),
+            field(CODE_FONT, &current.code_font),
             field(LOCATION, &current.worktree_location),
             field(PREFIX, &current.branch_prefix),
             field(INSTRUCTIONS, &current.writing_instructions),
         ]);
+        let themes = Library::open(profile.as_ref().map(Profile::directory));
         Self {
+            themes: Rc::new(RefCell::new(themes)),
             profile,
             current: Signal::new(Rc::new(current)),
             error: Signal::new(error),
@@ -158,25 +168,151 @@ impl Preferences {
         }
     }
 
+    /// Set the colors and fonts that the build which follows paints with.
+    pub fn paint(&self, system: Brightness) {
+        let settings = self.get();
+        let dark = self.dark(system);
+        let theme = if dark {
+            &settings.dark_theme
+        } else {
+            &settings.light_theme
+        };
+        crate::theme::set_dark(dark);
+        crate::theme::set_colors(self.themes.borrow().colors(theme, dark));
+        typography::choose(
+            &settings.interface_font,
+            &settings.code_font,
+            settings.code_font_size,
+            settings.prompt_font_size,
+        );
+    }
+
+    /// The themes that have colors for this scheme.
+    fn theme(&self, title: &'static str, dark: bool) -> SettingsRow {
+        let options = self
+            .themes
+            .borrow()
+            .all()
+            .filter(|theme| theme.colors(dark).is_some())
+            .map(|theme| {
+                let id = if theme.id == themes::STANDARD {
+                    String::new()
+                } else {
+                    theme.id.clone()
+                };
+                (id, theme.name.clone().into())
+            })
+            .collect();
+        let (description, field): (_, fn(&mut Settings) -> &mut String) = if dark {
+            ("The colors while Butler is dark.", |settings| {
+                &mut settings.dark_theme
+            })
+        } else {
+            ("The colors while Butler is light.", |settings| {
+                &mut settings.light_theme
+            })
+        };
+        self.pick(title, description, field, options)
+    }
+
+    fn theme_file(&self) -> SettingsRow {
+        let input = self.fields[THEME_FILE].clone();
+        let commit: Rc<dyn Fn()> = {
+            let (preferences, input) = (self.clone(), input.clone());
+            Rc::new(move || {
+                let typed = input.text().trim().to_owned();
+                if typed.is_empty() {
+                    return;
+                }
+                let added = preferences.themes.borrow_mut().add(Path::new(&typed));
+                match added {
+                    Ok(theme) => {
+                        input.clear();
+                        preferences.update(|settings| {
+                            if theme.colors(false).is_some() {
+                                settings.light_theme.clone_from(&theme.id);
+                            }
+                            if theme.colors(true).is_some() {
+                                settings.dark_theme.clone_from(&theme.id);
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        preferences.error.set(Some(error.to_string()));
+                    }
+                }
+            })
+        };
+        SettingsRow {
+            title: THEME_FILE.into(),
+            description: "Type the path of a T3 Code theme file and press Enter.".into(),
+            reset: None,
+            control: text_field(&input, "/path/to/theme.json", commit),
+        }
+    }
+
+    fn sizes(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        sizes: std::ops::RangeInclusive<u8>,
+        field: fn(&mut Settings) -> &mut u8,
+    ) -> SettingsRow {
+        let options = sizes.map(|size| (size, format!("{size} px").into()));
+        self.pick(title, description, field, options.collect())
+    }
+
     pub fn appearance(&self, compact: bool) -> Widget {
         self.page(
             compact,
             vec![
                 (
                     "Colors & themes",
-                    vec![self.select(
-                        "Color scheme",
-                        "Follow the system, or always use light or dark colors.",
-                        |settings| &mut settings.color_scheme,
-                    )],
+                    vec![
+                        self.select(
+                            "Color scheme",
+                            "Follow the system, or always use light or dark colors.",
+                            |settings| &mut settings.color_scheme,
+                        ),
+                        self.theme("Light theme", false),
+                        self.theme("Dark theme", true),
+                        self.theme_file(),
+                    ],
                 ),
                 (
                     "Interface",
+                    vec![self.select(
+                        "Chat width",
+                        "Set how wide messages and the composer can grow on large screens.",
+                        |settings| &mut settings.chat_width,
+                    )],
+                ),
+                (
+                    "Typography",
                     vec![
-                        self.select(
-                            "Chat width",
-                            "Set how wide messages and the composer can grow on large screens.",
-                            |settings| &mut settings.chat_width,
+                        self.text(
+                            INTERFACE_FONT,
+                            "Everything outside code blocks and the terminal.",
+                            "Inter",
+                            |settings| &mut settings.interface_font,
+                        ),
+                        self.sizes(
+                            "Prompt font size",
+                            "Only the box you write prompts in.",
+                            12..=20,
+                            |settings| &mut settings.prompt_font_size,
+                        ),
+                        self.text(
+                            CODE_FONT,
+                            "Code blocks, diffs, file previews, and the terminal.",
+                            "Liberation Mono",
+                            |settings| &mut settings.code_font,
+                        ),
+                        self.sizes(
+                            "Monospace font size",
+                            "Code blocks, diffs, file previews, and the terminal.",
+                            10..=18,
+                            |settings| &mut settings.code_font_size,
                         ),
                         self.switch(
                             "Word wrap",
@@ -441,14 +577,14 @@ impl Preferences {
         }
     }
 
-    fn row<T: PartialEq + Copy + 'static>(
+    fn row<T: PartialEq + Clone + 'static>(
         &self,
         title: &'static str,
         description: &'static str,
         field: fn(&mut Settings) -> &mut T,
         control: Widget,
     ) -> SettingsRow {
-        let standard = *field(&mut Settings::default());
+        let standard = field(&mut Settings::default()).clone();
         let changed = *field(&mut (*self.get()).clone()) != standard;
         let preferences = self.clone();
         SettingsRow {
@@ -456,7 +592,7 @@ impl Preferences {
             description: description.into(),
             reset: changed.then(|| {
                 let reset: Rc<dyn Fn()> = Rc::new(move || {
-                    preferences.update(|settings| *field(settings) = standard);
+                    preferences.update(|settings| *field(settings) = standard.clone());
                 });
                 reset
             }),
@@ -484,12 +620,30 @@ impl Preferences {
         description: &'static str,
         field: fn(&mut Settings) -> &mut T,
     ) -> SettingsRow {
-        let current = *field(&mut (*self.get()).clone());
+        let options = T::ALL.iter().map(|&option| (option, option.label().into()));
+        self.pick(title, description, field, options.collect())
+    }
+
+    /// One of a list that is only known now. A choice that is gone reads as
+    /// the first.
+    fn pick<T: PartialEq + Clone + 'static>(
+        &self,
+        title: &'static str,
+        description: &'static str,
+        field: fn(&mut Settings) -> &mut T,
+        options: Vec<(T, Cow<'static, str>)>,
+    ) -> SettingsRow {
+        let current = field(&mut (*self.get()).clone()).clone();
+        let at = options
+            .iter()
+            .position(|(option, _)| *option == current)
+            .unwrap_or(0);
+        let shown = options[at].1.clone();
         let menu = self.menus.borrow_mut().entry(title).or_default().clone();
         let trigger = Button::with_child(
-            format!("{title}: {}", current.label()),
+            format!("{title}: {shown}"),
             Row::new([
-                words(current.label(), 14.0, FontWeight::W400, ink_color()),
+                words(&shown, 14.0, FontWeight::W400, ink_color()),
                 icon("chevron-down", 14.0, muted_color()),
             ])
             .spacing(8.0)
@@ -508,22 +662,23 @@ impl Preferences {
         let preferences = self.clone();
         let control = popover::panel(
             &menu,
-            Size::new(260.0, 8.0 + 32.0 * T::ALL.len() as f32),
+            Size::new(260.0, 8.0 + 32.0 * options.len() as f32),
             trigger.into(),
             move || {
-                let rows = T::ALL.iter().map(|&option| {
+                let rows = options.iter().enumerate().map(|(index, (option, label))| {
+                    let option = option.clone();
                     let (close, preferences) = (close.clone(), preferences.clone());
                     let mut line = vec![Widget::from(Expanded::new(words(
-                        option.label(),
+                        label,
                         14.0,
                         FontWeight::W400,
                         ink_color(),
                     )))];
-                    if option == current {
+                    if index == at {
                         line.push(icon("check", 14.0, ink_color()));
                     }
                     Button::with_child(
-                        option.label(),
+                        label.as_ref(),
                         Row::new(line)
                             .cross_axis_alignment(CrossAxisAlignment::Center)
                             .into(),
@@ -538,7 +693,7 @@ impl Preferences {
                     )
                     .on_click(move || {
                         close.close();
-                        preferences.update(|settings| *field(settings) = option);
+                        preferences.update(|settings| *field(settings) = option.clone());
                     })
                     .into()
                 });

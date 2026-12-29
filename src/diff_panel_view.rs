@@ -3,6 +3,7 @@ use crate::code_colors::{self, Language, Piece};
 use crate::empty_workspace::{ink_color, muted_color, page_color};
 use crate::review_word_marks::changed_spans;
 use crate::settings_icons::{diff_file_icon, icon};
+use crate::typography::{code_cell, code_size};
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
 use butler::diff_metadata::{ChangeType, DiffFileStat};
 use butler::review_patch::{DiffLayout, Hunk, Line, LineKind};
@@ -18,12 +19,10 @@ use std::{
 
 const FILE_HEADER_HEIGHT: f32 = 32.0;
 const LINE_HEIGHT: f32 = 20.0;
-const CODE_SIZE: f32 = 13.0;
-const MONO_CELL_WIDTH: f32 = CODE_SIZE * 0.6;
 const NUMBER_SEAM: f32 = 2.0;
 
 fn number_gutter_width(digits: u32) -> f32 {
-    (digits.max(1) + 3) as f32 * MONO_CELL_WIDTH + NUMBER_SEAM
+    (digits.max(1) + 3) as f32 * code_cell() + NUMBER_SEAM
 }
 fn additions_color() -> Color {
     crate::theme::added(Color::rgba(4, 120, 87, 255))
@@ -1057,12 +1056,7 @@ fn unwrapped_lane(
                         .height(LINE_HEIGHT)
                         .into(),
                     Container::new()
-                        .padding(EdgeInsets::only(
-                            0.0,
-                            0.0,
-                            MONO_CELL_WIDTH + NUMBER_SEAM,
-                            0.0,
-                        ))
+                        .padding(EdgeInsets::only(0.0, 0.0, code_cell() + NUMBER_SEAM, 0.0))
                         .alignment(Alignment::CENTER_RIGHT)
                         .child(
                             Text::new(
@@ -1087,12 +1081,12 @@ fn unwrapped_lane(
             f32::INFINITY,
         )
         .unwrap_or(0.0);
-        min_body_width = min_body_width.max(width.ceil() + MONO_CELL_WIDTH * 2.0);
+        min_body_width = min_body_width.max(width.ceil() + code_cell() * 2.0);
         code_rows.push(
             Container::new()
                 .height(LINE_HEIGHT)
                 .color(tint.line)
-                .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
+                .padding(EdgeInsets::symmetric(code_cell(), 0.0))
                 .alignment(Alignment::CENTER_LEFT)
                 .child(paint_code(
                     &raw,
@@ -1242,6 +1236,13 @@ impl DiffPalette {
     pub fn current() -> Self {
         let dark = crate::theme::is_dark();
         let mut palette = if dark { Self::dark() } else { Self::light() };
+        if let Some(ink) = crate::theme::themed(|colors| crate::theme::opaque(colors.text)) {
+            // The usual rows are mixed for the standard page.
+            palette.text = ink;
+            let of = |tint: RowTint| RowTint::of(palette.surface, tint.number, dark);
+            palette.addition = of(palette.addition);
+            palette.deletion = of(palette.deletion);
+        }
         if crate::theme::is_blue_orange() {
             let of = |[day, night]: [Color; 2]| {
                 RowTint::of(palette.surface, if dark { night } else { day }, dark)
@@ -1259,9 +1260,9 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 
 fn code(color: Color) -> TextStyle {
     TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .fallback_family(FontFamily::Monospace)
-        .font_size(CODE_SIZE)
+        .font_size(code_size())
         .line_height_absolute(LINE_HEIGHT)
         .color(color)
 }
@@ -1363,9 +1364,9 @@ fn stacked_line(
         .height(LINE_HEIGHT)
         .alignment(Alignment::CENTER_RIGHT)
         .padding(EdgeInsets::only(
-            2.0 * MONO_CELL_WIDTH,
+            2.0 * code_cell(),
             0.0,
-            MONO_CELL_WIDTH + NUMBER_SEAM,
+            code_cell() + NUMBER_SEAM,
             0.0,
         ))
         .child(
@@ -1379,7 +1380,7 @@ fn stacked_line(
         Widget::from(number),
         Expanded::new(
             Container::new()
-                .padding(EdgeInsets::symmetric(MONO_CELL_WIDTH, 0.0))
+                .padding(EdgeInsets::symmetric(code_cell(), 0.0))
                 .child(paint_code(
                     &String::from_utf8_lossy(text),
                     inks,

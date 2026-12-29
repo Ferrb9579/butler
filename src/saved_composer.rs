@@ -63,8 +63,8 @@ pub fn view(
         .max_lines(Some(9))
         .style(
             typography::interface()
-                .font_size(14.0)
-                .line_height_absolute(22.75)
+                .font_size(typography::prompt_size())
+                .line_height_absolute(typography::prompt_size() * 1.625)
                 .font_weight(FontWeight::W400)
                 .color(ink_color()),
         );

@@ -701,7 +701,7 @@ fn number_gutter(number: usize, height: f32) -> Widget {
 
 fn source_style(color: Color) -> TextStyle {
     TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .font_size(12.0)
         .line_height_absolute(16.0)
         .color(color)
@@ -725,7 +725,7 @@ pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widg
                         .child(
                             Text::new(number.to_string()).style(
                                 TextStyle::new()
-                                    .font_family("Liberation Mono")
+                                    .font_family(crate::typography::code_family())
                                     .font_size(12.0)
                                     .color(muted_color()),
                             ),
@@ -737,7 +737,7 @@ pub(crate) fn numbered_row(number: usize, text: &str, highlighted: bool) -> Widg
                         .overflow(TextOverflow::Ellipsis)
                         .style(
                             TextStyle::new()
-                                .font_family("Liberation Mono")
+                                .font_family(crate::typography::code_family())
                                 .font_size(13.0)
                                 .line_height_absolute(20.0)
                                 .color(ink_color()),

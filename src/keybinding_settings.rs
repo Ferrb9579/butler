@@ -750,7 +750,7 @@ fn when_clause(expression: &str) -> Widget {
     let text = Text::new(if always { "Always" } else { expression })
         .style(
             TextStyle::new()
-                .font_family("Liberation Mono")
+                .font_family(crate::typography::code_family())
                 .fallback_family(FontFamily::Monospace)
                 .font_size(11.0)
                 .line_height_absolute(16.0)

@@ -2,11 +2,13 @@
 //! mode each is replaced by the dark value of the same role, from the tokens
 //! in T3 Code v0.1.11 apps/web/src/index.css.
 
+use butler::themes::{Colors, Rgb};
 use incular::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
+    static COLORS: RefCell<Option<Colors>> = const { RefCell::new(None) };
     static BLUE_ORANGE: Cell<bool> = const { Cell::new(false) };
     static CLOCK: Cell<butler::places::Clock> =
         const { Cell::new(butler::places::Clock::Hours12) };
@@ -15,6 +17,30 @@ thread_local! {
 /// Set while the window's root builds, before any color is read.
 pub fn set_dark(dark: bool) {
     DARK.set(dark);
+}
+
+/// Set with `set_dark`: the chosen theme, or none for the standard look.
+pub fn set_colors(colors: Option<&Colors>) {
+    COLORS.with_borrow_mut(|current| {
+        if current.as_ref() != colors {
+            *current = colors.cloned();
+        }
+    });
+}
+
+/// The chosen theme's colors, where it has any of its own.
+pub fn themed<T>(read: impl FnOnce(&Colors) -> T) -> Option<T> {
+    COLORS.with_borrow(|colors| colors.as_ref().map(read))
+}
+
+pub fn opaque(Rgb([red, green, blue]): Rgb) -> Color {
+    Color::rgba(red, green, blue, 255)
+}
+
+/// Differs whenever `rgba` would answer differently.
+pub fn stamp() -> String {
+    let own = themed(|colors| format!("{colors:?}")).unwrap_or_default();
+    format!("{} {own}", is_dark())
 }
 
 /// Set with `set_dark`: blue and orange stand in for green and red in diffs.
@@ -67,7 +93,56 @@ pub fn is_dark() -> bool {
 
 pub fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Color {
     let color = Color::rgba(red, green, blue, alpha);
-    if is_dark() { dark(color) } else { color }
+    match themed(|colors| in_theme(color, colors)) {
+        Some(Some(own)) => own,
+        _ if is_dark() => dark(color),
+        _ => color,
+    }
+}
+
+/// The theme's color for the role that the light color names. Reds, greens
+/// and other marks are not a theme's to say.
+fn in_theme(color: Color, colors: &Colors) -> Option<Color> {
+    let own = |Rgb([red, green, blue]): Rgb| Color::rgba(red, green, blue, color.alpha);
+    match (color.red, color.green, color.blue) {
+        (27, 78, 216) => return Some(own(colors.accent)),
+        (50, 96, 220) => return Some(own(colors.message_action_hover)),
+        _ => {}
+    }
+    let level = gray_level(color)?;
+    if color.alpha < 128 && level < 128.0 {
+        return Some(own(colors.text));
+    }
+    // From the darkest light-scheme gray to white, as `T3_CODE_LIGHT_THEME_COLORS`
+    // gives them to the roles.
+    let ramp = [
+        (39.0, colors.text),
+        (114.0, colors.text_muted),
+        (161.0, colors.placeholder),
+        (213.0, colors.input),
+        (229.0, colors.border),
+        (238.0, colors.message_surface),
+        (244.4, colors.accent_surface),
+        (249.0, colors.sidebar),
+        (250.5, colors.sidebar),
+        (252.0, colors.canvas),
+        (253.0, colors.canvas),
+        (255.0, colors.surface),
+    ];
+    let next = ramp
+        .iter()
+        .position(|(at, _)| *at >= level)
+        .unwrap_or(ramp.len() - 1);
+    let Some(before) = next.checked_sub(1) else {
+        return Some(own(ramp[0].1));
+    };
+    let ((from, low), (to, high)) = (ramp[before], ramp[next]);
+    let share = ((level - from) / (to - from)).clamp(0.0, 1.0);
+    let mut mixed = [0; 3];
+    for (mixed, (low, high)) in mixed.iter_mut().zip(low.0.into_iter().zip(high.0)) {
+        *mixed = (f32::from(low) + (f32::from(high) - f32::from(low)) * share).round() as u8;
+    }
+    Some(own(Rgb(mixed)))
 }
 
 /// Cards, menus and inputs.
@@ -112,14 +187,26 @@ fn dark_gray(level: f32) -> f32 {
     low + (high - low) * ((level - from) / (to - from)).clamp(0.0, 1.0)
 }
 
+/// How light a gray is; none for a color.
+fn gray_level(color: Color) -> Option<f32> {
+    let channels = [color.red, color.green, color.blue].map(f32::from);
+    let high = channels.iter().copied().fold(0.0, f32::max);
+    let low = channels.iter().copied().fold(255.0, f32::min);
+    // Pale tints have little chroma, but it is all that they say.
+    let chroma = if f32::midpoint(high, low) > 190.0 {
+        6.0
+    } else {
+        16.0
+    };
+    (high - low <= chroma).then(|| channels.iter().sum::<f32>() / 3.0)
+}
+
 fn dark(color: Color) -> Color {
     let channels = [color.red, color.green, color.blue].map(f32::from);
     let high = channels.iter().copied().fold(0.0, f32::max);
     let low = channels.iter().copied().fold(255.0, f32::min);
     let middle = f32::midpoint(high, low);
-    // Pale tints have little chroma, but it is all that they say.
-    if high - low <= if middle > 190.0 { 6.0 } else { 16.0 } {
-        let average = channels.iter().sum::<f32>() / 3.0;
+    if let Some(average) = gray_level(color) {
         // A translucent dark gray is a tint over the page: use white.
         let level = if color.alpha < 128 && average < 128.0 {
             255.0
@@ -168,6 +255,25 @@ mod tests {
         assert!(blue.blue > 216 && blue.red < 80, "{blue:?}");
         let tint = dark(Color::rgba(220, 252, 231, 255));
         assert!(tint.green > tint.red && tint.green < 80, "{tint:?}");
+    }
+
+    #[test]
+    fn a_theme_paints_every_role_and_leaves_marks_alone() {
+        let library = butler::themes::Library::open(None);
+        let ocean = library.colors("ocean", true).unwrap();
+        set_dark(true);
+        let green = rgba(5, 150, 105, 255);
+        set_colors(Some(ocean));
+        assert_eq!(rgba(252, 252, 252, 255), opaque(ocean.canvas));
+        assert_eq!(rgba(24, 24, 27, 255), opaque(ocean.text));
+        assert_eq!(rgba(27, 78, 216, 255), opaque(ocean.accent));
+        assert_eq!(rgba(24, 24, 27, 26).alpha, 26);
+        assert_eq!(rgba(5, 150, 105, 255), green);
+        let own = stamp();
+        set_colors(None);
+        assert_ne!(stamp(), own);
+        assert_eq!(rgba(252, 252, 252, 255), gray(0));
+        set_dark(false);
     }
 
     #[test]

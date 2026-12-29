@@ -4358,7 +4358,7 @@ mod breadcrumb_paths_tests {
 
 fn highlighted_excerpt(text: &str, start: usize, end: usize) -> Widget {
     let base = TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .font_size(12.0)
         .line_height_absolute(18.0)
         .color(muted_color());

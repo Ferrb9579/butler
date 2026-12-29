@@ -551,6 +551,17 @@ fn tick(session: &Rc<Session>) {
     }));
 }
 
+fn terminal_colors() -> Theme {
+    let dark = crate::theme::is_dark();
+    crate::theme::themed(|colors| Theme {
+        dark,
+        background: crate::theme::opaque(colors.terminal_background),
+        foreground: crate::theme::opaque(colors.terminal_foreground),
+        cursor: crate::theme::opaque(colors.terminal_cursor),
+    })
+    .unwrap_or(Theme::default_for(dark))
+}
+
 impl Panel {
     pub fn with_close_preference(
         mut self,
@@ -1715,7 +1726,7 @@ impl Panel {
         let focus = session.focus.clone();
         let body = LayoutBuilder::new(move |context, constraints| {
             let _ = session.changed.get();
-            let geometry = Geometry::measure(13.0);
+            let geometry = Geometry::measure(crate::typography::code_size());
             session.cell_height.set(geometry.cell.height);
             let (rows, cols) = geometry.grid_size(constraints.biggest());
             session.target.set(PtySize {
@@ -1735,7 +1746,7 @@ impl Panel {
             let view = terminal_view::viewport(
                 grid.screen(),
                 geometry,
-                Theme::default_for(crate::theme::is_dark()),
+                terminal_colors(),
                 cursor_on,
                 focused,
                 constraints.max_height(),

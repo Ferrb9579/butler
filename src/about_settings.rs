@@ -637,7 +637,7 @@ fn interface(size: f32, height: f32, weight: FontWeight, color: Color) -> TextSt
 
 fn mono(size: f32, height: f32, weight: FontWeight, color: Color) -> TextStyle {
     TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .fallback_family(FontFamily::Monospace)
         .font_size(size)
         .line_height_absolute(height)

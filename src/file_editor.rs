@@ -1,6 +1,9 @@
 //! Owner-scoped local editor state. T3 v0.1.11 debounces file saves by 500ms
 //! and keeps one serialized revision queue per workspace path.
-use crate::code_colors::{self, Language, Living};
+use crate::{
+    code_colors::{self, Language, Living},
+    typography,
+};
 use butler::project_file_edit::{EditSnapshot, SavePhase, SaveSession};
 use incular::{
     prelude::*,
@@ -375,7 +378,8 @@ impl Editor {
         };
         // Pierre's 65% Lab foreground mix resolves to #565656 in the
         // pinned light desktop image, separate from the general UI muted ink.
-        let normal_numbers = monospace(13.0).color(crate::theme::rgba(86, 86, 86, 255));
+        let normal_numbers =
+            monospace(crate::typography::code_size()).color(crate::theme::rgba(86, 86, 86, 255));
         let numbers: Widget = if let Some((top, _)) = reveal_range.filter(|_| from_markdown_link) {
             let (before, number, after) =
                 split_gutter_label(&geometry.numbers, (top / 20.0) as usize);
@@ -415,7 +419,10 @@ impl Editor {
             .cursor_width(CARET_WIDTH)
             .autocorrect(false)
             .enable_suggestions(false)
-            .style(monospace(13.0).color(crate::theme::rgba(10, 10, 10, 255)));
+            .style(
+                monospace(crate::typography::code_size())
+                    .color(crate::theme::rgba(10, 10, 10, 255)),
+            );
         if let Some(colors) = &mut *self.colors.borrow_mut() {
             let text = self.field.text();
             if text.len() <= code_colors::LARGEST_TEXT {
@@ -676,7 +683,7 @@ fn centered_reveal_scroll(
 
 fn monospace(size: f32) -> TextStyle {
     TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .font_size(size)
         .line_height_absolute(20.0)
         .leading_distribution(TextLeadingDistribution::Even)
@@ -691,21 +698,25 @@ fn code_gutter_width(text: &str, character_width: f32) -> f32 {
 
 fn code_inset() -> f32 {
     thread_local! {
-        static WIDTH: Cell<Option<f32>> = const { Cell::new(None) };
+        static WIDTH: RefCell<Option<(String, f32, f32)>> = const { RefCell::new(None) };
     }
-    WIDTH.with(|cache| {
-        if let Some(width) = cache.get() {
-            return width;
+    let (family, size) = (typography::code_family(), typography::code_size());
+    WIDTH.with_borrow_mut(|cache| {
+        if let Some((known, at, width)) = cache
+            && *known == family
+            && *at == size
+        {
+            return *width;
         }
         let width = incular::text::TextPainter::compute_max_intrinsic_width(
-            TextSpan::new("0").style(monospace(13.0)),
+            TextSpan::new("0").style(monospace(crate::typography::code_size())),
             TextDirection::Ltr,
             0.0,
             f32::INFINITY,
         )
         .unwrap_or(0.0);
         if width > 0.0 {
-            cache.set(Some(width));
+            *cache = Some((family, size, width));
         }
         width
     })
@@ -715,7 +726,7 @@ fn unwrapped_width(text: &str, viewport: f32) -> f32 {
     // An additional caret width avoids wrapping the last glyph on a
     // subpixel boundary. The editor, not the gutter, owns horizontal scroll.
     incular::text::TextPainter::compute_max_intrinsic_width(
-        TextSpan::new(text).style(monospace(13.0)),
+        TextSpan::new(text).style(monospace(crate::typography::code_size())),
         TextDirection::Ltr,
         0.0,
         f32::INFINITY,
@@ -752,7 +763,7 @@ fn gutter_geometry(text: &str, wrap_width: Option<f32>) -> GutterGeometry {
     let mut rows = Vec::new();
     if let Some(width) = wrap_width {
         let mut painter = TextPainter::with_span(
-            TextSpan::new(text).style(monospace(13.0)),
+            TextSpan::new(text).style(monospace(crate::typography::code_size())),
             TextDirection::Ltr,
         );
         if painter.layout(0.0, width).is_ok()
@@ -816,7 +827,7 @@ mod tests {
     #[test]
     fn source_code_padding_is_exactly_one_measured_monospace_character() {
         let expected = incular::text::TextPainter::compute_max_intrinsic_width(
-            TextSpan::new("0").style(monospace(13.0)),
+            TextSpan::new("0").style(monospace(crate::typography::code_size())),
             TextDirection::Ltr,
             0.0,
             f32::INFINITY,

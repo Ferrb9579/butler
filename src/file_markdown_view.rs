@@ -854,7 +854,8 @@ fn plain_code(
     Builder::new(move |_| {
         let wrap = wrapped.get();
         let toggle = wrapped.clone();
-        let mono = |size| css_text(size, size * 1.375).font_family("Liberation Mono");
+        let mono =
+            |size| css_text(size, size * 1.375).font_family(crate::typography::code_family());
         let button_style = || {
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
@@ -1461,13 +1462,7 @@ fn run_style(run: &InlineRun, base_size: f32) -> TextStyle {
         style = style.decoration(TextDecoration::LINE_THROUGH);
     }
     if run.style.code {
-        let family = if cfg!(target_os = "macos") {
-            "Menlo"
-        } else if cfg!(target_os = "windows") {
-            "Consolas"
-        } else {
-            "Liberation Mono"
-        };
+        let family = crate::typography::code_family();
         style = style
             .font_family(family)
             .font_size(base_size * 0.85)

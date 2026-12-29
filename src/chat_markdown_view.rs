@@ -40,16 +40,6 @@ fn inline_code_color() -> Color {
 const HIGHLIGHT_LIMIT: usize = 100 * 1024;
 const CACHE_LIMIT: usize = 256;
 
-pub(crate) fn mono() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(target_os = "windows") {
-        "Consolas"
-    } else {
-        "Liberation Mono"
-    }
-}
-
 type Highlighted = Rc<Vec<(String, Color)>>;
 
 #[derive(Default)]
@@ -257,7 +247,7 @@ fn inline(spans: &[Span], base: TextStyle, files: Option<&FileLinks>) -> Widget 
         }
         if span.style.code {
             style = style
-                .font_family(mono())
+                .font_family(crate::typography::code_family())
                 .font_size(size * 0.85)
                 .color(ink_color())
                 .background_color(inline_code_color());
@@ -411,12 +401,7 @@ fn quote(alert: Option<Alert>, blocks: &[Block], page: &Page<'_>) -> Widget {
 }
 
 fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
-    let scheme = if crate::theme::is_dark() {
-        "dark"
-    } else {
-        "light"
-    };
-    let id = key(&[language, text, scheme]);
+    let id = key(&[language, text, &crate::theme::stamp()]);
     let wrapped = cached(|caches| &mut caches.wrap, id, || Signal::new(WRAP.get()));
     let pieces = cached(
         |caches| &mut caches.code,
@@ -455,7 +440,7 @@ fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
                     Widget::from(Expanded::new(
                         Text::new(&label).style(
                             css_text(10.0, 13.75)
-                                .font_family(mono())
+                                .font_family(crate::typography::code_family())
                                 .color(muted_color()),
                         ),
                     )),
@@ -487,9 +472,12 @@ fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
         let text = RichText::new(
             TextSpan::empty()
                 .style(
-                    css_text(13.0, 17.875)
-                        .font_family(mono())
-                        .color(ink_color()),
+                    css_text(
+                        crate::typography::code_size(),
+                        crate::typography::code_size() * 1.375,
+                    )
+                    .font_family(crate::typography::code_family())
+                    .color(ink_color()),
                 )
                 .children(spans),
         )

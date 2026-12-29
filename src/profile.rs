@@ -300,6 +300,11 @@ impl Profile {
         )
     }
 
+    /// Where Butler keeps its own files.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn settings(&self) -> io::Result<crate::settings::Settings> {
         crate::settings::load(&self.directory)
     }

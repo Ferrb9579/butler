@@ -489,7 +489,7 @@ fn application_with_services(
         ..options
     };
     let app = Application::new_with_options(options, move |cx| {
-        theme::set_dark(preferences.dark(cx.brightness()));
+        preferences.paint(cx.brightness());
         theme::set_blue_orange(preferences.get().diff_colors == DiffColors::BlueOrange);
         chat_markdown_view::wrap_code(preferences.get().word_wrap);
         theme::set_clock(preferences.get().time_format.clock());

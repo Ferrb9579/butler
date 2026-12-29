@@ -935,3 +935,48 @@ read forever
         has(labels, "Message New thread") && !has(labels, "Edit file: notes.txt")
     });
 }
+
+#[test]
+fn a_theme_file_and_fonts_are_chosen_in_settings() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    let file = window._folder.0.join("dusk.json");
+    fs::write(
+        &file,
+        r##"{"version":1,"name":"Dusk","appearance":"light","colors":{"canvas":"#fff0e0"}}"##,
+    )
+    .unwrap();
+    window.act(|sim| {
+        sim.click("Settings").unwrap();
+        sim.click("Appearance").unwrap();
+    });
+    window.act(|sim| sim.click("Light theme: T3 Code").unwrap());
+    window.act(|sim| sim.click("Ocean").unwrap());
+    window.wait_for("Light theme: Ocean");
+    let ocean = theme::rgba(252, 252, 252, 255);
+    assert_ne!(ocean, Color::rgba(252, 252, 252, 255));
+    window.act(|sim| {
+        sim.focus("/path/to/theme.json").unwrap();
+        sim.type_text("/nowhere.json").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait("what went wrong", |labels| {
+        labels.iter().any(|label| label.starts_with("Could not read the theme file"))
+    });
+    window.act(move |sim| {
+        for _ in 0.."/nowhere.json".len() {
+            sim.press(Code::Backspace).unwrap();
+        }
+        sim.type_text(file.to_str().unwrap()).unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("Light theme: Dusk");
+    assert_eq!(theme::rgba(252, 252, 252, 255), Color::rgba(255, 240, 224, 255));
+    window.act(|sim| sim.click("Prompt font size: 14 px").unwrap());
+    window.act(|sim| sim.click("16 px").unwrap());
+    window.wait_for("Prompt font size: 16 px");
+    assert_eq!(typography::prompt_size(), 16.0);
+    let settings = Profile::new(&window.state).settings().unwrap();
+    assert_eq!((settings.light_theme.as_str(), settings.prompt_font_size), ("dusk", 16));
+    theme::set_colors(None);
+    typography::choose("", "", 13, 14);
+}

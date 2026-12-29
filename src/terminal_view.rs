@@ -5,7 +5,7 @@ use incular::{
     rendering::{Brush, Canvas, FillRule, Path},
     widgets::{CustomPaint, StackFit},
 };
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 
 const PADDING: f32 = 4.0;
 const LIGHT: [u32; 16] = [
@@ -134,9 +134,28 @@ impl Geometry {
     }
 }
 
+thread_local! {
+    static CHOSEN: RefCell<String> = RefCell::default();
+}
+
+/// The font for every terminal; empty for the usual ones.
+pub fn choose_font(family: &str) {
+    CHOSEN.with_borrow_mut(|chosen| {
+        if chosen != family {
+            family.clone_into(chosen);
+        }
+    });
+}
+
 fn font(size: f32, color: Color, bold: bool, italic: bool) -> TextStyle {
+    let chosen = CHOSEN.with_borrow(String::clone);
+    let first = if chosen.is_empty() {
+        "SF Mono".into()
+    } else {
+        chosen
+    };
     TextStyle::new()
-        .font_family("SF Mono")
+        .font_family(first)
         .fallback_family(FontFamily::Named("SFMono-Regular".into()))
         .fallback_family(FontFamily::Named("Menlo".into()))
         .fallback_family(FontFamily::Named("Consolas".into()))

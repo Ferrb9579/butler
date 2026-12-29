@@ -50,7 +50,7 @@ impl RecordingField {
                 .overflow(TextOverflow::Ellipsis)
                 .style(
                     TextStyle::new()
-                        .font_family("Liberation Mono")
+                        .font_family(crate::typography::code_family())
                         .fallback_family(FontFamily::Monospace)
                         .font_size(if compact { 16.0 } else { 14.0 })
                         .line_height_absolute(if compact { 30.0 } else { 26.0 })

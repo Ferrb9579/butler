@@ -244,6 +244,14 @@ pub struct FavoriteModel {
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub color_scheme: ColorScheme,
+    /// Theme ids. Empty is the standard look.
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// Font names. Empty is the font that Butler comes with.
+    pub interface_font: String,
+    pub code_font: String,
+    pub code_font_size: u8,
+    pub prompt_font_size: u8,
     pub chat_width: ChatWidth,
     /// Long lines in code blocks wrap instead of scrolling.
     #[serde(default = "yes")]
@@ -296,6 +304,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             color_scheme: ColorScheme::default(),
+            light_theme: String::new(),
+            dark_theme: String::new(),
+            interface_font: String::new(),
+            code_font: String::new(),
+            code_font_size: 13,
+            prompt_font_size: 14,
             chat_width: ChatWidth::default(),
             word_wrap: true,
             send_shortcut: SendShortcut::default(),

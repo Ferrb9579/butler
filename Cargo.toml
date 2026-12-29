@@ -28,6 +28,7 @@ open = "5"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-default-fancy"] }
+csscolorparser = "0.9"
 agent-client-protocol-schema = { version = "1.26", default-features = false }
 portable-pty = "=0.9.0"
 vt100 = "=0.18.1"

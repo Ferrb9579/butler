@@ -575,7 +575,7 @@ fn text(value: &str, size: f32, color: Color, weight: FontWeight) -> Widget {
 
 fn mono(color: Color) -> TextStyle {
     TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .fallback_family(FontFamily::Monospace)
         .font_size(13.0)
         .line_height_absolute(18.0)

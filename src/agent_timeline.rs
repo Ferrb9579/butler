@@ -5,7 +5,7 @@
 
 use crate::{
     agent_chat::{Chat, ThreadView, now},
-    chat_markdown_view::{self, FileLinks, Page, checkbox, mono},
+    chat_markdown_view::{self, FileLinks, Page, checkbox},
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
     file_markdown_view::css_text,
     settings_icons::icon,
@@ -574,9 +574,13 @@ fn tool_row(cx: &Context<'_>, call: &ToolCall) -> Widget {
                         .color(crate::theme::rgba(244, 244, 245, 255))
                         .border_radius(BorderRadius::circular(8.0)),
                 )
-                .child(SingleChildScrollView::new(Text::new(body).style(
-                    css_text(12.0, 18.0).font_family(mono()).color(ink_color()),
-                ))),
+                .child(SingleChildScrollView::new(
+                    Text::new(body).style(
+                        css_text(12.0, 18.0)
+                            .font_family(crate::typography::code_family())
+                            .color(ink_color()),
+                    ),
+                )),
         );
     Column::new([row, detail.into()])
         .main_axis_size(MainAxisSize::Min)
@@ -946,7 +950,11 @@ fn approval_row(cx: &Context<'_>, approval: &Approval) -> Widget {
     };
     let mut body: Vec<Widget> = vec![
         Text::new(detail)
-            .style(css_text(12.0, 20.0).font_family(mono()).color(ink_color()))
+            .style(
+                css_text(12.0, 20.0)
+                    .font_family(crate::typography::code_family())
+                    .color(ink_color()),
+            )
             .max_lines(Some(8))
             .overflow(TextOverflow::Ellipsis)
             .into(),

@@ -364,7 +364,7 @@ fn review_toolbar(left: Vec<Widget>, controls: Vec<Widget>, right_gap: f32) -> W
 
 fn toolbar_style(size: f32, color: Color) -> TextStyle {
     TextStyle::new()
-        .font_family("Liberation Mono")
+        .font_family(crate::typography::code_family())
         .fallback_family(FontFamily::Monospace)
         .font_size(size)
         .line_height_absolute(16.0)
@@ -1165,7 +1165,7 @@ impl Pane {
                                 Text::new(&sha[..7])
                                     .style(
                                         TextStyle::new()
-                                            .font_family("Liberation Mono")
+                                            .font_family(crate::typography::code_family())
                                             .fallback_family(FontFamily::Monospace)
                                             .font_size(12.0)
                                             .color(muted_color()),
