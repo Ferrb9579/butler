@@ -45,6 +45,7 @@ struct Editing {
     command: TextEditingController,
     icon: Signal<Icon>,
     setup: Signal<bool>,
+    hold: Signal<bool>,
     run_on_settle: Signal<bool>,
     stop_on_settle: Signal<bool>,
     shortcut: TextEditingController,
@@ -145,19 +146,31 @@ impl ActionControls {
         });
     }
 
-    /// Runs what the project wants done in each new worktree.
-    pub fn set_up(&self, project: &Path, scope: &Scope) {
-        if let Some(action) = project_actions::setup(&self.list(project)) {
+    /// Runs what the project wants done in each new worktree. If the agent
+    /// is to wait for it, this is the file that says that it ended.
+    pub fn set_up(&self, project: &Path, scope: &Scope) -> Option<PathBuf> {
+        let actions = self.list(project);
+        let action = project_actions::setup(&actions)?;
+        if action.beside_agent {
             self.run(project, scope, action);
+            return None;
         }
+        let ended = std::env::temp_dir().join(format!("butler-setup-{}", scope.thread));
+        self.run_line(project, scope, action, &action.input_until(&ended))
+            .then_some(ended)
     }
 
     fn run(&self, project: &Path, scope: &Scope, action: &ProjectAction) {
+        self.run_line(project, scope, action, &action.input());
+    }
+
+    fn run_line(&self, project: &Path, scope: &Scope, action: &ProjectAction, line: &[u8]) -> bool {
         let started = self.terminals.run(
             scope,
             &project_actions::environment(project, &scope.root),
-            &action.input(),
+            line,
         );
+        let runs = started.is_ok();
         match started {
             Ok(key) => {
                 if action.stop_on_settle {
@@ -170,6 +183,7 @@ impl ActionControls {
                     .set(Some(format!("Could not run {}: {error}", action.name)));
             }
         }
+        runs
     }
 
     /// A thread was settled. Only one with its own worktree runs anything.
@@ -224,6 +238,7 @@ impl ActionControls {
             command: field(&action.command),
             icon: Signal::new(action.icon),
             setup: Signal::new(action.run_on_worktree_create),
+            hold: Signal::new(!action.beside_agent),
             run_on_settle: Signal::new(action.run_on_settle),
             stop_on_settle: Signal::new(action.stop_on_settle),
             shortcut: field(action.shortcut.as_deref().unwrap_or_default()),
@@ -238,6 +253,7 @@ impl ActionControls {
             command: form.command.text(),
             icon: form.icon.get(),
             run_on_worktree_create: form.setup.get(),
+            beside_agent: !form.hold.get(),
             run_on_settle: form.run_on_settle.get(),
             stop_on_settle: form.stop_on_settle.get(),
             shortcut: Some(form.shortcut.text()),
@@ -329,14 +345,17 @@ impl ActionControls {
                 }),
             ))
         });
-        let switches = [
-            ("Run automatically on worktree creation", &form.setup),
+        let mut switches = vec![("Run automatically on worktree creation", &form.setup)];
+        if form.setup.get() {
+            switches.push(("Start the agent only after it has ended", &form.hold));
+        }
+        switches.extend([
             (
                 "Run when a thread with its own worktree settles",
                 &form.run_on_settle,
             ),
             ("Stop when its thread settles", &form.stop_on_settle),
-        ];
+        ]);
         let automatic = Container::new()
             .padding(EdgeInsets::symmetric(12.0, 0.0))
             .decoration(
@@ -345,20 +364,25 @@ impl ActionControls {
                     .border_radius(BorderRadius::circular(8.0)),
             )
             .child(
-                Column::new(switches.map(|(label, value)| {
-                    let (on, flip) = (value.get(), value.clone());
-                    Widget::from(
-                        Container::new().height(38.0).child(
-                            Row::new([
-                                Widget::from(Expanded::new(paragraph(label, 14.0, false))),
-                                settings_switch(label.into(), on, false, true, move || {
-                                    flip.set(!on);
-                                }),
-                            ])
-                            .cross_axis_alignment(CrossAxisAlignment::Center),
-                        ),
-                    )
-                }))
+                Column::new(
+                    switches
+                        .into_iter()
+                        .map(|(label, value)| {
+                            let (on, flip) = (value.get(), value.clone());
+                            Widget::from(
+                                Container::new().height(38.0).child(
+                                    Row::new([
+                                        Widget::from(Expanded::new(paragraph(label, 14.0, false))),
+                                        settings_switch(label.into(), on, false, true, move || {
+                                            flip.set(!on);
+                                        }),
+                                    ])
+                                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                                ),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
                 .main_axis_size(MainAxisSize::Min),
             );
         // Press the keys, or type them.

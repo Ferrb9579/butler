@@ -710,8 +710,17 @@ fn application_with_services(
                                           images: Vec<PathBuf>| {
                                         let kept = images.clone();
                                         let begun = made.and_then(|made| {
-                                            chat.begin(
-                                                naming.start(project.as_deref()),
+                                            let id = naming.start(project.as_deref());
+                                            let ended = project.as_ref().and_then(|project| {
+                                                let scope = right_panel_layout::Scope {
+                                                    root: made.path.clone(),
+                                                    thread: id,
+                                                };
+                                                actions.set_up(project, &scope)
+                                            });
+                                            chat.begin_after(
+                                                ended,
+                                                id,
                                                 project.clone(),
                                                 Some(made.path),
                                                 text,
@@ -721,17 +730,6 @@ fn application_with_services(
                                         });
                                         match begun {
                                             Ok(turn) => {
-                                                if let (Some(project), Some(tree)) =
-                                                    (&project, &turn.worktree)
-                                                {
-                                                    actions.set_up(
-                                                        project,
-                                                        &right_panel_layout::Scope {
-                                                            root: tree.clone(),
-                                                            thread: turn.id,
-                                                        },
-                                                    );
-                                                }
                                                 input.clear();
                                                 menus.typed();
                                                 // Someone who moved on stays where they are.

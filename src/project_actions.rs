@@ -44,7 +44,31 @@ impl Icon {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+fn yes() -> bool {
+    true
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
+impl Default for ProjectAction {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            command: String::new(),
+            icon: Icon::default(),
+            run_on_worktree_create: false,
+            beside_agent: true,
+            run_on_settle: false,
+            stop_on_settle: false,
+            shortcut: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectAction {
     pub name: String,
@@ -54,6 +78,9 @@ pub struct ProjectAction {
     /// Runs by itself in each new worktree.
     #[serde(default)]
     pub run_on_worktree_create: bool,
+    /// False holds the agent until the setup has ended.
+    #[serde(rename = "async", default = "yes", skip_serializing_if = "is_yes")]
+    pub beside_agent: bool,
     /// Runs in a thread's own worktree each time the thread settles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub run_on_settle: bool,
@@ -102,6 +129,18 @@ impl ProjectAction {
     /// with a space keep it out of their history.
     pub fn input(&self) -> Vec<u8> {
         format!(" {}\r", self.command).into_bytes()
+    }
+
+    /// The same, leaving `ended` behind however the command ends: by itself,
+    /// by Ctrl+C, or with its terminal. Any shell can start it.
+    pub fn input_until(&self, ended: &Path) -> Vec<u8> {
+        let script = format!(
+            "trap 'touch {}' EXIT; trap 'exit 130' INT HUP TERM; {}",
+            ended.display(),
+            self.command
+        );
+        let quoted = script.replace('\'', r"'\''");
+        format!(" sh -c '{quoted}'\r").into_bytes()
     }
 }
 
@@ -239,6 +278,25 @@ mod tests {
         assert_eq!(keys.checked(), Err(Invalid::Shortcut));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_setup_says_when_it_ended_also_after_a_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let ended = folder.path().join("ended");
+        let mut setup = action("install", true);
+        setup.command = "echo 'it''s' > said; exit 3".into();
+        let line = String::from_utf8(setup.input_until(&ended)).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", line.trim_end()])
+            .current_dir(folder.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert!(ended.exists());
+        let said = std::fs::read_to_string(folder.path().join("said")).unwrap();
+        assert_eq!(said, "its\n");
+    }
+
     #[test]
     fn the_project_file_offers_what_is_not_there_yet() {
         let folder = tempfile::tempdir().unwrap();
@@ -259,7 +317,8 @@ mod tests {
             (offers[0].name.as_str(), offers[0].icon),
             ("Test", Icon::Test)
         );
-        assert!(offers[1].run_on_worktree_create);
+        assert!(offers[1].run_on_worktree_create && !offers[1].beside_agent);
+        assert!(offers[0].beside_agent);
         let mine = [action("TEST", false)];
         assert_eq!(importable(&offers, &mine)[0].name, "Setup");
     }

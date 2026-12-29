@@ -87,7 +87,7 @@ impl AgentWindow {
     }
 
     #[track_caller]
-    fn wait(&mut self, what: &str, ready: impl Fn(&[String]) -> bool) -> Vec<String> {
+    fn wait(&mut self, what: &str, mut ready: impl FnMut(&[String]) -> bool) -> Vec<String> {
         let started = std::time::Instant::now();
         loop {
             let labels = self.labels();
@@ -630,7 +630,7 @@ read forever
     fs::create_dir(&root).unwrap();
     fs::write(
         root.join("t3.json"),
-        r#"{"scripts":[{"name":"Install","command":"npm i","runOnWorktreeCreate":true}]}"#,
+        r#"{"scripts":[{"name":"Install","command":"npm i","runOnWorktreeCreate":true,"async":false}]}"#,
     )
     .unwrap();
     for words in [
@@ -659,9 +659,23 @@ read forever
         sim.click("New worktree").unwrap();
     });
     window.send("Message New thread", "Why does the queue stop?");
+    // The new worktree is set up without being asked, and the agent waits.
+    let mut ended = None;
+    let labels = window.wait("the setup runs", |labels| {
+        let line = labels.iter().find(|label| label.contains("butler-setup-"));
+        ended = line.map(|line| {
+            let words = line.split(['\'', ' ', '\\']).find(|word| word.contains("butler-setup-"));
+            PathBuf::from(words.unwrap())
+        });
+        ended.is_some()
+    });
+    assert!(!has(&labels, "Done here."));
+    let ended = ended.unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert!(!has(&window.labels(), "Done here."));
+    fs::write(&ended, "").unwrap();
     window.wait_for("Done here.");
-    // The new worktree is set up without being asked.
-    window.wait_for("FixtureReply: npm i");
+    assert!(!ended.exists());
 
     window.act(|sim| {
         sim.click("Script actions").unwrap();

@@ -9,7 +9,15 @@ use super::{
     protocol::{Answers, Outbox, Protocol},
 };
 use crate::profile::Provider;
-use std::{path::PathBuf, process::Stdio, sync::OnceLock, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command as Process},
@@ -120,6 +128,24 @@ impl AgentSession {
     }
 
     /// Returns false when the process has already ended.
+    /// Send the message once this file exists, and remove the file. Nothing
+    /// is sent if `dropped` was set before that.
+    pub fn send_after(&self, file: PathBuf, dropped: Arc<AtomicBool>, request: TurnRequest) {
+        let commands = self.commands.clone();
+        std::thread::spawn(move || {
+            while !file.exists() {
+                if commands.is_closed() || dropped.load(Ordering::Acquire) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = std::fs::remove_file(&file);
+            if !dropped.swap(true, Ordering::AcqRel) {
+                let _ = commands.send(Command::Send(request));
+            }
+        });
+    }
+
     pub fn send(&self, command: Command) -> bool {
         self.commands.send(command).is_ok()
     }

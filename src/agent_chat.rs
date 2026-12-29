@@ -27,6 +27,10 @@ use std::{
     io,
     path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
@@ -81,6 +85,8 @@ struct Live {
     queue: Vec<TurnRequest>,
     stopping: bool,
     unseen: bool,
+    /// Set to true to drop a message that still waits for a setup to end.
+    held: Option<Arc<AtomicBool>>,
 }
 
 impl Live {
@@ -93,6 +99,7 @@ impl Live {
             queue: Vec::new(),
             stopping: false,
             unseen: false,
+            held: None,
         }
     }
 
@@ -463,8 +470,21 @@ impl Chat {
         text: &str,
         images: Vec<PathBuf>,
     ) -> io::Result<Conversation> {
+        self.begin_after(None, id, project, worktree, text, images)
+    }
+
+    /// The agent gets the message once this file exists.
+    pub fn begin_after(
+        &self,
+        ended: Option<PathBuf>,
+        id: Uuid,
+        project: Option<PathBuf>,
+        worktree: Option<PathBuf>,
+        text: &str,
+        images: Vec<PathBuf>,
+    ) -> io::Result<Conversation> {
         let options = self.draft_options();
-        self.begin_with(id, project, worktree, text, images, options)
+        self.begin_with(ended, id, project, worktree, text, images, options)
     }
 
     /// A thread that was not typed in the message box.
@@ -475,11 +495,13 @@ impl Chat {
         text: &str,
         options: TurnOptions,
     ) -> io::Result<Conversation> {
-        self.begin_with(id, project, None, text, Vec::new(), options)
+        self.begin_with(None, id, project, None, text, Vec::new(), options)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "one new thread")]
     fn begin_with(
         &self,
+        ended: Option<PathBuf>,
         id: Uuid,
         project: Option<PathBuf>,
         worktree: Option<PathBuf>,
@@ -508,7 +530,7 @@ impl Chat {
         let record = AgentThread::new(options, 0);
         self.0.live.borrow_mut().insert(id, Live::new(record));
         self.write_title(&conversation, false);
-        self.start_turn(&conversation, self.request(id, text, images));
+        self.start_turn_after(ended, &conversation, self.request(id, text, images));
         Ok(conversation)
     }
 
@@ -662,6 +684,15 @@ impl Chat {
     }
 
     fn start_turn(&self, conversation: &Conversation, request: TurnRequest) {
+        self.start_turn_after(None, conversation, request);
+    }
+
+    fn start_turn_after(
+        &self,
+        ended: Option<PathBuf>,
+        conversation: &Conversation,
+        request: TurnRequest,
+    ) {
         let id = conversation.id;
         let mut failed = None;
         {
@@ -691,7 +722,13 @@ impl Chat {
                 if live.record.recap && live.record.native_id.is_none() {
                     request.text = with_recap(conversation, &request.text);
                 }
-                session.send(Command::Send(request));
+                if let Some(ended) = ended {
+                    let dropped = Arc::new(AtomicBool::new(false));
+                    live.held = Some(dropped.clone());
+                    session.send_after(ended, dropped, request);
+                } else {
+                    session.send(Command::Send(request));
+                }
             }
         }
         match failed {
@@ -873,6 +910,18 @@ impl Chat {
     }
 
     pub fn stop(&self, thread: Uuid) {
+        let held = self
+            .0
+            .live
+            .borrow_mut()
+            .get_mut(&thread)
+            .and_then(|live| live.held.take());
+        // Whoever changes it first decides whether the agent gets the message.
+        if held.is_some_and(|held| !held.swap(true, Ordering::AcqRel)) {
+            self.finish(thread, TurnOutcome::Interrupted);
+            self.changed();
+            return;
+        }
         if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
             && live.running()
             && let Some((_, session, _)) = &live.session
