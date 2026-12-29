@@ -207,13 +207,30 @@ fn ink(cell: &vt100::Cell, theme: Theme) -> Ink {
     }
 }
 
-fn positioned(child: impl Into<Widget>, bounds: Rect) -> Widget {
-    Positioned::new(child)
-        .left(bounds.origin.x)
-        .top(bounds.origin.y)
-        .width(bounds.size.width)
-        .height(bounds.size.height)
-        .into()
+/// What a layer of the grid is, which together with its place names it.
+#[derive(Clone, Copy)]
+enum Layer {
+    Background,
+    Text,
+    Separator,
+    Rule,
+    Cursor,
+    CursorText,
+    CursorRule,
+}
+
+/// A layer that moved can later paint at its old place (INCULAR-GAPS.md,
+/// IG-028), so each place gets a layer of its own instead.
+fn positioned(child: impl Into<Widget>, bounds: Rect, layer: Layer, at: (u16, u16)) -> Widget {
+    let key = (layer as u64) << 32 | u64::from(at.0) << 16 | u64::from(at.1);
+    Widget::from(
+        Positioned::new(child)
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .width(bounds.size.width)
+            .height(bounds.size.height),
+    )
+    .with_key(ValueKey::new(key))
 }
 
 #[derive(Clone, Copy)]
@@ -335,6 +352,8 @@ pub fn viewport(
                 layers.push(positioned(
                     paint_cell(current),
                     geometry.rect(origin_y, row, from, col),
+                    Layer::Background,
+                    (row, from),
                 ));
             }
         }
@@ -353,6 +372,8 @@ pub fn viewport(
                 layers.push(positioned(
                     shape.paint(bounds.size, current.foreground, 1.0),
                     bounds,
+                    Layer::Separator,
+                    (row, col),
                 ));
                 if current.underline {
                     layers.push(positioned(
@@ -361,6 +382,8 @@ pub fn viewport(
                             bounds.origin + Offset::new(0.0, bounds.size.height - 2.0),
                             Size::new(bounds.size.width, 1.0),
                         ),
+                        Layer::Rule,
+                        (row, col),
                     ));
                 }
                 col += 1;
@@ -409,6 +432,8 @@ pub fn viewport(
                     )
                     .container(true),
                     bounds,
+                    Layer::Text,
+                    (row, from),
                 ));
             }
             if current.underline {
@@ -416,7 +441,12 @@ pub fn viewport(
                     bounds.origin + Offset::new(0.0, bounds.size.height - 2.0),
                     Size::new(bounds.size.width, 1.0),
                 );
-                layers.push(positioned(paint_cell(current.foreground), rule));
+                layers.push(positioned(
+                    paint_cell(current.foreground),
+                    rule,
+                    Layer::Rule,
+                    (row, from),
+                ));
             }
         }
     }
@@ -436,10 +466,14 @@ pub fn viewport(
                 Container::new()
                     .decoration(BoxDecoration::new().border(Border::new(1.0, theme.cursor))),
                 cursor,
+                Layer::Cursor,
+                (row, col),
             )),
             CursorShape::Bar => layers.push(positioned(
                 paint_cell(theme.cursor),
                 Rect::from_origin_size(cursor.origin, Size::new(2.0, cursor.size.height)),
+                Layer::Cursor,
+                (row, col),
             )),
             CursorShape::Underline => layers.push(positioned(
                 paint_cell(theme.cursor),
@@ -447,15 +481,24 @@ pub fn viewport(
                     cursor.origin + Offset::new(0.0, cursor.size.height - 2.0),
                     Size::new(cursor.size.width, 2.0),
                 ),
+                Layer::Cursor,
+                (row, col),
             )),
             CursorShape::Block => {
-                layers.push(positioned(paint_cell(theme.cursor), cursor));
+                layers.push(positioned(
+                    paint_cell(theme.cursor),
+                    cursor,
+                    Layer::Cursor,
+                    (row, col),
+                ));
                 if let Some(cell) = screen.cell(row, col).filter(|cell| cell.has_contents()) {
                     let current = ink(cell, theme);
                     if let Some(shape) = Separator::from_text(cell.contents()) {
                         layers.push(positioned(
                             shape.paint(cursor.size, theme.background, 0.0),
                             cursor,
+                            Layer::CursorText,
+                            (row, col),
                         ));
                     } else {
                         layers.push(positioned(
@@ -474,6 +517,8 @@ pub fn viewport(
                                 .max_lines(Some(1))
                                 .overflow(TextOverflow::Clip),
                             cursor,
+                            Layer::CursorText,
+                            (row, col),
                         ));
                     }
                     if current.underline {
@@ -483,6 +528,8 @@ pub fn viewport(
                                 cursor.origin + Offset::new(0.0, cursor.size.height - 2.0),
                                 Size::new(cursor.size.width, 1.0),
                             ),
+                            Layer::CursorRule,
+                            (row, col),
                         ));
                     }
                 }
@@ -837,6 +884,78 @@ mod tests {
         );
         assert_eq!(seams, [34.0, 53.0]);
         assert_eq!(following, Some(54.0));
+    }
+
+    #[test]
+    fn a_line_that_gains_colors_paints_where_a_fresh_grid_would() {
+        use incular::{rendering::PaintCommand, runtime::Runtime};
+        use std::rc::Rc;
+        let geometry = Geometry::measure(13.0);
+        let theme = Theme::default_for(false);
+        let size = Constraints::tight(Size::new(420.0, 90.0));
+        let steps: Rc<Vec<crate::terminal_grid::TerminalGrid>> = {
+            let mut sent = b"$ ".to_vec();
+            let mut steps = Vec::new();
+            for part in b"git status".iter().map(|byte| vec![*byte]).chain([
+                b"\r\n".to_vec(),
+                b" \x1b[31mM\x1b[m src/a.rs\r\n \x1b[31mM\x1b[m b.rs\r\n".to_vec(),
+                b"$ ".to_vec(),
+            ]) {
+                sent.extend(part);
+                let mut grid = crate::terminal_grid::TerminalGrid::new(4, 40).unwrap();
+                grid.push(&sent);
+                steps.push(grid);
+            }
+            Rc::new(steps)
+        };
+        let window = |step: Signal<usize>| {
+            let steps = steps.clone();
+            Runtime::new(
+                Builder::new(move |_| {
+                    viewport(
+                        steps[step.get()].screen(),
+                        geometry,
+                        theme,
+                        true,
+                        true,
+                        90.0,
+                    )
+                })
+                .into(),
+            )
+            .unwrap()
+        };
+        let painted = |runtime: &mut Runtime| {
+            let (display, _) = runtime.run_frame(size).unwrap();
+            let mut transforms = vec![AffineTransform::IDENTITY];
+            let mut found = Vec::new();
+            for command in incular::rendering::expand_pictures(display.commands()) {
+                match command {
+                    PaintCommand::PushTransform { transform } => {
+                        transforms.push(transforms.last().unwrap().then(*transform));
+                    }
+                    PaintCommand::PopTransform => {
+                        transforms.pop();
+                    }
+                    PaintCommand::GlyphRun { run, color } => {
+                        let at = transforms.last().unwrap().transform_point(run.origin);
+                        found.push(format!("{:.1} {:.1} {color:?}", at.x, at.y));
+                    }
+                    _ => {}
+                }
+            }
+            found
+        };
+        let step = Signal::new(0);
+        let mut kept = window(step.clone());
+        for index in 0..steps.len() {
+            step.set(index);
+            assert_eq!(
+                painted(&mut kept),
+                painted(&mut window(Signal::new(index))),
+                "step {index}"
+            );
+        }
     }
 
     #[test]
