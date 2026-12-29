@@ -421,6 +421,7 @@ fn search_field(search: LicenseSearch, compact: bool, height: f32) -> Widget {
     // A raw editor cannot acquire focus on reveal at this framework pin (IG-001).
     // The prefix is inside the editor's bounds, so clicking it still focuses the input.
     let editor: Widget = EditableText::new(search.controller.clone())
+        .center_single_line_vertically(true)
         .size(Size::new(width, height))
         .content_padding(EdgeInsets::from_ltrb(25.0, 0.0, 9.0, 0.0))
         .placeholder("Search licenses")

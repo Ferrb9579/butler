@@ -325,6 +325,7 @@ impl Dialog {
             .decoration(card(page_color(), 8.0))
             .child(
                 EditableText::new(self.message.clone())
+                    .center_single_line_vertically(true)
                     .placeholder("Leave empty to auto-generate")
                     .style(typography::interface().font_size(14.0))
                     .min_lines(Some(3))

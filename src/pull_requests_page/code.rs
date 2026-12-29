@@ -265,6 +265,7 @@ impl PullRequests {
         );
         let (page, at) = (self.clone(), spot.clone());
         let write = move || page.write(Some(Writing::New(at.clone())));
+        let row = incular::widgets::ExcludeSemantics::new(row);
         Widget::from(GestureDetector::new(row).on_tap(write)).semantics(
             ExplicitSemantics::new(SemanticRole::Button)
                 .label(label)

@@ -3632,6 +3632,7 @@ impl Files {
         let key_close = close.clone();
         let input = KeyboardListener::new(
             EditableText::new(self.edit.clone())
+                .center_single_line_vertically(true)
                 .focus_node(self.focus.clone())
                 .autofocus(true)
                 .placeholder("Search project contents…")
@@ -3954,6 +3955,7 @@ impl Files {
         let use_path = open.clone();
         let input = KeyboardListener::new(
             EditableText::new(self.edit.clone())
+                .center_single_line_vertically(true)
                 .focus_node(self.focus.clone())
                 .autofocus(true)
                 .placeholder("Search files…")

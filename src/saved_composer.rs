@@ -42,6 +42,7 @@ pub fn view(
     let keys = controller.clone();
     let edited = controls.as_ref().map(|controls| controls.edited.clone());
     let mut editor = EditableText::new(controller)
+        .center_single_line_vertically(true)
         .on_changed(move |text: &str| {
             changed(text);
             if let Some(edited) = &edited {
@@ -210,6 +211,7 @@ fn with_drawer(dock: Widget, drawer: Widget) -> Widget {
         .dismiss_policy(incular::widgets::TransientDismissPolicy {
             outside_pointer: false,
             escape: false,
+            back: false,
             focus_loss: false,
             parent_deactivation: false,
         })
@@ -292,19 +294,24 @@ mod tests {
         let (display, _) = runtime
             .run_frame(Constraints::new(652.0, 652.0, 0.0, 360.0))
             .unwrap();
-        let card = display.commands().iter().find_map(|command| match command {
-            PaintCommand::Border { rrect, border } if border.width == 1.0 => Some(rrect),
-            _ => None,
-        });
+        let card =
+            incular::rendering::expand_pictures(display.commands()).find_map(
+                |command| match command {
+                    PaintCommand::Border { rrect, border } if border.width == 1.0 => Some(rrect),
+                    _ => None,
+                },
+            );
         let card = card.expect("composer draws its 1px outline");
         assert_eq!(card.rect.size.width, 652.0);
         assert!((108.0..=114.0).contains(&card.rect.size.height), "{card:?}");
         assert_eq!(card.radii.top_left, RADIUS);
-        assert!(display.commands().iter().any(|command| matches!(
-            command,
-            PaintCommand::RRect { rrect, .. } if rrect.rect.size == Size::new(32.0, 32.0)
-                && rrect.radii.top_left == 16.0
-        )));
+        assert!(
+            incular::rendering::expand_pictures(display.commands()).any(|command| matches!(
+                command,
+                PaintCommand::RRect { rrect, .. } if rrect.rect.size == Size::new(32.0, 32.0)
+                    && rrect.radii.top_left == 16.0
+            ))
+        );
     }
 
     #[test]

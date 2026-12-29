@@ -283,6 +283,7 @@ impl BranchMenu {
             .alignment(Alignment::CENTER_LEFT)
             .child(
                 EditableText::new(self.query.clone())
+                    .center_single_line_vertically(true)
                     .focus_node(self.focus.clone())
                     .placeholder("Search refs...")
                     .content_padding(EdgeInsets::ZERO)

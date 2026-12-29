@@ -195,6 +195,7 @@ pub(crate) fn field(
 ) -> Widget {
     let several = height > 40.0;
     let mut editor = EditableText::new(input.clone())
+        .center_single_line_vertically(true)
         .placeholder(placeholder)
         .placeholder_color(muted_color())
         .size(Size::new(0.0, height))

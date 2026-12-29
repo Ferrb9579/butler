@@ -353,6 +353,7 @@ pub fn field(
     let with_keys = search.clone();
     let editor = Widget::from(
         EditableText::new(search.controller.clone())
+            .center_single_line_vertically(true)
             .size(Size::new(0.0, HEIGHT))
             .content_padding(EdgeInsets::from_ltrb(
                 32.0,

@@ -251,6 +251,7 @@ impl BaseMenu {
         let search = KeyboardListener::new(
             Widget::from(
                 EditableText::new(self.editor.clone())
+                    .center_single_line_vertically(true)
                     .focus_node(self.focus.clone())
                     .autofocus(true)
                     .placeholder("Search refs...")

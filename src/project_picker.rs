@@ -1728,6 +1728,7 @@ pub fn overlay(
                 Expanded::new(
                     KeyboardListener::new(
                         EditableText::new(root.edit.clone())
+                            .center_single_line_vertically(true)
                             .focus_node(root.focus.clone())
                             .autofocus(true)
                             .placeholder("Search commands, projects, and threads...")
@@ -1787,6 +1788,7 @@ pub fn overlay(
                 let submit = submit.clone();
                 Expanded::new(
                     EditableText::new(thread_projects.query.clone())
+                        .center_single_line_vertically(true)
                         .focus_node(thread_projects.focus.clone())
                         .autofocus(true)
                         .placeholder("New thread in...")
@@ -1815,6 +1817,7 @@ pub fn overlay(
                 let active = current_project.map(Path::to_owned);
                 Expanded::new(
                     EditableText::new(remote.url.clone())
+                        .center_single_line_vertically(true)
                         .placeholder("Enter Git clone URL")
                         .placeholder_color(muted_color())
                         .style(
@@ -1848,6 +1851,7 @@ pub fn overlay(
                 Expanded::new(
                     KeyboardListener::new(
                         EditableText::new(remote.destination.clone())
+                            .center_single_line_vertically(true)
                             .focus_node(remote.destination_focus.clone())
                             .autofocus(true)
                             .placeholder("Enter path (e.g. ~/projects/my-app)")
@@ -1877,6 +1881,7 @@ pub fn overlay(
                 Expanded::new(
                     KeyboardListener::new(
                         EditableText::new(new_project.editor.clone())
+                            .center_single_line_vertically(true)
                             .placeholder("Project name")
                             .read_only(creating)
                             .placeholder_color(muted_color())
@@ -1922,6 +1927,7 @@ pub fn overlay(
                 Expanded::new(
                     KeyboardListener::new(
                         EditableText::new(path.clone())
+                            .center_single_line_vertically(true)
                             .focus_node(local_browse.focus.clone())
                             .autofocus(true)
                             .placeholder("Absolute folder path")

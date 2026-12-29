@@ -691,12 +691,12 @@ mod tests {
         .unwrap();
         let bounds = Constraints::tight(Size::new(600.0, 900.0));
         let (display, _) = runtime.run_frame(bounds).unwrap();
-        let widths = display
-            .commands()
-            .iter()
-            .filter_map(|command| match command {
-                PaintCommand::RRect { rrect, .. } => Some(rrect.rect.size.width),
-                _ => None,
+        let widths =
+            incular::rendering::expand_pictures(display.commands()).filter_map(|command| {
+                match command {
+                    PaintCommand::RRect { rrect, .. } => Some(rrect.rect.size.width),
+                    _ => None,
+                }
             });
         assert!(widths.fold(0.0_f32, f32::max) <= 600.0);
 
@@ -715,9 +715,7 @@ mod tests {
         .unwrap();
         let height = |runtime: &mut Runtime| {
             let (display, _) = runtime.run_frame(bounds).unwrap();
-            display
-                .commands()
-                .iter()
+            incular::rendering::expand_pictures(display.commands())
                 .find_map(|command| match command {
                     PaintCommand::RRect { rrect, .. } if rrect.radii.top_left == 8.0 => {
                         Some(rrect.rect.size.height)

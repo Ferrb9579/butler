@@ -820,6 +820,7 @@ fn display_name_row(compact: bool, selected: usize, names: Names) -> Widget {
             .child(
                 GestureDetector::new(
                     EditableText::new(names.inputs[selected].clone())
+                        .center_single_line_vertically(true)
                         .placeholder("Provider display name")
                         .content_padding(EdgeInsets::symmetric(9.0, 0.0))
                         .style(
@@ -910,6 +911,7 @@ fn typed_row(
             .child(
                 GestureDetector::new(
                     EditableText::new(input.clone())
+                        .center_single_line_vertically(true)
                         .placeholder(placeholder)
                         .content_padding(EdgeInsets::symmetric(9.0, 0.0))
                         .style(

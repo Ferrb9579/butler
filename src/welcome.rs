@@ -409,7 +409,7 @@ mod tests {
             .unwrap();
         let mut matrices = vec![Matrix::IDENTITY];
         let mut marks = Vec::new();
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     matrices.push(matrices.last().unwrap().then(*transform));
@@ -500,7 +500,7 @@ mod tests {
         let mut divider_rows = Vec::new();
         let mut acp = None;
         let registry_top = trigger.origin.y + trigger.size.height + 5.0 * 36.0;
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             let divider = match command {
                 PaintCommand::PushTransform { transform } => {
                     matrices.push(matrices.last().unwrap().then(*transform));
@@ -601,7 +601,7 @@ mod tests {
             let mut matrices = vec![Matrix::IDENTITY];
             let mut icons = Vec::new();
             let mut label = None;
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         matrices.push(matrices.last().unwrap().then(*transform));

@@ -1838,6 +1838,7 @@ fn scope_menu(
         let plate_body: Widget = if searchable {
             let changed = session.clone();
             let search = EditableText::new(session.input.clone())
+                .center_single_line_vertically(true)
                 .size(Size::new((width - 24.0).max(0.0), SEARCH_INPUT))
                 .style(
                     typography::interface()
@@ -2553,7 +2554,7 @@ mod tests {
                 .run_window_frame_at(window, desktop, Instant::now())
                 .unwrap()
                 .unwrap();
-            scheduled_focus_ring |= paint.commands().iter().any(|command| {
+            scheduled_focus_ring |= incular::rendering::expand_pictures(paint.commands()).any(|command| {
                 matches!(
                     command,
                     incular::rendering::PaintCommand::Border { border, .. }
@@ -2577,9 +2578,7 @@ mod tests {
             .unwrap()
             .unwrap();
         use incular::rendering::PaintCommand;
-        let footer_line = desktop_paint
-            .commands()
-            .iter()
+        let footer_line = incular::rendering::expand_pictures(desktop_paint.commands())
             .position(|command| {
                 matches!(
                     command,
@@ -2590,7 +2589,7 @@ mod tests {
             })
             .expect("the opaque 1px footer rule must not spread antialiasing to both rows");
         assert!(
-            desktop_paint.commands().iter().any(|command| matches!(
+            incular::rendering::expand_pictures(desktop_paint.commands()).any(|command| matches!(
                 command,
                 PaintCommand::PushBlur { blur, .. }
                     if (blur.sigma_x - 32.0).abs() < 0.0001
@@ -2598,9 +2597,7 @@ mod tests {
             )),
             "the 64px CSS modal shadow uses sigma 32 in both axes"
         );
-        let glass_fill = desktop_paint
-            .commands()
-            .iter()
+        let glass_fill = incular::rendering::expand_pictures(desktop_paint.commands())
             .position(|command| match command {
                 PaintCommand::Rect { rect, color } | PaintCommand::HardEdgeRect { rect, color } => {
                     rect.size.width == 512.0 && *color == crate::theme::rgba(252, 252, 252, 204)
@@ -2619,14 +2616,12 @@ mod tests {
             glass_fill < footer_line,
             "the fill must paint before the contents"
         );
-        let popup_edge = desktop_paint
-            .commands()
-            .iter()
+        let popup_edge = incular::rendering::expand_pictures(desktop_paint.commands())
             .position(|command| {
-                matches!(command, PaintCommand::FillPath {
-                    path, brush: incular::rendering::Brush::Solid(color), ..
-                } if *color == crate::theme::rgba(24, 24, 27, 26)
-                    && path.bounds().is_some_and(|rect| rect.size.width == 512.0))
+                matches!(command, PaintCommand::Border { rrect, border }
+                    if rrect.rect.size.width == 512.0
+                        && border.width == 1.0
+                        && border.color == crate::theme::rgba(24, 24, 27, 26))
             })
             .expect("the source popup border must paint on the 512px box");
         assert!(

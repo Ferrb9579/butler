@@ -533,6 +533,7 @@ fn field(
 ) -> Widget {
     let height = if several_lines { 70.0 } else { 32.0 };
     let mut editor = EditableText::new(input.clone())
+        .center_single_line_vertically(true)
         .placeholder(placeholder)
         .placeholder_color(muted_color())
         .size(Size::new(0.0, height))

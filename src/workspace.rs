@@ -860,6 +860,7 @@ fn offline_composer(title: &str, draft: OfflineDraft) -> Widget {
     let control = draft.input.clone();
     rows.extend([
         EditableText::new(draft.input)
+            .center_single_line_vertically(true)
             .placeholder("Ask anything")
             .style(
                 crate::typography::interface()
@@ -1085,6 +1086,7 @@ fn transcript(
         }
         rows.extend([
             EditableText::new(draft.input)
+                .center_single_line_vertically(true)
                 .placeholder("Follow up")
                 .style(
                     crate::typography::interface()
@@ -1277,7 +1279,7 @@ fn saved_user_bubbles_fit_content_and_wrap_at_the_source_width() {
         .unwrap();
     let mut transforms = vec![Transform::IDENTITY];
     let mut boxes = Vec::new();
-    for command in display.commands() {
+    for command in incular::rendering::expand_pictures(display.commands()) {
         match command {
             PaintCommand::PushTransform { transform } => {
                 transforms.push(transforms.last().unwrap().then(*transform));
@@ -1325,7 +1327,7 @@ fn saved_assistant_reply_paints_left_inset_and_relaxed_lines_without_a_bubble() 
         .unwrap();
     let mut transforms = vec![Transform::IDENTITY];
     let mut baselines = Vec::<f32>::new();
-    for command in display.commands() {
+    for command in incular::rendering::expand_pictures(display.commands()) {
         match command {
             PaintCommand::PushTransform { transform } => {
                 transforms.push(transforms.last().unwrap().then(*transform));
@@ -1382,7 +1384,7 @@ fn saved_assistant_paragraphs_paint_the_reference_gap_and_keep_it_during_find() 
         let mut transforms = vec![Transform::IDENTITY];
         let mut baselines = Vec::<f32>::new();
         let mut selected = Vec::<f32>::new();
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));

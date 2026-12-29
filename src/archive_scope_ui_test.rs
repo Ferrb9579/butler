@@ -237,7 +237,7 @@ fn archive_delete_scenario(keyboard_confirmation: bool, restore_focus: bool) {
         let focus_ring_width = |runtime: &mut incular::runtime::Runtime| {
             use incular::rendering::PaintCommand;
             let (paint, _) = runtime.run_frame(Constraints::tight(viewport)).unwrap();
-            let widths: Vec<f32> = paint.commands().iter().filter_map(|command| {
+            let widths: Vec<f32> = incular::rendering::expand_pictures(paint.commands()).filter_map(|command| {
                 match command {
                     PaintCommand::Border { rrect, border }
                         if border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255) =>
@@ -521,14 +521,14 @@ fn archive_short_project_menu_follows_pointer_keyboard_and_screen_reader_paths()
         assert_eq!(focus_label(&runtime).as_deref(), Some(expected));
     }
     let (paint, _) = runtime.run_frame(Constraints::tight(viewport)).unwrap();
-    assert!(paint.commands().iter().any(|command| matches!(
+    assert!(incular::rendering::expand_pictures(paint.commands()).any(|command| matches!(
         command,
         incular::rendering::PaintCommand::RRect {
             rrect, brush: incular::rendering::Brush::Solid(color),
         } if *color == Color::rgba(0, 0, 0, 140)
             && rrect.rect.size == Size::new(262.0, 39.0)
     )), "the 298x75 source popup casts its shadow from a -18px spread");
-    assert!(paint.commands().iter().any(|command| matches!(
+    assert!(incular::rendering::expand_pictures(paint.commands()).any(|command| matches!(
         command,
         incular::rendering::PaintCommand::PushBlur { blur, .. }
             if (blur.sigma_x - 20.0).abs() < 0.0001

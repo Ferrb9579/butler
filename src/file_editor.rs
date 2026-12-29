@@ -409,6 +409,7 @@ impl Editor {
 
         let editor = self.clone();
         let mut field = EditableText::new(self.field.clone())
+            .center_single_line_vertically(true)
             .focus_node(self.focus.clone())
             .on_changed(move |text| editor.set_contents(text))
             .input_type(TextInputTypeHint::Multiline)

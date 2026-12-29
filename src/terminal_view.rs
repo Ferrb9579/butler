@@ -390,20 +390,24 @@ pub fn viewport(
             let bounds = geometry.rect(origin_y, row, from, col);
             if !text.trim().is_empty() {
                 layers.push(positioned(
-                    Text::new(text)
-                        .style(font(
-                            geometry.font_size,
-                            current.foreground,
-                            current.bold,
-                            current.italic,
-                        ))
-                        .align(if wide {
-                            TextAlign::Center
-                        } else {
-                            TextAlign::Start
-                        })
-                        .max_lines(Some(1))
-                        .overflow(TextOverflow::Clip),
+                    // A row is read on its own, not run together with the next.
+                    incular::widgets::Semantics::new(
+                        Text::new(text)
+                            .style(font(
+                                geometry.font_size,
+                                current.foreground,
+                                current.bold,
+                                current.italic,
+                            ))
+                            .align(if wide {
+                                TextAlign::Center
+                            } else {
+                                TextAlign::Start
+                            })
+                            .max_lines(Some(1))
+                            .overflow(TextOverflow::Clip),
+                    )
+                    .container(true),
                     bounds,
                 ));
             }
@@ -584,7 +588,7 @@ mod tests {
             tree.layout(Constraints::tight(size)).unwrap();
             let mut transforms = vec![AffineTransform::IDENTITY];
             let (mut background, mut text, mut cursor) = (None, None, None);
-            for command in tree.paint().commands() {
+            for command in tree.paint().expanded().commands() {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -653,7 +657,7 @@ mod tests {
             .unwrap();
             tree.layout(Constraints::tight(size)).unwrap();
             let (mut blocks, mut outlines, mut inverted) = (Vec::new(), Vec::new(), false);
-            for cmd in tree.paint().commands() {
+            for cmd in tree.paint().expanded().commands() {
                 match cmd {
                     PaintCommand::RRect {
                         rrect,
@@ -718,7 +722,7 @@ mod tests {
             tree.layout(Constraints::tight(size)).unwrap();
             let mut transforms = vec![AffineTransform::IDENTITY];
             let (mut wide, mut following, mut inverted, mut cursor) = (None, None, None, None);
-            for command in tree.paint().commands() {
+            for command in tree.paint().expanded().commands() {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform))
@@ -790,7 +794,7 @@ mod tests {
         let mut paths = Vec::new();
         let mut seams = Vec::new();
         let mut following = None;
-        for cmd in tree.paint().commands() {
+        for cmd in tree.paint().expanded().commands() {
             match cmd {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform))
@@ -851,6 +855,7 @@ mod tests {
         tree.layout(Constraints::tight(Size::new(220.0, 90.0)))
             .unwrap();
         let display = tree.paint();
+        let display = display.expanded();
         let commands = display.commands();
         assert!(commands.iter().any(|command| matches!(command, PaintCommand::GlyphRun { color, .. } if *color == rgb(0xcd3131))), "styled terminal text must paint");
         assert!(commands.iter().any(|command| matches!(command, PaintCommand::RRect { rrect, brush: Brush::Solid(color) } if *color == rgb(0x0451a5) && (rrect.rect.size.width - geometry.cell.width * 2.0).abs() < 0.01)), "two ANSI blue background cells coalesce");

@@ -533,6 +533,7 @@ impl Explorer {
         let search = KeyboardListener::new(
             Widget::from(
                 EditableText::new(self.query_field.clone())
+                    .center_single_line_vertically(true)
                     .focus_node(self.query_focus.clone())
                     .placeholder("Search files")
                     .placeholder_color(muted_color())
@@ -827,7 +828,7 @@ mod tree_label_tests {
             tree.layout(Constraints::tight(Size::new(width, 24.0)))
                 .unwrap();
             let mut glyphs = Vec::new();
-            for command in tree.paint().commands() {
+            for command in tree.paint().expanded().commands() {
                 if let PaintCommand::GlyphRun { run, .. } = command {
                     glyphs.extend(run.glyphs.iter().map(|glyph| glyph.id));
                 }

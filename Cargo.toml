@@ -5,10 +5,10 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-incular = { git = "https://github.com/FabortLabs/incular.git", rev = "d7b2b74f70e1172dda0430f8012ff64b11c676b4", default-features = false, features = ["desktop"] }
-icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
-icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
-icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+incular = { git = "https://github.com/FabortLabs/incular.git", rev = "e59b46e2a7caffd94c6a3e52cff8b103b343ebda", default-features = false, features = ["desktop"] }
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 png = { version = "0.18.1", default-features = false }
 uuid = { version = "1.29", features = ["v4", "serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -35,9 +35,16 @@ portable-pty = "=0.9.0"
 vt100 = "=0.18.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-icu_collator = { version = "2.4", default-features = false, features = ["compiled_data"] }
-icu_locale = "2.4"
+icu_collator = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_locale = "2.3"
 rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { version = "0.18", default-features = false }
+
+# Incular is made with its own copies of these; a dependency's patches do not
+# reach the program that uses it, so they are named here again.
+[patch.crates-io]
+wgpu = { git = "https://github.com/FabortLabs/incular.git", rev = "e59b46e2a7caffd94c6a3e52cff8b103b343ebda" }
+wgpu-core = { git = "https://github.com/FabortLabs/incular.git", rev = "e59b46e2a7caffd94c6a3e52cff8b103b343ebda" }
+parley_engine = { git = "https://github.com/FabortLabs/incular.git", rev = "e59b46e2a7caffd94c6a3e52cff8b103b343ebda" }

@@ -270,6 +270,7 @@ impl Find {
         let changed = self.clone();
         let key_find = self.clone();
         let field: Widget = EditableText::new(self.editor.clone())
+            .center_single_line_vertically(true)
             .focus_node(self.field.clone())
             .placeholder("Search")
             .placeholder_color(find_counter_color())

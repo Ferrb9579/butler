@@ -1802,6 +1802,8 @@ impl Panel {
             .on_pointer_signal(move |event| wheel.wheel(event.local_scroll_delta.y));
         let body = Focus::new(
             incular::widgets::Semantics::new(body)
+                // Each row of the grid stays readable on its own.
+                .explicit_child_nodes(true)
                 .label(match (drawer, id) {
                     (false, "term-1") => "Terminal input".to_owned(),
                     (true, "term-1") => "Terminal drawer input".to_owned(),

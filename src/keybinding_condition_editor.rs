@@ -150,6 +150,7 @@ impl ConditionEditor {
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .spacing(8.0);
         let input = EditableText::new(self.condition_input.clone())
+            .center_single_line_vertically(true)
             .style(
                 crate::typography::interface()
                     .font_size(12.0)

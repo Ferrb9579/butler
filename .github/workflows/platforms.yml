@@ -27,10 +27,17 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         shell: bash
-        run: cargo build --locked --bins 2>&1 | tail -n 400
+        run: |
+          set -o pipefail
+          cargo build --locked --bins 2>&1 | tail -n 400
       - name: Test the parts without a window
         shell: bash
-        run: cargo test --locked --lib 2>&1 | tail -n 400
+        run: |
+          set -o pipefail
+          cargo test --locked --lib 2>&1 | tail -n 400
       - name: Test the window
+        if: ${{ !cancelled() }}
         shell: bash
-        run: cargo test --locked --bins 2>&1 | tail -n 400
+        run: |
+          set -o pipefail
+          cargo test --locked --bins 2>&1 | tail -n 400

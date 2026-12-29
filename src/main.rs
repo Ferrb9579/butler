@@ -3518,7 +3518,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![Transform::IDENTITY];
             let mut separators = Vec::new();
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 let rect = match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -4046,7 +4046,7 @@ mod ui_tests {
             let mut footer = None;
             let mut keys = Vec::new();
             let mut rules = Vec::new();
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -4637,7 +4637,7 @@ mod ui_tests {
                 .unwrap()
                 .unwrap();
             let mut transforms = vec![incular::core::Transform::IDENTITY];
-            for command in list.commands() {
+            for command in incular::rendering::expand_pictures(list.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -4899,7 +4899,7 @@ mod ui_tests {
             let mut transforms = vec![Transform::IDENTITY];
             let mut bubble = None;
             let mut bar = None;
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -5111,7 +5111,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![incular::core::Transform::IDENTITY];
             let mut draws = Vec::new();
-            for command in list.commands() {
+            for command in incular::rendering::expand_pictures(list.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -5624,7 +5624,7 @@ mod ui_tests {
         use incular::{core::Transform, rendering::PaintCommand};
         let mut transforms = vec![Transform::IDENTITY];
         let mut positions = Vec::new();
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
@@ -5986,7 +5986,7 @@ mod ui_tests {
         let mut anchors = vec![Offset::ZERO];
         let mut complete = false;
         let mut observed = Vec::new();
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     anchors.push(*anchors.last().unwrap() + transform.transform_point(Offset::ZERO))
@@ -7092,7 +7092,9 @@ mod ui_tests {
         let wide_branch = Offset::new(1060.0, 188.0);
         let wide_path = Offset::new(1060.0, 75.0);
         let wait_for_branch = |app: &mut Application, width| {
-            for _ in 0..500 {
+            // Git answers in its own time, more slowly on a busy computer.
+            let asked = std::time::Instant::now();
+            while asked.elapsed() < Duration::from_secs(10) {
                 if let Some(role) = branch_role(app, width) {
                     assert_eq!(role, SemanticRole::Text);
                     return;
@@ -7291,7 +7293,7 @@ mod ui_tests {
                     .unwrap();
                 let mut transforms = vec![AffineTransform::IDENTITY];
                 answer = None;
-                for command in list.commands() {
+                for command in incular::rendering::expand_pictures(list.commands()) {
                     match command {
                         PaintCommand::PushTransform { transform } => {
                             transforms.push(transform.then(*transforms.last().unwrap()));
@@ -7448,7 +7450,7 @@ mod ui_tests {
                 .unwrap()
                 .unwrap();
             let mut transforms = vec![AffineTransform::IDENTITY];
-            for command in list.commands() {
+            for command in incular::rendering::expand_pictures(list.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transform.then(*transforms.last().unwrap()));
@@ -7832,9 +7834,11 @@ mod ui_tests {
             .unwrap()
             .unwrap();
         assert!(
-            !display.commands().iter().any(|command| matches!(command,
+            !incular::rendering::expand_pictures(display.commands()).any(
+                |command| matches!(command,
                 PaintCommand::RRect { brush: Brush::LinearGradient(gradient), .. }
-                  if gradient.tile_mode == TileMode::Repeated)),
+                  if gradient.tile_mode == TileMode::Repeated)
+            ),
             "empty workspace paints Incular's repeating yellow/black overflow stripe"
         );
         interact(&mut app, |sim| {
@@ -8065,7 +8069,7 @@ mod ui_tests {
         let mut transforms = vec![AffineTransform::IDENTITY];
         let mut active = None;
         let mut white = Vec::new();
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
@@ -8319,7 +8323,7 @@ mod ui_tests {
                     )
                     .unwrap()
                     .unwrap();
-                let hit = target_visible(paint.commands(), wrapped);
+                let hit = target_visible(paint.expanded().commands(), wrapped);
                 if !hit {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -8352,7 +8356,7 @@ mod ui_tests {
             let mut transforms = vec![Offset::ZERO];
             let mut source = None;
             let mut gutter = None;
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => transforms.push(
                         *transforms.last().unwrap() + transform.transform_point(Offset::ZERO),
@@ -8448,29 +8452,33 @@ mod ui_tests {
                     .unwrap()
                     .unwrap();
                 let mut transforms = vec![Offset::ZERO];
-                let visible = paint.commands().iter().any(|command| match command {
-                    PaintCommand::PushTransform { transform } => {
-                        transforms.push(
-                            *transforms.last().unwrap() + transform.transform_point(Offset::ZERO),
-                        );
-                        false
-                    }
-                    PaintCommand::PopTransform => {
-                        transforms.pop();
-                        false
-                    }
-                    PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
-                        let at = run.origin + *transforms.last().unwrap();
-                        (740.0..796.0).contains(&at.x)
-                            && (151.0..1198.0).contains(&at.y)
-                            && run
-                                .glyphs
-                                .iter()
-                                .map(|g| g.id)
-                                .eq(target_shape.iter().copied())
-                    }
-                    _ => false,
-                });
+                let visible =
+                    incular::rendering::expand_pictures(paint.commands()).any(|command| {
+                        match command {
+                            PaintCommand::PushTransform { transform } => {
+                                transforms.push(
+                                    *transforms.last().unwrap()
+                                        + transform.transform_point(Offset::ZERO),
+                                );
+                                false
+                            }
+                            PaintCommand::PopTransform => {
+                                transforms.pop();
+                                false
+                            }
+                            PaintCommand::GlyphRun { run, .. } if run.font_size == 12.0 => {
+                                let at = run.origin + *transforms.last().unwrap();
+                                (740.0..796.0).contains(&at.x)
+                                    && (151.0..1198.0).contains(&at.y)
+                                    && run
+                                        .glyphs
+                                        .iter()
+                                        .map(|g| g.id)
+                                        .eq(target_shape.iter().copied())
+                            }
+                            _ => false,
+                        }
+                    });
                 if !visible {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -8583,7 +8591,8 @@ mod ui_tests {
                 _ => None,
             })
         };
-        let (point, wrapped) = highlighted(paint.commands()).expect("highlight is painted");
+        let (point, wrapped) =
+            highlighted(paint.expanded().commands()).expect("highlight is painted");
         let font = TextStyle::new()
             .font_family("Liberation Mono")
             .font_size(13.0)
@@ -8633,7 +8642,7 @@ mod ui_tests {
             "highlight {point:?} must be in view"
         );
         assert!(
-            actual_row(paint.commands(), point, wrapped),
+            actual_row(paint.expanded().commands(), point, wrapped),
             "wrapped highlight must cover the actual matched glyphs, not just a guessed row"
         );
         assert_eq!(
@@ -8653,11 +8662,12 @@ mod ui_tests {
             )
             .unwrap()
             .unwrap();
-        let (point, unwrapped) = highlighted(paint.commands()).expect("unwrapped match is painted");
+        let (point, unwrapped) =
+            highlighted(paint.expanded().commands()).expect("unwrapped match is painted");
         assert!((80.0..760.0).contains(&point.y));
         assert_eq!(unwrapped, Size::new(277.0, 20.0));
         assert!(
-            actual_row(paint.commands(), point, unwrapped),
+            actual_row(paint.expanded().commands(), point, unwrapped),
             "unwrapped highlight must still cover the actual matched glyphs"
         );
         interact(&mut app, |sim| {
@@ -8738,11 +8748,13 @@ mod ui_tests {
             )
             .unwrap()
             .unwrap();
-        assert!(list.commands().iter().any(|command| matches!(
-            command, PaintCommand::Image { image, destination, .. }
-                if image.decoded().pixels().as_ref() == pixels.as_slice()
-                && destination.size == Size::new(32.0, 16.0)
-        )));
+        assert!(
+            incular::rendering::expand_pictures(list.commands()).any(|command| matches!(
+                command, PaintCommand::Image { image, destination, .. }
+                    if image.decoded().pixels().as_ref() == pixels.as_slice()
+                    && destination.size == Size::new(32.0, 16.0)
+            ))
+        );
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
@@ -8801,9 +8813,7 @@ mod ui_tests {
                 .unwrap()
                 .unwrap()
                 .0;
-            frame
-                .commands()
-                .iter()
+            incular::rendering::expand_pictures(frame.commands())
                 .filter_map(|command| match command {
                     PaintCommand::Image {
                         image, destination, ..
@@ -9058,7 +9068,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![Transform::IDENTITY];
             let mut pane = Vec::new();
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 let (rect, color) = match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -9174,7 +9184,7 @@ mod ui_tests {
             .unwrap();
         let mut transforms = vec![Transform::IDENTITY];
         let mut popup = None;
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
@@ -9269,7 +9279,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![Transform::IDENTITY];
             let mut borders = Vec::new();
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -9347,16 +9357,16 @@ mod ui_tests {
                 )
                 .unwrap()
                 .unwrap();
-            display
-                .commands()
-                .iter()
+            incular::rendering::expand_pictures(display.commands())
                 .filter_map(|command| match command {
                     PaintCommand::PushBackdropFilter {
                         enabled: true,
                         bounds,
-                        image_filter: Some(filter),
+                        effect,
                         ..
-                    } if filter.as_ref() == &reference_filter => Some(bounds.size),
+                    } if effect.image_filter.as_deref() == Some(&reference_filter) => {
+                        Some(bounds.size)
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -9457,7 +9467,7 @@ mod ui_tests {
                 .unwrap()
                 .unwrap();
             let mut transforms = vec![Transform::IDENTITY];
-            display.commands().iter().any(|command| match command {
+            incular::rendering::expand_pictures(display.commands()).any(|command| match command {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
                     false
@@ -9522,7 +9532,7 @@ mod ui_tests {
         };
         let mut transforms = vec![Transform::IDENTITY];
         let mut tab_paint = Vec::new();
-        for command in display.commands() {
+        for command in incular::rendering::expand_pictures(display.commands()) {
             match command {
                 PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform))
@@ -9618,7 +9628,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![Transform::IDENTITY];
             let mut icons = Vec::new();
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -10670,7 +10680,7 @@ mod ui_tests {
         let mut transform = vec![incular::core::Transform::IDENTITY];
         let mut plus = None;
         let mut lift = None;
-        for (i, command) in display.commands().iter().enumerate() {
+        for (i, command) in incular::rendering::expand_pictures(display.commands()).enumerate() {
             use incular::rendering::{Brush, PaintCommand};
             match command {
                 PaintCommand::PushTransform { transform: next } => {
@@ -11004,7 +11014,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![incular::core::Transform::IDENTITY];
             let mut fills: Vec<(CornerRadii, Color)> = Vec::new();
-            for command in frame.commands() {
+            for command in incular::rendering::expand_pictures(frame.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -11079,7 +11089,7 @@ mod ui_tests {
             .unwrap()
             .unwrap();
         use incular::rendering::PaintCommand;
-        assert!(display.commands().iter().any(|command| matches!(
+        assert!(incular::rendering::expand_pictures(display.commands()).any(|command| matches!(
             command, PaintCommand::Border { rrect, border } if rrect.rect.size == Size::new(20.0, 20.0)
                 && border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
         )), "using F to add Files gives the plus its keyboard ring");
@@ -11103,7 +11113,7 @@ mod ui_tests {
             )
             .unwrap()
             .unwrap();
-        assert!(!display.commands().iter().any(|command| matches!(
+        assert!(!incular::rendering::expand_pictures(display.commands()).any(|command| matches!(
             command, PaintCommand::Border { rrect, border } if rrect.rect.size == Size::new(20.0, 20.0)
                 && border.width == 2.0 && border.color == Color::rgba(27, 78, 216, 255)
         )), "the Add focus ring clears when the real file tab is clicked");
@@ -11123,7 +11133,7 @@ mod ui_tests {
                 .unwrap();
             let mut transforms = vec![Transform::IDENTITY];
             let mut icons = Vec::new();
-            for command in display.commands() {
+            for command in incular::rendering::expand_pictures(display.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -11275,37 +11285,37 @@ mod ui_tests {
             }
         }
         assert!(visible, "PTY reply should reach the mounted cell grid");
-        let expect_cursor =
-            |app: &mut Application, focused: bool| {
-                use incular::rendering::{Brush, PaintCommand};
-                let cursor = butler::terminal_view::Theme::default_for(false).cursor;
-                for _ in 0..24 {
-                    app.process_runtime_work();
-                    if let Some((list, _)) = app
-                        .run_window_frame_at(
-                            window,
-                            Constraints::tight(viewport),
-                            std::time::Instant::now(),
-                        )
-                        .unwrap()
-                    {
-                        let fill = list.commands().iter().any(|command| {
+        let expect_cursor = |app: &mut Application, focused: bool| {
+            use incular::rendering::{Brush, PaintCommand};
+            let cursor = butler::terminal_view::Theme::default_for(false).cursor;
+            for _ in 0..24 {
+                app.process_runtime_work();
+                if let Some((list, _)) = app
+                    .run_window_frame_at(
+                        window,
+                        Constraints::tight(viewport),
+                        std::time::Instant::now(),
+                    )
+                    .unwrap()
+                {
+                    let fill =
+                        incular::rendering::expand_pictures(list.commands()).any(|command| {
                             matches!(
                                 command, PaintCommand::RRect { brush: Brush::Solid(color), .. }
                                     if *color == cursor
                             )
                         });
-                        let outline = list.commands().iter().any(|command| matches!(
+                    let outline = incular::rendering::expand_pictures(list.commands()).any(|command| matches!(
                         command, PaintCommand::Border { border, .. } if border.color == cursor
                     ));
-                        if (fill, outline) == (focused, !focused) {
-                            return;
-                        }
+                    if (fill, outline) == (focused, !focused) {
+                        return;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(8));
                 }
-                panic!("Mounted cursor did not follow terminal focus: {focused}");
-            };
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            panic!("Mounted cursor did not follow terminal focus: {focused}");
+        };
         expect_cursor(&mut app, true);
         interact_with_frames(&mut app, viewport, |sim| {
             sim.focus("Message Terminal north").unwrap();
@@ -12462,7 +12472,7 @@ mod ui_tests {
             // CustomSingleChildLayout owns the whole overlay, so its
             // transient bounding box does not locate the actual popup.
             let mut transforms = vec![incular::core::Transform::IDENTITY];
-            for command in draw.commands() {
+            for command in incular::rendering::expand_pictures(draw.commands()) {
                 match command {
                     incular::rendering::PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -13247,9 +13257,11 @@ mod ui_tests {
                 .unwrap()
                 .unwrap();
             assert!(
-                !display.commands().iter().any(|command| matches!(command,
+                !incular::rendering::expand_pictures(display.commands()).any(
+                    |command| matches!(command,
                     PaintCommand::RRect { brush: Brush::LinearGradient(gradient), .. }
-                        if gradient.tile_mode == TileMode::Repeated)),
+                        if gradient.tile_mode == TileMode::Repeated)
+                ),
                 "file context menu must not paint a yellow/black overflow stripe"
             );
         };
@@ -13817,7 +13829,7 @@ mod ui_tests {
             });
             let mut transforms = vec![incular::core::Transform::IDENTITY];
             let mut actual = Vec::new();
-            for command in draw.commands() {
+            for command in incular::rendering::expand_pictures(draw.commands()) {
                 match command {
                     incular::rendering::PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform));
@@ -14268,7 +14280,7 @@ mod ui_tests {
         });
         let mut transforms = vec![incular::core::Transform::IDENTITY];
         assert!(
-            paint.commands().iter().any(|command| match command {
+            incular::rendering::expand_pictures(paint.commands()).any(|command| match command {
                 incular::rendering::PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
                     false
@@ -14409,7 +14421,7 @@ mod ui_tests {
         let mut nearby = Vec::new();
         let chip_left = bounds_chip.origin.x;
         let chip_right = chip_left + bounds_chip.size.width;
-        for command in list.commands() {
+        for command in incular::rendering::expand_pictures(list.commands()) {
             match command {
                 incular::rendering::PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
@@ -14454,7 +14466,7 @@ mod ui_tests {
                 .unwrap()
                 .unwrap();
             let mut transforms = vec![incular::core::Transform::IDENTITY];
-            display.commands().iter().any(|command| match command {
+            incular::rendering::expand_pictures(display.commands()).any(|command| match command {
                 incular::rendering::PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));
                     false
@@ -14579,7 +14591,7 @@ mod ui_tests {
                 .collect::<Vec<_>>()
         });
         let mut current_crumb_is_visible = false;
-        for command in paint.commands() {
+        for command in incular::rendering::expand_pictures(paint.commands()) {
             match command {
                 incular::rendering::PaintCommand::PushTransform { transform } => {
                     transforms.push(transforms.last().unwrap().then(*transform));

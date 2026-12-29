@@ -152,17 +152,20 @@ fn paint_pierre_layers(
             .map_or([tint.red, tint.green, tint.blue], |[light, _dark]| light);
         let color = crate::theme::rgba(red, green, blue, alpha);
         let brush = if let Some([x1, y1, x2, y2]) = layer.fade {
-            Brush::LinearGradient(LinearGradient::new(
-                Offset::new(x1, y1),
-                Offset::new(x2, y2),
-                GradientStops::new(vec![
-                    GradientStop { offset: 0.0, color },
-                    GradientStop {
-                        offset: 1.0,
-                        color: crate::theme::rgba(red, green, blue, 0),
-                    },
-                ]),
-            ))
+            Brush::LinearGradient(
+                LinearGradient::new(
+                    Offset::new(x1, y1),
+                    Offset::new(x2, y2),
+                    GradientStops::new(vec![
+                        GradientStop { offset: 0.0, color },
+                        GradientStop {
+                            offset: 1.0,
+                            color: crate::theme::rgba(red, green, blue, 0),
+                        },
+                    ]),
+                )
+                .into(),
+            )
         } else {
             Brush::Solid(color)
         };
@@ -968,9 +971,7 @@ mod pierre_tests {
         let (paint, _) = runtime
             .run_frame(Constraints::tight(Size::new(42.0, 14.0)))
             .unwrap();
-        let fills: Vec<_> = paint
-            .commands()
-            .iter()
+        let fills: Vec<_> = incular::rendering::expand_pictures(paint.commands())
             .filter_map(|command| match command {
                 PaintCommand::FillPath {
                     brush: Brush::Solid(color),
@@ -980,9 +981,7 @@ mod pierre_tests {
             })
             .collect();
         assert!(fills.contains(&Color::rgba(212, 118, 40, 255)));
-        let pdf: Vec<_> = paint
-            .commands()
-            .iter()
+        let pdf: Vec<_> = incular::rendering::expand_pictures(paint.commands())
             .filter_map(|command| match command {
                 PaintCommand::StrokePath {
                     brush: Brush::Solid(color),
@@ -1020,14 +1019,16 @@ mod pierre_tests {
         let (paint, _) = runtime
             .run_frame(Constraints::tight(Size::new(42.0, 14.0)))
             .unwrap();
-        let mut actual = paint.commands().iter().filter_map(|command| match command {
-            PaintCommand::FillPath {
-                brush: Brush::Solid(color),
-                fill_rule,
-                ..
-            } => Some((*color, *fill_rule)),
-            _ => None,
-        });
+        let mut actual = incular::rendering::expand_pictures(paint.commands()).filter_map(
+            |command| match command {
+                PaintCommand::FillPath {
+                    brush: Brush::Solid(color),
+                    fill_rule,
+                    ..
+                } => Some((*color, *fill_rule)),
+                _ => None,
+            },
+        );
         assert_eq!(
             actual.next(),
             Some((Color::rgba(132, 132, 138, 102), FillRule::EvenOdd))
@@ -1082,7 +1083,7 @@ mod pierre_tests {
             .run_frame(Constraints::tight(Size::new(14.0, 14.0)))
             .unwrap();
         assert!(
-            frame.commands().iter().any(|command| match command {
+            incular::rendering::expand_pictures(frame.commands()).any(|command| match command {
                 PaintCommand::FillPath {
                     brush: Brush::LinearGradient(fade),
                     ..

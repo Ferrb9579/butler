@@ -390,25 +390,25 @@ mod tests {
                 } else {
                     Size::new(80.0, 32.0)
                 };
-                let painted_fill = paint.commands().iter().any(|command| {
-                    matches!(command, PaintCommand::RRect {
+                let painted_fill =
+                    incular::rendering::expand_pictures(paint.commands()).any(|command| {
+                        matches!(command, PaintCommand::RRect {
                         rrect,
                         brush: Brush::Solid(color),
                     } if *color == fill && rrect.rect.size == fill_size)
-                });
-                let painted_border = paint.commands().iter().any(|command| {
-                    matches!(command, PaintCommand::Border {
+                    });
+                let painted_border =
+                    incular::rendering::expand_pictures(paint.commands()).any(|command| {
+                        matches!(command, PaintCommand::Border {
                         rrect,
                         border,
                     } if border.color == edge && border.width == 1.0
                         && rrect.rect.size == Size::new(80.0, 32.0))
-                });
+                    });
                 if !(painted_fill && painted_border) {
                     eprintln!(
                         "Expected fill {fill:?} and edge {edge:?}: {:?}",
-                        paint
-                            .commands()
-                            .iter()
+                        incular::rendering::expand_pictures(paint.commands())
                             .filter(|c| matches!(
                                 c,
                                 PaintCommand::RRect { .. } | PaintCommand::Border { .. }

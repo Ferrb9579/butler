@@ -1304,12 +1304,14 @@ mod appearance_tests {
                 let (display, _) = runtime
                     .run_frame_at(Constraints::tight(Size::new(200.0, 120.0)), Instant::now())
                     .unwrap();
-                assert!(display.commands().iter().any(|draw| matches!(draw,
+                assert!(incular::rendering::expand_pictures(display.commands()).any(
+                    |draw| matches!(draw,
                     PaintCommand::RRect {rrect,brush:Brush::Solid(color)}
-                      if *color==save_fill_color() && rrect.rect.size.height==height-1.0)));
+                      if *color==save_fill_color() && rrect.rect.size.height==height-1.0)
+                ));
                 // Incular lowers Flutter's opacity through the nearest
                 // 8-bit alpha. Allow half a step of quantization.
-                let faded = display.commands().iter().any(|draw| {
+                let faded = incular::rendering::expand_pictures(display.commands()).any(|draw| {
                     matches!(
                     draw, PaintCommand::PushOpacity { alpha, .. }
                         if (*alpha - 0.64).abs() <= 0.5 / 255.0)

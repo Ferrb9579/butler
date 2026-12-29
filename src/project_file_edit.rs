@@ -182,7 +182,10 @@ pub fn save_edit(expected: &EditSnapshot, text: &str) -> io::Result<EditSnapshot
                 Some(rustix::process::Gid::from_raw(revision.gid())),
             )?;
         }
-        fs::fchmod(&replacement, Mode::from_raw_mode(revision.mode() & 0o777))?;
+        fs::fchmod(
+            &replacement,
+            Mode::from_raw_mode((revision.mode() & 0o777) as _),
+        )?;
         replacement.sync_all()?;
         let now = fs::statat(&directory, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
         let saved = replacement.metadata()?;

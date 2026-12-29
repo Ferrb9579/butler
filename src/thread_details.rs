@@ -539,6 +539,7 @@ impl LocalDetails {
             .dismiss_policy(TransientDismissPolicy {
                 outside_pointer: false, // handled by the shared Find/trigger/card group
                 escape: true,
+                back: true,
                 focus_loss: false, // generic FocusLost cannot exempt the sibling Find bar
                 parent_deactivation: true,
             })
@@ -670,7 +671,11 @@ impl LocalDetails {
                 .spacing(10.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let row = Widget::from(RawTooltip::new(&path, row)).semantics(
+        let row = Widget::from(RawTooltip::new(
+            &path,
+            incular::widgets::ExcludeSemantics::new(row),
+        ))
+        .semantics(
             ExplicitSemantics::new(SemanticRole::Text)
                 .label(format!("Run context: {}, Local workspace", self.machine))
                 .state(SemanticState {
@@ -752,7 +757,11 @@ impl LocalDetails {
                 )
                 .into();
             (
-                line.semantics(ExplicitSemantics::new(SemanticRole::Status).label(title)),
+                incular::widgets::Semantics::new(line)
+                    .role(SemanticRole::Status)
+                    .label(title)
+                    .explicit_child_nodes(true)
+                    .into(),
                 tall,
             )
         };
@@ -1164,7 +1173,7 @@ impl LocalDetails {
             )
             .max_lines(Some(1))
             .overflow(TextOverflow::Ellipsis);
-        Widget::from(
+        incular::widgets::Semantics::new(incular::widgets::ExcludeSemantics::new(
             Container::new()
                 .height(32.0)
                 .padding(EdgeInsets::symmetric(10.0, 0.0))
@@ -1177,8 +1186,11 @@ impl LocalDetails {
                     .spacing(10.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
                 ),
-        )
-        .semantics(ExplicitSemantics::new(SemanticRole::Text).label(format!("Branch: {branch}")))
+        ))
+        .container(true)
+        .role(SemanticRole::Text)
+        .label(format!("Branch: {branch}"))
+        .into()
     }
 }
 

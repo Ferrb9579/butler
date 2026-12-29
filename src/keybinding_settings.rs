@@ -388,6 +388,7 @@ fn search_field(search: &Keybindings, compact: bool) -> Widget {
     let height = input_height + 2.0;
     let edit = search.clone();
     let input = EditableText::new(search.input.clone())
+        .center_single_line_vertically(true)
         .focus_node(search.focus.clone())
         .placeholder("Search keybindings")
         .placeholder_color(muted_color())
@@ -469,13 +470,13 @@ mod search_appearance_tests {
             let (paint, _) = runtime
                 .run_frame_at(Constraints::tight(Size::new(300.0, 90.0)), Instant::now())
                 .unwrap();
-            assert!(paint.commands().iter().any(|draw| matches!(draw,
+            assert!(incular::rendering::expand_pictures(paint.commands()).any(|draw| matches!(draw,
                 PaintCommand::RRect { rrect, brush: Brush::Solid(color) }
                 if *color == Color::rgba(252, 252, 252, 255) && rrect.rect.size.height == expected_inner
             )));
             let mut transforms = vec![Transform::IDENTITY];
             let mut placeholder = None;
-            for command in paint.commands() {
+            for command in incular::rendering::expand_pictures(paint.commands()) {
                 match command {
                     PaintCommand::PushTransform { transform } => {
                         transforms.push(transforms.last().unwrap().then(*transform))

@@ -786,6 +786,7 @@ pub(crate) fn text_field(
 ) -> Widget {
     let entered = commit.clone();
     let editor = EditableText::new(input.clone())
+        .center_single_line_vertically(true)
         .placeholder(placeholder)
         .placeholder_color(muted_color())
         .size(Size::new(0.0, 30.0))

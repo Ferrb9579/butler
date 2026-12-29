@@ -222,6 +222,7 @@ impl Editor {
             Place::Sidebar => (white_color(), input_ring_color(), title_ink_color(), 4.0),
         };
         let input = EditableText::new(self.input.clone())
+            .center_single_line_vertically(true)
             .size(Size::new(0.0, 20.0))
             .content_padding(EdgeInsets::symmetric(padding, 0.0))
             .style(

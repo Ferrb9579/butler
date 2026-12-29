@@ -204,7 +204,7 @@ mod tests {
         let mut transforms = vec![AffineTransform::IDENTITY];
         let mut saw_tile = false;
         let mut saw_text = false;
-        for command in list.commands() {
+        for command in incular::rendering::expand_pictures(list.commands()) {
             match command {
                 PaintCommand::RRect { rrect, .. } => {
                     saw_tile |= *rrect

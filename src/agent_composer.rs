@@ -887,6 +887,7 @@ fn model_list(
     }
     let edited = menus.clone();
     let field = EditableText::new(menus.search.clone())
+        .center_single_line_vertically(true)
         .placeholder("Search models...")
         .placeholder_color(muted_color())
         .on_changed(move |_| edited.typed())

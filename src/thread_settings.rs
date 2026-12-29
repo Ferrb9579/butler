@@ -181,6 +181,7 @@ pub fn view(settings: ProjectBase, compact: bool) -> Widget {
                 GestureDetector::new(
                     Widget::from(
                         EditableText::new(settings.field.clone())
+                            .center_single_line_vertically(true)
                             .placeholder("~/")
                             .placeholder_color(muted_color())
                             .read_only(settings.profile.is_none())

@@ -1543,7 +1543,7 @@ mod tests {
                     .unwrap();
                 let mut removed = Vec::new();
                 let mut added = Vec::new();
-                for command in display.commands() {
+                for command in incular::rendering::expand_pictures(display.commands()) {
                     let (rect, color) = match command {
                         PaintCommand::Rect { rect, color } => (*rect, *color),
                         PaintCommand::RRect {
@@ -1624,7 +1624,7 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let mut visible = [Vec::<f32>::new(), Vec::new()];
-                for command in display.commands() {
+                for command in incular::rendering::expand_pictures(display.commands()) {
                     let (rect, color) = match command {
                         PaintCommand::Rect { rect, color } => (*rect, *color),
                         PaintCommand::RRect {

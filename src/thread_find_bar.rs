@@ -48,6 +48,7 @@ pub fn view(
     let escape_keys = controller.clone();
     let input = Widget::from(
         EditableText::new(controller)
+            .center_single_line_vertically(true)
             .size(Size::new(0.0, 26.0))
             .content_padding(EdgeInsets::from_ltrb(9.0, 0.0, 6.0, 0.0))
             .placeholder(FIELD)
