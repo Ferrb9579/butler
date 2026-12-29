@@ -3,10 +3,12 @@
 //! Pinned T3 UsagePage.tsx, UsageProviderChart.tsx and UsageLimits.tsx.
 
 use crate::{
+    account_settings::entry_box,
     diff_panel::Lookup,
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
     preferences::Preferences,
     provider_programs::ProviderPrograms,
+    pull_requests_page::{field, plain, problem_line},
     settings_icons::{icon, provider_brand},
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
@@ -17,7 +19,7 @@ use butler::{
     profile::Provider,
     usage::{Bucket, Metric, Period, Places, Share, Summary, Tokens, Usage, short_count},
     usage_limits::{self, Limits, LimitsError, Pace, Window},
-    usage_prices::{Cost, Prices, dollars},
+    usage_prices::{Cost, OwnPrice, Prices, dollars},
 };
 use incular::widgets::internal::ExplicitSemantics;
 use incular::{prelude::*, runtime::BuildContext};
@@ -35,8 +37,34 @@ pub struct UsagePage {
     /// Changes when a list should be read again: the limits, the records.
     revision: (Signal<u64>, Signal<u64>),
     by_day: Signal<bool>,
+    own: OwnPrices,
     limits: Lookup<((), u64), Asked>,
     read: Lookup<((), u64), Vec<(Period, Summary)>>,
+}
+
+/// The boxes for a price of the user's own.
+#[derive(Clone)]
+struct OwnPrices {
+    model: TextEditingController,
+    input: TextEditingController,
+    output: TextEditingController,
+    cached: TextEditingController,
+    writes: TextEditingController,
+    wrong: Signal<bool>,
+}
+
+impl Default for OwnPrices {
+    fn default() -> Self {
+        let input = TextEditingController::new;
+        Self {
+            model: input(),
+            input: input(),
+            output: input(),
+            cached: input(),
+            writes: input(),
+            wrong: Signal::new(false),
+        }
+    }
 }
 
 /// When the agents were asked, and what each said.
@@ -158,6 +186,7 @@ impl UsagePage {
             preferences,
             revision: (Signal::new(0), Signal::new(0)),
             by_day: Signal::new(false),
+            own: OwnPrices::default(),
             limits: Lookup::default(),
             read: Lookup::default(),
         }
@@ -220,6 +249,7 @@ impl UsagePage {
     fn records(&self, cx: &BuildContext) -> Option<Rc<Vec<(Period, Summary)>>> {
         let places = self.places.clone().and(&self.programs.accounts());
         let shelf = self.shelf.clone();
+        let own = self.preferences.get().model_prices.clone();
         self.read
             .latest(cx, Some(((), self.revision.1.get())), move || {
                 let usage = Usage::read(&places);
@@ -236,7 +266,7 @@ impl UsagePage {
                 if let Some(Ok(newer)) = shelf.renewed(&online::PRICES, eager) {
                     prices = table(Some(newer)).or(prices);
                 }
-                let prices = prices.unwrap_or_default();
+                let prices = prices.unwrap_or_default().with_own(&own);
                 let now = jiff::Timestamp::now();
                 let zone = jiff::tz::TimeZone::system();
                 Some(
@@ -301,11 +331,18 @@ impl UsagePage {
                     .find(|(of, _)| *of == period)
                     .map(|(_, summary)| summary.clone())
             });
+            let own = (metric == Metric::Cost).then(|| self.own_prices());
             let by_day = self.by_day.clone();
             let daily = by_day.get();
             Rc::new(move |width| match &summary {
                 None => small("Reading the agents' records…"),
-                Some(summary) => overview(summary, period, metric, width, daily, &by_day),
+                Some(summary) => {
+                    let shown = overview(summary, period, metric, width, daily, &by_day);
+                    match &own {
+                        Some(own) => column(vec![shown, own.clone()], 32.0),
+                        None => shown,
+                    }
+                }
             })
         };
         let body = LayoutBuilder::new(move |_, room| {
@@ -330,6 +367,104 @@ impl UsagePage {
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
+    }
+
+    /// Prices for models that the list does not have, or has wrong.
+    fn own_prices(&self) -> Widget {
+        let mut parts = vec![
+            heading("Your own prices"),
+            small("Dollars for a million tokens. They come before the listed prices."),
+        ];
+        for (model, price) in &self.preferences.get().model_prices {
+            let mut words = format!(
+                "{} in · {} out",
+                dollars(price.input),
+                dollars(price.output)
+            );
+            if let Some(cached) = price.cached {
+                words += &format!(" · {} cached", dollars(cached));
+            }
+            if let Some(writes) = price.writes {
+                words += &format!(" · {} cache writes", dollars(writes));
+            }
+            let (page, gone) = (self.clone(), model.clone());
+            parts.push(row(
+                vec![
+                    say(model, 14.0, FontWeight::W400, ink_color()),
+                    Expanded::new(small(&words)).into(),
+                    Button::with_child(
+                        format!("Remove the price of {model}"),
+                        icon("trash-2", 14.0, muted_color()),
+                    )
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(28.0, 28.0))
+                            .padding(EdgeInsets::ZERO),
+                    )
+                    .on_click(move || {
+                        page.preferences.update(|settings| {
+                            settings.model_prices.remove(&gone);
+                        });
+                        page.refresh();
+                    })
+                    .into(),
+                ],
+                12.0,
+            ));
+        }
+        let own = &self.own;
+        parts.push(row(
+            vec![
+                Expanded::new(field(&own.model, "Model id", "Model id", 28.0, None)).into(),
+                entry_box(&own.input, "Input price", "Input", 80.0),
+                entry_box(&own.output, "Output price", "Output", 80.0),
+                entry_box(&own.cached, "Cached input price", "Cached", 80.0),
+                entry_box(&own.writes, "Cache write price", "Writes", 80.0),
+                {
+                    let page = self.clone();
+                    Button::new("Set price")
+                        .style(plain())
+                        .on_click(move || page.set_price())
+                        .into()
+                },
+            ],
+            8.0,
+        ));
+        if own.wrong.get() {
+            parts.push(problem_line(
+                "Enter a model id, and its input and output prices as numbers.",
+            ));
+        }
+        column(parts, 10.0)
+    }
+
+    fn set_price(&self) {
+        let own = &self.own;
+        let model = own.model.text().trim().to_owned();
+        let price = OwnPrice::typed(
+            &own.input.text(),
+            &own.output.text(),
+            &own.cached.text(),
+            &own.writes.text(),
+        )
+        .filter(|_| !model.is_empty());
+        own.wrong.set(price.is_none());
+        if let Some(price) = price {
+            self.preferences.update(|settings| {
+                settings.model_prices.insert(model.clone(), price);
+            });
+            for input in [
+                &own.model,
+                &own.input,
+                &own.output,
+                &own.cached,
+                &own.writes,
+            ] {
+                input.clear();
+            }
+            self.refresh();
+        }
     }
 
     /// A row of choices that is remembered in the settings.

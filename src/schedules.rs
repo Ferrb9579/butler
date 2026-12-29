@@ -199,6 +199,34 @@ impl Schedules {
         self.change(|tasks| tasks.push(task))
     }
 
+    /// Its model and permissions stay as they were.
+    pub fn replace(
+        &mut self,
+        id: Uuid,
+        title: &str,
+        prompt: &str,
+        project: Option<PathBuf>,
+        schedule: Schedule,
+        now: &Zoned,
+    ) -> Result<(), ScheduleError> {
+        let (title, prompt) = (title.trim(), prompt.trim());
+        if title.is_empty() || prompt.is_empty() {
+            return Err(ScheduleError::Words);
+        }
+        let next = schedule.next(now).ok_or(ScheduleError::Past)?;
+        self.edit(id, |task| {
+            title.clone_into(&mut task.title);
+            prompt.clone_into(&mut task.prompt);
+            task.project = project;
+            // The same times keep a run that is already waiting.
+            if task.schedule != schedule || !task.enabled {
+                task.schedule = schedule;
+                task.next = Some(next);
+                task.enabled = true;
+            }
+        })
+    }
+
     pub fn remove(&mut self, id: Uuid) -> Result<(), ScheduleError> {
         self.change(|tasks| tasks.retain(|task| task.id != id))
     }
@@ -361,6 +389,20 @@ mod tests {
             ["every", "once"]
         );
         let id = later.tasks[1].id;
+        let (options, waiting) = (later.tasks[1].options.clone(), later.tasks[1].next);
+        let same = later.tasks[1].schedule.clone();
+        let now = at("2026-12-29T15:02");
+        later
+            .replace(id, "Often", "Do more", None, same, &now)
+            .unwrap();
+        assert_eq!(later.tasks[1].next, waiting, "the same times stay");
+        let hourly = Schedule::every("60").unwrap();
+        later
+            .replace(id, "Often", "Do more", None, hourly, &now)
+            .unwrap();
+        let task = &later.tasks[1];
+        assert_eq!((task.title.as_str(), &task.options), ("Often", &options));
+        assert_eq!(task.next, Some(at("2026-12-29T16:02").timestamp()));
         later.enable(id, false, &start).unwrap();
         assert!(!later.has_due(at("2027-12-29T15:00").timestamp()) || later.tasks[0].enabled);
         later.remove(id).unwrap();

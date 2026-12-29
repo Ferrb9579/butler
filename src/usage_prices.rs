@@ -2,9 +2,12 @@
 //! Pinned T3 usagePricing.ts.
 
 use crate::usage::Tokens;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::HashMap, ops::AddAssign};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::AddAssign,
+};
 
 /// Dollars for each token.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +90,50 @@ impl AddAssign for Cost {
     }
 }
 
+/// Dollars for a million tokens, as the user wrote them. The cache costs what
+/// new input does unless it has a price of its own.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnPrice {
+    #[serde(rename = "inputCostPerMillionTokens")]
+    pub input: f64,
+    #[serde(rename = "outputCostPerMillionTokens")]
+    pub output: f64,
+    #[serde(
+        rename = "cacheReadCostPerMillionTokens",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cached: Option<f64>,
+    #[serde(
+        rename = "cacheWriteCostPerMillionTokens",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub writes: Option<f64>,
+}
+
+impl OwnPrice {
+    /// From what was typed; none if a needed price is missing or not one.
+    pub fn typed(input: &str, output: &str, cached: &str, writes: &str) -> Option<Self> {
+        let read = |text: &str| {
+            let text = text.trim().trim_start_matches('$');
+            let price = text.parse::<f64>().ok()?;
+            (price.is_finite() && price >= 0.0).then_some(price)
+        };
+        let optional = |text: &str| match text.trim() {
+            "" => Some(None),
+            text => read(text).map(Some),
+        };
+        Some(Self {
+            input: read(input)?,
+            output: read(output)?,
+            cached: optional(cached)?,
+            writes: optional(writes)?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Prices(HashMap<String, Rate>);
 
@@ -153,6 +200,32 @@ impl Prices {
                 .filter_map(|(alias, (rate, _))| Some((alias, rate?))),
         );
         Ok(Self(table))
+    }
+
+    /// The user's own prices come before the listed ones.
+    #[must_use]
+    pub fn with_own(mut self, own: &BTreeMap<String, OwnPrice>) -> Self {
+        const MILLION: f64 = 1_000_000.0;
+        for (model, price) in own {
+            let writes = price.writes.unwrap_or(price.input);
+            let standard = Rates {
+                input: price.input,
+                output: price.output,
+                cached: price.cached.unwrap_or(price.input),
+                writes,
+                long_writes: writes,
+            };
+            let base = Speeds {
+                standard: standard.times(1.0 / MILLION),
+                fast: None,
+            };
+            let rate = Rate {
+                base,
+                tiers: Vec::new(),
+            };
+            self.0.insert(key(model), rate);
+        }
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -330,6 +403,30 @@ pub fn dollars(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_price_of_ones_own_beats_the_table() {
+        assert_eq!(OwnPrice::typed("1", "", "", ""), None);
+        assert_eq!(OwnPrice::typed("-1", "2", "", ""), None);
+        let own = OwnPrice::typed("$2", "10", "0.5", " ").unwrap();
+        let prices = Prices::default().with_own(&BTreeMap::from([("My-Model".into(), own)]));
+        let request = Request {
+            tokens: Tokens {
+                uncached: 1_000_000,
+                cached: 2_000_000,
+                cache_writes: 1_000_000,
+                output: 100_000,
+                ..Tokens::default()
+            },
+            ..Request::default()
+        };
+        let cost = prices.cost("my-model", &request);
+        assert!(
+            (cost.total - (2.0 + 1.0 + 2.0 + 1.0)).abs() < 1e-9,
+            "{cost:?}"
+        );
+        assert_eq!(cost.unpriced, 0);
+    }
 
     const TABLE: &str = r#"{
  "sample_spec": {"input_cost_per_token": "a number"},

@@ -258,6 +258,8 @@ pub struct Settings {
     pub terminal_font_size: u8,
     /// Percent, from 50 to 200.
     pub contrast: u8,
+    /// Prices that the user gave a model, by its id.
+    pub model_prices: BTreeMap<String, crate::usage_prices::OwnPrice>,
     pub usage_metric: crate::usage::Metric,
     pub usage_period: crate::usage::Period,
     pub prompt_font_size: u8,
@@ -327,6 +329,7 @@ impl Default for Settings {
             terminal_font: String::new(),
             terminal_font_size: 12,
             contrast: 100,
+            model_prices: BTreeMap::new(),
             usage_metric: crate::usage::Metric::default(),
             usage_period: crate::usage::Period::default(),
             prompt_font_size: 14,

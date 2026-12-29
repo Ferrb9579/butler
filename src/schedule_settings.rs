@@ -41,6 +41,8 @@ struct Inner {
     ticking: Cell<bool>,
     problem: Signal<Option<String>>,
     deleting: Signal<Option<Uuid>>,
+    /// The task that the form changes, instead of adding one.
+    editing: Signal<Option<Uuid>>,
     title: TextEditingController,
     prompt: TextEditingController,
     time: TextEditingController,
@@ -78,6 +80,7 @@ impl ScheduledTasks {
             ticking: Cell::new(false),
             problem: Signal::new(problem),
             deleting: Signal::new(None),
+            editing: Signal::new(None),
             title: typed(""),
             prompt: typed(""),
             time: typed("09:00"),
@@ -176,19 +179,44 @@ impl ScheduledTasks {
         };
         let options = form.chat.draft_options();
         let added = self.change(|all| {
-            all.add(
-                &form.title.text(),
-                &form.prompt.text(),
-                form.project.get(),
-                schedule?,
-                options,
-                &Zoned::now(),
-            )
+            let (title, prompt) = (form.title.text(), form.prompt.text());
+            let (project, now) = (form.project.get(), Zoned::now());
+            match form.editing.get() {
+                Some(id) => all.replace(id, &title, &prompt, project, schedule?, &now),
+                None => all.add(&title, &prompt, project, schedule?, options, &now),
+            }
         });
         if added.is_some() {
+            form.editing.set(None);
             form.title.clear();
             form.prompt.clear();
         }
+    }
+
+    /// Puts the task in the form.
+    fn edit(&self, task: &Task) {
+        let form = &self.0;
+        form.title.set_text(task.title.clone());
+        form.prompt.set_text(task.prompt.clone());
+        form.project.set(task.project.clone());
+        match &task.schedule {
+            Schedule::Every { minutes } => {
+                form.kind.set(Kind::Every);
+                form.minutes.set_text(minutes.to_string());
+            }
+            Schedule::Daily { hour, minute, days } => {
+                form.kind.set(Kind::Daily);
+                form.time.set_text(format!("{hour:02}:{minute:02}"));
+                form.days.set(days.iter().copied().collect());
+            }
+            Schedule::Once { at } => {
+                let at = at.to_zoned(TimeZone::system());
+                form.kind.set(Kind::Once);
+                form.date.set_text(at.strftime("%Y-%m-%d").to_string());
+                form.time.set_text(at.strftime("%H:%M").to_string());
+            }
+        }
+        form.editing.set(Some(task.id));
     }
 
     pub fn view(&self) -> Widget {
@@ -233,6 +261,7 @@ impl ScheduledTasks {
         let sure = self.0.deleting.get() == Some(id);
         let (remove, now) = (self.clone(), self.clone());
         let chosen = task.clone();
+        let (edit, edited) = (self.clone(), task.clone());
         let mut parts = vec![
             Row::new([
                 Widget::from(Expanded::new(say(
@@ -260,6 +289,13 @@ impl ScheduledTasks {
                 .style(plain())
                 .on_click(move || now.start(&chosen))
                 .into(),
+            Button::with_child(
+                format!("Edit {}", task.title),
+                say("Edit", 13.0, FontWeight::W500, ink_color()),
+            )
+            .style(plain())
+            .on_click(move || edit.edit(&edited))
+            .into(),
             Button::new(if sure { "Delete this task" } else { "Delete" })
                 .style(plain())
                 .on_click(move || {
@@ -278,6 +314,7 @@ impl ScheduledTasks {
     fn form(&self) -> Widget {
         let form = &self.0;
         let kind = form.kind.get();
+        let editing = form.editing.get();
         let kinds = [
             ("On days", Kind::Daily),
             ("Repeating", Kind::Every),
@@ -290,7 +327,16 @@ impl ScheduledTasks {
             })
         });
         let mut parts = vec![
-            say("New scheduled task", 14.0, FontWeight::W500, ink_color()),
+            say(
+                if editing.is_some() {
+                    "Edit scheduled task"
+                } else {
+                    "New scheduled task"
+                },
+                14.0,
+                FontWeight::W500,
+                ink_color(),
+            ),
             field(&form.title, "Task name", "Name", 32.0, None),
             field(
                 &form.prompt,
@@ -348,21 +394,47 @@ impl ScheduledTasks {
                 })
             });
         parts.push(row_of(names.collect()));
-        let options = form.chat.draft_options();
+        let options =
+            all_options(&form.all.get(), editing).unwrap_or_else(|| form.chat.draft_options());
         let model = butler::agent::catalog::find(&options.model)
             .map_or(options.model.model.clone(), |model| model.name.to_owned());
-        parts.push(prose(&format!(
-            "It runs with {model} and the permissions now chosen in the message box."
-        )));
+        parts.push(prose(&if editing.is_some() {
+            format!("It keeps running with {model} and the permissions it was made with.")
+        } else {
+            format!("It runs with {model} and the permissions now chosen in the message box.")
+        }));
         let page = self.clone();
-        parts.push(row_of(vec![
-            Button::new("Add scheduled task")
-                .style(plain())
-                .on_click(move || page.add())
-                .into(),
-        ]));
+        let mut buttons = vec![
+            Button::new(if editing.is_some() {
+                "Save scheduled task"
+            } else {
+                "Add scheduled task"
+            })
+            .style(plain())
+            .on_click(move || page.add())
+            .into(),
+        ];
+        if editing.is_some() {
+            let page = self.clone();
+            buttons.push(
+                Button::new("Cancel")
+                    .style(plain())
+                    .on_click(move || {
+                        page.0.editing.set(None);
+                        page.0.title.clear();
+                        page.0.prompt.clear();
+                    })
+                    .into(),
+            );
+        }
+        parts.push(row_of(buttons));
         boxed(parts)
     }
+}
+
+fn all_options(all: &Schedules, id: Option<Uuid>) -> Option<butler::agent::TurnOptions> {
+    let task = all.tasks.iter().find(|task| Some(task.id) == id)?;
+    Some(task.options.clone())
 }
 
 fn toggle(label: &str, on: bool, press: impl Fn() + 'static) -> Widget {

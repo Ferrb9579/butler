@@ -892,6 +892,24 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"l
     window.wait_for("Usage breakdown: Day");
     window.act(|sim| sim.click("Cost").unwrap());
     window.wait_for("$0.00");
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(700.0, 500.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 3000.0)).unwrap();
+        sim.click("Set price").unwrap();
+    });
+    window.wait_for("Enter a model id, and its input and output prices as numbers.");
+    for (field, text) in [("Model id", "my-model"), ("Input price", "2"), ("Output price", "10")] {
+        window.act(move |sim| {
+            sim.focus(field).unwrap();
+            sim.type_text(text).unwrap();
+        });
+    }
+    window.act(|sim| sim.click("Set price").unwrap());
+    window.wait_for("$2.00 in · $10.00 out");
+    window.act(|sim| sim.click("Remove the price of my-model").unwrap());
+    window.wait("the price is gone", |labels| {
+        !labels.iter().any(|label| label.contains("my-model"))
+    });
     window.act(|sim| sim.click("7 days").unwrap());
     window.wait_for("Usage period: 7 days");
     window.act(|sim| sim.click("Back to threads").unwrap());
@@ -1183,7 +1201,18 @@ fn a_scheduled_task_is_added_and_starts_a_thread() {
     window.act(|sim| sim.click("Repeating").unwrap());
     window.wait_for("Minutes between runs");
     window.act(|sim| sim.click("Add scheduled task").unwrap());
-    window.wait_for("Nightly");
+    window.wait_for("Edit Nightly");
+    window.act(|sim| sim.click("Edit Nightly").unwrap());
+    window.wait_for("Save scheduled task");
+    window.act(|sim| {
+        sim.focus("Task name").unwrap();
+        sim.type_text("Tidy ").unwrap();
+    });
+    window.act(|sim| sim.click("Save scheduled task").unwrap());
+    window.wait("the new name", |labels| {
+        labels.iter().any(|label| label.contains("Edit ") && label.contains("Tidy"))
+    });
+    window.wait_for("Add scheduled task");
     let used = window._folder.0.join("used");
     let runs = || {
         fs::read_to_string(&used).map_or(0, |used| used.matches("Tidy the notes").count())

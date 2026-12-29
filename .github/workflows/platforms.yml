@@ -1,0 +1,36 @@
+name: macOS and Windows
+
+# Butler is made on Linux. This says whether it also builds elsewhere, and
+# runs the tests that need no window.
+on:
+  push:
+    paths:
+      - .github/workflows/platforms.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: cargo build --locked --bins 2>&1 | tail -n 400
+      - name: Test the parts without a window
+        shell: bash
+        run: cargo test --locked --lib 2>&1 | tail -n 400
+      - name: Test the window
+        shell: bash
+        run: cargo test --locked --bins 2>&1 | tail -n 400
