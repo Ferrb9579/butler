@@ -6,13 +6,21 @@ use butler::{
     threads::{Conversation, Workspace},
 };
 use incular::prelude::Signal;
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct OpenCheckout {
     selected: Signal<Option<Conversation>>,
     project: Signal<Option<LocalProject>>,
+    /// The name that the next thread of each project will get, so that panels
+    /// opened before the first message stay with it.
+    unsent: Rc<RefCell<HashMap<PathBuf, Uuid>>>,
 }
 
 impl OpenCheckout {
@@ -23,6 +31,7 @@ impl OpenCheckout {
         Self {
             selected: selected.clone(),
             project: project.clone(),
+            unsent: Rc::default(),
         }
     }
 
@@ -38,9 +47,45 @@ impl OpenCheckout {
         }
     }
 
-    /// The open thread and the folder it works in.
+    /// The thread on screen, started or not, and the folder it works in.
     pub fn thread(&self) -> Option<(Uuid, PathBuf)> {
-        Some((self.selected.get()?.id, self.root()?))
+        let root = self.root()?;
+        let id = self
+            .selected
+            .get()
+            .map_or_else(|| self.unsent(&root), |turn| turn.id);
+        Some((id, root))
+    }
+
+    fn unsent(&self, project: &Path) -> Uuid {
+        *self
+            .unsent
+            .borrow_mut()
+            .entry(project.to_owned())
+            .or_insert_with(Uuid::new_v4)
+    }
+
+    /// The thread on screen as the panels need it.
+    pub fn conversation(&self) -> Option<Conversation> {
+        let (id, root) = self.thread()?;
+        self.selected.get().or_else(|| {
+            Some(Conversation {
+                id,
+                workspace: Workspace::Local(root),
+                prompt: String::new(),
+                reply: String::new(),
+                follow_ups: Vec::new(),
+                worktree: None,
+            })
+        })
+    }
+
+    /// The name for a thread that starts now. The project's next one gets
+    /// another.
+    pub fn start(&self, project: Option<&Path>) -> Uuid {
+        project
+            .and_then(|project| self.unsent.borrow_mut().remove(project))
+            .unwrap_or_else(Uuid::new_v4)
     }
 
     /// An action prepared for a thread still applies to what is on screen.

@@ -454,16 +454,16 @@ impl Chat {
         self.changed();
     }
 
-    /// Save a new conversation and start its first turn.
+    /// Save a new conversation under this name and start its first turn.
     pub fn begin(
         &self,
+        id: Uuid,
         project: Option<PathBuf>,
         worktree: Option<PathBuf>,
         text: &str,
         images: Vec<PathBuf>,
     ) -> io::Result<Conversation> {
         let state = self.0.state.as_ref().ok_or_else(no_profile)?;
-        let id = Uuid::new_v4();
         let workspace = match project {
             Some(root) => Workspace::Local(root),
             None => {

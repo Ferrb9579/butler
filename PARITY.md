@@ -27,7 +27,7 @@ is a stand-in too. No signed-in account has been used.
 | Agent chats | Claude Code, Codex and Cursor sessions: streaming, stop, resume after a restart, steering or queueing a follow-up, approvals with feedback, questions, tool activity, tasks, errors | Pair, Test |
 | Messages | Markdown with colored code, times, copy, edit an earlier message, fork from a reply, quote, open files a reply names | Pair (reply, tools, code), Test |
 | Message box | `/` commands, `$` skills, `@` files, pictures, model, effort and permission choices, plan mode, drafts per thread | Pair, Test |
-| Threads | Every project's threads in one list, search, rename, pin, settle (also after some days), snooze, archive, back and forward, short titles | Pair, Test |
+| Threads | Files, diffs and terminals beside a thread, also before its first message; every project's threads in one list, search, rename, pin, settle (also after some days), snooze, archive, back and forward, short titles | Pair, Test |
 | Projects | Open, create, clone, rename, remove; scripts from the details card or `t3.json`, one of them on each new worktree | Test, Looked |
 | Worktrees and branches | Threads in their own worktree, branch switch and create, unused ones deleted | Test |
 | Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
@@ -47,34 +47,32 @@ Ranked by how soon someone who knows T3 Code would notice.
 1. **Never tried with a signed-in agent.** Real Claude Code, Codex and Cursor
    turns, and `gh` against real repositories, still need one run each on a
    computer that is signed in.
-2. **Panels on a thread that has not started.** Files, diffs and the terminal
-   open only once the first message is sent.
-3. **Browser panel.** No built-in browser, dev-server preview or ports list, and
+2. **Browser panel.** No built-in browser, dev-server preview or ports list, and
    no browser tools for the agent. Script preview addresses are missing with it.
-4. **Voice input.** The Voice page is only a label.
-5. **Appearance.** No font, font size, custom theme, theme import or sidebar
+3. **Voice input.** The Voice page is only a label.
+4. **Appearance.** No font, font size, custom theme, theme import or sidebar
    grouping settings, and no other interface language.
-6. **Model list.** T3 Code refreshes its list online. Butler shows a bundled list,
+5. **Model list.** T3 Code refreshes its list online. Butler shows a bundled list,
    what the agent reports and ids typed in Providers.
-7. **Pull requests page.** No line comments, reviewer or label editing, checkout,
+6. **Pull requests page.** No line comments, reviewer or label editing, checkout,
    stacks or sort menu. Files show one below another, not in their own tab.
-8. **Usage page.** No cost, and no plan limits.
-9. **Several accounts per provider** and environment variables per provider.
-10. **Other machines.** No remote, SSH or WSL environments, sharing, phone
+7. **Usage page.** No cost, and no plan limits.
+8. **Several accounts per provider** and environment variables per provider.
+9. **Other machines.** No remote, SSH or WSL environments, sharing, phone
     pairing or guests. Their settings pages are labels.
-11. **Scheduled tasks, SnapShots, Devices, Secrets, Integrations, Labs and
+10. **Scheduled tasks, SnapShots, Devices, Secrets, Integrations, Labs and
     Maintenance.** Labels or absent.
-12. **Smaller ones.** Snooze to a chosen time, settling when a pull request is
+11. **Smaller ones.** Snooze to a chosen time, settling when a pull request is
     merged, shortcuts and settling roles for scripts, issue trackers other than
     GitHub, pull requests on GitLab and other hosts, an archive confirmation setting, native
     folder picker ([IG-012](INCULAR-GAPS.md)), Commits menu on hover.
-13. **macOS and Windows.** Only Linux X11 has been run. The Git, terminal and
+12. **macOS and Windows.** Only Linux X11 has been run. The Git, terminal and
     file parts are not built for Windows.
 
 ## Where to go on
 
-Start with 1, because it can turn up faults that no stand-in shows. Then 2 and
-5: both are local work that needs nothing new from Incular.
+Start with 1, because it can turn up faults that no stand-in shows. Then 4,
+which is local work that needs nothing new from Incular.
 
 Source mappings are in [docs/t3-source-parity.md](docs/t3-source-parity.md),
 dated work in [status-report.md](status-report.md), and framework limits in

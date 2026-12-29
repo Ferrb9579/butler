@@ -1668,7 +1668,15 @@ impl Files {
     ) -> Option<Widget> {
         let scope = (root.to_owned(), thread);
         let bounds = Bounds::panel(viewport, sidebar);
-        let ordinary = bounds.choose(self.widths.get().get_panel(root, thread));
+        let ordinary = {
+            let widths = self.widths.get();
+            // The width last chosen in this project is where the next thread starts.
+            bounds.choose(
+                widths
+                    .get_panel(root, thread)
+                    .or_else(|| widths.get_panel(root, None)),
+            )
+        };
         let ordinary = self.panel_resize.width(&scope, ordinary, bounds);
         let maximized = presentation
             .as_ref()
@@ -1705,6 +1713,7 @@ impl Files {
                 bounds,
                 move |(root, thread), width| {
                     let mut sizes = saved.widths.get();
+                    sizes.set_panel(root.clone(), None, width);
                     sizes.set_panel(root, thread, width);
                     saved.save_widths(sizes);
                 },

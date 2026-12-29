@@ -891,3 +891,47 @@ esac
     );
     crate::provider_programs::TEST_TOOLS.set(None);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn panels_opened_before_the_first_message_stay_with_the_thread() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        r##"read open
+read turn
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"On it."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+read forever
+"##,
+    );
+    let root = window._folder.0.join("work");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("notes.txt"), "kept open").unwrap();
+    LocalProjects::new(&window.state).open(&root).unwrap();
+    window.reopen();
+    window.act(|sim| {
+        sim.key_down(Code::ControlLeft).unwrap();
+        sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP).unwrap();
+        sim.key_up(Code::ControlLeft).unwrap();
+        sim.type_text("notes").unwrap();
+    });
+    window.wait_for("Open file: notes.txt");
+    window.act(|sim| sim.press(Code::Enter).unwrap());
+    window.wait_for("Edit file: notes.txt");
+    window.act(|sim| sim.click("Toggle terminal drawer").unwrap());
+    window.wait_for("Terminal drawer input");
+    window.act(|sim| {
+        sim.focus("Message New thread").unwrap();
+        sim.type_text("go").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("On it.");
+    let labels = window.labels();
+    assert!(has(&labels, "Edit file: notes.txt"), "{labels:?}");
+    assert!(has(&labels, "Terminal drawer input"), "{labels:?}");
+    // The project's next thread starts without them.
+    window.act(|sim| sim.click("New thread").unwrap());
+    window.wait("an empty new thread", |labels| {
+        has(labels, "Message New thread") && !has(labels, "Edit file: notes.txt")
+    });
+}

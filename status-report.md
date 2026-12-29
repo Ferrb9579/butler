@@ -1057,6 +1057,7 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - Butler now runs Claude Code, Codex and Cursor sessions itself (`src/agent/`), with streaming, stop, resume, approvals, questions, plan mode, follow-ups, editing an earlier message, forking and quoting. CI plays one conversation in the released T3 Code app and in Butler with the same stand-in agent.
 - Added commit, push, pull, pull request and publish from the details card, branches, worktrees, project scripts, the Pull requests, Issues and Usage pages, dark mode, and the General, Appearance, Chat, Diffs, Threads, Projects, Source control and Worktrees settings.
 - Code in chats, diffs, pull requests and files has T3 Code's colors. [IG-014](INCULAR-GAPS.md) no longer blocks the file editor.
+- Files, diffs and terminals open on a thread that has not started, and stay with it once it does.
 - Fixed line numbers in wrapped diffs, which showed only their first digit from line 10 on.
-- `cargo test --locked`: 305 library and 343 application tests passed. Agent chat runs [52407436174](https://github.com/Ferrb9579/butler/actions/runs/52407436174) and Native startup runs [52406557915](https://github.com/Ferrb9579/butler/actions/runs/52406557915) succeeded on earlier commits of this day.
+- `cargo test --locked`: 305 library and 344 application tests passed. Agent chat runs [52407436174](https://github.com/Ferrb9579/butler/actions/runs/52407436174) and Native startup runs [52406557915](https://github.com/Ferrb9579/butler/actions/runs/52406557915) succeeded on earlier commits of this day.
 - Not checked: any signed-in agent or GitHub account, macOS, Windows. [PARITY.md](PARITY.md) ranks what still differs.

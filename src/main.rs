@@ -564,7 +564,10 @@ fn application_with_services(
                         root,
                     });
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if let Some(target) = &commit_target {
+            if let Some(target) = commit_target
+                .as_ref()
+                .filter(|_| selected_thread.get().is_some())
+            {
                 right_persistence.record(
                     right_panel_layout::Scope {
                         root: target.root.clone(),
@@ -660,6 +663,7 @@ fn application_with_services(
                             let hydrate = hydrate_right_panel.clone();
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let worktrees = worktree_choice.clone();
+                            let naming = open_checkout.clone();
                             // Once the worktree exists, the thread begins in it.
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let start_apart = {
@@ -669,6 +673,7 @@ fn application_with_services(
                                 let (selected, hydrate) = (selected.clone(), hydrate.clone());
                                 let (project, active) = (root.clone(), active_project.clone());
                                 let actions = action_controls.clone();
+                                let naming = naming.clone();
                                 Rc::new(
                                     move |made: Result<butler::worktrees::Worktree, String>,
                                           text: &str,
@@ -676,6 +681,7 @@ fn application_with_services(
                                         let kept = images.clone();
                                         let begun = made.and_then(|made| {
                                             chat.begin(
+                                                naming.start(project.as_deref()),
                                                 project.clone(),
                                                 Some(made.path),
                                                 text,
@@ -777,7 +783,13 @@ fn application_with_services(
                                 }
                                 let sent = match &current {
                                     Some(turn) => chat.send(turn, text, images, opposite),
-                                    None => chat.begin(root.clone(), None, text, images),
+                                    None => chat.begin(
+                                        naming.start(root.as_deref()),
+                                        root.clone(),
+                                        None,
+                                        text,
+                                        images,
+                                    ),
                                 };
                                 match sent {
                                     Ok(turn) => {
@@ -924,6 +936,9 @@ fn application_with_services(
                     (viewport.height - workspace::HEADER_HEIGHT).max(0.0),
                     jump.is_some(),
                 );
+                let place = open_checkout.thread();
+                let place = place.as_ref().map(|(id, root)| (*id, root.as_path()));
+                let panel_thread = place.map(|(id, _)| id);
                 let presentation = details_visibility
                     .present(details_target.map(|(thread, _)| (thread, details_mode)));
                 let details_open =
@@ -1058,7 +1073,7 @@ fn application_with_services(
                         .as_ref()
                         .filter(|_| details_open)
                         .map(|project| project.root.as_path()),
-                    local_thread.map(|(thread, root)| right_panel_layout::Scope {
+                    place.map(|(thread, root)| right_panel_layout::Scope {
                         root: root.to_owned(),
                         thread,
                     }),
@@ -1093,7 +1108,7 @@ fn application_with_services(
                 // The pinned T3 keyboard command is scoped to the active
                 // thread, not to whether the Details pane is currently shown.
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                shell_keys.set_diff_toggle(local_thread.and_then(|(thread, root)| {
+                shell_keys.set_diff_toggle(place.and_then(|(thread, root)| {
                     if checkout_root.as_deref() != Some(root) {
                         return None;
                     }
@@ -1227,7 +1242,7 @@ fn application_with_services(
                             files.panel_shell(
                                 root,
                                 &row.title(),
-                                current.as_ref().map(|turn| turn.id),
+                                panel_thread,
                                 viewport.width,
                                 show_sidebar,
                                 saved_input.clone(),
@@ -1241,7 +1256,7 @@ fn application_with_services(
                     use std::os::unix::ffi::OsStrExt;
                     let registered = checkout_root.clone();
                     let open_root = registered.clone();
-                    let open_thread = current.as_ref().map(|turn| turn.id);
+                    let open_thread = panel_thread;
                     let open_files = files.clone();
                     let close_review = diff_panel.clone();
                     let open_path = Rc::new(move |path: &[u8]| {
@@ -1264,12 +1279,12 @@ fn application_with_services(
                     let width = (viewport.width * 0.42).clamp(360.0, 560.0);
                     let mixed_title = registered
                         .as_ref()
-                        .zip(current.as_ref())
-                        .and_then(|(root, thread)| files.mixed_review_title(root, thread.id));
+                        .zip(panel_thread)
+                        .and_then(|(root, thread)| files.mixed_review_title(root, thread));
                     diff_panel
                         .widget_with_tabs(
                             cx,
-                            current.as_ref(),
+                            open_checkout.conversation().as_ref(),
                             registered.as_deref(),
                             right_control
                                 .as_ref()
@@ -1419,9 +1434,8 @@ fn application_with_services(
                 }));
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_close(checkout_root.clone().map(|expected_root| {
-                    let current_thread = current.as_ref().map(|turn| turn.id);
+                    let current_thread = panel_thread;
                     let open_checkout = open_checkout.clone();
-                    let selected = selected_thread.clone();
                     let review = diff_panel.clone();
                     let file_views = files.clone();
                     let layout = right_layout.clone();
@@ -1430,31 +1444,31 @@ fn application_with_services(
                         if open_checkout.root().as_ref() != Some(&expected_root) {
                             return false;
                         }
-                        let selection = selected.get();
-                        if selection.as_ref().map(|turn| turn.id) != current_thread {
+                        let selection = open_checkout.thread().map(|(id, _)| id);
+                        if selection != current_thread {
                             return false;
                         }
-                        if let Some(turn) = &selection
+                        if let Some(thread) = selection
                             && layout.hidden(&right_panel_layout::Scope {
                                 root: expected_root.clone(),
-                                thread: turn.id,
+                                thread,
                             })
                         {
                             return false;
                         }
-                        if let Some(turn) = selection {
+                        if let Some(thread) = selection {
                             if close_terminal.request_close_active_tab(&right_panel_layout::Scope {
                                 root: expected_root.clone(),
-                                thread: turn.id,
+                                thread,
                             }) {
                                 return true;
                             }
-                            match review.mixed_tab_in(turn.id, &expected_root) {
+                            match review.mixed_tab_in(thread, &expected_root) {
                                 Some(true) => {
-                                    return file_views.close_mixed_diff(&expected_root, turn.id);
+                                    return file_views.close_mixed_diff(&expected_root, thread);
                                 }
                                 Some(false) => {}
-                                None if review.close_for(turn.id, &expected_root) => return true,
+                                None if review.close_for(thread, &expected_root) => return true,
                                 None => {}
                             }
                         }
@@ -1870,7 +1884,7 @@ fn application_with_services(
                     move || menus.model.is_open()
                 });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let panel_toggles = if local_thread.is_some() {
+                let panel_toggles = if place.is_some() {
                     let (drawer, panel) = (shell_keys.clone(), shell_keys.clone());
                     vec![
                         workspace::PanelToggle {
@@ -2090,7 +2104,7 @@ fn application_with_services(
             let active_name = active_project.get().map(|project| project.title());
             let active_root = active_project.get().map(|project| project.root.clone());
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let file_thread = selected_thread.get().map(|turn| turn.id);
+            let file_thread = open_checkout.thread().map(|(id, _)| id);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let begin_files = {
                 let state = files.clone();
@@ -5627,6 +5641,9 @@ mod ui_tests {
                         chord(KeyboardKey::Character("d".into()), Code::KeyD);
                     }
                 };
+                // A thread that has not started has its own diff panel.
+                trigger();
+                sim.focus("Close diff").unwrap();
                 trigger();
                 assert!(sim.focus("Close diff").is_err());
                 sim.click("Open thread: Review shortcut fixture").unwrap();
