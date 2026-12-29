@@ -101,27 +101,46 @@ impl Undo {
             } else {
                 "Ctrl+Z to undo"
             };
-            Row::new([
-                Widget::from(Expanded::new(
-                    Text::new(summary)
-                        .style(style.clone())
-                        .soft_wrap(false)
-                        .max_lines(Some(1))
-                        .overflow(TextOverflow::Clip),
-                )),
-                Button::with_child("Undo archive", Text::new(label).style(style).into())
-                    .style(
-                        ButtonStyle::new()
-                            .variant(ButtonVariant::Ghost)
-                            .background(sidebar_color())
-                            .height(24.0)
-                            .padding(EdgeInsets::ZERO),
-                    )
-                    .on_click(move || activate())
-                    .into(),
-            ])
-            .spacing(4.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
+            let wide = |text: &str| {
+                let mut line = incular::text::TextPainter::with_span(
+                    TextSpan::new(text).style(style.clone()),
+                    TextDirection::Ltr,
+                );
+                line.layout(0.0, f32::INFINITY)
+                    .and_then(|()| line.width())
+                    .unwrap_or(f32::INFINITY)
+            };
+            let both = wide(&summary) + 4.0 + wide(label);
+            LayoutBuilder::new(move |_, bounds| {
+                let activate = activate.clone();
+                let undo = Button::with_child(
+                    "Undo archive",
+                    Text::new(label).style(style.clone()).into(),
+                )
+                .style(
+                    ButtonStyle::new()
+                        .variant(ButtonVariant::Ghost)
+                        .background(sidebar_color())
+                        .height(24.0)
+                        .padding(EdgeInsets::ZERO),
+                )
+                .on_click(move || activate());
+                let mut row = vec![Widget::from(Spacer::new())];
+                // Beside the undo button it is shown whole or not at all.
+                if bounds.max_width() >= both {
+                    row.push(
+                        Text::new(&summary)
+                            .style(style.clone())
+                            .soft_wrap(false)
+                            .into(),
+                    );
+                }
+                row.push(undo.into());
+                Row::new(row)
+                    .spacing(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                    .into()
+            })
             .into()
         })
     }

@@ -28,16 +28,16 @@ is a stand-in too. No signed-in account has been used.
 | Messages | Markdown with colored code, times, copy, edit an earlier message, fork from a reply, quote, open files a reply names | Pair (reply, tools, code), Test |
 | Message box | `/` commands, `$` skills, `@` files, pictures, model, effort and permission choices, plan mode, drafts per thread, prompts stashed for later, what is left of the plan (`/usage-limits`) | Pair, Test |
 | Threads | Files, diffs and terminals beside a thread, also before its first message; every project's threads in one list, search, rename, pin, settle (also after some days or when its pull request merges), snooze (also to a typed time), mark unread, new title, copy, archive or delete with an optional question, back and forward, short titles | Pair, Test |
-| Projects | Open, create, clone, rename, remove; scripts from the details card or `t3.json`, one of them on each new worktree, others when a thread settles, each with its own shortcut; an agent can wait for the first, and a script's address opens once it answers | Test, Looked |
+| Projects | Open, create, clone from an address or `owner/repo`, rename, remove; scripts from the details card or `t3.json`, one of them on each new worktree, others when a thread settles, each with its own shortcut; an agent can wait for the first, and a script's address opens once it answers | Test, Looked |
 | Worktrees and branches | Threads in their own worktree, branch switch and create, unused ones deleted | Test |
 | Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
 | Diffs | Uncommitted, branch and commit views, split or stacked, wrap, whitespace, find, more context, word marks, colored code | Pair, Test |
 | Pull requests and issues | List with search, filters and sorting, detail with checks, changed lines and conversation; comments on lines with replies and resolving; labels and reviewers; stacks, merged or rebased as one; saved searches; merge now or when ready, close, reopen, draft, review, comment, check out; start a thread from either | Test, Looked |
-| Files | Tree, tabs, colored editor that saves by itself, Markdown preview, pictures, content search | Pair, Test |
+| Files | Tree, tabs, colored editor that saves by itself, Markdown preview (a file with web links or colored code is laid out like a reply; its tasks can be checked), pictures, content search | Pair, Test |
 | Terminals | Tabs, splits, drawer, scrollback, copy and paste | Test |
 | Usage | What is left of each plan; tokens and their cost by day, provider and model, from the agents' own local records, a public price list and prices of your own | Test, Looked |
 | Palettes and shortcuts | Commands, files, threads and messages; shortcuts can be changed | Test |
-| Settings | General, Appearance, Chat, Diffs, Keybindings, Providers with several accounts and environment variables each, Threads, Scheduled tasks (on days, repeating or once, in new threads or one), Projects, Source control, Worktrees, About, Archive | Test, Looked |
+| Settings | General, Appearance, Chat, Diffs, Keybindings, Providers with several accounts and environment variables each, Threads, Scheduled tasks (on days, repeating or once, in new threads or one), Projects, Source control, Worktrees, About, Archive; a search over all of them | Test, Looked |
 | Look | Light and dark, T3 Code's fonts, icons, code and diff colors; T3 Code's six themes, theme files, VS Code theme files, themes found on Open VSX, new ones from two colors, and each color edited | Pair (light), Looked (dark) |
 
 ## What is still different
@@ -61,7 +61,8 @@ Ranked by how soon someone who knows T3 Code would notice.
 8. **Other machines.** No remote, SSH or WSL environments, sharing, phone
    pairing or guests. Their settings pages are labels.
 9. **SnapShots, Devices, Secrets, Integrations, Labs and Maintenance.** Labels
-   or absent.
+   or absent. On the Providers page, `Add provider` and the two boxes
+   that choose a project and a machine are labels too.
 10. **Smaller ones.** Scheduled tasks cannot be started by a webhook. Pi, fx,
     Muse, Antigravity and other agents of T3 Code's registry cannot be added, and
     the limits and usage of Cursor, Grok, OpenCode and Kiro are not read. Shortcuts for

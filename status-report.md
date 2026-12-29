@@ -1077,3 +1077,16 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - Found by macOS: a thread's branch kept its first name on screen until the thread was opened again. It is looked up again now.
 - `open-vsx.org` could not be reached from the computer this was written on, so the search for themes has only met a stand-in.
 - Not checked: any signed-in agent or GitHub account, or a Mac or Windows window by eye.
+
+## 2026-12-29 (IST), evening: a look at every page
+
+Every page was opened in the real window at twice its size, with sample projects and stand-in agents and `gh`, light and dark, and with two themes. Tests did not show these; each is fixed:
+
+- Terminal: the space bar did nothing, colored words painted on a wrong line, an open terminal drew a frame 30 times a second for good, its width fell to one column behind a maximized panel, and "Terminal exited." was white on white.
+- Markdown files with a colored code block, a web link or a slash had no preview. They are laid out like a reply now.
+- Settings: the search was only a label, Escape did not close them, a menu opened out of place after switching pages, and Providers opened on the third agent.
+- Add project: its search, Escape and pressing outside did nothing, and the GitHub row was off.
+- Welcome: the buttons beside the agents were painted on. It now says which agents are installed, and which Butler does not have.
+- Hints were white words without a box over their own button; files of one name in a reply looked the same; the Git menu was see-through; file tabs touched the top of the window; the note after archiving was cut off.
+
+Seen and left: under the Ember theme, brackets and dots in code are hard to read, because code keeps the plain dark colors under every dark theme.
