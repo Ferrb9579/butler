@@ -1,6 +1,7 @@
 //! Offline local project creation, based on T3 Code v0.1.11's managed folders.
 //! This module does not register a project or start a thread.
 
+use crate::RealPath;
 use icu_normalizer::DecomposingNormalizer;
 use std::{
     env,
@@ -190,7 +191,7 @@ fn prepare_parent(data_root: &Path) -> io::Result<PathBuf> {
     // canonical path, so a configured data folder cannot write into a checkout.
     let mut existing = data_root;
     loop {
-        match existing.canonicalize() {
+        match existing.real_path() {
             Ok(resolved) => {
                 reject_checkout(&resolved)?;
                 break;
@@ -202,7 +203,7 @@ fn prepare_parent(data_root: &Path) -> io::Result<PathBuf> {
         }
     }
     fs::create_dir_all(data_root)?;
-    let data_root = data_root.canonicalize()?;
+    let data_root = data_root.real_path()?;
     reject_checkout(&data_root)?;
     let projects = data_root.join("projects");
     match fs::create_dir(&projects) {
@@ -215,7 +216,7 @@ fn prepare_parent(data_root: &Path) -> io::Result<PathBuf> {
             "Butler's managed projects path is not a real directory.",
         ));
     }
-    let projects = projects.canonicalize()?;
+    let projects = projects.real_path()?;
     reject_checkout(&projects)?;
     Ok(projects)
 }
@@ -229,7 +230,7 @@ struct Claimed {
 impl Claimed {
     fn verify(&self) -> io::Result<()> {
         let metadata = fs::symlink_metadata(&self.path)?;
-        if !real_directory(&metadata) || self.path.canonicalize()? != self.path {
+        if !real_directory(&metadata) || self.path.real_path()? != self.path {
             return Err(invalid("The newly created project folder moved."));
         }
         #[cfg(unix)]
@@ -244,6 +245,7 @@ impl Claimed {
 }
 
 fn claim(projects: &Path, stem: &std::ffi::OsStr) -> io::Result<Claimed> {
+    #[cfg_attr(windows, expect(unused_mut, reason = "the rights are the folder's"))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -477,7 +479,7 @@ impl Git {
         let path = env::var_os("PATH").unwrap_or_default();
         let executable = env::split_paths(&path)
             .filter(|directory| directory.is_absolute())
-            .filter_map(|directory| directory.join(program).canonicalize().ok())
+            .filter_map(|directory| directory.join(program).real_path().ok())
             .find(|candidate| {
                 let Ok(metadata) = fs::metadata(candidate) else {
                     return false;
@@ -710,9 +712,12 @@ mod tests {
 
     impl Temp {
         fn new() -> Self {
-            let path = env::temp_dir().join(format!("butler-managed-{}", Uuid::new_v4().simple()));
+            let path = env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-managed-{}", Uuid::new_v4().simple()));
             fs::create_dir(&path).unwrap();
-            Self(path.canonicalize().unwrap())
+            Self(path.real_path().unwrap())
         }
 
         fn git(&self, user_config: &str) -> Git {

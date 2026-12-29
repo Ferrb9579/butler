@@ -7,7 +7,7 @@ use jiff::{Timestamp, ToSpan, Unit, Zoned, civil::Weekday};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::{self, Write},
     path::PathBuf,
 };
@@ -360,7 +360,7 @@ impl ThreadStore {
         file.as_file().sync_all()?;
         file.persist(self.places_file())?;
         #[cfg(unix)]
-        File::open(self.state())?.sync_all()?;
+        fs::File::open(self.state())?.sync_all()?;
         Ok(())
     }
 }

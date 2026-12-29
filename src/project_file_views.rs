@@ -1,5 +1,6 @@
 //! Local text preview foundation, following the pinned T3 WorkspaceFileSystem.
 //! A file is opened relative to the registered workspace, never the process cwd.
+use crate::folder::{Folder, Kind};
 use std::{
     io,
     path::{Component, Path},
@@ -101,19 +102,10 @@ fn subsequence_score(value: &[u16], query: &[u16]) -> Option<usize> {
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn index_local(root: &Path) -> io::Result<Index> {
-    use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
-    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
-    let dir = root_descriptor(root)?;
-    let git_entry = fs::statat(&dir, ".git", AtFlags::SYMLINK_NOFOLLOW).ok();
-    if git_entry.is_some_and(|entry| {
-        matches!(
-            FileType::from_raw_mode(entry.st_mode),
-            FileType::Directory | FileType::RegularFile
-        )
-    }) {
+    let dir = Folder::open(root)?;
+    if matches!(dir.kind(".git".as_ref()), Ok(Kind::Folder | Kind::File)) {
         let git = crate::clone_runner::local::system_git_for_local_builtins().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -123,7 +115,7 @@ pub fn index_local(root: &Path) -> io::Result<Index> {
         return git_paths(&dir, &git);
     }
     fn walk(
-        directory: &rustix::fd::OwnedFd,
+        directory: &Folder,
         path: &Path,
         depth: usize,
         seen: &mut usize,
@@ -133,37 +125,28 @@ pub fn index_local(root: &Path) -> io::Result<Index> {
             out.truncated = true;
             return Ok(());
         }
-        let dir = fs::Dir::read_from(directory)?;
-        for entry in dir {
+        for entry in directory.entries()? {
             if *seen >= INDEX_LIMIT {
                 out.truncated = true;
                 return Ok(());
             }
-            let entry = entry?;
-            let raw = entry.file_name().to_bytes();
-            if matches!(raw, b"." | b".." | b".git") {
+            let (name, kind) = entry?;
+            if name == ".git" {
                 continue;
             }
             *seen += 1;
-            let name = std::ffi::OsStr::from_bytes(raw);
             if name.to_str().is_none() {
                 continue;
             }
-            let path = path.join(name);
-            match entry.file_type() {
-                FileType::RegularFile => out.paths.push(path),
-                FileType::Directory => {
-                    let child = fs::openat(
-                        directory,
-                        name,
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    );
-                    if let Ok(child) = child {
+            let path = path.join(&name);
+            match kind {
+                Kind::File => out.paths.push(path),
+                Kind::Folder => {
+                    if let Ok(child) = directory.child(&name) {
                         walk(&child, &path, depth + 1, seen, out)?;
                     }
                 }
-                _ => {}
+                Kind::Other => {}
             }
         }
         Ok(())
@@ -177,8 +160,7 @@ pub fn index_local(root: &Path) -> io::Result<Index> {
     Ok(result)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn git_paths(directory: &rustix::fd::OwnedFd, git: &Path) -> io::Result<Index> {
+fn git_paths(directory: &Folder, git: &Path) -> io::Result<Index> {
     use crate::clone_runner::local::{anchor_process, wait_bounded};
     use std::{
         io::Read,
@@ -223,8 +205,7 @@ fn git_paths(directory: &rustix::fd::OwnedFd, git: &Path) -> io::Result<Index> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped());
-    let anchored = std::fs::File::from(rustix::io::dup(directory)?);
-    anchor_process(&mut command, &anchored)?;
+    anchor_process(&mut command, directory)?;
     let mut child = command.spawn()?;
     let stdout = child.stdout.take().expect("Git stdout piped");
     let bytes = thread::scope(|scope| {
@@ -250,7 +231,6 @@ fn git_paths(directory: &rustix::fd::OwnedFd, git: &Path) -> io::Result<Index> {
             "The project file index exceeded its size limit.",
         ));
     }
-    use rustix::fs::{self, AtFlags, FileType};
     let mut paths = std::collections::BTreeSet::new();
     let mut truncated = false;
     for raw in bytes.split(|byte| *byte == 0) {
@@ -266,13 +246,10 @@ fn git_paths(directory: &rustix::fd::OwnedFd, git: &Path) -> io::Result<Index> {
         let Some((leaf, parents)) = parts.split_last() else {
             continue;
         };
-        let Ok(parent) = descend(rustix::io::dup(directory)?, parents.iter().copied()) else {
-            continue;
-        };
-        let Ok(metadata) = fs::statat(&parent, *leaf, AtFlags::SYMLINK_NOFOLLOW) else {
-            continue;
-        };
-        if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
+        let plain = directory
+            .descend(parents.iter().copied())
+            .and_then(|parent| parent.kind(leaf));
+        if !matches!(plain, Ok(Kind::File)) {
             continue;
         }
         if paths.len() == INDEX_LIMIT {
@@ -287,57 +264,21 @@ fn git_paths(directory: &rustix::fd::OwnedFd, git: &Path) -> io::Result<Index> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn descend<'a>(
-    mut directory: rustix::fd::OwnedFd,
-    parts: impl IntoIterator<Item = &'a std::ffi::OsStr>,
-) -> io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{self, Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    for name in parts {
-        directory = fs::openat(&directory, name, flags, Mode::empty())?;
-    }
-    Ok(directory)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn root_descriptor(root: &Path) -> io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{self, Mode, OFlags};
-    let tail = root.strip_prefix("/").map_err(|_| invalid_path())?;
-    let anchor = normal_parts(tail)?;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    descend(fs::open("/", flags, Mode::empty())?, anchor)
-}
-
 /// Check a saved view against the registered project without reading its
 /// contents or following a symlink. Actual preview reads recheck the path.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn saved_view_exists(root: &Path, relative: &Path, folder: bool) -> bool {
-    use rustix::fs::{self, AtFlags, FileType};
     if folder && relative.as_os_str().is_empty() {
-        return root_descriptor(root).is_ok();
+        return Folder::open(root).is_ok();
     }
-    let Ok((directory, leaf)) = anchored_target(root, relative) else {
-        return false;
-    };
-    let Ok(metadata) = fs::statat(&directory, leaf, AtFlags::SYMLINK_NOFOLLOW) else {
-        return false;
-    };
-    let expected = if folder {
-        FileType::Directory
-    } else {
-        FileType::RegularFile
-    };
-    FileType::from_raw_mode(metadata.st_mode) == expected
+    let expected = if folder { Kind::Folder } else { Kind::File };
+    anchored_target(root, relative)
+        .and_then(|(directory, leaf)| directory.kind(leaf))
+        .is_ok_and(|kind| kind == expected)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std::fs::File, u64)> {
-    use rustix::fs::{self, Mode, OFlags};
     let (directory, leaf) = anchored_target(root, relative)?;
-    // NOFOLLOW protects the leaf; NONBLOCK avoids hanging if it is now a pipe.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let file = std::fs::File::from(fs::openat(&directory, leaf, flags, Mode::empty())?);
+    let file = directory.read(leaf)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(invalid_path());
@@ -345,7 +286,6 @@ pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std
     Ok((file, metadata.len()))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
     use std::io::Read;
     let (file, byte_length) = open_regular_file(root, relative)?;
@@ -383,17 +323,10 @@ pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
 
 /// Reads a selected static image through the same workspace descriptor chain.
 pub fn read_image_bytes(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
-    use rustix::fs::{self, Mode, OFlags};
     use std::io::Read;
     const MAX: usize = 16 * 1024 * 1024;
-    let (directory, leaf) = anchored_target(root, relative)?;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let file = std::fs::File::from(fs::openat(&directory, leaf, flags, Mode::empty())?);
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(invalid_path());
-    }
-    if metadata.len() > MAX as u64 {
+    let (file, length) = open_regular_file(root, relative)?;
+    if length > MAX as u64 {
         return Err(io::Error::other("Image exceeds the preview size limit."));
     }
     let mut bytes = Vec::new();
@@ -407,23 +340,21 @@ pub fn read_image_bytes(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
 pub(crate) fn anchored_target<'a>(
     root: &Path,
     relative: &'a Path,
-) -> io::Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr)> {
+) -> io::Result<(Folder, &'a std::ffi::OsStr)> {
     let relative = normal_parts(relative)?;
     let (leaf, ancestors) = relative.split_last().ok_or_else(invalid_path)?;
-    let directory = descend(root_descriptor(root)?, ancestors.iter().copied())?;
+    let directory = Folder::open(root)?.descend(ancestors.iter().copied())?;
     Ok((directory, *leaf))
 }
 
 /// One direct child of a known workspace directory. Paths are relative to
 /// the registered root so explorer actions can reuse the safe file opener.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerEntry {
     pub path: std::path::PathBuf,
     pub directory: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerChildren {
     pub entries: Vec<ExplorerEntry>,
@@ -432,23 +363,17 @@ pub struct ExplorerChildren {
 
 /// Lists one level on demand. The File Explorer may show ignored entries
 /// even though the command palette excludes them from project search.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<ExplorerChildren> {
-    use rustix::fs::{self, AtFlags, FileType};
-    use std::os::unix::ffi::OsStrExt;
-    let root = root_descriptor(root)?;
-    let fd = if let Some(folder) = folder {
-        descend(root, normal_parts(folder)?)?
-    } else {
-        root
-    };
+    let mut opened = Folder::open(root)?;
+    if let Some(folder) = folder {
+        opened = opened.descend(normal_parts(folder)?)?;
+    }
     let mut entries = Vec::new();
     let mut scanned = 0;
     let mut truncated = false;
-    for entry in fs::Dir::read_from(&fd)? {
-        let entry = entry?;
-        let raw = entry.file_name().to_bytes();
-        if matches!(raw, b"." | b".." | b".git") {
+    for entry in opened.entries()? {
+        let (name, kind) = entry?;
+        if name == ".git" {
             continue;
         }
         if scanned == INDEX_LIMIT {
@@ -456,26 +381,12 @@ pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<Explo
             break;
         }
         scanned += 1;
-        let name = std::ffi::OsStr::from_bytes(raw);
-        if name.to_str().is_none() {
+        if name.to_str().is_none() || kind == Kind::Other {
             continue;
         }
-        let kind = match entry.file_type() {
-            FileType::Unknown => {
-                let Ok(stat) = fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
-                    continue;
-                };
-                FileType::from_raw_mode(stat.st_mode)
-            }
-            kind => kind,
-        };
-        if !matches!(kind, FileType::Directory | FileType::RegularFile) {
-            continue;
-        }
-        let path = folder.unwrap_or_else(|| Path::new("")).join(name);
         entries.push(ExplorerEntry {
-            path,
-            directory: kind == FileType::Directory,
+            path: folder.unwrap_or_else(|| Path::new("")).join(name),
+            directory: kind == Kind::Folder,
         });
     }
     entries.sort_by_cached_key(|entry| {
@@ -493,7 +404,6 @@ pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<Explo
     Ok(ExplorerChildren { entries, truncated })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub struct OpenExplorerTree {
     pub folders: Vec<(std::path::PathBuf, ExplorerChildren)>,
     pub truncated: bool,
@@ -502,13 +412,11 @@ pub struct OpenExplorerTree {
 /// Expand visible indexed descendant directories in one bounded worker.
 /// Git-ignored trees remain available through manual folder opens; they
 /// are not recursively traversed merely because the user expanded all.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn expand_explorer_tree(root: &Path) -> io::Result<OpenExplorerTree> {
     let index = index_local(root)?;
     Ok(expand_indexed_explorer_tree(root, &index))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn expand_indexed_explorer_tree(root: &Path, index: &Index) -> OpenExplorerTree {
     let mut directories = std::collections::BTreeSet::new();
     for path in &index.paths {
@@ -591,7 +499,6 @@ impl ContentOptions {
 
 /// Search the file itself, not the 1 MiB preview response. T3's workspace
 /// search is independent of its editable preview limit too.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn search_contents(
     root: &Path,
     index: &Index,
@@ -691,7 +598,6 @@ pub fn search_contents(
     result
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct SearchLine {
     bytes: u64,
@@ -700,7 +606,6 @@ struct SearchLine {
     binary: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_search_line(
     reader: &mut impl std::io::BufRead,
     line: &mut Vec<u8>,
@@ -761,10 +666,13 @@ fn clipped_excerpt(text: &str, start: usize, end: usize) -> (String, usize, usiz
     )
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+    use crate::RealPath;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{fs, path::PathBuf};
     struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -775,7 +683,10 @@ mod tests {
     #[test]
     fn content_options_find_real_lines_with_exact_nonmutating_coordinates() {
         let f = Fixture(
-            std::env::temp_dir().join(format!("butler-content-search-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-content-search-{}", uuid::Uuid::new_v4())),
         );
         let root = f.0.join("root");
         fs::create_dir_all(&root).unwrap();
@@ -785,7 +696,7 @@ mossier ground
 moss patch
 not a result";
         fs::write(&fixture, original).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.real_path().unwrap();
         let index = index_local(&root).unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let options = ContentOptions {
@@ -832,10 +743,13 @@ not a result";
     fn content_search_streams_past_preview_without_making_large_files_editable() {
         use std::{io::Write, sync::atomic::AtomicBool};
         let fixture = Fixture(
-            std::env::temp_dir().join(format!("butler-stream-search-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-stream-search-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir_all(&fixture.0).unwrap();
-        let root = fixture.0.canonicalize().unwrap();
+        let root = fixture.0.real_path().unwrap();
         let entry = root.join("long.txt");
         let old_line = format!("{}\n", "A".repeat(127));
         let deep_text = "Obsidian needle beyond the preview boundary";
@@ -877,10 +791,13 @@ not a result";
     fn content_search_skips_a_huge_line_without_turning_its_partial_prefix_into_a_match() {
         use std::{io::Write, sync::atomic::AtomicBool};
         let fixture = Fixture(
-            std::env::temp_dir().join(format!("butler-long-line-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-long-line-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir_all(&fixture.0).unwrap();
-        let root = fixture.0.canonicalize().unwrap();
+        let root = fixture.0.real_path().unwrap();
         let mut file = fs::File::create(root.join("long-line.txt")).unwrap();
         let chunk = [b'x'; 8192];
         for _ in 0..512 {
@@ -901,10 +818,14 @@ not a result";
         assert_eq!(out.rows[0].excerpt, "next complete line");
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_index_excludes_git_ignores_and_matches_names_with_the_source_subsequence() {
         let f = Fixture(
-            std::env::temp_dir().join(format!("butler-file-index-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-file-index-{}", uuid::Uuid::new_v4())),
         );
         let root = f.0.join("project");
         fs::create_dir_all(root.join("src")).unwrap();
@@ -920,7 +841,7 @@ not a result";
         .unwrap();
         fs::write(f.0.join("outside"), "Not in this project.").unwrap();
         symlink(f.0.join("outside"), root.join("escape-link")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.real_path().unwrap();
         let plain = index_local(&root).unwrap();
         assert!(plain.paths.contains(&PathBuf::from("build/noise.txt")));
         assert!(!plain.paths.contains(&PathBuf::from("escape-link")));
@@ -933,7 +854,7 @@ not a result";
             .status()
             .unwrap();
         assert!(status.success());
-        let index = git_paths(&root_descriptor(&root).unwrap(), git).unwrap();
+        let index = git_paths(&Folder::open(&root).unwrap(), git).unwrap();
         assert!(index.paths.contains(&PathBuf::from("README.md")));
         assert!(!index.paths.iter().any(|path| path.starts_with("build")
             || path.starts_with(".git")
@@ -963,10 +884,15 @@ not a result";
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn explorer_reads_direct_children_in_order_without_following_links() {
-        let fixture =
-            Fixture(std::env::temp_dir().join(format!("butler-explorer-{}", uuid::Uuid::new_v4())));
+        let fixture = Fixture(
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-explorer-{}", uuid::Uuid::new_v4())),
+        );
         fs::create_dir_all(fixture.0.join("root/src/deeper")).unwrap();
         fs::create_dir_all(fixture.0.join("root/empty")).unwrap();
         fs::create_dir_all(fixture.0.join("root/.git")).unwrap();
@@ -974,7 +900,7 @@ not a result";
         fs::write(fixture.0.join("root/A.txt"), "first").unwrap();
         fs::write(fixture.0.join("root/src/visible.rs"), "child").unwrap();
         fs::write(fixture.0.join("outside.txt"), "outside").unwrap();
-        let root = fixture.0.join("root").canonicalize().unwrap();
+        let root = fixture.0.join("root").real_path().unwrap();
         symlink(&fixture.0, root.join("parent-link")).unwrap();
         let roots = explorer_children(&root, None).unwrap();
         let found = roots
@@ -1012,16 +938,20 @@ not a result";
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn preview_stays_within_the_registered_descriptor_tree_and_preserves_utf8() {
         let f = Fixture(
-            std::env::temp_dir().join(format!("butler-file-preview-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-file-preview-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir_all(f.0.join("root/src")).unwrap();
         fs::write(f.0.join("outside"), b"Must not be read").unwrap();
         fs::write(f.0.join("root/src/main.rs"), "\u{feff}let glyph = '🌱';\n").unwrap();
         fs::write(f.0.join("root/raw"), [0, 0xff]).unwrap();
-        let root = f.0.join("root").canonicalize().unwrap();
+        let root = f.0.join("root").real_path().unwrap();
         symlink(f.0.join("outside"), root.join("outside-link")).unwrap();
         symlink(&f.0, root.join("dir-link")).unwrap();
         let preview = read_text(&root, Path::new("src/main.rs")).unwrap();

@@ -1,7 +1,8 @@
 //! Registry for opening existing local folders without modifying them.
 
+use crate::RealPath;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -207,7 +208,7 @@ impl LocalProjects {
                 "Enter an absolute folder path.",
             ));
         }
-        let canonical = input.canonicalize()?;
+        let canonical = input.real_path()?;
         // Windows canonicalization emits verbatim paths; keep those intact on disk.
         if !fs::metadata(&canonical)?.is_dir() {
             return Err(io::Error::new(
@@ -265,7 +266,7 @@ impl LocalProjects {
             drop(file);
             fs::rename(&temporary, self.state.join("local-projects"))?;
             #[cfg(unix)]
-            File::open(&self.state)?.sync_all()?;
+            fs::File::open(&self.state)?.sync_all()?;
             Ok(())
         })();
         if result.is_err() {
@@ -285,6 +286,8 @@ mod tests {
             let folder = loop {
                 let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
                 let p = std::env::temp_dir()
+                    .real_path()
+                    .unwrap()
                     .join(format!("butler-open-local-{}-{id}", std::process::id()));
                 match fs::create_dir(&p) {
                     Ok(()) => break p,
@@ -317,7 +320,7 @@ mod tests {
                 .map(LocalProject::title)
                 .collect::<Vec<_>>()
         };
-        let one = temp.0.join("one").canonicalize().unwrap();
+        let one = temp.0.join("one").real_path().unwrap();
         assert_eq!(projects.rename(&one, " First ").unwrap().title(), "First");
         assert_eq!(titles(), ["two", "First"]);
         assert!(projects.rename(&one, "  ").is_err());
@@ -343,7 +346,7 @@ mod tests {
             .join("Created")
             .join("Nested");
         let project = store.add_folder(&lexical, true).unwrap();
-        assert_eq!(project.root, destination.canonicalize().unwrap());
+        assert_eq!(project.root, destination.real_path().unwrap());
         assert!(!tmp.0.join("Do not create").exists());
         assert_eq!(store.list().unwrap(), [project.clone()]);
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -383,7 +386,7 @@ mod tests {
         fs::create_dir(&slug).unwrap();
         fs::create_dir(&legacy).unwrap();
         fs::create_dir(&state).unwrap();
-        let legacy = legacy.canonicalize().unwrap();
+        let legacy = legacy.real_path().unwrap();
         fs::write(
             state.join("local-projects"),
             format!("{}\n", legacy.display()),
@@ -412,7 +415,7 @@ mod tests {
         let a = store.open(&first).unwrap();
         let b = store.open(&second).unwrap();
         assert_eq!(b.title(), "contains spaces");
-        assert_eq!(b.root, second.canonicalize().unwrap());
+        assert_eq!(b.root, second.real_path().unwrap());
         assert_eq!(
             LocalProjects::new(&state).list().unwrap(),
             [b.clone(), a.clone()]
@@ -477,7 +480,7 @@ impl FolderListing {
     }
 
     fn read_inner(path: &Path, include_dot_entries: bool) -> io::Result<Self> {
-        let directory = path.canonicalize()?;
+        let directory = path.real_path()?;
         let mut children = fs::read_dir(&directory)?
             .filter_map(Result::ok)
             .filter_map(|entry| {
@@ -503,8 +506,10 @@ mod list_tests {
 
     #[test]
     fn lists_visible_directories_in_case_insensitive_order() {
-        let path =
-            std::env::temp_dir().join(format!("butler-folder-list-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-folder-list-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
         let result = (|| {
             for name in ["Zoo", ".hidden", "alpha"] {

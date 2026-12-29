@@ -1,5 +1,6 @@
 //! Durable conversation records. The workspace binding is validated on reopen.
 
+use crate::RealPath;
 use crate::{places::Place, scratch::ScratchWorkspaces};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -766,7 +767,7 @@ impl ThreadStore {
                 }),
             Workspace::Local(project) => {
                 let path = turn.worktree.as_ref().unwrap_or(project);
-                if path.canonicalize()? != *path || !path.is_dir() {
+                if path.real_path()? != *path || !path.is_dir() {
                     Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Project directory has changed.",
@@ -825,7 +826,10 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("butler-threads-{}", Uuid::new_v4()));
+            let path = std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-threads-{}", Uuid::new_v4()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -1061,7 +1065,10 @@ mod tests {
     #[test]
     fn recent_threads_honor_opening_and_writing_then_exclude_hidden_workspaces() {
         use std::time::{Duration, UNIX_EPOCH};
-        let tmp = std::env::temp_dir().join(format!("butler-recent-{}", Uuid::new_v4()));
+        let tmp = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-recent-{}", Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
         let alpha = tmp.join("alpha");
         let beta = tmp.join("beta");
@@ -1157,7 +1164,7 @@ mod tests {
         let store = ThreadStore::new(tmp.0.join("profile"));
         fs::create_dir_all(store.folder()).unwrap();
         let id = Uuid::new_v4();
-        let workspace = Workspace::Local(project.canonicalize().unwrap());
+        let workspace = Workspace::Local(project.real_path().unwrap());
         let legacy = serde_json::json!([1, {
             "id": id, "workspace": workspace, "prompt": "First", "reply": "Original reply",
         }]);
@@ -1191,7 +1198,7 @@ mod tests {
         let tmp = Temp::new();
         let project = tmp.0.join("project");
         fs::create_dir(&project).unwrap();
-        let workspace = Workspace::Local(project.canonicalize().unwrap());
+        let workspace = Workspace::Local(project.real_path().unwrap());
         let store = ThreadStore::new(tmp.0.join("profile"));
         fs::create_dir_all(store.folder()).unwrap();
 
@@ -1284,7 +1291,7 @@ mod tests {
         let tmp = Temp::new();
         let project = tmp.0.join("project");
         fs::create_dir(&project).unwrap();
-        let workspace = Workspace::Local(project.canonicalize().unwrap());
+        let workspace = Workspace::Local(project.real_path().unwrap());
         let store = ThreadStore::new(tmp.0.join("profile"));
         let original = Conversation {
             id: Uuid::new_v4(),
@@ -1322,7 +1329,7 @@ mod tests {
         let store = ThreadStore::new(&state);
         let turn = Conversation {
             id: Uuid::new_v4(),
-            workspace: Workspace::Local(root.canonicalize().unwrap()),
+            workspace: Workspace::Local(root.real_path().unwrap()),
             prompt: "First".into(),
             reply: "Second".into(),
             follow_ups: vec![],

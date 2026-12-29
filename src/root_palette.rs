@@ -80,20 +80,18 @@ pub fn entries(
             "find search messages plans",
         ));
     }
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
-        actions.push(entry(
-            Action::GoToFile,
-            "Go to file",
-            "file-search",
-            "go to file open file file picker find file quick open",
-        ));
-        actions.push(entry(
-            Action::SearchContents,
-            "Search project contents",
-            "text-search",
-            "search project find in files grep content search text search",
-        ));
-    }
+    actions.push(entry(
+        Action::GoToFile,
+        "Go to file",
+        "file-search",
+        "go to file open file file picker find file quick open",
+    ));
+    actions.push(entry(
+        Action::SearchContents,
+        "Search project contents",
+        "text-search",
+        "search project find in files grep content search text search",
+    ));
     if can_add {
         actions.push(entry(
             Action::NewProject,

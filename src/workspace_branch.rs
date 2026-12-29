@@ -1,4 +1,5 @@
 //! Read branch and commit metadata for a registered worktree without changing it.
+use crate::RealPath;
 use std::path::Path;
 
 /// A bounded worktree scan does not infer a clean tree from omitted paths.
@@ -25,50 +26,32 @@ pub struct GitActionFacts {
 }
 
 pub fn git_action_facts(root: &Path) -> Option<GitActionFacts> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::action_facts(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
         )
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
-    }
 }
 
 /// Read the live index without refreshing it, probing worktree content,
 /// or executing any hooks or filter. This does not choose an index policy.
 pub fn staging_snapshot(root: &Path) -> Option<crate::git_partial_commit::StagingSnapshot> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::staging_snapshot(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
         )
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
-    }
 }
 
 /// A missing, detached, unsupported or non-UTF-8 branch has no read-only label.
 pub fn named(root: &Path) -> Option<String> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::probe(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
     }
 }
 
@@ -107,7 +90,6 @@ impl CommitDiff {
 /// Read a committed tree versus its first parent. No working files, checkout,
 /// hooks, text conversion, index update or external diff process are involved.
 pub fn commit_diff(root: &Path, oid: &str, ignore_whitespace: bool) -> Option<CommitDiff> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::probe_commit(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -115,11 +97,6 @@ pub fn commit_diff(root: &Path, oid: &str, ignore_whitespace: bool) -> Option<Co
             oid,
             ignore_whitespace,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, oid, ignore_whitespace);
-        None
     }
 }
 
@@ -142,7 +119,6 @@ pub fn commit_file_patch_with_context(
     ignore_whitespace: bool,
     expanded_context: bool,
 ) -> Option<Vec<u8>> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::file_patch_with_context(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -152,11 +128,6 @@ pub fn commit_file_patch_with_context(
             ignore_whitespace,
             expanded_context,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, diff, path, ignore_whitespace, expanded_context);
-        None
     }
 }
 
@@ -178,7 +149,6 @@ pub struct ReviewCommitList {
 /// base. The caller resolves the comparison branch separately; this command
 /// accepts only immutable object IDs, never shell input or an implicit ref.
 pub fn review_commits(root: &Path, merge_base: &str, head: &str) -> Option<ReviewCommitList> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::review_commits(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -186,11 +156,6 @@ pub fn review_commits(root: &Path, merge_base: &str, head: &str) -> Option<Revie
             merge_base,
             head,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, merge_base, head);
-        None
     }
 }
 
@@ -204,18 +169,12 @@ pub struct ReviewRange {
 /// Resolve a named review base using already-available local branches and
 /// remote-tracking refs; this never contacts a remote or updates Git config.
 pub fn review_range(root: &Path, explicit_base: Option<&str>) -> Option<ReviewRange> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::review_range(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
             explicit_base,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, explicit_base);
-        None
     }
 }
 
@@ -237,34 +196,22 @@ pub struct ComparisonRefs {
 /// Names from this checkout only. Remote rows are cached tracking refs;
 /// this function never fetches from the associated remote.
 pub fn comparison_refs(root: &Path) -> Option<ComparisonRefs> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::comparison_refs(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
         )
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
-    }
 }
 
 /// Inventory the index and untracked paths without reading file content,
 /// refreshing the index, running clean filters or entering nested projects.
 pub fn review_worktree_inventory(root: &Path) -> Option<crate::review_index::WorktreeInventory> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::review_worktree_inventory(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
             root,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
     }
 }
 
@@ -275,7 +222,6 @@ pub fn review_worktree_file(
     base_oid: &str,
     path: &[u8],
 ) -> Option<crate::review_index::FileComparison> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::review_worktree_file(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -283,11 +229,6 @@ pub fn review_worktree_file(
             base_oid,
             path,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, base_oid, path);
-        None
     }
 }
 
@@ -312,7 +253,6 @@ pub fn review_worktree_plan(
     scope: WorkingScope,
     base: Option<&str>,
 ) -> Option<WorktreeReviewPlan> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::review_worktree_plan(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -320,11 +260,6 @@ pub fn review_worktree_plan(
             scope,
             base,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, scope, base);
-        None
     }
 }
 
@@ -362,7 +297,6 @@ pub fn review_worktree_changes_with_whitespace(
     base: Option<&str>,
     ignore_whitespace: bool,
 ) -> Option<WorkingReview> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::review_worktree_changes_with_whitespace(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -371,11 +305,6 @@ pub fn review_worktree_changes_with_whitespace(
             base,
             ignore_whitespace,
         )
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (root, scope, base, ignore_whitespace);
-        None
     }
 }
 
@@ -417,7 +346,6 @@ pub fn working_review_patch_with_context(
     ignore_whitespace: bool,
     expanded_context: bool,
 ) -> Option<Vec<u8>> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         local::working_review_patch_with_context(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -430,31 +358,15 @@ pub fn working_review_patch_with_context(
             expanded_context,
         )
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (
-            root,
-            head,
-            baseline,
-            path,
-            previous,
-            ignore_whitespace,
-            expanded_context,
-        );
-        None
-    }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local {
     use super::*;
     use crate::clone_runner::local::{anchor_process, wait_bounded};
-    use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
+    use crate::folder::{Folder, Kind, git_path};
     use std::{
         ffi::{OsStr, OsString},
-        fs::File,
         io::{Read, Write},
-        os::unix::ffi::{OsStrExt, OsStringExt},
         process::{Command, Stdio},
         thread,
         time::Duration,
@@ -467,29 +379,19 @@ mod local {
     const DIFF_FILE_LIMIT: usize = 1024 * 1024;
     const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
 
-    fn worktree(git: &Path, root: &Path) -> Option<File> {
-        if !root.is_absolute() || root.canonicalize().ok()? != root {
+    fn worktree(git: &Path, root: &Path) -> Option<Folder> {
+        if !root.is_absolute() || root.real_path().ok()? != root {
             return None;
         }
-        let directory: File = fs::open(
-            root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?
-        .into();
-        let entry = fs::statat(&directory, ".git", AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        let directory = Folder::open(root).ok()?;
         // A normal worktree has a directory. Linked worktrees and submodules
         // use a Git file. Don't discover a parent repository or follow a .git
         // symlink; the built-in verifies root and interprets valid Git files.
-        if !matches!(
-            FileType::from_raw_mode(entry.st_mode),
-            FileType::Directory | FileType::RegularFile
-        ) {
+        if directory.kind(".git".as_ref()).ok()? == Kind::Other {
             return None;
         }
         let worktree = run(git, &directory, &["rev-parse", "--show-toplevel"])?;
-        if worktree.strip_suffix(b"\n")? != root.as_os_str().as_bytes() {
+        if git_path(worktree.strip_suffix(b"\n")?)? != root {
             return None;
         }
         Some(directory)
@@ -752,7 +654,7 @@ mod local {
 
     fn inventory_from_dir(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
     ) -> Option<crate::review_index::WorktreeInventory> {
         use crate::review_index::{WorktreeInventory, parse_index, parse_untracked};
         let read =
@@ -815,7 +717,7 @@ mod local {
         })
     }
 
-    fn read_head(git: &Path, directory: &File) -> Option<String> {
+    fn read_head(git: &Path, directory: &Folder) -> Option<String> {
         let head = output_line(run(
             git,
             directory,
@@ -827,7 +729,7 @@ mod local {
     // Git distinguishes a genuinely missing branch (exit 2) from an
     // unreadable ref (exit 1). Key its empty baseline by the full symref
     // so an old lazy patch can't cross even an unborn branch switch.
-    fn review_head(git: &Path, directory: &File) -> Option<String> {
+    fn review_head(git: &Path, directory: &Folder) -> Option<String> {
         if let Some(commit) = read_head(git, directory) {
             return Some(commit);
         }
@@ -847,7 +749,7 @@ mod local {
             .then(|| format!("unborn:{name}"))
     }
 
-    fn trust_executable_bit(git: &Path, directory: &File) -> Option<bool> {
+    fn trust_executable_bit(git: &Path, directory: &Folder) -> Option<bool> {
         let value = run(
             git,
             directory,
@@ -872,7 +774,7 @@ mod local {
     // conversion, nested Git, write, diff driver or pager is needed.
     fn staged_deletions(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         head: &str,
         paths: &[&OsStr],
     ) -> Option<std::collections::BTreeSet<Vec<u8>>> {
@@ -907,7 +809,7 @@ mod local {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn review_worktree_changes(
         git: &Path,
         root: &Path,
@@ -1066,7 +968,7 @@ mod local {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn working_review_patch(
         git: &Path,
         root: &Path,
@@ -1078,7 +980,7 @@ mod local {
         working_review_patch_with_whitespace(git, root, head, baseline, path, previous, false)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn working_review_patch_with_whitespace(
         git: &Path,
         root: &Path,
@@ -1240,7 +1142,7 @@ mod local {
 
     fn file_from_tree(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         root: &Path,
         path: &[u8],
         baseline: Option<&crate::review_worktree_candidates::TreeEntry>,
@@ -1250,7 +1152,6 @@ mod local {
         deleted_from_index: bool,
     ) -> Option<crate::review_index::FileComparison> {
         use crate::review_index::{FileComparison, FileVersion};
-        use std::os::unix::fs::PermissionsExt;
         literal_pathspec(path)?;
         if path
             .split(|b| *b == b'/')
@@ -1277,7 +1178,7 @@ mod local {
         } else {
             None
         };
-        let relative = Path::new(OsStr::from_bytes(path));
+        let relative = git_path(path)?;
         let working = if deleted_from_index {
             None
         } else {
@@ -1301,7 +1202,7 @@ mod local {
                     }
                     Some(FileVersion {
                         executable: override_executable
-                            .unwrap_or_else(|| after.permissions().mode() & 0o100 != 0),
+                            .unwrap_or_else(|| executable(&after, committed.as_ref())),
                         bytes,
                     })
                 }
@@ -1322,7 +1223,7 @@ mod local {
 
     fn read_attributes(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         paths: &[&[u8]],
     ) -> Option<Vec<crate::review_index::ReviewAttributes>> {
         let switches = [
@@ -1336,7 +1237,9 @@ mod local {
             "--",
         ];
         let mut args: Vec<&OsStr> = switches.into_iter().map(OsStr::new).collect();
-        args.extend(paths.iter().map(|path| OsStr::from_bytes(path)));
+        for path in paths {
+            args.push(git_path(path)?.as_os_str());
+        }
         let attr = run_with_limit(git, directory, &args, DIFF_FILE_LIMIT, TIMEOUT)?;
         crate::review_index::parse_review_attribute_batch(&attr, paths.iter().copied())
     }
@@ -1346,7 +1249,7 @@ mod local {
     /// ordinary paths that share its batch.
     fn review_blob_batch(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         oids: &[&str],
     ) -> Option<std::collections::BTreeMap<String, Vec<u8>>> {
         use std::collections::{BTreeMap, BTreeSet};
@@ -1510,7 +1413,7 @@ mod local {
         (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
     }
 
-    fn exact_ref(git: &Path, directory: &File, full: &str) -> Option<String> {
+    fn exact_ref(git: &Path, directory: &Folder, full: &str) -> Option<String> {
         if !full.starts_with("refs/heads/") && !full.starts_with("refs/remotes/") {
             return None;
         }
@@ -1522,7 +1425,7 @@ mod local {
         full_oid(&oid).then_some(oid)
     }
 
-    fn remote_or_full(git: &Path, directory: &File, name: &str) -> Option<String> {
+    fn remote_or_full(git: &Path, directory: &Folder, name: &str) -> Option<String> {
         if name.starts_with("refs/") {
             return exact_ref(git, directory, name);
         }
@@ -1532,7 +1435,7 @@ mod local {
         None
     }
 
-    fn tracked_base(git: &Path, directory: &File, branch: &str) -> Option<(String, String)> {
+    fn tracked_base(git: &Path, directory: &Folder, branch: &str) -> Option<(String, String)> {
         let rev = format!("refs/heads/{branch}@{{upstream}}");
         let full = output_line(run(
             git,
@@ -1549,7 +1452,7 @@ mod local {
         Some((short, exact_ref(git, directory, &full)?))
     }
 
-    fn remote_head(git: &Path, directory: &File, remote: &str) -> Option<String> {
+    fn remote_head(git: &Path, directory: &Folder, remote: &str) -> Option<String> {
         let prefix = format!("refs/remotes/{remote}/");
         let full = output_line(run(
             git,
@@ -1560,13 +1463,13 @@ mod local {
         full.strip_prefix(&prefix).map(str::to_owned)
     }
 
-    fn automatic_base(git: &Path, directory: &File, current: &str) -> Option<(String, String)> {
+    fn automatic_base(git: &Path, directory: &Folder, current: &str) -> Option<(String, String)> {
         comparison_base(git, directory, current, true)
     }
 
     fn comparison_base(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         current: &str,
         allow_current: bool,
     ) -> Option<(String, String)> {
@@ -1772,7 +1675,7 @@ mod local {
         })
     }
 
-    fn is_exact_commit(git: &Path, directory: &File, oid: &str) -> Option<bool> {
+    fn is_exact_commit(git: &Path, directory: &Folder, oid: &str) -> Option<bool> {
         // A branch can itself have a hex-looking name. Do not accept
         // a symbolic result when the caller selected an object ID.
         let resolved = run(
@@ -1868,6 +1771,24 @@ mod local {
         ]
     }
 
+    /// Windows does not keep this with the file, so it stays as committed.
+    fn executable(
+        file: &std::fs::Metadata,
+        committed: Option<&crate::review_index::FileVersion>,
+    ) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = committed;
+            file.permissions().mode() & 0o100 != 0
+        }
+        #[cfg(windows)]
+        {
+            let _ = file;
+            committed.is_some_and(|committed| committed.executable)
+        }
+    }
+
     fn literal_pathspec(path: &[u8]) -> Option<OsString> {
         if path.contains(&0)
             || path
@@ -1876,12 +1797,12 @@ mod local {
         {
             return None;
         }
-        Some(OsString::from_vec(
-            [b":(literal)".as_slice(), path].concat(),
-        ))
+        let mut spec = OsString::from(":(literal)");
+        spec.push(git_path(path)?);
+        Some(spec)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn file_patch(
         git: &Path,
         root: &Path,
@@ -1983,13 +1904,13 @@ mod local {
         command
     }
 
-    fn run(git: &Path, directory: &File, args: &[&str]) -> Option<Vec<u8>> {
+    fn run(git: &Path, directory: &Folder, args: &[&str]) -> Option<Vec<u8>> {
         run_with_limit(git, directory, args, MAX_OUTPUT, TIMEOUT)
     }
 
     fn run_with_limit<S: AsRef<OsStr>>(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         args: &[S],
         max_output: usize,
         timeout: Duration,
@@ -1999,7 +1920,7 @@ mod local {
 
     fn run_with_input<S: AsRef<OsStr>>(
         git: &Path,
-        directory: &File,
+        directory: &Folder,
         args: &[S],
         max_output: usize,
         timeout: Duration,
@@ -2043,7 +1964,7 @@ mod local {
         impl Fixture {
             fn new() -> Self {
                 let path = std::env::temp_dir()
-                    .canonicalize()
+                    .real_path()
                     .unwrap()
                     .join(format!("butler-branch-{}", uuid::Uuid::new_v4()));
                 fs::create_dir(&path).unwrap();

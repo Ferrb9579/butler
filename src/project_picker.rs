@@ -3,6 +3,7 @@
 use crate::root_palette::{self, RootPalette};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
+use butler::RealPath;
 use icu_normalizer::ComposingNormalizer;
 use incular::{
     gestures::GestureCallbacks,
@@ -272,7 +273,7 @@ impl LocalBrowse {
         self.error.set(None);
         let home = home
             .filter(|p| p.is_absolute())
-            .and_then(|p| p.canonicalize().ok());
+            .and_then(|p| p.real_path().ok());
         self.home.set(home.clone());
         let initial = initial_project_folder_query(configured_start, home.is_some());
         self.edited(&initial);
@@ -935,8 +936,10 @@ mod local_browse_tests {
 
     #[test]
     fn clone_browsing_keeps_a_same_named_folder_instead_of_appending_the_leaf_twice() {
-        let root =
-            std::env::temp_dir().join(format!("butler-pinned-clone-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-pinned-clone-{}", uuid::Uuid::new_v4()));
         let ordinary = root.join("Alpine");
         let same = root.join("example");
         std::fs::create_dir_all(&ordinary).unwrap();
@@ -2265,7 +2268,7 @@ pub fn overlay(
                     project_data.is_some(),
                 ),
             );
-            if project_data.is_some() && cfg!(any(target_os = "linux", target_os = "macos")) {
+            if project_data.is_some() {
                 let remote = remote.clone();
                 let git_step = step.clone();
                 rows.push(

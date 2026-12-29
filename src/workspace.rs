@@ -304,7 +304,6 @@ pub fn draft(
         Some(detail) => detail.header(header.into(), find_open),
         None => header.into(),
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measure_composer = terminal_drawer.is_some();
     let chat: Widget = Container::new()
         .color(page_color())
@@ -373,7 +372,6 @@ pub fn draft(
                             let dock = dock.filter(|_| offline.is_none());
                             let body = if let Some((input, title)) = dock {
                                 let input = input.clone();
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 let geometry = input.geometry.clone();
                                 let composer = crate::saved_composer::view(
                                     title,
@@ -382,7 +380,6 @@ pub fn draft(
                                     pane.controls.clone(),
                                     move |text| input.changed(text),
                                 );
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 let composer = if measure_composer {
                                     geometry.observe(composer)
                                 } else {

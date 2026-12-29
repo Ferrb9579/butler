@@ -186,10 +186,14 @@ fn first_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
 
     #[test]
     fn commands_and_skills_come_from_home_and_project() {
-        let root = std::env::temp_dir().join(format!("butler-commands-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-commands-{}", uuid::Uuid::new_v4()));
         let (home, project) = (root.join("home"), root.join("project"));
         for (path, text) in [
             (

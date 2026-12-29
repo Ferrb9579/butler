@@ -1,6 +1,7 @@
 //! The Open keybindings.json command uses a separate owned-editor grant.
 //! It prepares/opens exactly the primary profile file on explicit activation.
 use super::Scope;
+use butler::RealPath;
 use butler::profile::Profile;
 use incular::prelude::*;
 use std::{rc::Rc, sync::Arc};
@@ -25,7 +26,7 @@ impl OpenConfig {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn with_open(mut self, open: Open) -> Self {
         self.open = open;
         self
@@ -78,7 +79,6 @@ impl OpenConfig {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn open_local(profile: &Profile) -> Result<(), String> {
     use butler::editor_host::Host;
 
@@ -86,7 +86,7 @@ fn open_local(profile: &Profile) -> Result<(), String> {
     let directory = config_path
         .parent()
         .ok_or_else(|| "The keybindings file has no local profile.".to_owned())?
-        .canonicalize()
+        .real_path()
         .map_err(|error| error.to_string())?;
     let host = Host::local(&directory)
         .ok_or_else(|| "No editor is available for this profile.".to_owned())?;
@@ -109,9 +109,4 @@ fn open_local(profile: &Profile) -> Result<(), String> {
         let _ = profile.set_preferred_editor(editor.id);
     }
     Ok(())
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn open_local(_: &Profile) -> Result<(), String> {
-    Err("A local editor is not available for this desktop.".into())
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::RealPath;
 use crate::agent::{InteractionMode, RuntimeMode, catalog};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
@@ -9,7 +10,10 @@ struct Fake {
 
 impl Fake {
     fn new(program: &str, script: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("butler-agent-{}", uuid::Uuid::new_v4()));
+        let folder = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-agent-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&folder).unwrap();
         let path = folder.join(program);
         fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{script}")).unwrap();

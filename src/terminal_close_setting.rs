@@ -43,7 +43,6 @@ impl Preference {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn requires_confirm(&self) -> bool {
         self.enabled.get_untracked()
     }

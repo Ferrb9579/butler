@@ -399,6 +399,7 @@ pub(crate) fn load(profile: &Path) -> io::Result<Settings> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
     use crate::profile::Profile;
     use std::fs;
 
@@ -417,7 +418,10 @@ mod tests {
 
     #[test]
     fn edits_keep_other_fields_and_a_damaged_file_is_not_replaced() {
-        let folder = std::env::temp_dir().join(format!("butler-settings-{}", uuid::Uuid::new_v4()));
+        let folder = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-settings-{}", uuid::Uuid::new_v4()));
         let profile = Profile::new(&folder);
         assert_eq!(profile.settings().unwrap(), Settings::default());
         fs::create_dir_all(&folder).unwrap();

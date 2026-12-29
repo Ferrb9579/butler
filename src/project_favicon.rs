@@ -4,17 +4,13 @@
 use incular::image::ImageHandle;
 use std::path::Path;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
-    fs::File,
     io::{Cursor, Read},
     path::Component,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use rustix::fs::{self, AtFlags, CWD, FileType, Mode, OFlags};
+use butler::folder::{Folder, Kind, identity};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const CANDIDATES: &[&str] = &[
     "favicon.ico",
     "favicon.png",
@@ -31,22 +27,17 @@ const CANDIDATES: &[&str] = &[
     "assets/logo.png",
 ];
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_BYTES: usize = 512 * 1024;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_SIDE: u32 = 256;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 /// Reads and decodes the first supported favicon among T3's conventional
 /// project PNG/ICO paths, preserving source order. Accepts an absolute, already
-/// trusted local workspace root. Every path component must be nonsymlink on
-/// Linux/macOS; other platforms fail closed. Call from a worker, not a widget
+/// trusted local workspace root. No path component may be a link. Call from a worker, not a widget
 /// build. The result owns decoded straight-alpha RGBA8, not a path or URL.
 pub fn bitmap(root: &Path) -> Option<ImageHandle> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let root = open_root(root)?;
+        let root = Folder::open(root).ok()?;
         CANDIDATES.iter().find_map(|candidate| {
             let bytes = read_candidate(&root, candidate)?;
             let bitmap = if candidate.ends_with(".png") {
@@ -57,36 +48,9 @@ pub fn bitmap(root: &Path) -> Option<ImageHandle> {
             ImageHandle::from_rgba8(bitmap.width, bitmap.height, bitmap.pixels).ok()
         })
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
-    }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn dir_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn open_root(path: &Path) -> Option<File> {
-    let mut parts = path.components();
-    if parts.next()? != Component::RootDir {
-        return None;
-    }
-    let mut root = File::from(fs::openat(CWD, "/", dir_flags(), Mode::empty()).ok()?);
-    for part in parts {
-        let Component::Normal(name) = part else {
-            return None;
-        };
-        root = File::from(fs::openat(&root, name, dir_flags(), Mode::empty()).ok()?);
-    }
-    Some(root)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn read_candidate(root: &File, candidate: &str) -> Option<Vec<u8>> {
+fn read_candidate(root: &Folder, candidate: &str) -> Option<Vec<u8>> {
     let mut parts = Path::new(candidate).components().peekable();
     let mut directory = root.try_clone().ok()?;
     loop {
@@ -94,36 +58,28 @@ fn read_candidate(root: &File, candidate: &str) -> Option<Vec<u8>> {
             return None;
         };
         if parts.peek().is_some() {
-            directory = File::from(fs::openat(&directory, name, dir_flags(), Mode::empty()).ok()?);
+            directory = directory.child(name).ok()?;
             continue;
         }
-        // Check the directory entry before opening (skip FIFOs, devices, links,
-        // etc.). NONBLOCK + NOFOLLOW still apply to the atomically opened fd.
-        let before = fs::statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-        if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
-            || u64::try_from(before.st_size).ok()? > MAX_BYTES as u64
-        {
+        // Look at the name before opening it (skip pipes, devices, links and
+        // so on), and make sure that the same file was opened.
+        if directory.kind(name).ok()? != Kind::File {
             return None;
         }
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let fd = fs::openat(&directory, name, flags, Mode::empty()).ok()?;
-        let opened = fs::fstat(&fd).ok()?;
-        if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile
-            || (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
-            || u64::try_from(opened.st_size).ok()? > MAX_BYTES as u64
-        {
+        let before = directory.identity(name).ok()?;
+        let file = directory.read(name).ok()?;
+        let opened = file.metadata().ok()?;
+        if !opened.is_file() || identity(&file).ok()? != before || opened.len() > MAX_BYTES as u64 {
             return None;
         }
         let mut bytes = Vec::new();
-        File::from(fd)
-            .take(MAX_BYTES as u64 + 1)
+        file.take(MAX_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .ok()?;
         return (bytes.len() <= MAX_BYTES).then_some(bytes);
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug)]
 struct Bitmap {
     width: u32,
@@ -131,12 +87,10 @@ struct Bitmap {
     pixels: Vec<u8>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn decode_png(bytes: &[u8], expected: Option<(u32, u32)>) -> Option<Bitmap> {
     decode_png_bounded(bytes, expected, MAX_BYTES, MAX_SIDE, 1024 * 1024)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn workspace_png(root: &Path, relative: &Path) -> std::io::Result<(ImageHandle, u32, u32)> {
     let bytes = butler::project_file_views::read_image_bytes(root, relative)?;
     let bitmap = decode_png_bounded(&bytes, None, 16 * 1024 * 1024, 4096, 64 * 1024 * 1024)
@@ -146,7 +100,6 @@ pub fn workspace_png(root: &Path, relative: &Path) -> std::io::Result<(ImageHand
     Ok((handle, bitmap.width, bitmap.height))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn decode_png_bounded(
     bytes: &[u8],
     expected: Option<(u32, u32)>,
@@ -223,22 +176,18 @@ fn decode_png_bounded(
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn le16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn le32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn directory_side(value: u8) -> u32 {
     if value == 0 { 256 } else { u32::from(value) }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn decode_ico(bytes: &[u8]) -> Option<Bitmap> {
     if bytes.len() > MAX_BYTES || bytes.get(..4)? != [0, 0, 1, 0] {
         return None; // ICO only, not CUR.
@@ -283,7 +232,6 @@ fn decode_ico(bytes: &[u8]) -> Option<Bitmap> {
         })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn decode_dib(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
     const HEADER: usize = 40;
     // Small conventional BITMAPINFOHEADER only: uncompressed 24/32bpp,
@@ -339,16 +287,19 @@ fn decode_dib(bytes: &[u8], width: u32, height: u32) -> Option<Bitmap> {
     })
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs as files, os::unix::fs::symlink, path::PathBuf};
+    use butler::RealPath;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{fs as files, path::PathBuf};
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
             let root = std::env::temp_dir()
-                .canonicalize()
+                .real_path()
                 .unwrap()
                 .join(format!("butler-favicon-{}", uuid::Uuid::new_v4()));
             files::create_dir(&root).unwrap();
@@ -403,6 +354,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_links_in_file_parent_and_workspace_root() {
         let root = Fixture::new();

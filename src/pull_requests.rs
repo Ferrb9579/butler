@@ -1041,7 +1041,7 @@ pub fn list(projects: Vec<(PathBuf, String, Runner)>, shown: Shown) -> Listing {
     listing
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

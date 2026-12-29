@@ -2,14 +2,14 @@
 // in for the installed agent, so these run the real process, protocol, chat
 // state and window together.
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 struct AgentWindow {
     app: Application,
     state: PathBuf,
     _folder: Fixture,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl AgentWindow {
     fn new(provider: butler::profile::Provider, script: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
@@ -127,12 +127,12 @@ impl AgentWindow {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn has(labels: &[String], text: &str) -> bool {
     labels.iter().any(|label| label == text)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_new_thread_runs_a_real_agent_turn_with_approval_and_survives_a_restart() {
     let mut window = AgentWindow::new(
@@ -207,7 +207,7 @@ done
     window.wait_for("Use git instead");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn messages_queue_while_claude_works_and_stop_keeps_what_was_said() {
     let mut window = AgentWindow::new(
@@ -246,7 +246,7 @@ read forever
     assert_eq!(saved.follow_ups[0].reply, "Second part.");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn suggestions_insert_commands_and_files_and_pictures_reach_the_agent() {
     use butler::attachments::Attachments;
@@ -318,7 +318,7 @@ read forever
     assert!(sent.contains("image/png"), "{sent}");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn settings_pages_change_the_app_at_once_and_after_a_restart() {
     use butler::settings::{ColorScheme, SendShortcut};
@@ -371,7 +371,7 @@ fn settings_pages_change_the_app_at_once_and_after_a_restart() {
     theme::set_dark(false);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn details_commit_a_project_with_a_message_the_agent_wrote() {
     let mut window = AgentWindow::new(
@@ -383,7 +383,7 @@ echo '{"structured_output":{"subject":"Greet the reader","body":""}}'
     );
     let root = window._folder.0.join("project");
     fs::create_dir(&root).unwrap();
-    let root = root.canonicalize().unwrap();
+    let root = root.real_path().unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -444,7 +444,7 @@ echo '{"structured_output":{"subject":"Greet the reader","body":""}}'
     assert_eq!(git(&["branch", "--show-current"]), "main");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_new_thread_gets_a_short_title_unless_it_was_named_first() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
@@ -461,7 +461,7 @@ fn a_new_thread_gets_a_short_title_unless_it_was_named_first() {
     assert_eq!(store.history(&Workspace::Scratch).unwrap()[0].title, "Mine");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_new_thread_works_in_its_own_worktree_and_takes_it_along_when_deleted() {
     let mut window = AgentWindow::new(
@@ -505,7 +505,7 @@ read forever
     let workspace = Workspace::Local(root.clone());
     let id = store.history(&workspace).unwrap()[0].id;
     let tree = store.load(id).unwrap().unwrap().worktree.expect("a worktree");
-    assert!(tree.starts_with(window.state.canonicalize().unwrap().join("worktrees/work")));
+    assert!(tree.starts_with(window.state.real_path().unwrap().join("worktrees/work")));
     assert_eq!(
         fs::read_to_string(window._folder.0.join("place")).unwrap().trim(),
         tree.to_str().unwrap(),
@@ -542,7 +542,7 @@ read forever
     assert!(git(&root, &["branch"]).contains("butler/queue-shutdown-failure"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn an_earlier_message_is_edited_and_a_reply_forked_with_the_conversation_retold() {
     let mut window = AgentWindow::new(
@@ -613,7 +613,7 @@ done
     assert_eq!(store.history(&Workspace::Scratch).unwrap().len(), 2);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn project_scripts_are_imported_added_and_run_in_the_terminal_drawer() {
     use std::os::unix::fs::PermissionsExt;
@@ -755,7 +755,7 @@ read forever
     assert!(actions[0].run_on_worktree_create);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn pull_requests_are_listed_searched_and_merged_only_after_the_question() {
     use std::os::unix::fs::PermissionsExt;
@@ -876,7 +876,7 @@ esac
     crate::provider_programs::TEST_TOOLS.set(None);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn the_usage_page_opens_beside_settings_and_goes_back() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, r#"read a; read b
@@ -916,7 +916,7 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"l
     window.wait_for("Message New thread");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn settings_for_the_clock_sleep_shelves_and_commit_texts_are_kept() {
     use butler::settings::{AutoSettle, TimeFormat, WritingStyle};
@@ -947,7 +947,7 @@ fn settings_for_the_clock_sleep_shelves_and_commit_texts_are_kept() {
     assert!(!saved.keep_awake);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn an_issue_is_read_commented_on_and_becomes_a_threads_first_message() {
     use std::os::unix::fs::PermissionsExt;
@@ -1007,7 +1007,7 @@ esac
     window.wait_for("On it.");
     assert!(!tools.join("acts").exists(), "nothing was posted");
     let store = ThreadStore::new(&window.state);
-    let root = root.canonicalize().unwrap();
+    let root = root.real_path().unwrap();
     let id = store.history(&Workspace::Local(root)).unwrap()[0].id;
     assert_eq!(
         store.load(id).unwrap().unwrap().prompt,
@@ -1016,7 +1016,7 @@ esac
     crate::provider_programs::TEST_TOOLS.set(None);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn panels_opened_before_the_first_message_stay_with_the_thread() {
     let mut window = AgentWindow::new(
@@ -1060,6 +1060,7 @@ read forever
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn a_theme_file_and_fonts_are_chosen_in_settings() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
@@ -1118,7 +1119,7 @@ fn a_theme_file_and_fonts_are_chosen_in_settings() {
     typography::choose(&butler::settings::Settings::default());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_second_account_with_variables_is_added_and_used_by_a_thread() {
     let mut window = AgentWindow::new(
@@ -1180,6 +1181,7 @@ fn a_second_account_with_variables_is_added_and_used_by_a_thread() {
     assert!(used.contains("/profile/accounts/claude-") && used.trim().ends_with("|secret"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_scheduled_task_is_added_and_starts_a_thread() {
     let mut window = AgentWindow::new(
@@ -1236,6 +1238,7 @@ fn a_scheduled_task_is_added_and_starts_a_thread() {
     assert!(!after.contains("2026-01-01T00:00:00Z") && after.contains("\"last\": \"2"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_thread_is_marked_unread_kept_open_and_deleted_after_a_question() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read turn\nread forever\n");
@@ -1284,6 +1287,7 @@ fn a_thread_is_marked_unread_kept_open_and_deleted_after_a_question() {
     assert!(!labels.iter().any(|label| label.contains("Old thread") || label.contains("Undo")));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_server_that_the_agent_started_is_listed_and_can_be_stopped() {
     let mut window = AgentWindow::new(
@@ -1310,7 +1314,7 @@ fn a_server_that_the_agent_started_is_listed_and_can_be_stopped() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn chord(sim: &Simulation, held: &[Code], key: Code) {
     for code in held {
         sim.key_down(*code).unwrap();
@@ -1321,7 +1325,7 @@ fn chord(sim: &Simulation, held: &[Code], key: Code) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_prompt_is_stashed_listed_restored_and_kept_over_a_restart() {
     const NEW: &str = "Message New thread";
@@ -1374,7 +1378,7 @@ fn a_prompt_is_stashed_listed_restored_and_kept_over_a_restart() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_queued_message_returns_to_the_box_and_a_thread_starts_in_the_background() {
     let mut window = AgentWindow::new(
@@ -1421,7 +1425,7 @@ echo "$turn" > second
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn shortcuts_open_and_steer_the_usage_page_but_not_while_a_price_is_typed() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read open");

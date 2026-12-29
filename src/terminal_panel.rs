@@ -2,6 +2,7 @@ use crate::{
     right_panel_layout::{Control, Scope},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
+use butler::RealPath;
 use butler::{
     terminal_grid::TerminalGrid,
     terminal_surface::{
@@ -681,7 +682,7 @@ impl Panel {
         scope: &Scope,
         environment: &[(&'static str, std::ffi::OsString)],
     ) -> std::io::Result<Rc<Session>> {
-        let root = scope.root.canonicalize()?;
+        let root = scope.root.real_path()?;
         if root != scope.root || !root.is_dir() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,

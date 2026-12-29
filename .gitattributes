@@ -1,0 +1,2 @@
+# The tests compare whole files, so Windows checks them out unchanged too.
+* text=auto eol=lf

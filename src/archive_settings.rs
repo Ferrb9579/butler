@@ -2190,9 +2190,10 @@ pub(crate) fn elapsed(now: u64, date: u64) -> String {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use butler::RealPath;
     use butler::threads::Conversation;
     use std::fs;
     use uuid::Uuid;
@@ -2233,7 +2234,10 @@ mod tests {
         assert_eq!(elapsed(archived_at + minute - 1, archived_at), "just now");
         assert_eq!(elapsed(archived_at + minute, archived_at), "1m ago");
 
-        let path = std::env::temp_dir().join(format!("butler-archive-clock-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-archive-clock-{}", Uuid::new_v4()));
         struct Temp(PathBuf);
         impl Drop for Temp {
             fn drop(&mut self) {
@@ -2311,8 +2315,10 @@ mod tests {
 
     #[test]
     fn in_flight_archive_refresh_preserves_other_rows_and_newer_receipts() {
-        let path =
-            std::env::temp_dir().join(format!("butler-archive-retention-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-archive-retention-{}", Uuid::new_v4()));
         struct Temp(PathBuf);
         impl Drop for Temp {
             fn drop(&mut self) {
@@ -2472,7 +2478,10 @@ mod tests {
 
     #[test]
     fn compact_archive_confirmation_is_a_full_width_sheet_with_reverse_visual_buttons() {
-        let path = std::env::temp_dir().join(format!("butler-archive-sheet-{}", Uuid::new_v4()));
+        let path = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-archive-sheet-{}", Uuid::new_v4()));
         struct Temp(PathBuf);
         impl Drop for Temp {
             fn drop(&mut self) {
@@ -2677,7 +2686,10 @@ mod tests {
 
     #[test]
     fn snapshot_decodes_only_the_registered_archived_group_favicon() {
-        let root = std::env::temp_dir().join(format!("butler-archive-marks-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-archive-marks-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         struct Temp(PathBuf);
         impl Drop for Temp {

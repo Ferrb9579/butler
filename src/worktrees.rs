@@ -2,6 +2,7 @@
 //! change one project at a time. Naming and defaults: T3 Code v0.1.11
 //! ThreadLaunchService.ts, GitVcsDriverCore.ts and git.ts.
 
+use crate::RealPath;
 use crate::git_actions::{ActionError, Runner, branch_name, free_branch_name};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -56,7 +57,7 @@ impl Runner {
             .map_or_else(|| "project".into(), |name| name.to_os_string());
         let folder = new.home.join(project);
         std::fs::create_dir_all(&folder)?;
-        let path = folder.canonicalize()?.join(branch.replace('/', "-"));
+        let path = folder.real_path()?.join(branch.replace('/', "-"));
         let start = if new.from_remote {
             self.remote_start(&new.base)
         } else {
@@ -180,7 +181,7 @@ mod tests {
     #[test]
     fn a_worktree_starts_from_the_remote_gets_a_name_and_is_kept_while_dirty() {
         let place = tempfile::tempdir().unwrap();
-        let place = place.path().canonicalize().unwrap();
+        let place = place.path().real_path().unwrap();
         let (origin, repo) = (place.join("origin"), place.join("app"));
         fs::create_dir(&origin).unwrap();
         git(&origin, &["init", "-q", "-b", "main"]);

@@ -1,6 +1,7 @@
 //! Typed local editor options and argument construction from pinned T3 Code.
 //! No commands, URLs, PATH search, or workspace actions run from this module.
 
+use crate::RealPath;
 use std::{
     ffi::OsString,
     num::NonZeroU32,
@@ -247,7 +248,7 @@ pub fn plan_local_launch(
     if !absolute_clean(executable)
         || !absolute_clean(registered)
         || !registered.is_dir()
-        || registered.canonicalize().ok()?.as_path() != registered
+        || registered.real_path().ok()?.as_path() != registered
     {
         return None;
     }
@@ -258,7 +259,7 @@ pub fn plan_local_launch(
     if !absolute_clean(path) || !path.starts_with(registered) {
         return None;
     }
-    let canonical = path.canonicalize().ok()?;
+    let canonical = path.real_path().ok()?;
     if !canonical.starts_with(registered)
         || if is_directory {
             !canonical.is_dir()
@@ -342,7 +343,10 @@ mod tests {
     #[test]
     fn local_plan_requires_the_registered_workspace_and_rejects_a_symlink_escape() {
         use std::{fs, os::unix::fs::symlink};
-        let root = std::env::temp_dir().join(format!("butler-editor-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-editor-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         struct Temp(PathBuf);
         impl Drop for Temp {
@@ -355,7 +359,7 @@ mod tests {
         let other = temporary.0.join("other.txt");
         fs::create_dir(&project).unwrap();
         fs::write(&other, "Outside").unwrap();
-        let project = project.canonicalize().unwrap();
+        let project = project.real_path().unwrap();
         let target = project.join("keep space.rs");
         fs::write(&target, "Inside").unwrap();
         let escape = project.join("looks local");

@@ -2,12 +2,10 @@
 //! debounce edits by 300ms, and flush the last committed edits on clean shutdown.
 
 use incular::prelude::{FocusNode, TextEditingController};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use incular::{
     prelude::{BuildContext, Signal, Widget},
     widgets::{GlobalKey, SizeChangedLayoutNotifier},
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::cell::Cell;
 use std::{
     cell::RefCell,
@@ -36,7 +34,6 @@ struct Inner {
     store: Option<Store>,
     editors: RefCell<BTreeMap<Uuid, (TextEditingController, FocusNode)>>,
     writer: RefCell<Option<Writer>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     composer_geometry: RefCell<BTreeMap<Uuid, ComposerGeometry>>,
 }
 
@@ -44,13 +41,11 @@ struct Inner {
 pub struct Editor {
     pub controller: TextEditingController,
     pub focus: FocusNode,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub geometry: ComposerGeometry,
     thread: Uuid,
     owner: Weak<Inner>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone)]
 pub struct ComposerGeometry {
     key: GlobalKey,
@@ -59,7 +54,6 @@ pub struct ComposerGeometry {
     revision: Rc<Cell<u64>>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ComposerGeometry {
     fn new() -> Self {
         Self {
@@ -147,7 +141,6 @@ impl Drafts {
             store: profile.map(Store),
             editors: RefCell::new(BTreeMap::new()),
             writer: RefCell::new(None),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             composer_geometry: RefCell::new(BTreeMap::new()),
         }))
     }
@@ -171,7 +164,6 @@ impl Drafts {
         Editor {
             controller,
             focus,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             geometry: self
                 .0
                 .composer_geometry
@@ -295,7 +287,7 @@ fn read_record(profile: &Directory, name: &str) -> io::Result<Option<String>> {
     ))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 mod filesystem {
     use super::*;
     use rustix::{
@@ -365,7 +357,7 @@ mod filesystem {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(unix))]
 mod filesystem {
     use super::*;
     use std::fs::{self, OpenOptions};
@@ -555,12 +547,16 @@ fn drain(store: Store, queue: Queue) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::RealPath;
     use std::fs;
 
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("butler-unsent-text-{}", Uuid::new_v4()));
+            let root = std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-unsent-text-{}", Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
             Self(root)
         }
@@ -602,7 +598,7 @@ mod tests {
         );
         assert_eq!(profile.store().load(b).unwrap().as_deref(), Some(" \n "));
         assert_eq!(other.store().load(a).unwrap(), None);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(profile.0.join(filename(a)))
@@ -649,7 +645,7 @@ mod tests {
         assert!(!missing.exists());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn symlinked_profile_and_record_are_not_followed() {
         let profile = Fixture::new();

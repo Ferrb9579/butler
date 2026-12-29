@@ -116,10 +116,14 @@ pub fn thumbnail(path: &Path, side: u32) -> Result<Thumbnail, AttachmentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
 
     #[test]
     fn pictures_are_kept_by_content_and_other_files_are_refused() {
-        let folder = std::env::temp_dir().join(format!("butler-attach-{}", Uuid::new_v4()));
+        let folder = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-attach-{}", Uuid::new_v4()));
         fs::create_dir(&folder).unwrap();
         let attachments = Attachments::new(&folder);
         let stored = attachments.import_rgba(4, 2, &[200; 32]).unwrap();

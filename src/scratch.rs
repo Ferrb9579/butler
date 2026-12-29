@@ -1,9 +1,10 @@
 //! Managed directories for submitted local scratch threads.
 //! Naming follows T3 Code v0.1.11, apps/server/src/project/ManagedProjectFolders.ts.
 
+use crate::RealPath;
 use icu_normalizer::DecomposingNormalizer;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -89,7 +90,7 @@ impl ScratchWorkspaces {
     }
 
     pub fn reopen(&self, id: Uuid) -> io::Result<Option<PathBuf>> {
-        let profile = match self.profile.canonicalize() {
+        let profile = match self.profile.real_path() {
             Ok(p) => p,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -120,9 +121,9 @@ impl ScratchWorkspaces {
                     "Scratch profile has no existing parent.",
                 )
             })?;
-        reject_checkout(&existing.canonicalize()?)?;
+        reject_checkout(&existing.real_path()?)?;
         fs::create_dir_all(&self.profile)?;
-        let profile = self.profile.canonicalize()?;
+        let profile = self.profile.real_path()?;
         reject_checkout(&profile)?;
         Ok(profile)
     }
@@ -206,7 +207,7 @@ fn read_binding(binding: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
 
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
+    fs::File::open(path)?.sync_all()
 }
 
 #[cfg(not(unix))]
@@ -283,8 +284,10 @@ mod tests {
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("butler-scratch-{}", Uuid::new_v4().simple()));
+            let path = std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-scratch-{}", Uuid::new_v4().simple()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }

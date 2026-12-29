@@ -691,6 +691,7 @@ pub fn edit_local_scope<'a>(
 #[cfg(test)]
 mod scope_tests {
     use super::*;
+    use crate::RealPath;
 
     #[test]
     fn all_connected_targets_must_grant_write_and_open_has_separate_scope() {
@@ -749,7 +750,10 @@ mod scope_tests {
             }
         }
         let fixture = Fixture(
-            std::env::temp_dir().join(format!("butler-key-scope-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-key-scope-{}", uuid::Uuid::new_v4())),
         );
         let first = Profile::new(fixture.0.join("first"));
         let second_path = fixture.0.join("second");

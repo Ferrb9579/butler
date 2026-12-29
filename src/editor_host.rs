@@ -1,13 +1,13 @@
 //! Authorized local Unix editor discovery and explicit process launch.
 //! All discovery is read-only. Command lines are never interpreted by a shell.
 
+use crate::RealPath;
 use crate::{
     editor_launch::{self, Editor, Installation, LaunchPlan, Target},
     editor_probe::{self, Identity},
 };
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
     io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -25,31 +25,50 @@ impl Host {
     /// Probe only conventional installation bases. A workspace bin or
     /// relative PATH entry is never an eligible editor.
     pub fn local(workspace: &Path) -> Option<Self> {
-        let mut allowed = vec![
-            PathBuf::from("/usr/bin"),
-            PathBuf::from("/usr/lib"),
-            PathBuf::from("/usr/share"),
-            PathBuf::from("/usr/local"),
-            PathBuf::from("/opt"),
-        ];
-        #[cfg(target_os = "macos")]
-        {
-            allowed.push(PathBuf::from("/Applications"));
-            allowed.push(PathBuf::from("/opt/homebrew"));
-        }
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            if home.is_absolute() {
-                allowed.push(home.join(".local"));
-                #[cfg(target_os = "macos")]
-                allowed.push(home.join("Applications"));
-            }
-        }
         let mut search = std::env::var_os("PATH")
             .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
             .unwrap_or_default();
-        search.extend([PathBuf::from("/usr/bin"), PathBuf::from("/usr/local/bin")]);
-        let uid = rustix::process::getuid().as_raw();
-        Self::discover(workspace, search, allowed, uid)
+        #[cfg(unix)]
+        {
+            let mut allowed = ["/usr/bin", "/usr/lib", "/usr/share", "/usr/local", "/opt"]
+                .map(PathBuf::from)
+                .to_vec();
+            if cfg!(target_os = "macos") {
+                allowed.extend(["/Applications", "/opt/homebrew"].map(PathBuf::from));
+            }
+            if let Some(home) = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+            {
+                allowed.push(home.join(".local"));
+                if cfg!(target_os = "macos") {
+                    allowed.push(home.join("Applications"));
+                }
+            }
+            search.extend([PathBuf::from("/usr/bin"), PathBuf::from("/usr/local/bin")]);
+            let uid = rustix::process::getuid().as_raw();
+            Self::discover(workspace, search, allowed, uid)
+        }
+        #[cfg(windows)]
+        {
+            let allowed = [
+                "ProgramW6432",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "LOCALAPPDATA",
+            ]
+            .into_iter()
+            .filter_map(|name| std::env::var_os(name).map(PathBuf::from))
+            .collect::<Vec<_>>();
+            search.extend(allowed.iter().flat_map(|base| {
+                [
+                    base.join("Microsoft VS Code\\bin"),
+                    base.join("Programs\\Microsoft VS Code\\bin"),
+                    base.join("Programs\\cursor\\resources\\app\\bin"),
+                ]
+            }));
+            Self::discover(workspace, search, allowed, 0)
+        }
     }
 
     fn discover(
@@ -58,13 +77,13 @@ impl Host {
         allowed_bases: Vec<PathBuf>,
         ownership: u32,
     ) -> Option<Self> {
-        if !workspace.is_dir() || workspace.canonicalize().ok()?.as_path() != workspace {
+        if !workspace.is_dir() || workspace.real_path().ok()?.as_path() != workspace {
             return None;
         }
         let mut allowed_bases = allowed_bases
             .into_iter()
             .filter(|path| path.is_absolute() && !path.starts_with(workspace))
-            .filter_map(|path| path.canonicalize().ok())
+            .filter_map(|path| path.real_path().ok())
             .filter(|path| path.is_dir() && !path.starts_with(workspace))
             .collect::<Vec<_>>();
         allowed_bases.sort_unstable();
@@ -72,7 +91,7 @@ impl Host {
         let search = search
             .into_iter()
             .filter(|dir| dir.is_absolute() && !dir.starts_with(workspace))
-            .filter_map(|dir| dir.canonicalize().ok())
+            .filter_map(|dir| dir.real_path().ok())
             .filter(|dir| allowed_bases.iter().any(|base| dir.starts_with(base)))
             .collect::<Vec<_>>();
         let mut found = BTreeMap::new();
@@ -163,7 +182,7 @@ impl Host {
     ) -> io::Result<()> {
         if !path.starts_with(&self.workspace)
             || !std::fs::symlink_metadata(path)?.is_file()
-            || path.canonicalize()?.as_path() != path
+            || path.real_path()?.as_path() != path
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -192,18 +211,24 @@ impl Host {
 }
 
 fn launch(plan: &LaunchPlan, workdir: &Path) -> io::Result<()> {
-    let mut child = Command::new(&plan.executable)
+    let mut command = Command::new(&plan.executable);
+    command
         .args(&plan.arguments)
         .current_dir(workdir)
-        .env("PATH", OsStr::new("/usr/local/bin:/usr/bin:/bin"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    command
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env_remove("LD_PRELOAD")
         .env_remove("DYLD_INSERT_LIBRARIES")
         .env_remove("BASH_ENV")
-        .env_remove("ENV")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .env_remove("ENV");
+    // The editors' own commands are batch files, which would show a console.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let mut child = command.spawn()?;
     // Reap a detached editor without blocking the UI or the runtime's pool.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -211,15 +236,17 @@ fn launch(plan: &LaunchPlan, workdir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn explicit_folder_launch_uses_the_verified_editor_and_exact_argv_only() {
-        let path =
-            std::env::temp_dir().join(format!("butler-editor-host-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-editor-host-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
         struct Temp(PathBuf);
         impl Drop for Temp {
@@ -228,7 +255,7 @@ mod tests {
             }
         }
         let temp = Temp(path);
-        let base = temp.0.canonicalize().unwrap();
+        let base = temp.0.real_path().unwrap();
         let bin = base.join("trusted-bin");
         let workspace = base.join("Literal project; name");
         fs::create_dir(&bin).unwrap();

@@ -1069,6 +1069,7 @@ fn sync_directory(_: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
 
     struct TestRoot(PathBuf);
 
@@ -1076,7 +1077,7 @@ mod tests {
         fn create() -> Self {
             loop {
                 let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-                let path = std::env::temp_dir().join(format!(
+                let path = std::env::temp_dir().real_path().unwrap().join(format!(
                     "butler-profile-test-{}-{sequence}",
                     std::process::id()
                 ));

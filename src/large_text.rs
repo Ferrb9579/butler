@@ -3,7 +3,6 @@
 use std::{
     fs::{File, Metadata},
     io::{self, Read},
-    os::unix::fs::{FileExt, MetadataExt},
     path::Path,
 };
 
@@ -16,17 +15,56 @@ pub const FIRST_SCREEN_BYTES: usize = 16 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
     bytes: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
+    /// When it was written, and when anything about it changed.
+    times: [i64; 4],
 }
 
 impl From<&Metadata> for Stamp {
+    #[cfg(unix)]
     fn from(value: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
         Self {
             bytes: value.len(),
-            modified: (value.mtime(), value.mtime_nsec()),
-            changed: (value.ctime(), value.ctime_nsec()),
+            times: [
+                value.mtime(),
+                value.mtime_nsec(),
+                value.ctime(),
+                value.ctime_nsec(),
+            ],
         }
+    }
+
+    #[cfg(windows)]
+    fn from(value: &Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            bytes: value.len(),
+            times: [
+                value.last_write_time().cast_signed(),
+                value.creation_time().cast_signed(),
+                0,
+                0,
+            ],
+        }
+    }
+}
+
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0;
+        while done < buffer.len() {
+            match file.seek_read(&mut buffer[done..], offset + done as u64)? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                count => done += count,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -159,7 +197,7 @@ impl PageIndex {
             return Err(changed());
         }
         let mut bytes = vec![0; self.stamp.bytes as usize];
-        self.file.read_exact_at(&mut bytes, 0)?;
+        read_exact_at(&self.file, &mut bytes, 0)?;
         if self.stamp != Stamp::from(&self.file.metadata()?) {
             return Err(changed());
         }
@@ -178,7 +216,7 @@ impl PageIndex {
         }
         let start = self.offsets[index];
         let mut bytes = vec![0; (self.offsets[end] - start) as usize];
-        self.file.read_exact_at(&mut bytes, start)?;
+        read_exact_at(&self.file, &mut bytes, start)?;
         if self.stamp != Stamp::from(&self.file.metadata()?) {
             return Err(changed());
         }
@@ -247,16 +285,19 @@ fn validate_utf8_chunk(mut chunk: &[u8], prefix: &mut [u8; 4], held: &mut usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
     use std::{fs, path::PathBuf};
 
     struct Fixture(PathBuf);
 
     impl Fixture {
         fn create() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("butler-large-text-{}", uuid::Uuid::new_v4()));
+            let path = std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-large-text-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&path).unwrap();
-            Self(path.canonicalize().unwrap())
+            Self(path.real_path().unwrap())
         }
     }
 

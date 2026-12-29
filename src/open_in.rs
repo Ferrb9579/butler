@@ -10,6 +10,7 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
+use butler::RealPath;
 use butler::{editor_host::Host, editor_launch::EDITORS, profile::Profile};
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
 use std::{
@@ -58,7 +59,7 @@ impl OpenIn {
         let key = folder.clone().map(|root| (root, 0));
         let host = self
             .hosts
-            .latest(cx, key, move || Host::local(&folder?.canonicalize().ok()?));
+            .latest(cx, key, move || Host::local(&folder?.real_path().ok()?));
         Some(Editors {
             owner: self.clone(),
             root: root?.to_owned(),
@@ -72,7 +73,7 @@ impl OpenIn {
         let folder = root.clone();
         let _ = cx.spawn_blocking(
             move || {
-                let host = Host::local(&folder.canonicalize().ok()?)?;
+                let host = Host::local(&folder.real_path().ok()?)?;
                 let found = host.available();
                 let editor = found
                     .iter()

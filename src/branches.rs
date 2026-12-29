@@ -178,13 +178,14 @@ impl Runner {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::RealPath;
     use crate::agent::program::Programs;
     use std::{fs, process::Command};
 
     #[test]
     fn branches_are_listed_switched_and_created() {
         let folder = tempfile::tempdir().unwrap();
-        let place = folder.path().canonicalize().unwrap();
+        let place = folder.path().real_path().unwrap();
         let git = |root: &Path, args: &[&str]| {
             let output = Command::new("git")
                 .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.com"])

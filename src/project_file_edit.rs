@@ -1,6 +1,9 @@
 //! Safe bounded writes for an existing local workspace file.
 //! Revisions and saves for the local file editor.
-use crate::project_file_views::{TEXT_PREVIEW_BYTES, anchored_target, invalid_path};
+use crate::{
+    folder::{self, Identity},
+    project_file_views::{TEXT_PREVIEW_BYTES, anchored_target, invalid_path},
+};
 use std::{
     borrow::Cow,
     io,
@@ -15,8 +18,7 @@ pub struct EditSnapshot {
     root: PathBuf,
     relative: PathBuf,
     original: Vec<u8>,
-    dev: u64,
-    ino: u64,
+    identity: Identity,
 }
 
 fn stale_file() -> io::Error {
@@ -52,13 +54,10 @@ fn editable_bytes(file: &mut std::fs::File) -> io::Result<Vec<u8>> {
 }
 
 pub fn open_edit(root: &Path, relative: &Path) -> io::Result<EditSnapshot> {
-    use rustix::fs::{self, Mode, OFlags};
-    use std::os::unix::fs::MetadataExt;
     let (directory, leaf) = anchored_target(root, relative)?;
-    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let mut file = std::fs::File::from(fs::openat(&directory, leaf, flags, Mode::empty())?);
+    let mut file = directory.edit(leaf)?;
     let before = file.metadata()?;
-    ensure_eligible(&file)?;
+    rights::eligible(&file)?;
     let original = editable_bytes(&mut file)?;
     let after = file.metadata()?;
     if before.len() != after.len() || before.modified()? != after.modified()? {
@@ -90,41 +89,99 @@ pub fn open_edit(root: &Path, relative: &Path) -> io::Result<EditSnapshot> {
         original,
         root: root.to_owned(),
         relative: relative.to_owned(),
-        dev: after.dev(),
-        ino: after.ino(),
+        identity: folder::identity(&file)?,
     })
 }
 
-fn has_extended_metadata(file: &std::fs::File) -> io::Result<bool> {
-    match rustix::fs::flistxattr_query(file) {
-        Ok(count) => Ok(count != 0),
-        Err(rustix::io::Errno::NOTSUP) => Ok(false),
-        Err(error) => Err(error.into()),
+fn not_eligible() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "This file is not eligible for safe editing.",
+    )
+}
+
+/// What replacing a file has to keep, and which files it would change into
+/// something else.
+#[cfg(unix)]
+mod rights {
+    use super::*;
+    use rustix::{
+        fs::{self, Mode},
+        io::Errno,
+        process::{Gid, geteuid},
+    };
+    use std::{fs::File, os::unix::fs::MetadataExt};
+
+    #[derive(Debug, Eq, PartialEq)]
+    pub struct Rights {
+        owner: u32,
+        group: u32,
+        mode: u32,
+    }
+
+    /// Refuses files of others, set-ID bits, hard links and extended
+    /// attributes, which a new file would not have.
+    pub fn eligible(file: &File) -> io::Result<Rights> {
+        let meta = file.metadata()?;
+        let extended = match fs::flistxattr_query(file) {
+            Ok(count) => count != 0,
+            Err(Errno::NOTSUP) => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !meta.is_file()
+            || meta.uid() != geteuid().as_raw()
+            || meta.mode() & 0o7000 != 0
+            || meta.nlink() != 1
+            || extended
+        {
+            return Err(not_eligible());
+        }
+        Ok(Rights {
+            owner: meta.uid(),
+            group: meta.gid(),
+            mode: meta.mode(),
+        })
+    }
+
+    pub fn copy(from: &Rights, to: &File) -> io::Result<()> {
+        if to.metadata()?.gid() != from.group {
+            fs::fchown(to, None, Some(Gid::from_raw(from.group)))?;
+        }
+        Ok(fs::fchmod(
+            to,
+            Mode::from_raw_mode((from.mode & 0o777) as _),
+        )?)
     }
 }
 
-fn ensure_eligible(file: &std::fs::File) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o7000 != 0
-        || meta.nlink() != 1
-        || has_extended_metadata(file)?
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "This file is not eligible for safe editing.",
-        ));
+/// A new file takes the rights of its folder here, so only what makes a file
+/// more than its contents is refused.
+#[cfg(windows)]
+mod rights {
+    use super::*;
+    use std::fs::File;
+
+    #[derive(Debug, Eq, PartialEq)]
+    pub struct Rights;
+
+    pub fn eligible(file: &File) -> io::Result<Rights> {
+        let meta = file.metadata()?;
+        let links = winapi_util::file::information(file)?.number_of_links();
+        if !meta.is_file() || meta.permissions().readonly() || links != 1 {
+            return Err(not_eligible());
+        }
+        Ok(Rights)
     }
-    Ok(())
+
+    pub fn copy(_: &Rights, _: &File) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Replace a known local file through its containing descriptor after checking
 /// the exact revision. The old file remains intact if preparation fails.
 pub fn save_edit(expected: &EditSnapshot, text: &str) -> io::Result<EditSnapshot> {
-    use rustix::fs::{self, AtFlags, Mode, OFlags};
-    use std::{io::Write, os::unix::fs::MetadataExt};
+    use std::{ffi::OsString, io::Write};
     if text.len() > TEXT_PREVIEW_BYTES || text.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -132,18 +189,16 @@ pub fn save_edit(expected: &EditSnapshot, text: &str) -> io::Result<EditSnapshot
         ));
     }
     let (directory, leaf) = anchored_target(&expected.root, &expected.relative)?;
-    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let mut old = std::fs::File::from(fs::openat(&directory, leaf, flags, Mode::empty())?);
+    let mut old = directory.edit(leaf)?;
     let revision = old.metadata()?;
-    if revision.dev() != expected.dev
-        || revision.ino() != expected.ino
+    if folder::identity(&old)? != expected.identity
         || editable_bytes(&mut old)? != expected.original
     {
         return Err(stale_file());
     }
     // Replacing a file with another owner, set-ID bits or hard links would
     // change semantics. Fail closed instead of implicitly changing them.
-    ensure_eligible(&old)?;
+    let kept = rights::eligible(&old)?;
     let mut bytes = Vec::with_capacity(text.len() + 3);
     if expected.original.starts_with(&[0xef, 0xbb, 0xbf]) {
         bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
@@ -164,52 +219,27 @@ pub fn save_edit(expected: &EditSnapshot, text: &str) -> io::Result<EditSnapshot
     if bytes == expected.original {
         return Ok(expected.clone());
     }
-    let temporary = format!(".butler-edit-{}", uuid::Uuid::new_v4());
-    let replacement_flags =
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let mut replacement = std::fs::File::from(fs::openat(
-        &directory,
-        temporary.as_str(),
-        replacement_flags,
-        Mode::from_raw_mode(0o600),
-    )?);
+    let temporary = OsString::from(format!(".butler-edit-{}", uuid::Uuid::new_v4()));
+    let mut replacement = directory.create(&temporary)?;
     let written = (|| {
         replacement.write_all(&bytes)?;
-        if replacement.metadata()?.gid() != revision.gid() {
-            fs::fchown(
-                &replacement,
-                None,
-                Some(rustix::process::Gid::from_raw(revision.gid())),
-            )?;
-        }
-        fs::fchmod(
-            &replacement,
-            Mode::from_raw_mode((revision.mode() & 0o777) as _),
-        )?;
+        rights::copy(&kept, &replacement)?;
         replacement.sync_all()?;
-        let now = fs::statat(&directory, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
-        let saved = replacement.metadata()?;
-        if now.st_dev as u64 != expected.dev
-            || now.st_ino as u64 != expected.ino
-            || now.st_mode as u32 != revision.mode()
-            || now.st_uid != revision.uid()
-            || now.st_gid != revision.gid()
-            || has_extended_metadata(&old)?
+        let saved = folder::identity(&replacement)?;
+        if directory.identity(leaf)? != expected.identity
+            || rights::eligible(&old).ok() != Some(kept)
             || editable_bytes(&mut old)? != expected.original
             || old.metadata()?.modified()? != revision.modified()?
         {
             return Err(stale_file());
         }
-        fs::renameat(&directory, temporary.as_str(), &directory, leaf)?;
-        // The newly written file has already been synced. Some filesystems
-        // do not support directory fsync; do not report a false failed save.
-        let _ = fs::fsync(&directory);
+        directory.replace(&temporary, leaf)?;
         Ok::<_, io::Error>(saved)
     })();
     if written.is_err() {
-        let _ = fs::unlinkat(&directory, temporary.as_str(), AtFlags::empty());
+        let _ = directory.remove(&temporary);
     }
-    let saved = written?;
+    let identity = written?;
     // Adopt only the revision we wrote. Rereading the path after rename would
     // accidentally accept a concurrent file replacement as our next baseline.
     let text = std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
@@ -220,8 +250,7 @@ pub fn save_edit(expected: &EditSnapshot, text: &str) -> io::Result<EditSnapshot
         root: expected.root.clone(),
         relative: expected.relative.clone(),
         original: bytes,
-        dev: saved.dev(),
-        ino: saved.ino(),
+        identity,
     })
 }
 
@@ -370,11 +399,17 @@ impl SaveSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+    use crate::RealPath;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    use std::{fs, path::PathBuf};
     #[test]
     fn a_mixed_newline_document_is_not_silently_reformatted() {
         let fixture = Fixture(
-            std::env::temp_dir().join(format!("butler-edit-mixed-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-edit-mixed-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir_all(&fixture.0).unwrap();
         let bytes = b"one\r\ntwo\nthree\r\n";
@@ -397,10 +432,13 @@ mod tests {
     #[test]
     fn save_queue_serializes_revisions_and_preserves_newer_user_typing() {
         let f = Fixture(
-            std::env::temp_dir().join(format!("butler-edit-queue-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-edit-queue-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir_all(&f.0).unwrap();
-        let root = f.0.canonicalize().unwrap();
+        let root = f.0.real_path().unwrap();
         let relative = Path::new("queue.txt");
         let path = root.join(relative);
         fs::write(&path, "First line\r\n").unwrap();
@@ -436,13 +474,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "Outside editor change");
     }
 
+    #[cfg(unix)]
     #[test]
     fn safe_edit_preserves_bom_line_endings_mode_and_rejects_external_change() {
         use std::os::unix::fs::PermissionsExt;
-        let f = Fixture(std::env::temp_dir().join(format!("butler-edit-{}", uuid::Uuid::new_v4())));
+        let f = Fixture(
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-edit-{}", uuid::Uuid::new_v4())),
+        );
         let root = f.0.join("edit-root");
         fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.real_path().unwrap();
         let path = root.join("note.txt");
         let before = [vec![0xef, 0xbb, 0xbf], b"Before\r\nA note\r\n".to_vec()].concat();
         fs::write(&path, &before).unwrap();
@@ -469,14 +513,18 @@ mod tests {
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn safe_edit_never_replaces_a_symlink_or_a_hard_link() {
         let f = Fixture(
-            std::env::temp_dir().join(format!("butler-edit-links-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-edit-links-{}", uuid::Uuid::new_v4())),
         );
         let root = f.0.join("edit-root");
         fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = root.real_path().unwrap();
         let path = root.join("note.txt");
         let outside = f.0.join("outside.txt");
         fs::write(&path, b"Original").unwrap();

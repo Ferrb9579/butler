@@ -82,7 +82,7 @@ impl Scope {
                 profile,
                 grant: EnvironmentAccess {
                     keybindings_write: true,
-                    editor_operate: cfg!(any(target_os = "linux", target_os = "macos")),
+                    editor_operate: true,
                     keybindings_path_known: true,
                 },
             }],

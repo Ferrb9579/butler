@@ -321,7 +321,7 @@ fn invalid_marker() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid inline details marker")
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 mod persistence {
     use super::*;
     use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
@@ -388,7 +388,7 @@ mod persistence {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(unix))]
 mod persistence {
     use super::*;
     use std::fs::{self, OpenOptions};
@@ -458,14 +458,10 @@ pub struct LocalDetails {
     pub branch: Option<String>,
     pub open_review: Option<std::rc::Rc<dyn Fn()>>,
     pub changes: Option<std::rc::Rc<butler::git_action_state::ChangesTotals>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub git: Option<crate::git_controls::Row>,
     /// The checkout's branches, once they are read.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub branches: Option<crate::branch_menu::Branches>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub editors: Option<crate::open_in::Editors>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub actions: Option<crate::action_controls::Actions>,
     pub servers: Option<crate::server_list::Shown>,
     /// Offered when the project folder is not a repository yet.
@@ -720,7 +716,6 @@ impl LocalDetails {
         .into()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     /// The suggested Git step with its menu, or how the running one is doing.
     fn git_row(&self, row: &crate::git_controls::Row) -> (Widget, f32) {
         use crate::git_controls::{Note, action_icon, elapsed};
@@ -958,13 +953,11 @@ impl LocalDetails {
         };
         let mut first = vec![workspace];
         let mut first_height = 52.0;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(editors) = &self.editors {
             let (row, height) = editors.row();
             first.push(row);
             first_height += height;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(actions) = &self.actions {
             let (row, height) = actions.row();
             first.push(row);
@@ -979,7 +972,6 @@ impl LocalDetails {
         if let Some(branch) = &self.branch {
             let row = Self::branch_row(branch);
             // The chevron and the click only come with something to choose.
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let row = match &self.branches {
                 Some(branches) => branches.menu(|open| {
                     detail_select(
@@ -1017,7 +1009,6 @@ impl LocalDetails {
             ));
             git_height += 32.0;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(row) = &self.git {
             let (widget, height) = self.git_row(row);
             git_rows.push(widget);
@@ -1250,7 +1241,6 @@ pub(crate) fn open_link(url: &str) {
 }
 
 /// A row that opens a menu, with its chevron at the end.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn detail_select(name: &str, icon_name: &str, text: &str, action: impl Fn() + 'static) -> Widget {
     Button::with_child(
         name,
@@ -1479,6 +1469,7 @@ fn changes_count(sign: char, value: u64) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::RealPath;
 
     #[test]
     fn changes_breakdown_uses_the_trigger_edge_and_flips_inside_the_viewport() {
@@ -1573,8 +1564,10 @@ mod tests {
 
     impl ProfileFixture {
         fn new() -> Self {
-            let root =
-                std::env::temp_dir().join(format!("butler-inline-details-{}", Uuid::new_v4()));
+            let root = std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-inline-details-{}", Uuid::new_v4()));
             std::fs::create_dir(&root).unwrap();
             Self(root)
         }
@@ -1645,7 +1638,7 @@ mod tests {
         assert!(!absent.exists());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn marker_or_profile_symlinks_are_not_followed() {
         let profile = ProfileFixture::new();

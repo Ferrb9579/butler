@@ -51,23 +51,54 @@ pub fn validate_url(input: &str) -> io::Result<Url> {
 /// Errors are intentionally generic: no Git stderr or URL is exposed.
 pub fn clone_https(input: &str, workspace: &CloneWorkspace) -> io::Result<()> {
     let url = validate_url(input)?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        local::clone_checkout(&url, workspace.directory())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (url, workspace);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Safe HTTPS cloning is unavailable on this platform.",
-        ))
-    }
+    local::clone_checkout(&url, workspace.directory())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+const CONFIG: &[&str] = &[
+    "protocol.allow=never",
+    "protocol.https.allow=always",
+    "http.followRedirects=false",
+    "http.sslVerify=true",
+    "http.proxy=",
+    "credential.helper=",
+    "credential.interactive=false",
+    "core.hooksPath=/dev/null",
+    "core.attributesFile=/dev/null",
+    "core.excludesFile=/dev/null",
+    "core.autocrlf=false",
+    "core.protectHFS=true",
+    "core.protectNTFS=true",
+    "commit.gpgSign=false",
+    "tag.gpgSign=false",
+    "submodule.recurse=false",
+    "fetch.recurseSubmodules=false",
+    "maintenance.auto=false",
+    "gc.auto=0",
+    "transfer.fsckObjects=true",
+];
+// No ambient proxy, credential, trace, PATH, Git config, SSH or loader
+// values. libcurl's optional .netrc cannot exist below this HOME.
+const ENV: &[(&str, &str)] = &[
+    ("HOME", "/dev/null"),
+    ("XDG_CONFIG_HOME", "/dev/null"),
+    ("XDG_CACHE_HOME", "/dev/null"),
+    ("XDG_DATA_HOME", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_CONFIG_SYSTEM", "/dev/null"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_ALLOW_PROTOCOL", "https"),
+    ("GIT_PROTOCOL_FROM_USER", "0"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("LC_ALL", "C"),
+];
+
+#[cfg(unix)]
 pub(crate) mod local {
     use super::*;
+    use crate::RealPath;
+    use crate::folder::Folder;
     use rustix::{
         fs::{Dir, FileType, Mode, OFlags, fstat, openat},
         io::Errno,
@@ -104,46 +135,6 @@ pub(crate) mod local {
         ),
     ];
 
-    const CONFIG: &[&str] = &[
-        "protocol.allow=never",
-        "protocol.https.allow=always",
-        "http.followRedirects=false",
-        "http.sslVerify=true",
-        "http.proxy=",
-        "credential.helper=",
-        "credential.interactive=false",
-        "core.hooksPath=/dev/null",
-        "core.attributesFile=/dev/null",
-        "core.excludesFile=/dev/null",
-        "core.autocrlf=false",
-        "core.protectHFS=true",
-        "core.protectNTFS=true",
-        "commit.gpgSign=false",
-        "tag.gpgSign=false",
-        "submodule.recurse=false",
-        "fetch.recurseSubmodules=false",
-        "maintenance.auto=false",
-        "gc.auto=0",
-        "transfer.fsckObjects=true",
-    ];
-    // No ambient proxy, credential, trace, PATH, Git config, SSH or loader
-    // values. libcurl's optional .netrc cannot exist below this HOME.
-    const ENV: &[(&str, &str)] = &[
-        ("HOME", "/dev/null"),
-        ("XDG_CONFIG_HOME", "/dev/null"),
-        ("XDG_CACHE_HOME", "/dev/null"),
-        ("XDG_DATA_HOME", "/dev/null"),
-        ("GIT_CONFIG_NOSYSTEM", "1"),
-        ("GIT_CONFIG_SYSTEM", "/dev/null"),
-        ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_ATTR_NOSYSTEM", "1"),
-        ("GIT_ALLOW_PROTOCOL", "https"),
-        ("GIT_PROTOCOL_FROM_USER", "0"),
-        ("GIT_TERMINAL_PROMPT", "0"),
-        ("GIT_NO_REPLACE_OBJECTS", "1"),
-        ("LC_ALL", "C"),
-    ];
-
     struct GitTool {
         executable: PathBuf,
         helper_directory: PathBuf,
@@ -167,7 +158,7 @@ pub(crate) mod local {
         fn from_system_pair(git: &Path, helpers: &Path) -> Option<Self> {
             // Execute the validated canonical Git image, never a runtime PATH hit.
             let executable = trusted_system_image(git)?;
-            let helper_directory = helpers.canonicalize().ok()?;
+            let helper_directory = helpers.real_path().ok()?;
             if !trusted_parents(&helper_directory) {
                 return None;
             }
@@ -236,7 +227,7 @@ pub(crate) mod local {
     }
 
     fn trusted_system_image(git: &Path) -> Option<PathBuf> {
-        let executable = git.canonicalize().ok()?;
+        let executable = git.real_path().ok()?;
         if !trusted_parents(executable.parent()?) {
             return None;
         }
@@ -348,7 +339,12 @@ pub(crate) mod local {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        anchor_process(command, directory)?;
+        run_in(
+            command,
+            directory
+                .try_clone()
+                .map_err(|_| io::Error::other("Could not duplicate the workspace directory."))?,
+        );
         let mut child = command
             .spawn()
             .map_err(|_| io::Error::other("Could not start the trusted Git process."))?;
@@ -356,10 +352,15 @@ pub(crate) mod local {
     }
 
     /// Bind the child to the already validated directory, not a mutable path.
-    pub(crate) fn anchor_process(command: &mut Command, directory: &File) -> io::Result<()> {
+    pub(crate) fn anchor_process(command: &mut Command, directory: &Folder) -> io::Result<()> {
         let directory = directory
-            .try_clone()
+            .handle()
             .map_err(|_| io::Error::other("Could not duplicate the workspace directory."))?;
+        run_in(command, directory);
+        Ok(())
+    }
+
+    fn run_in(command: &mut Command, directory: File) {
         command.process_group(0);
         // SAFETY: the closure borrows only an owned, CLOEXEC directory FD and
         // makes the async-signal-safe fchdir(2) call. Its error is a raw errno;
@@ -367,7 +368,6 @@ pub(crate) mod local {
         unsafe {
             command.pre_exec(move || fchdir(&directory).map_err(io::Error::from));
         }
-        Ok(())
     }
 
     pub(crate) fn wait_bounded(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
@@ -398,7 +398,11 @@ pub(crate) mod local {
         // without reaping, then signal while the group's ID is still reserved.
         // No pipe joins: HTTPS and its synchronous Git helpers inherit null I/O.
         let killed = kill_process_group(pid, Signal::KILL);
-        if !matches!(killed, Ok(()) | Err(Errno::SRCH)) {
+        // macOS answers "not permitted" for a group whose only member has
+        // already ended and waits to be reaped.
+        let ended =
+            cfg!(target_os = "macos") && observation.is_ok() && matches!(killed, Err(Errno::PERM));
+        if !ended && !matches!(killed, Ok(()) | Err(Errno::SRCH)) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::other("Could not stop the Git process group."));
@@ -419,8 +423,10 @@ pub(crate) mod local {
         struct Sandbox(PathBuf);
         impl Sandbox {
             fn new() -> Self {
-                let path =
-                    std::env::temp_dir().join(format!("butler-clone-runner-{}", Uuid::new_v4()));
+                let path = std::env::temp_dir()
+                    .real_path()
+                    .unwrap()
+                    .join(format!("butler-clone-runner-{}", Uuid::new_v4()));
                 fs::create_dir(&path).unwrap();
                 Self(path)
             }
@@ -561,6 +567,134 @@ pub(crate) mod local {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod local {
+    use super::*;
+    use crate::folder::{Folder, Kind};
+    use std::{
+        os::windows::process::CommandExt,
+        path::PathBuf,
+        process::{Child, Command, ExitStatus, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+    const VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// Git for Windows, for everyone or for this user, and then whatever Git
+    /// the user has on the search path.
+    pub(crate) fn system_git_for_local_builtins() -> Option<PathBuf> {
+        let installed = [
+            ("ProgramW6432", "Git"),
+            ("ProgramFiles", "Git"),
+            ("LOCALAPPDATA", "Programs\\Git"),
+        ];
+        installed
+            .into_iter()
+            .filter_map(|(base, folder)| {
+                Some(
+                    PathBuf::from(std::env::var_os(base)?)
+                        .join(folder)
+                        .join("cmd\\git.exe"),
+                )
+            })
+            .find(|git| git.is_file())
+            .or_else(|| which::which("git").ok())
+    }
+
+    pub(super) fn clone_checkout(url: &Url, directory: &Folder) -> io::Result<()> {
+        let git = system_git_for_local_builtins().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Git for Windows is required to clone.",
+            )
+        })?;
+        if directory.entries()?.next().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "The clone staging directory is not empty.",
+            ));
+        }
+        let run = |args: &[&str], timeout| -> io::Result<ExitStatus> {
+            let mut command = Command::new(&git);
+            command
+                .env_clear()
+                .envs(ENV.iter().copied())
+                .arg("--no-pager");
+            for option in CONFIG {
+                command.args(["-c", option]);
+            }
+            command
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            anchor_process(&mut command, directory)?;
+            wait_bounded(&mut command.spawn()?, timeout)
+        };
+        let clone = [
+            "clone",
+            "--quiet",
+            "--no-recurse-submodules",
+            "--template=",
+            "--",
+            url.as_str(),
+            ".",
+        ];
+        if !run(&clone, CLONE_TIMEOUT)?.success() {
+            return Err(io::Error::other(
+                "Clone failed. Check that the repository is public and the URL is correct.",
+            ));
+        }
+        let verify = [
+            "--git-dir=.git",
+            "--work-tree=.",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "HEAD^{commit}",
+        ];
+        let whole = directory.kind(".git".as_ref()).ok() == Some(Kind::Folder)
+            && run(&verify, VERIFY_TIMEOUT)?.success();
+        if !whole {
+            return Err(io::Error::other("Git did not produce a complete checkout."));
+        }
+        Ok(())
+    }
+
+    /// Runs the child in the folder, which cannot be moved while it is open,
+    /// without a console window. Windows programs need a few of its own
+    /// variables even where all others are left out.
+    pub(crate) fn anchor_process(command: &mut Command, directory: &Folder) -> io::Result<()> {
+        command
+            .current_dir(directory.path())
+            .creation_flags(CREATE_NO_WINDOW);
+        for name in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wait_bounded(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if started.elapsed() >= timeout {
+                child.kill()?;
+                child.wait()?;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Git timed out."));
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 }

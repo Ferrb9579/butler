@@ -100,6 +100,8 @@ fn decode(bytes: Arc<[u8]>, format: Format) -> io::Result<FileImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use butler::RealPath;
 
     const JPEG: &[u8] = include_bytes!("../assets/test-media/fixture.jpg");
     const STILL: &[u8] = include_bytes!("../assets/test-media/fixture.webp");
@@ -156,6 +158,7 @@ mod tests {
         assert!(decode(Arc::from(&bytes[..20]), Format::Gif).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn anchored_workspace_load_preserves_the_exact_image_and_rejects_links() {
         use std::{fs, os::unix::fs::symlink};
@@ -166,13 +169,16 @@ mod tests {
             }
         }
         let f = Fixture(
-            std::env::temp_dir().join(format!("butler-still-media-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-still-media-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir_all(f.0.join("project/assets")).unwrap();
         fs::write(f.0.join("outside.jpg"), JPEG).unwrap();
         fs::write(f.0.join("project/assets/sample.jpg"), JPEG).unwrap();
         symlink(f.0.join("outside.jpg"), f.0.join("project/assets/link.jpg")).unwrap();
-        let root = f.0.join("project").canonicalize().unwrap();
+        let root = f.0.join("project").real_path().unwrap();
         assert_eq!(
             load(&root, Path::new("assets/sample.jpg"), Format::Jpeg)
                 .unwrap()

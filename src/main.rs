@@ -1,6 +1,6 @@
+use butler::RealPath;
 mod about_settings;
 mod account_settings;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod action_controls;
 mod agent_chat;
 mod agent_composer;
@@ -9,7 +9,6 @@ mod archive_notice;
 mod archive_settings;
 mod assistant_markdown;
 mod branch_lookup;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod branch_menu;
 mod chat_markdown_view;
 mod checkout;
@@ -17,53 +16,32 @@ mod code_colors;
 mod composer_drafts;
 mod composer_menu;
 mod dialogs;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_base_refs;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_file_tree;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_find;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel_lookup;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_panel_view;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod diff_test_paths;
 mod empty_workspace;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_breadcrumb_menu;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_editor;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_explorer;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_markdown_view;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_media;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_mentions;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_picker;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod file_resize;
 mod folder_paste;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod git_commit_dialog;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod git_commit_session;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod git_controls;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod issues_page;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod large_file_pane;
 mod local_keybindings;
 mod merge_watch;
 mod message_jump;
 mod message_search;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod open_in;
 mod pictures;
 mod popover;
@@ -75,12 +53,9 @@ mod project_picker;
 mod project_settings;
 mod provider_programs;
 mod provider_settings;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pull_requests_page;
 mod question;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_word_marks;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod right_panel_layout;
 mod root_palette;
 mod saved_composer;
@@ -90,14 +65,10 @@ mod settings_icons;
 mod shell_keys;
 mod sidebar_search;
 mod stash_drawer;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tab_drag;
 mod terminal_close_setting;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_keys;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_panel;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_paste;
 mod theme;
 mod thread_commands;
@@ -149,9 +120,7 @@ type CloneTransport = fn(&str, &CloneWorkspace) -> std::io::Result<()>;
 /// What can open in place of a thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SidePage {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     PullRequests,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Issues,
     Usage,
 }
@@ -192,7 +161,7 @@ fn application_with_transport(
         device,
         clone_transport,
         branch_lookup::Lookup::default(),
-        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        #[cfg(test)]
         None,
     )
 }
@@ -203,9 +172,7 @@ fn application_with_services(
     device: String,
     clone_transport: CloneTransport,
     workspace_branch: branch_lookup::Lookup,
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))] review_services: Option<
-        diff_panel::ReviewServices,
-    >,
+    #[cfg(test)] review_services: Option<diff_panel::ReviewServices>,
 ) -> Result<Application, Box<dyn std::error::Error>> {
     typography::register();
     let settings_open = Signal::new(false);
@@ -279,24 +246,18 @@ fn application_with_services(
     );
     let picker = Signal::new(Picker::Closed);
     let root_palette = root_palette::RootPalette::new();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_layout = right_panel_layout::Layout::default();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let terminal_clipboard = terminal_panel::ClipboardBridge::default();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let terminals_close_preference = terminal_close.clone();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let terminals = terminal_panel::Panel::default()
         .with_close_preference(terminal_close)
         .with_clipboard(terminal_clipboard.clone())
         .with_keybindings(local_keys.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let drawer_terminals = terminal_panel::Panel::default()
         .with_close_preference(terminals_close_preference.clone())
         .with_clipboard(terminal_clipboard.clone())
         .with_drawer_profile(profile.clone())
         .with_keybindings(local_keys.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measured_drawer_thread = Cell::new(None);
     // Tests read no records of the person who runs them, and stay offline.
     let (places, shelf) = if cfg!(test) {
@@ -310,33 +271,24 @@ fn application_with_services(
         usage_page::UsagePage::new(places, shelf, chat.programs().clone(), preferences.clone());
     // The page that is open in place of a thread. Choosing a thread leaves it.
     let side_page = Signal::new(None::<(SidePage, Option<uuid::Uuid>)>);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let action_controls =
         action_controls::ActionControls::new(preferences.clone(), drawer_terminals.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_panel = diff_panel::Pane::new(
         profile.clone(),
         preferences.clone(),
         details_clipboard.clone(),
     )
     .with_panel_layout(right_layout.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let git_controls = git_controls::GitControls::for_chat(&chat);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let merge_watch = merge_watch::MergeWatch::new(git_controls.clone(), threads_state.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let pull_requests =
         pull_requests_page::PullRequests::new(git_controls.clone(), projects.clone(), {
             let watch = merge_watch.clone();
             Rc::new(move || watch.look_soon())
         });
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let issues = issues_page::Issues::new(git_controls.clone(), projects.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let worktree_choice = worktree_choice::WorktreeChoice::new(
         git_controls.clone(),
         preferences.clone(),
@@ -344,7 +296,6 @@ fn application_with_services(
             .as_ref()
             .map(|projects| projects.data_dir().to_owned()),
     );
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     settings_navigation.archive().clean_with({
         let (git, preferences) = (git_controls.clone(), preferences.clone());
         Rc::new(move |root| {
@@ -352,33 +303,29 @@ fn application_with_services(
             clean.then(|| git.runner(root).ok()).flatten()
         })
     });
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let commit_session = git_commit_session::Session::default();
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(test)]
     let commit_session = if let Some(services) = review_services.as_ref() {
         commit_session.with_test_services(services)
     } else {
         commit_session
     };
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(test)]
     let diff_panel = if let Some(services) = review_services {
         diff_panel.with_test_services(services)
     } else {
         diff_panel
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let files = file_picker::Files::new(profile.clone(), details_clipboard.clone())
         .with_panel_layout(right_layout.clone())
         .with_mixed_review(diff_panel.clone())
         .with_terminal_panel(terminals.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let hydrate_right_panel = {
         let persistence = right_persistence.clone();
         let layout = right_layout.clone();
         let files = files.clone();
         Rc::new(move |turn: &Conversation| persistence.prepare(turn, &layout, &files))
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let diff_tree_bridge = diff_panel.tree_bridge();
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
@@ -390,7 +337,6 @@ fn application_with_services(
     let servers = server_list::Servers::default();
     let thread_question = question::Question::default();
     let trail = trail::Trail::default();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let open_in = open_in::OpenIn::new(profile.clone());
     let message_lookup = message_search::Lookup::default();
     let palette_message_lookup = message_search::Lookup::default();
@@ -447,12 +393,10 @@ fn application_with_services(
     .route;
     let route = Signal::new(initial_route);
     let shell_keys = shell_keys::ShellKeys::new(local_keys.clone());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let files = files.clone();
         shell_keys.set_tab_drag_cancel(Rc::new(move || files.cancel_tab_drag()));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_review_find({
         let review = diff_panel.clone();
         let open_checkout = open_checkout.clone();
@@ -463,7 +407,6 @@ fn application_with_services(
             })
         }
     });
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_keys.set_modal_dismiss({
         let session = commit_session.clone();
         let terminals = terminals.clone();
@@ -530,19 +473,13 @@ fn application_with_services(
         let command_settings = settings_open.clone();
         let command_picker = picker.clone();
         let command_busy = project_busy.clone();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_commit = commit_session.clone();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_git = git_controls.clone();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_terminals = terminals.clone();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let command_drawer = drawer_terminals.clone();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         shell_keys.set_drawer_scope(drawer_terminals.clone(), None, None);
         local_keys.install(cx);
         shell_keys.install(cx, move |code| {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if command_commit.is_open()
                 || command_git.is_asking()
                 || command_terminals.close_is_pending()
@@ -587,7 +524,6 @@ fn application_with_services(
             })
         } else {
             let project = active_project.get();
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let commit_target =
                 open_checkout
                     .thread()
@@ -596,7 +532,6 @@ fn application_with_services(
                         workspace_revision: files.workspace_revision(&root),
                         root,
                     });
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(target) = commit_target
                 .as_ref()
                 .filter(|_| selected_thread.get().is_some())
@@ -610,12 +545,9 @@ fn application_with_services(
                     &files,
                 );
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let commit_load = commit_session.poll(cx, commit_target.as_ref());
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let commit_checkout = open_checkout.clone();
             let show_sidebar = sidebar_open.get();
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             files.poll(cx, picker.get() == Picker::Files);
             let opened = project.is_some() || scratch_open.get();
             // Agents also work, and scheduled ones start, with nothing open.
@@ -695,13 +627,10 @@ fn application_with_services(
                                 .iter()
                                 .map(|approval| approval.request.clone())
                                 .collect::<Vec<_>>();
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let hydrate = hydrate_right_panel.clone();
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let worktrees = worktree_choice.clone();
                             let naming = open_checkout.clone();
                             // Once the worktree exists, the thread begins in it.
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let start_apart = {
                                 let (chat, input, menus) =
                                     (chat.clone(), input.clone(), menus.clone());
@@ -790,7 +719,6 @@ fn application_with_services(
                                 } else {
                                     text
                                 };
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 if current.is_none()
                                     && let Some(root) =
                                         root.as_ref().filter(|root| worktrees.wanted(root))
@@ -840,7 +768,6 @@ fn application_with_services(
                                             // Saved first, or the list would open it again.
                                             selected.set(None);
                                         } else if current.is_none() {
-                                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                                             hydrate(&turn);
                                             selected.set(Some(turn.clone()));
                                         }
@@ -874,7 +801,6 @@ fn application_with_services(
                             submit,
                         )
                     });
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let strip = {
                         git_controls.poll(cx);
                         worktree_choice.poll(cx);
@@ -887,8 +813,6 @@ fn application_with_services(
                         root.and_then(|root| branch_menu.poll(cx, Some(root)))
                             .map(|branches| branches.strip(&worktree_choice))
                     };
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let strip = None;
                     let history = current.as_ref().map(|turn| {
                         let edit = composer_menus.editing.clone();
                         let (chat, thread) = (chat.clone(), turn.clone());
@@ -929,7 +853,6 @@ fn application_with_services(
                             }),
                         }
                     });
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let reply_files =
                         current
                             .as_ref()
@@ -943,8 +866,6 @@ fn application_with_services(
                                     }),
                                 }
                             });
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let reply_files = None;
                     agent_composer::Pane {
                         strip,
                         chat: chat.clone(),
@@ -1003,7 +924,6 @@ fn application_with_services(
                         details_open,
                     ),
                 );
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let open_review: Option<Rc<dyn Fn()>> = local_thread
                     .filter(|(_, path)| {
                         branch.is_some()
@@ -1028,9 +948,6 @@ fn application_with_services(
                         });
                         action
                     });
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let open_review = None;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let changes = diff_panel.details_totals(
                     cx,
                     local_thread.filter(|_| details_open && open_review.is_some()),
@@ -1040,9 +957,6 @@ fn application_with_services(
                             .wrapping_add(git_controls.revision())
                     }),
                 );
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let changes = None;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let git = {
                     let target = commit_target
                         .clone()
@@ -1083,17 +997,12 @@ fn application_with_services(
                         git_controls.row(&target, facts, request.as_deref().cloned(), review)
                     })
                 };
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let branch = git.as_ref().map_or(branch, |row| row.branch.clone());
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let initialize_git = None;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let branches = branch
                     .as_ref()
                     .filter(|_| details_open && open_review.is_some())
                     .and(commit_target.as_ref())
                     .and_then(|target| branch_menu.poll(cx, Some(&target.root)));
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let initialize_git = local_thread
                     .filter(|(_, path)| {
                         details_open
@@ -1105,14 +1014,12 @@ fn application_with_services(
                         let action: Rc<dyn Fn()> = Rc::new(move || controls.initialize(&path));
                         action
                     });
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let editors = open_in.poll(
                     cx,
                     details_target
                         .filter(|_| details_open)
                         .map(|(_, root)| root),
                 );
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_scripts(project.as_ref().map(|project| {
                     let (controls, root) = (action_controls.clone(), project.root.clone());
                     let scope = place.map(|(thread, root)| right_panel_layout::Scope {
@@ -1123,7 +1030,6 @@ fn application_with_services(
                         Rc::new(move |event| controls.press(&root, scope.as_ref(), event));
                     press
                 }));
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let actions = action_controls.poll(
                     cx,
                     project
@@ -1154,13 +1060,9 @@ fn application_with_services(
                                 branch,
                                 open_review,
                                 changes,
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 git,
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 branches,
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 editors,
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 actions,
                                 servers,
                                 initialize_git,
@@ -1168,7 +1070,6 @@ fn application_with_services(
                         );
                 // The pinned T3 keyboard command is scoped to the active
                 // thread, not to whether the Details pane is currently shown.
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_diff_toggle(place.and_then(|(thread, root)| {
                     if checkout_root.as_deref() != Some(root) {
                         return None;
@@ -1286,7 +1187,6 @@ fn application_with_services(
                     choose_new.clone(),
                     can_start_local.then(|| start_here.clone()),
                 );
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = open_checkout.thread().map(|(thread, root)| {
                     right_layout.control(
                         right_panel_layout::Scope { root, thread },
@@ -1294,7 +1194,6 @@ fn application_with_services(
                         show_sidebar,
                     )
                 });
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel =
                     project
                         .as_ref()
@@ -1310,11 +1209,7 @@ fn application_with_services(
                                 right_control.clone(),
                             )
                         });
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let file_panel = None;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = {
-                    use std::os::unix::ffi::OsStrExt;
                     let registered = checkout_root.clone();
                     let open_root = registered.clone();
                     let open_thread = panel_thread;
@@ -1325,7 +1220,9 @@ fn application_with_services(
                             open_files.open_path(
                                 root.clone(),
                                 open_thread,
-                                std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)),
+                                butler::folder::git_path(path)
+                                    .unwrap_or(std::path::Path::new(""))
+                                    .to_owned(),
                                 None,
                             );
                             if let Some(thread) = open_thread
@@ -1359,11 +1256,8 @@ fn application_with_services(
                         )
                         .or(file_panel)
                 };
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_right_surface = file_panel.is_some();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_file_surface = has_right_surface;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = {
                     let show_terminal = |control: &right_panel_layout::Control| {
                         if !terminals.has_tab(&control.scope) {
@@ -1385,17 +1279,13 @@ fn application_with_services(
                         file_panel.or_else(|| right_control.as_ref().and_then(show_terminal))
                     }
                 };
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let has_right_surface = file_panel.is_some();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if has_file_surface {
                     files.measure_drag_strip(cx);
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_hidden = right_control
                     .as_ref()
                     .is_some_and(|control| control.hidden());
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_toggle(right_control.clone().map(|control| {
                     let open_checkout = open_checkout.clone();
                     let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
@@ -1407,7 +1297,6 @@ fn application_with_services(
                     });
                     run
                 }));
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = file_panel.filter(|_| !right_hidden).or_else(|| {
                     let control = right_control
                         .as_ref()
@@ -1456,11 +1345,8 @@ fn application_with_services(
                         open_terminal,
                     ))
                 });
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = file_panel.map(typography::own_size);
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = right_control.filter(|_| file_panel.is_some());
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_terminal_scope(
                     terminals.clone(),
                     right_control.as_ref().map(|c| c.scope.clone()),
@@ -1469,13 +1355,9 @@ fn application_with_services(
                         Rc::new(move |scope| files.open_terminal_surface(scope))
                     },
                 );
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_maximized = right_control
                     .as_ref()
                     .is_some_and(|control| control.maximized());
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let right_maximized = false;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let file_panel = file_panel.map(|panel| {
                     if let Some(control) = &right_control {
                         control.panel_focus(panel)
@@ -1483,7 +1365,6 @@ fn application_with_services(
                         panel
                     }
                 });
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_maximize(right_control.map(|control| {
                     let open_checkout = open_checkout.clone();
                     let run: Rc<dyn Fn() -> bool> = Rc::new(move || {
@@ -1495,7 +1376,6 @@ fn application_with_services(
                     });
                     run
                 }));
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_right_panel_close(checkout_root.clone().map(|expected_root| {
                     let current_thread = panel_thread;
                     let open_checkout = open_checkout.clone();
@@ -1637,7 +1517,6 @@ fn application_with_services(
                         }
                     })
                 };
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
                     let (actions, state) = (action_controls.clone(), threads_state.clone());
                     thread_history.set_on_settle(Rc::new(move |id| {
@@ -1741,7 +1620,6 @@ fn application_with_services(
                     let candidates = message_history_revision.clone();
                     let selected = selected_thread.clone();
                     let error = history_error.clone();
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let hydrate_from_undo = hydrate_right_panel.clone();
                     Rc::new(move || {
                         let Some(store) = store.as_ref() else { return };
@@ -1766,7 +1644,6 @@ fn application_with_services(
                                 if let Ok(Some(thread)) = store.load_active(entry.receipt.id)
                                     && store.workspace_directory(&thread).is_ok()
                                 {
-                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     hydrate_from_undo(&thread);
                                     selected.set(Some(thread));
                                 }
@@ -1787,9 +1664,7 @@ fn application_with_services(
                         false
                     }
                 })));
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let hydrate_from_history = hydrate_right_panel.clone();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let terminal_drawer = {
                     let drawer_scope = open_checkout
                         .thread()
@@ -1828,8 +1703,6 @@ fn application_with_services(
                         drawer_terminals.drawer_widget(&scope, viewport.height, composer_height)
                     })
                 };
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let terminal_drawer = None;
                 let leave_page = side_page.clone();
                 let seen_threads = thread_history.clone();
                 let open_thread = Rc::new(
@@ -1886,7 +1759,6 @@ fn application_with_services(
                                         let _ = seen_threads.arrange(turn.id, Move::Seen);
                                     }
                                 }
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 hydrate_from_history(&turn);
                                 selected.set(Some(turn));
                             }
@@ -1963,9 +1835,7 @@ fn application_with_services(
                     back: visit(trail::Direction::Back),
                     forward: visit(trail::Direction::Forward),
                     pages: vec![
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         page_button("Pull requests", "git-pull-request", SidePage::PullRequests),
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         page_button("Issues", "circle-dot", SidePage::Issues),
                         page_button("Usage", "chart-no-axes-column", SidePage::Usage),
                     ],
@@ -2000,14 +1870,12 @@ fn application_with_services(
                     })
                 };
                 let page = open_page.map(|page| match page {
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     SidePage::PullRequests => pull_requests.view(
                         cx,
                         if show_sidebar { 16.0 } else { 52.0 },
                         &clipboard_for_rows,
                         &start_with,
                     ),
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     SidePage::Issues => {
                         let start = start_with.clone();
                         issues.view(
@@ -2032,11 +1900,8 @@ fn application_with_services(
                     let clipboard = clipboard_for_rows.clone();
                     let (route, settings) = (settings_navigation.clone(), settings_open.clone());
                     let (favorite, root) = (favorite_wanted.clone(), checkout_root.clone());
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let (requests, files) = (pull_requests.clone(), files.clone());
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let (places, branches) = (worktree_choice.clone(), branch_menu.clone());
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let chooses_place = pane.strip.is_some();
                     Rc::new(move |command| {
                         let arrange = |change: fn(butler::places::Place) -> Move| {
@@ -2116,7 +1981,6 @@ fn application_with_services(
                                 favorite.set(Some(root));
                                 true
                             }),
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             Command::CopyReference | Command::CopyNumber
                                 if open_page == Some(SidePage::PullRequests) =>
                             {
@@ -2131,11 +1995,9 @@ fn application_with_services(
                                 clipboard.write(id.to_string());
                                 true
                             }),
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             Command::Reopen => root
                                 .as_deref()
                                 .is_some_and(|root| files.reopen_closed(root, panel_thread)),
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             Command::AddPanel => {
                                 root.as_deref()
                                     .zip(panel_thread)
@@ -2144,12 +2006,10 @@ fn application_with_services(
                                         true
                                     })
                             }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             Command::Place if chooses_place => {
                                 places.toggle();
                                 true
                             }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             Command::Branch if chooses_place || details_open => {
                                 branches.toggle();
                                 true
@@ -2170,10 +2030,7 @@ fn application_with_services(
                         let (menus, usage) = (composer_menus.clone(), usage_page.clone());
                         let new = current.is_none();
                         let running = pane.view.running;
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         let panel_open = file_panel.is_some();
-                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                        let panel_open = false;
                         move |condition| match condition {
                             "usagePageOpen" => {
                                 open_page == Some(SidePage::Usage) && !usage.typing()
@@ -2195,12 +2052,8 @@ fn application_with_services(
                             wanted.set(None);
                         },
                     );
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     open_in.open_favorite(cx, root);
-                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                    let _ = open::that_detached(root);
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let panel_toggles = if place.is_some() {
                     let (drawer, panel) = (shell_keys.clone(), shell_keys.clone());
                     vec![
@@ -2220,8 +2073,6 @@ fn application_with_services(
                 } else {
                     Vec::new()
                 };
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let panel_toggles = Vec::new();
                 let workspace = workspace::draft(
                     show_sidebar,
                     title,
@@ -2273,7 +2124,6 @@ fn application_with_services(
                     page,
                     #[cfg(test)]
                     fixture_enabled.get().then(|| {
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         let hydrate_from_fixture = hydrate_right_panel.clone();
                         fixture.composer(
                             project.map(|p| p.root),
@@ -2282,7 +2132,6 @@ fn application_with_services(
                                 after_send_error.set(after_send_history.refresh());
                                 message_history_after_send
                                     .set(message_history_after_send.get().wrapping_add(1));
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 hydrate_from_fixture(&turn);
                                 saved.set(Some(turn));
                             },
@@ -2313,7 +2162,6 @@ fn application_with_services(
                 shell_keys.clear_threads();
                 details_visibility.present(None);
                 workspace_branch.poll(cx, None);
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let _ = diff_panel.widget(cx, None, None, 360.0, 0, Rc::new(|_| {}), None);
                 match resolve_landing(&[], true, profile.is_some()) {
                     Landing::Empty {
@@ -2420,9 +2268,7 @@ fn application_with_services(
             let workspace: Widget = workspace.into();
             let active_name = active_project.get().map(|project| project.title());
             let active_root = active_project.get().map(|project| project.root.clone());
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let file_thread = open_checkout.thread().map(|(id, _)| id);
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let begin_files = {
                 let state = files.clone();
                 let picker = picker.clone();
@@ -2442,17 +2288,14 @@ fn application_with_services(
                     }
                 }
             };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             shell_keys.set_file_picker({
                 let begin_files = begin_files.clone();
                 move || begin_files(false, file_picker::Mode::Names)
             });
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             shell_keys.set_content_search({
                 let begin_files = begin_files.clone();
                 move || begin_files(false, file_picker::Mode::Contents)
             });
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             shell_keys.set_file_back((picker.get() == Picker::Files).then({
                 let begin_files = begin_files.clone();
                 let state = files.clone();
@@ -2788,11 +2631,9 @@ fn application_with_services(
                                     start_scratch();
                                 }
                                 root_palette::Action::GoToFile => {
-                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     begin_files(true, file_picker::Mode::Names);
                                 }
                                 root_palette::Action::SearchContents => {
-                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     begin_files(true, file_picker::Mode::Contents);
                                 }
                                 root_palette::Action::OpenSetting(target) => {
@@ -2863,7 +2704,7 @@ fn application_with_services(
                                                     projects.as_ref().ok_or_else(|| {
                                                         std::io::Error::other("No local projects.")
                                                     })?;
-                                                if path.canonicalize()? != *path
+                                                if path.real_path()? != *path
                                                     || !registry
                                                         .list()?
                                                         .iter()
@@ -2972,7 +2813,7 @@ fn application_with_services(
                                     )
                                 })
                                 .and_then(|store| {
-                                    if path.canonicalize()? != path
+                                    if path.real_path()? != path
                                         || !store.list()?.iter().any(|saved| saved.root == path)
                                     {
                                         return Err(std::io::Error::new(
@@ -3009,7 +2850,6 @@ fn application_with_services(
                     }
                 },
             );
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let desktop = if picker.get() == Picker::Files {
                 let current = open_checkout.root();
                 let thread = file_thread;
@@ -3041,7 +2881,6 @@ fn application_with_services(
             } else {
                 desktop
             };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let desktop = {
                 let close = commit_session.clone();
                 let dismiss = commit_session.clone();
@@ -3058,7 +2897,6 @@ fn application_with_services(
                     desktop,
                     commit_load,
                     Rc::new(move |path| {
-                        use std::os::unix::ffi::OsStrExt;
                         let Some(target) = &source else { return };
                         if !latest.shows(target.thread, &target.root) {
                             return;
@@ -3066,7 +2904,9 @@ fn application_with_services(
                         file_picker.open_path(
                             target.root.clone(),
                             Some(target.thread),
-                            PathBuf::from(std::ffi::OsStr::from_bytes(path)),
+                            butler::folder::git_path(path)
+                                .unwrap_or(Path::new(""))
+                                .to_owned(),
                             None,
                         );
                         close.close();
@@ -3155,14 +2995,12 @@ fn application_with_services(
                 desktop
             }
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let root = {
             let close = files.clone();
             terminals.confirmation_overlay(cx, root, move |scope, key| {
                 close.close_terminal_surface(scope, key)
             })
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let root = {
             let close = drawer_terminals.clone();
             drawer_terminals.confirmation_overlay(cx, root, move |scope, key| {
@@ -3174,9 +3012,7 @@ fn application_with_services(
     app.dispatch(move |runtime| {
         details_clipboard.bind(runtime.dispatcher());
         account_clipboard.bind(runtime.dispatcher());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         terminal_clipboard.bind(runtime.dispatcher());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let _ = diff_tree_bridge.set(runtime.dispatcher());
     });
     Ok(app)
@@ -3445,7 +3281,6 @@ mod ui_tests {
 
     /// Pump a complete window frame for assertions that do not inject new
     /// input. The ordinary input driving helper only drains runtime work.
-    #[cfg(target_os = "linux")]
     fn interact_with_frames(
         app: &mut Application,
         size: Size,
@@ -3454,7 +3289,6 @@ mod ui_tests {
         interact_with_observed_frames(app, size, move |sim, _| test(sim));
     }
 
-    #[cfg(target_os = "linux")]
     fn interact_with_observed_frames(
         app: &mut Application,
         size: Size,
@@ -3465,7 +3299,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(target_os = "linux")]
     fn interact_with_frame_phases(
         app: &mut Application,
         size: Size,
@@ -3526,7 +3359,10 @@ mod ui_tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let tmp = env::temp_dir().join(format!("butler-ui-{}", uuid::Uuid::new_v4()));
+            let tmp = env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-ui-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&tmp).unwrap();
             Self(tmp)
         }
@@ -3745,7 +3581,6 @@ mod ui_tests {
         assert!(LocalProjects::new(state).list().unwrap().is_empty());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn git_url_requires_second_confirmation_and_registers_only_completed_checkout() {
         fn offline_checkout(url: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
@@ -3797,7 +3632,7 @@ mod ui_tests {
         let projects = LocalProjects::new(&state).list().unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].title(), "CaseRepo");
-        assert_eq!(projects[0].root, repo.canonicalize().unwrap());
+        assert_eq!(projects[0].root, repo.real_path().unwrap());
         assert_eq!(
             fs::read_to_string(repo.join("README.md")).unwrap(),
             "Offline checkout fixture\n"
@@ -3805,9 +3640,7 @@ mod ui_tests {
         assert!(repo.join(".git/HEAD").is_file());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn git_url_reviews_and_clones_under_the_configured_local_base() {
         fn checkout(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
             fs::create_dir(workspace.path().join(".git"))?;
@@ -3854,12 +3687,11 @@ mod ui_tests {
         });
         let projects = LocalProjects::new(profile).list().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].root, repo.canonicalize().unwrap());
+        assert_eq!(projects[0].root, repo.real_path().unwrap());
         assert!(!home.join("ReviewClone").exists());
     }
 
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn git_url_host_folders_setting_creates_only_confirmed_nested_destination_and_can_reset() {
         fn checkout(url: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
             assert_eq!(url, "https://github.com/Fixture/HostLayout.git");
@@ -3914,7 +3746,7 @@ mod ui_tests {
         });
         let projects = LocalProjects::new(&profile).list().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].root, target.canonicalize().unwrap());
+        assert_eq!(projects[0].root, target.real_path().unwrap());
         assert!(!base.join("HostLayout").exists());
         drop(app);
         let mut reopened = application(Some(profile), Some(home), "Fixture".into()).unwrap();
@@ -3928,7 +3760,6 @@ mod ui_tests {
     }
 
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn git_url_destination_typeahead_updates_rows_without_starting_checkout() {
         fn no_checkout(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {
             panic!("browsing must not clone");
@@ -3993,7 +3824,6 @@ mod ui_tests {
     }
 
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn git_url_review_arrows_enter_tab_navigate_and_primary_enter_confirms() {
         fn checkout(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
             fs::create_dir(workspace.path().join(".git"))?;
@@ -4048,16 +3878,12 @@ mod ui_tests {
         });
         let saved = LocalProjects::new(profile).list().unwrap();
         assert_eq!(saved.len(), 1);
-        assert_eq!(
-            saved[0].root,
-            child.join("CaseRepo").canonicalize().unwrap()
-        );
+        assert_eq!(saved[0].root, child.join("CaseRepo").real_path().unwrap());
         assert!(!pick.join("CaseRepo").exists());
         assert!(!home.join("CaseRepo").exists());
     }
 
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn git_url_review_empty_backspace_returns_to_sources_without_checkout() {
         fn no_checkout(_: &str, _: &CloneWorkspace) -> std::io::Result<()> {
             panic!("closing a preview must not clone");
@@ -4098,7 +3924,6 @@ mod ui_tests {
     }
 
     #[test]
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn git_url_review_resolves_parent_relative_selection_against_the_active_project() {
         fn checkout(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
             fs::create_dir(workspace.path().join(".git"))?;
@@ -4164,8 +3989,8 @@ mod ui_tests {
             panic!("confirmed relative checkout did not activate");
         });
         let saved = projects.list().unwrap();
-        assert_eq!(saved[0].root, target.canonicalize().unwrap());
-        assert_eq!(saved[1].root, active.canonicalize().unwrap());
+        assert_eq!(saved[0].root, target.real_path().unwrap());
+        assert_eq!(saved[1].root, active.real_path().unwrap());
         assert!(!home.join("other").join("CaseRepo").exists());
     }
 
@@ -4293,7 +4118,6 @@ mod ui_tests {
         assert!(LocalProjects::new(state).list().unwrap().is_empty());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn failed_git_url_checkout_leaves_destination_and_registry_untouched() {
         fn offline_failure(_: &str, workspace: &CloneWorkspace) -> std::io::Result<()> {
@@ -4697,7 +4521,7 @@ mod ui_tests {
                 "Graphite ledger notes",
             ),
             (
-                other.canonicalize().unwrap(),
+                other.real_path().unwrap(),
                 "Foreign thread",
                 "Graphite ledger is private there.",
             ),
@@ -5221,7 +5045,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn active_project_uses_local_icon_in_sidebar_and_breadcrumb_then_clears_it() {
         use incular::rendering::PaintCommand;
@@ -5805,7 +5628,6 @@ mod ui_tests {
         positions
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn unwrapped_split_review_scrolls_each_code_lane_without_moving_either_gutter() {
         let old = format!("LEFT_MARKER {}", "a".repeat(140));
@@ -5871,7 +5693,6 @@ mod ui_tests {
         assert_eq!(same_gutters, gutters);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn diff_rename_header_keeps_both_labels_and_copies_only_the_new_relative_path() {
         use butler::diff_metadata::{ChangeType, DiffFileStat};
@@ -5948,7 +5769,6 @@ mod ui_tests {
         assert_eq!(toggled.get(), 0);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn pinned_diff_shortcut_and_custom_rebind_toggle_the_active_local_review() {
         for customized in [false, true] {
@@ -6036,7 +5856,6 @@ mod ui_tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn saved_git_thread_can_open_and_close_its_committed_review_surface() {
         let tmp = Fixture::new();
@@ -6272,7 +6091,7 @@ mod ui_tests {
         );
         assert!(!folder.join(".git/index").exists());
         let thread = ThreadStore::new(&state)
-            .history(&Workspace::Local(folder.canonicalize().unwrap()))
+            .history(&Workspace::Local(folder.real_path().unwrap()))
             .unwrap();
         assert_eq!(
             Profile::new(&state)
@@ -6922,7 +6741,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_completed_workspace_editor_save_refreshes_its_open_review_only() {
         use butler::workspace_branch::{WorkingFileRow, WorkingReview, WorkingScope};
@@ -7174,7 +6992,6 @@ mod ui_tests {
                 (root.file_name().and_then(|name| name.to_str()) == Some("Branch Fixture"))
                     .then(|| BRANCH.to_owned())
             }),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             None,
         )
         .unwrap();
@@ -7371,7 +7188,6 @@ mod ui_tests {
                 CALLS.fetch_add(1, Ordering::Relaxed);
                 Some("never-shown".into())
             }),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             None,
         )
         .unwrap();
@@ -7814,10 +7630,7 @@ mod ui_tests {
                 .iter()
                 .map(|p| p.root.clone())
                 .collect::<Vec<_>>(),
-            [
-                sibling.canonicalize().unwrap(),
-                active.canonicalize().unwrap()
-            ]
+            [sibling.real_path().unwrap(), active.real_path().unwrap()]
         );
         drop(app);
         let empty_profile = tmp.0.join("empty-profile");
@@ -7857,7 +7670,7 @@ mod ui_tests {
         let profile = tmp.0.join("profile");
         fs::create_dir(&root).unwrap();
         Profile::new(&profile).complete_onboarding().unwrap();
-        let canonical = root.canonicalize().unwrap();
+        let canonical = root.real_path().unwrap();
         let path = root.to_str().unwrap().to_owned();
         let mut app =
             application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
@@ -8119,7 +7932,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn content_search_invalid_regex_recovers_to_a_current_match() {
         use std::{thread, time::Duration};
@@ -8171,7 +7983,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn selecting_a_file_gives_its_new_editor_a_caret_without_clicking_it() {
         use std::{
@@ -8283,7 +8094,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn opening_large_source_by_name_finishes_prefix_loading_and_keeps_it_read_only() {
         use std::{io::Write, thread, time::Duration};
@@ -8341,7 +8151,6 @@ mod ui_tests {
         assert_eq!(fs::read(&source).unwrap(), original);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn content_palette_exposes_a_real_match_past_the_editable_preview_limit() {
         use std::{io::Write, thread, time::Duration};
@@ -8667,7 +8476,6 @@ mod ui_tests {
         assert_eq!(fs::read(&entry).unwrap(), initial);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn content_search_opens_the_exact_match_below_the_file_viewport() {
         use std::{thread, time::Duration};
@@ -8838,7 +8646,6 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn png_file_preview_renders_real_pixels_and_keeps_its_zoom_controls() {
         use incular::rendering::PaintCommand;
@@ -8919,7 +8726,6 @@ mod ui_tests {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn local_media_pane_paints_jpeg_and_plays_distinct_gif_and_webp_frames() {
         use incular::rendering::PaintCommand;
@@ -9011,7 +8817,6 @@ mod ui_tests {
         assert_eq!(fs::read(root.join("motion.gif")).unwrap(), gif);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn right_panel_close_shortcut_closes_remapped_review_without_closing_the_thread() {
         let tmp = Fixture::new();
@@ -9085,7 +8890,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn review_maximize_takes_the_chat_column_and_restores_it_from_the_bound_command() {
         let tmp = Fixture::new();
@@ -11353,7 +11157,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_launcher_t_opens_real_scoped_shell_and_routes_input_and_close() {
         let tmp = Fixture::new();
@@ -11536,14 +11339,12 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_split_keeps_the_existing_shell_output_and_resizes_both_kernel_views() {
         probe_terminal_split_shortcuts(false);
         probe_terminal_split_shortcuts(true);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn probe_terminal_split_shortcuts(custom: bool) {
         let tmp = Fixture::new();
         let state = tmp.0.join("profile");
@@ -11747,7 +11548,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_new_menu_and_shortcut_keep_independent_groups_in_one_right_panel() {
         let tmp = Fixture::new();
@@ -11895,7 +11695,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_close_confirmation_setting_gates_real_shell_closure_and_persists() {
         let tmp = Fixture::new();
@@ -11979,7 +11778,6 @@ mod ui_tests {
         assert!(profile.confirm_terminal_close().unwrap());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_scrollback_routes_wheel_and_history_keys_to_the_mounted_grid() {
         let tmp = Fixture::new();
@@ -12214,7 +12012,6 @@ mod ui_tests {
         wait_output(&mut app, "FixtureArrow:27-79-65");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn bottom_terminal_drawer_keeps_its_own_shell_across_hiding_and_thread_switches() {
         let tmp = Fixture::new();
@@ -12663,7 +12460,6 @@ mod ui_tests {
         assert!((6.0..28.0).contains(&gap), "{painted:?} for {target:?}");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_named_keys_route_application_modes_to_the_real_pty() {
         let tmp = Fixture::new();
@@ -12771,7 +12567,6 @@ mod ui_tests {
         wait_output(&mut app, "NamedApplication:1b4f481b5b313b35521b5b313b3544");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_clipboard_chords_reach_the_real_pty_with_ghostty_encoding() {
         let tmp = Fixture::new();
@@ -12880,7 +12675,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn empty_right_panel_launcher_routes_only_available_actions() {
         for git in [false, true] {
@@ -13013,7 +12807,6 @@ mod ui_tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn file_maximize_preserves_the_file_and_restores_the_split_resize_handle() {
         let tmp = Fixture::new();
@@ -13122,7 +12915,6 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(file).unwrap(), "Unchanged fixture file.");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn workspace_file_tabs_switch_and_close_without_losing_the_other_file() {
         use std::{thread, time::Duration};
@@ -13184,7 +12976,6 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(beta).unwrap(), "Beta preview body.");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn file_explorer_opens_real_children_filters_paths_and_remembers_a_closed_section() {
         let tmp = Fixture::new();
@@ -13325,7 +13116,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn explorer_mention_actions_copy_or_append_only_when_explicitly_activated() {
         use incular::{
@@ -13489,7 +13279,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn file_panes_resize_by_keyboard_and_pointer_and_keep_separate_preferences() {
         let tmp = Fixture::new();
@@ -13580,7 +13369,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn local_file_editor_saves_actual_typing_after_t3_debounce_and_refuses_a_stale_revision() {
         let tmp = Fixture::new();
@@ -13671,7 +13459,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn file_breadcrumb_dropdown_reads_only_the_selected_folder_and_opens_a_sibling() {
         use std::{thread, time::Duration};
@@ -13759,7 +13546,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn folder_breadcrumb_labels_keep_file_tabs_and_preserve_the_descendant_trail() {
         use std::{thread, time::Duration};
@@ -13863,7 +13649,6 @@ mod ui_tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn breadcrumb_tooltip_paints_the_full_path_when_the_label_is_truncated() {
         use std::{
@@ -14022,7 +13807,6 @@ mod ui_tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn file_markdown_renders_opt_in_and_persists_without_editing_source() {
         use std::{thread, time::Duration};
@@ -14478,13 +14262,11 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(path).unwrap(), source);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn markdown_file_chip_copies_authored_link_and_opens_the_exact_relative_line() {
         verify_markdown_chip("See [notes.txt](../notes.txt#L75) today.\n", "notes.txt");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn markdown_code_chip_copies_its_backticks_and_opens_a_workspace_root_path() {
         verify_markdown_chip(
@@ -14493,7 +14275,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn verify_markdown_chip(source: &'static str, target_file: &'static str) {
         use std::{
             thread,
@@ -15106,7 +14887,6 @@ mod ui_tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), source);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rendered_file_task_click_and_keyboard_save_only_the_marker() {
         use std::{
@@ -15232,7 +15012,6 @@ mod ui_tests {
         wait_disk(&mut app, unchecked);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn rendered_file_tasks_respect_the_read_only_path_and_stale_source() {
         use std::{thread, time::Duration};
@@ -15316,7 +15095,6 @@ mod ui_tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn file_picker_opens_real_read_only_project_text_and_closes_without_writing() {
         use std::{thread, time::Duration};
@@ -15374,7 +15152,6 @@ let preview_anchor = 73;
         assert_eq!(fs::read_to_string(sample).unwrap(), original);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn go_to_file_on_empty_landing_can_return_to_the_same_palette_query() {
         let tmp = Fixture::new();
@@ -15787,7 +15564,7 @@ let preview_anchor = 73;
         });
         let projects = LocalProjects::new(profile).list().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].root, root.canonicalize().unwrap());
+        assert_eq!(projects[0].root, root.real_path().unwrap());
     }
 
     #[test]
@@ -15944,7 +15721,7 @@ let preview_anchor = 73;
         });
         let saved = LocalProjects::new(&profile).list().unwrap();
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].root, target.canonicalize().unwrap());
+        assert_eq!(saved[0].root, target.real_path().unwrap());
         assert!(fs::read_dir(&target).unwrap().next().is_none());
         drop(app);
         let mut reopened = application(Some(profile), None, "Fixture".into()).unwrap();
@@ -15999,7 +15776,7 @@ let preview_anchor = 73;
         let roots: Vec<_> = projects.into_iter().map(|project| project.root).collect();
         assert_eq!(
             roots,
-            [other.canonicalize().unwrap(), root.canonicalize().unwrap()]
+            [other.real_path().unwrap(), root.real_path().unwrap()]
         );
         assert!(!root.with_file_name("Import me-missing").exists());
         assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"unchanged");
@@ -16027,7 +15804,7 @@ let preview_anchor = 73;
         });
         let projects = LocalProjects::new(profile).list().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].root, root.canonicalize().unwrap());
+        assert_eq!(projects[0].root, root.real_path().unwrap());
     }
 
     #[test]
@@ -16052,7 +15829,7 @@ let preview_anchor = 73;
         });
         let projects = LocalProjects::new(profile).list().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].root, path.canonicalize().unwrap());
+        assert_eq!(projects[0].root, path.real_path().unwrap());
     }
 
     #[test]

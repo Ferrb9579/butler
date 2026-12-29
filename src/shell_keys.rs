@@ -9,7 +9,6 @@ use std::{
 
 type Action = Rc<dyn Fn()>;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone)]
 struct TerminalScope {
     panel: crate::terminal_panel::Panel,
@@ -34,7 +33,6 @@ struct Actions {
     thread_details: Option<Action>,
     diff_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_close: Option<Rc<dyn Fn() -> bool>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     tab_drag_cancel: Option<Rc<dyn Fn() -> bool>>,
     right_panel_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_maximize: Option<Rc<dyn Fn() -> bool>>,
@@ -45,15 +43,11 @@ struct Actions {
     models_open: Option<Rc<dyn Fn() -> bool>>,
     /// Conditions of shortcuts that only the page on screen knows.
     holds: Option<Rc<dyn Fn(&str) -> bool>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     terminal_scope: Option<TerminalScope>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     drawer_scope: Option<TerminalScope>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     drawer_toggle: Option<Rc<dyn Fn() -> bool>>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn focused_terminal(actions: &RefCell<Actions>) -> Option<TerminalScope> {
     let actions = actions.borrow();
     actions
@@ -75,22 +69,14 @@ fn shell_route_code(command: &str) -> Option<Code> {
         "filePicker.toggle" => Some(Code::KeyP),
         "chat.newLocal" | "chat.new" | "chat.newWithoutProject" => Some(Code::KeyN),
         "thread.undo" => Some(Code::KeyZ),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "diff.toggle" => Some(Code::KeyD),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "rightPanel.close" => Some(Code::KeyW),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "rightPanel.toggle" => Some(Code::KeyB),
         // The T3 catalog exposes this command without a default binding.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "rightPanel.toggleMaximized" => Some(Code::F12),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.split" | "terminal.splitVertical" => Some(Code::KeyD),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.new" => Some(Code::KeyN),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.toggle" => Some(Code::KeyJ),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "terminal.close" => Some(Code::KeyW),
         // No page gives this key a rule of its own.
         _ => Command::named(command).map(|_| Code::KeyB),
@@ -104,7 +90,6 @@ fn shell_default_bindings() -> Vec<Rule> {
         .collect()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn terminal_shortcut_labels(
     custom: &[Rule],
     mac: bool,
@@ -141,7 +126,6 @@ pub struct ShellKeys {
     actions: Rc<RefCell<Actions>>,
     installed: Rc<Cell<bool>>,
     subscription: Rc<RefCell<Option<incular::core::HardwareKeySubscription>>>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     terminal_subscription: Rc<RefCell<Option<FocusKeySubscription>>>,
     local_keys: LocalKeybindings,
 }
@@ -152,7 +136,6 @@ impl ShellKeys {
             actions: Rc::default(),
             installed: Rc::default(),
             subscription: Rc::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             terminal_subscription: Rc::default(),
             local_keys,
         }
@@ -166,7 +149,6 @@ impl ShellKeys {
         let slot = self.subscription.clone();
         let local_keys = self.local_keys.clone();
         let allowed = Rc::new(allowed);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let terminal_slot = self.terminal_subscription.clone();
         cx.spawn_into(async {}, move |result, runtime| {
             if result.is_err() {
@@ -192,7 +174,6 @@ impl ShellKeys {
                 *bindings = Some((custom, Rc::clone(&resolved)));
                 resolved
             });
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 let actions = actions.clone();
                 let resolved_bindings = resolved_bindings.clone();
@@ -299,10 +280,7 @@ impl ShellKeys {
                 }
                 let resolved =
                     (!plain_escape && !settings_accelerator).then(|| resolved_bindings());
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let terminal_focus = focused_terminal(&actions).is_some();
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let terminal_focus = false;
                 let models_open = actions.borrow().models_open.clone();
                 let models_open = models_open.is_some_and(|open| open());
                 let holds = actions.borrow().holds.clone();
@@ -361,7 +339,6 @@ impl ShellKeys {
                     }
                 }
                 if plain_escape {
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
                         let drag = actions.borrow().tab_drag_cancel.clone();
                         if drag.is_some_and(|cancel| cancel()) {
@@ -451,7 +428,6 @@ impl ShellKeys {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_terminal_scope(
         &self,
         panel: crate::terminal_panel::Panel,
@@ -465,7 +441,6 @@ impl ShellKeys {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_drawer_scope(
         &self,
         owner: crate::terminal_panel::Panel,
@@ -499,7 +474,6 @@ impl ShellKeys {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn run_right_panel_toggle(&self) {
         let action = self.actions.borrow().right_panel_toggle.clone();
         if let Some(action) = action {
@@ -507,7 +481,6 @@ impl ShellKeys {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn run_drawer_toggle(&self) {
         let action = self.actions.borrow().drawer_toggle.clone();
         if let Some(action) = action {
@@ -519,12 +492,10 @@ impl ShellKeys {
         self.actions.borrow_mut().settings = Some(Rc::new(action));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_modal_dismiss(&self, callback: impl Fn() -> bool + 'static) {
         self.actions.borrow_mut().modal_dismiss = Some(Rc::new(callback));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_review_find(&self, action: impl Fn(Code, bool) -> bool + 'static) {
         self.actions.borrow_mut().review_find = Some(Rc::new(action));
     }
@@ -555,27 +526,22 @@ impl ShellKeys {
         self.actions.borrow_mut().archive_undo = handler;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_diff_toggle(&self, action: Option<Rc<dyn Fn() -> bool>>) {
         self.actions.borrow_mut().diff_toggle = action;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_right_panel_toggle(&self, action: Option<Rc<dyn Fn() -> bool>>) {
         self.actions.borrow_mut().right_panel_toggle = action;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_right_panel_close(&self, action: Option<Rc<dyn Fn() -> bool>>) {
         self.actions.borrow_mut().right_panel_close = action;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_right_panel_maximize(&self, action: Option<Rc<dyn Fn() -> bool>>) {
         self.actions.borrow_mut().right_panel_maximize = action;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_tab_drag_cancel(&self, cancel: Rc<dyn Fn() -> bool>) {
         self.actions.borrow_mut().tab_drag_cancel = Some(cancel);
     }
@@ -586,17 +552,14 @@ impl ShellKeys {
         actions.thread_details = details;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_file_picker(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().file_picker = Some(Rc::new(action));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_content_search(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().content_search = Some(Rc::new(action));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn set_file_back(&self, action: Option<impl Fn() -> bool + 'static>) {
         self.actions.borrow_mut().file_back =
             action.map(|action| Rc::new(action) as Rc<dyn Fn() -> bool>);
@@ -632,8 +595,8 @@ impl ShellKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::RealPath;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn terminal_hints_respect_replacements_and_conflicts_in_active_scope() {
         let base = terminal_shortcut_labels(&[], false);
@@ -705,7 +668,7 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        let temp = Fixture(std::env::temp_dir().join(format!(
+        let temp = Fixture(std::env::temp_dir().real_path().unwrap().join(format!(
             "butler-keybinding-workspace-{}",
             uuid::Uuid::new_v4()
         )));

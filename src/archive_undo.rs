@@ -82,12 +82,16 @@ impl Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
     use crate::threads::{Conversation, ThreadStore};
     use std::fs;
 
     #[test]
     fn repeat_archive_extends_the_group_and_undo_claims_exactly_once() {
-        let root = std::env::temp_dir().join(format!("butler-archive-notice-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-archive-notice-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let scope = Workspace::Local(root.clone());
         let store = ThreadStore::new(root.join("profile"));

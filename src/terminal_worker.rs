@@ -320,6 +320,8 @@ fn work(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::RealPath;
     use std::time::Instant;
 
     fn size(rows: u16, cols: u16) -> PtySize {
@@ -383,7 +385,10 @@ mod tests {
             }
         }
         use std::os::unix::fs::DirBuilderExt;
-        let path = std::env::temp_dir().join(format!("butler-pty-shell-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-pty-shell-{}", uuid::Uuid::new_v4()));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)

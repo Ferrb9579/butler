@@ -151,6 +151,7 @@ impl AgentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RealPath;
     use crate::{
         agent::{InteractionMode, RuntimeMode, TurnState, catalog},
         profile::Provider,
@@ -158,7 +159,10 @@ mod tests {
 
     #[test]
     fn saved_sessions_reopen_with_unfinished_turns_interrupted() {
-        let folder = std::env::temp_dir().join(format!("butler-agent-store-{}", Uuid::new_v4()));
+        let folder = std::env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-agent-store-{}", Uuid::new_v4()));
         let store = AgentStore::new(&folder);
         let id = Uuid::new_v4();
         assert_eq!(store.load(id).unwrap(), None);

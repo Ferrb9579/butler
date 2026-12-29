@@ -5,25 +5,29 @@
 //! all writes before it returns. This is not a sandbox against another process
 //! with the same permissions as Butler.
 
+use crate::RealPath;
 use std::{
     ffi::OsStr,
-    fs::File,
     io,
     path::{Path, PathBuf},
 };
+
+#[cfg(windows)]
+type Held = crate::folder::Folder;
+#[cfg(unix)]
+type Held = std::fs::File;
 
 /// An existing parent and an exact, unoccupied child name. No disk reservation
 /// is made by construction; a competing destination always wins.
 pub struct CloneDestination {
     path: PathBuf,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     binding: local::PreparedParent,
 }
 
 /// The private, empty workspace offered only to the confirmed operation.
 pub struct CloneWorkspace {
     path: PathBuf,
-    directory: File,
+    directory: Held,
 }
 
 impl CloneWorkspace {
@@ -34,7 +38,7 @@ impl CloneWorkspace {
     }
 
     /// An open handle to the checkout directory, not its staging container.
-    pub fn directory(&self) -> &File {
+    pub fn directory(&self) -> &Held {
         &self.directory
     }
 }
@@ -45,18 +49,12 @@ impl CloneDestination {
     /// This method performs no writes. The profile path may be a system alias
     /// but must resolve to a directory.
     pub fn confirmable(parent: &Path, name: &OsStr, active_profile: &Path) -> io::Result<Self> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let binding = local::Binding::new(parent, name, active_profile)?;
             Ok(Self {
                 path: parent.join(name),
                 binding: local::PreparedParent::Existing(binding),
             })
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = (parent, name, active_profile);
-            Err(unsupported())
         }
     }
 
@@ -68,7 +66,6 @@ impl CloneDestination {
         active_profile: &Path,
     ) -> io::Result<Self> {
         match Self::confirmable(parent, name, active_profile) {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let plan = local::CreateParents::new(parent, name, active_profile)?;
                 Ok(Self {
@@ -92,7 +89,6 @@ impl CloneDestination {
         self,
         clone: impl FnOnce(&CloneWorkspace) -> io::Result<()>,
     ) -> io::Result<PathBuf> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             match self.binding {
                 local::PreparedParent::Existing(binding) => binding.commit(clone)?,
@@ -100,23 +96,10 @@ impl CloneDestination {
             }
             Ok(self.path)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = clone;
-            Err(unsupported())
-        }
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn unsupported() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Safe clone destination promotion is unavailable on this platform.",
-    )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 mod local {
     use super::*;
     use rustix::{
@@ -124,6 +107,7 @@ mod local {
         io::Errno,
         process::geteuid,
     };
+    use std::fs::File;
     use std::{ffi::OsString, path::Component};
 
     const CHECKOUT: &str = "checkout";
@@ -152,7 +136,7 @@ mod local {
             if !parent.is_absolute() || !active_profile.is_absolute() {
                 return Err(invalid("Choose a real absolute clone parent and profile."));
             }
-            let profile_path = active_profile.canonicalize()?;
+            let profile_path = active_profile.real_path()?;
             let profile = walk(&profile_path, None)?;
             let protected = fs::fstat(&profile)?;
             let mut path = parent;
@@ -194,7 +178,7 @@ mod local {
 
         pub(super) fn realize(self) -> io::Result<Binding> {
             let protected = fs::fstat(&self.profile)?;
-            if self.profile_input.canonicalize()? != self.profile_path
+            if self.profile_input.real_path()? != self.profile_path
                 || !same(&fs::fstat(walk(&self.profile_path, None)?)?, &protected)
             {
                 return Err(moved("The active Butler profile moved."));
@@ -244,7 +228,7 @@ mod local {
             profile_input: &Path,
         ) -> io::Result<Self> {
             validate_leaf(name)?;
-            if !parent_path.is_absolute() || parent_path.canonicalize()? != parent_path {
+            if !parent_path.is_absolute() || parent_path.real_path()? != parent_path {
                 return Err(invalid(
                     "Choose the existing clone parent by its real path.",
                 ));
@@ -252,7 +236,7 @@ mod local {
             if !profile_input.is_absolute() {
                 return Err(invalid("The Butler profile must be an absolute path."));
             }
-            let profile_path = profile_input.canonicalize()?;
+            let profile_path = profile_input.real_path()?;
             let profile = walk(&profile_path, None)?;
             let parent = walk(parent_path, Some(&fs::fstat(&profile)?))?;
             verify_parent_permissions(&parent)?;
@@ -269,7 +253,7 @@ mod local {
 
         fn verify(&self) -> io::Result<()> {
             let profile = fs::fstat(&self.profile)?;
-            if self.profile_input.canonicalize()? != self.profile_path
+            if self.profile_input.real_path()? != self.profile_path
                 || !same(&profile, &fs::fstat(walk(&self.profile_path, None)?)?)
             {
                 return Err(moved("The active Butler profile moved."));
@@ -572,7 +556,176 @@ mod local {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+/// Windows cannot create or rename a name below an open folder, but a folder
+/// that is held open cannot be moved or replaced, which comes to the same.
+#[cfg(windows)]
+mod local {
+    use super::*;
+    use crate::folder::Folder;
+    use std::{ffi::OsString, fs};
+
+    const CHECKOUT: &str = "checkout";
+    const STAGE_PREFIX: &str = ".butler-clone-";
+
+    fn invalid(message: &'static str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, message)
+    }
+
+    fn taken() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "The exact clone destination already exists. Choose another folder.",
+        )
+    }
+
+    fn vacant(path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(taken()),
+        }
+    }
+
+    pub(super) enum PreparedParent {
+        Existing(Binding),
+        Missing(CreateParents),
+    }
+
+    /// The nearest folder that exists, and the names still to be made.
+    pub(super) struct CreateParents {
+        target: PathBuf,
+        name: OsString,
+        profile: PathBuf,
+        ancestor: PathBuf,
+        missing: Vec<OsString>,
+        _held: Folder,
+    }
+
+    impl CreateParents {
+        pub(super) fn new(parent: &Path, name: &OsStr, profile: &Path) -> io::Result<Self> {
+            checked_name(name)?;
+            let mut ancestor = parent;
+            let mut missing = Vec::new();
+            let held = loop {
+                match Folder::open(ancestor) {
+                    Ok(held) => break held,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        let name = ancestor
+                            .file_name()
+                            .ok_or_else(|| invalid("Choose a directory."))?;
+                        checked_name(name)?;
+                        missing.push(name.to_owned());
+                        ancestor = ancestor
+                            .parent()
+                            .ok_or_else(|| invalid("Choose an absolute folder."))?;
+                    }
+                    Err(error) => return Err(error),
+                }
+                if missing.len() > 64 {
+                    return Err(invalid(
+                        "Choose a clone destination with fewer missing parents.",
+                    ));
+                }
+            };
+            outside(ancestor, profile)?;
+            missing.reverse();
+            Ok(Self {
+                target: parent.to_owned(),
+                name: name.to_owned(),
+                profile: profile.to_owned(),
+                ancestor: ancestor.to_owned(),
+                missing,
+                _held: held,
+            })
+        }
+
+        pub(super) fn realize(self) -> io::Result<Binding> {
+            let mut path = self.ancestor;
+            for name in self.missing {
+                path.push(name);
+                // Fails if someone made this folder after the user confirmed.
+                fs::create_dir(&path)?;
+            }
+            Binding::new(&self.target, &self.name, &self.profile)
+        }
+    }
+
+    pub(super) struct Binding {
+        parent: PathBuf,
+        name: OsString,
+        _held: Folder,
+    }
+
+    fn checked_name(name: &OsStr) -> io::Result<()> {
+        if Path::new(name).file_name() != Some(name)
+            || name == ".git"
+            || name.as_encoded_bytes().starts_with(STAGE_PREFIX.as_bytes())
+        {
+            return Err(invalid("Choose a single, ordinary clone folder name."));
+        }
+        Ok(())
+    }
+
+    fn outside(parent: &Path, profile: &Path) -> io::Result<()> {
+        if !profile.is_absolute() {
+            return Err(invalid("The Butler profile must be an absolute path."));
+        }
+        if parent.starts_with(profile.real_path()?) {
+            return Err(invalid(
+                "The clone destination must be outside Butler's active profile.",
+            ));
+        }
+        Ok(())
+    }
+
+    impl Binding {
+        pub(super) fn new(parent: &Path, name: &OsStr, profile: &Path) -> io::Result<Self> {
+            checked_name(name)?;
+            if !parent.is_absolute() || parent.real_path()? != parent {
+                return Err(invalid(
+                    "Choose the existing clone parent by its real path.",
+                ));
+            }
+            outside(parent, profile)?;
+            let held = Folder::open(parent)?;
+            vacant(&parent.join(name))?;
+            Ok(Self {
+                parent: parent.to_owned(),
+                name: name.to_owned(),
+                _held: held,
+            })
+        }
+
+        pub(super) fn commit(
+            &self,
+            clone: impl FnOnce(&CloneWorkspace) -> io::Result<()>,
+        ) -> io::Result<()> {
+            let target = self.parent.join(&self.name);
+            vacant(&target)?;
+            // Removed again when it goes out of use, with what is left in it.
+            let stage = tempfile::Builder::new()
+                .prefix(STAGE_PREFIX)
+                .tempdir_in(&self.parent)?;
+            let path = stage.path().join(CHECKOUT);
+            fs::create_dir(&path)?;
+            let workspace = CloneWorkspace {
+                directory: Folder::open(&path)?,
+                path,
+            };
+            clone(&workspace)?;
+            let CloneWorkspace { path, directory } = workspace;
+            if directory.child(".git".as_ref()).is_err() {
+                return Err(invalid("The clone did not produce a real .git directory."));
+            }
+            // Its own hold would keep it from being moved.
+            drop(directory);
+            vacant(&target)?;
+            fs::rename(&path, &target)
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{
@@ -588,7 +741,7 @@ mod tests {
 
     impl Sandbox {
         fn new() -> Self {
-            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            let root = std::env::temp_dir().real_path().unwrap().join(format!(
                 "butler-clone-test-{}",
                 uuid::Uuid::new_v4().simple()
             ));
@@ -893,22 +1046,5 @@ mod tests {
         );
         assert_eq!(fs::read(replacement.join("competitor")).unwrap(), b"keep");
         assert!(!s.parent.join("repo").exists());
-    }
-}
-
-#[cfg(all(test, not(any(target_os = "linux", target_os = "macos"))))]
-mod unsupported_tests {
-    use super::*;
-
-    #[test]
-    fn fails_before_inspecting_paths_or_writing() {
-        let error = CloneDestination::confirmable(
-            Path::new("missing"),
-            OsStr::new("repo"),
-            Path::new("profile"),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     }
 }

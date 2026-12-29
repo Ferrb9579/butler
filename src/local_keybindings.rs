@@ -156,6 +156,7 @@ fn arm(spawner: RuntimeSpawner, source: Source, custom: Signal<Rc<Vec<Rule>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::RealPath;
     use butler::keybinding_config::Entry;
     use std::{path::PathBuf, thread, time::Instant};
 
@@ -169,7 +170,10 @@ mod tests {
     #[test]
     fn watch_read_errors_keep_the_last_snapshot_and_recover_on_the_next_change() {
         let temp = Temp(
-            std::env::temp_dir().join(format!("butler-live-keys-error-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-live-keys-error-{}", uuid::Uuid::new_v4())),
         );
         let profile = Profile::new(&temp.0);
         profile.complete_onboarding().unwrap();
@@ -214,8 +218,12 @@ mod tests {
 
     #[test]
     fn running_workspace_reloads_atomic_saves_in_settings_and_shortcut_dispatch() {
-        let temp =
-            Temp(std::env::temp_dir().join(format!("butler-live-keys-{}", uuid::Uuid::new_v4())));
+        let temp = Temp(
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-live-keys-{}", uuid::Uuid::new_v4())),
+        );
         let profile_path = temp.0.join("profile");
         let profile = Profile::new(&profile_path);
         profile.complete_onboarding().unwrap();

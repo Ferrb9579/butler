@@ -1,11 +1,13 @@
 name: macOS and Windows
 
-# Butler is made on Linux. This says whether it also builds elsewhere, and
-# runs the tests that need no window.
+# Butler is made on Linux. This builds it elsewhere and runs its tests there.
 on:
   push:
     paths:
       - .github/workflows/platforms.yml
+      - Cargo.lock
+      - Cargo.toml
+      - 'src/**'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +24,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Build

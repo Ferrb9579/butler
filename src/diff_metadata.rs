@@ -131,6 +131,8 @@ fn count(bytes: &[u8]) -> Result<Option<u64>, InvalidDiffMetadata> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::RealPath;
 
     #[test]
     fn distinguishes_new_deleted_changed_and_both_rename_states() {
@@ -196,7 +198,10 @@ mod tests {
         // Test-only Git in a newly seeded disposable repository. The app
         // never resolves project Git executables through developer PATH.
         let fixture = Fixture(
-            std::env::temp_dir().join(format!("butler-diff-stat-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-diff-stat-{}", uuid::Uuid::new_v4())),
         );
         fs::create_dir(&fixture.0).unwrap();
         let run = |args: &[&str]| {

@@ -472,20 +472,24 @@ fn build_snippet(text: &str, match_offset: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use butler::RealPath;
     use butler::threads::Exchange;
     use std::{fs, path::PathBuf};
 
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("butler-msg-search-{}", Uuid::new_v4()));
+            let root = std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-msg-search-{}", Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
             Self(root)
         }
         fn workspace(&self, name: &str) -> Workspace {
             let dir = self.0.join(name);
             fs::create_dir(&dir).unwrap();
-            Workspace::Local(dir.canonicalize().unwrap())
+            Workspace::Local(dir.real_path().unwrap())
         }
         fn store(&self) -> ThreadStore {
             ThreadStore::new(self.0.join("profile"))
@@ -511,7 +515,10 @@ mod tests {
     #[test]
     fn a_large_palette_scan_remains_search_match_bounded_and_cancellable() {
         use std::{env, fs};
-        let tmp = env::temp_dir().join(format!("butler-message-budget-{}", Uuid::new_v4()));
+        let tmp = env::temp_dir()
+            .real_path()
+            .unwrap()
+            .join(format!("butler-message-budget-{}", Uuid::new_v4()));
         let store = ThreadStore::new(tmp.join("profile"));
         let project = tmp.join("registered");
         fs::create_dir_all(&project).unwrap();

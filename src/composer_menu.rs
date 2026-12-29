@@ -434,13 +434,7 @@ impl CommandMenu {
 }
 
 fn index(root: &Path) -> Option<Index> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     return files::index_local(root).ok();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = root;
-        None
-    }
 }
 
 /// Lower is better: exact, prefix, start of a word, inside, then description.

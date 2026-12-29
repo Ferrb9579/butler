@@ -517,7 +517,9 @@ echo '{"type":"result","is_error":false,"result":"","structured_output":{"subjec
             "codex",
             r#"cat > /dev/null
 while [ $# -gt 1 ]; do [ "$1" = --output-last-message ] && out=$2; shift; done
-printf '{"title":"\"Queue Shutdown Failure\""}' > "$out"
+cat > "$out" <<'TITLE'
+{"title":"\"Queue Shutdown Failure\""}
+TITLE
 "#,
         );
         let writer = Writer::choose(&programs, [(Provider::Codex, None)]).unwrap();

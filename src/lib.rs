@@ -11,14 +11,13 @@ pub mod clone_stage;
 pub mod dev_servers;
 pub mod diff_metadata;
 pub mod diff_selection;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod editor_host;
 pub mod editor_launch;
-#[cfg(unix)]
 pub mod editor_probe;
 pub mod file_markdown_clipboard;
 pub mod file_markdown_links;
 pub mod file_markdown_source;
+pub mod folder;
 pub mod git_action_state;
 pub mod git_actions;
 pub mod git_commit_selection;
@@ -30,7 +29,6 @@ pub mod keybinding_rows;
 pub mod keybindings;
 pub mod landing;
 pub mod large_scroll;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod large_text;
 pub mod local_pty;
 pub mod managed_projects;
@@ -39,15 +37,14 @@ pub mod online;
 pub mod places;
 pub mod profile;
 pub mod project_actions;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_file_edit;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod project_file_views;
 pub mod projects;
 pub mod pull_request_host;
 pub mod pull_request_list;
 pub mod pull_request_query;
 pub mod pull_requests;
+mod real_path;
 pub mod remote_projects;
 pub mod review_context;
 pub mod review_index;
@@ -63,7 +60,6 @@ pub mod stash;
 pub mod terminal_grid;
 pub mod terminal_surface;
 pub mod terminal_view;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod terminal_worker;
 pub mod themes;
 pub mod threads;
@@ -72,3 +68,5 @@ pub mod usage_limits;
 pub mod usage_prices;
 pub mod workspace_branch;
 pub mod worktrees;
+
+pub use real_path::RealPath;

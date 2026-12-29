@@ -842,6 +842,8 @@ fn badges(value: &str) -> Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use butler::RealPath;
 
     #[test]
     fn catalog_rows_use_their_content_width_for_the_grid_breakpoint() {
@@ -976,8 +978,12 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        let temp =
-            Temp(std::env::temp_dir().join(format!("butler-scope-add-{}", uuid::Uuid::new_v4())));
+        let temp = Temp(
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-scope-add-{}", uuid::Uuid::new_v4())),
+        );
         let profile = Profile::new(&temp.0);
         profile.complete_onboarding().unwrap();
         let mut app =
@@ -1114,8 +1120,12 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        let temp =
-            Temp(std::env::temp_dir().join(format!("butler-row-actions-{}", uuid::Uuid::new_v4())));
+        let temp = Temp(
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-row-actions-{}", uuid::Uuid::new_v4())),
+        );
         let profile = Profile::new(&temp.0);
         profile.complete_onboarding().unwrap();
         let mut app =
@@ -1201,7 +1211,10 @@ mod tests {
             }
         }
         let temp = Temp(
-            std::env::temp_dir().join(format!("butler-inline-keybinding-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-inline-keybinding-{}", uuid::Uuid::new_v4())),
         );
         let profile = Profile::new(&temp.0);
         profile.complete_onboarding().unwrap();
@@ -1312,7 +1325,10 @@ mod tests {
             }
         }
         let temp = Temp(
-            std::env::temp_dir().join(format!("butler-visual-conditions-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-visual-conditions-{}", uuid::Uuid::new_v4())),
         );
         let profile = Profile::new(&temp.0);
         profile.complete_onboarding().unwrap();
@@ -1421,7 +1437,10 @@ mod tests {
             }
         }
         let temp = Temp(
-            std::env::temp_dir().join(format!("butler-open-keybindings-{}", uuid::Uuid::new_v4())),
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-open-keybindings-{}", uuid::Uuid::new_v4())),
         );
         let profile = Profile::new(&temp.0);
         profile.complete_onboarding().unwrap();
@@ -1549,8 +1568,12 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
-        let temp =
-            Temp(std::env::temp_dir().join(format!("butler-keybindings-{}", uuid::Uuid::new_v4())));
+        let temp = Temp(
+            std::env::temp_dir()
+                .real_path()
+                .unwrap()
+                .join(format!("butler-keybindings-{}", uuid::Uuid::new_v4())),
+        );
         fs::create_dir_all(&temp.0).unwrap();
         let profile = temp.0.join("profile");
         butler::profile::Profile::new(&profile)
