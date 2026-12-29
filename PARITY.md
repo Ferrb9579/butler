@@ -71,6 +71,8 @@ Ranked by how soon someone who knows T3 Code would notice.
 11. **macOS and Windows.** CI builds Butler and runs its tests on both
     ([Platforms](.github/workflows/platforms.yml)), but nobody has used it there
     by hand. Listing running web servers works on Linux only.
+    On Windows, changing a terminal's size can leave empty lines at its end and
+    lose a letter typed at that moment; two tests there show it.
 
 ## Where to go on
 
