@@ -117,7 +117,7 @@ pub struct ThreadView {
 }
 
 /// A generated title for a new conversation.
-type Title = (Conversation, String);
+type Title = (Conversation, String, bool);
 type Saved = Rc<dyn Fn(Conversation)>;
 
 struct Inner {
@@ -463,6 +463,30 @@ impl Chat {
         text: &str,
         images: Vec<PathBuf>,
     ) -> io::Result<Conversation> {
+        let options = self.draft_options();
+        self.begin_with(id, project, worktree, text, images, options)
+    }
+
+    /// A thread that was not typed in the message box.
+    pub fn begin_as(
+        &self,
+        id: Uuid,
+        project: Option<PathBuf>,
+        text: &str,
+        options: TurnOptions,
+    ) -> io::Result<Conversation> {
+        self.begin_with(id, project, None, text, Vec::new(), options)
+    }
+
+    fn begin_with(
+        &self,
+        id: Uuid,
+        project: Option<PathBuf>,
+        worktree: Option<PathBuf>,
+        text: &str,
+        images: Vec<PathBuf>,
+        options: TurnOptions,
+    ) -> io::Result<Conversation> {
         let state = self.0.state.as_ref().ok_or_else(no_profile)?;
         let workspace = match project {
             Some(root) => Workspace::Local(root),
@@ -481,16 +505,16 @@ impl Chat {
             worktree,
         };
         ThreadStore::new(state).save(&conversation)?;
-        let record = AgentThread::new(self.draft_options(), 0);
+        let record = AgentThread::new(options, 0);
         self.0.live.borrow_mut().insert(id, Live::new(record));
-        self.write_title(&conversation);
+        self.write_title(&conversation, false);
         self.start_turn(&conversation, self.request(id, text, images));
         Ok(conversation)
     }
 
     /// Ask a small model for a title in the background. Until it answers, and
     /// if it cannot, the thread is named after its first message.
-    fn write_title(&self, conversation: &Conversation) {
+    pub fn write_title(&self, conversation: &Conversation, replace: bool) {
         let programs = &self.0.programs;
         let mut candidates = self.available();
         let own = self.draft_options().model.provider;
@@ -519,7 +543,8 @@ impl Chat {
             Workspace::Scratch => None,
         };
         let (send, conversation) = (self.0.titles.0.clone(), conversation.clone());
-        let branch = conversation.worktree.as_ref().and_then(|_| {
+        let first = conversation.worktree.as_ref().filter(|_| !replace);
+        let branch = first.and_then(|_| {
             let git = Runner::new(&programs.tools(), &folder, None).ok()?;
             Some((git, self.0.preferences.get().branch_prefix.clone()))
         });
@@ -531,19 +556,23 @@ impl Chat {
                     {
                         eprintln!("Butler: could not name the branch: {error}");
                     }
-                    let _ = send.send_blocking((conversation, title));
+                    let _ = send.send_blocking((conversation, title, replace));
                 }
                 Err(error) => eprintln!("Butler: could not name the thread: {error}"),
             }
         });
     }
 
-    fn name(&self, (conversation, title): Title) {
+    fn name(&self, (conversation, title, replace): Title) {
         let Some(state) = &self.0.state else { return };
         let store = ThreadStore::new(state);
-        let named = store
-            .suggest_title(conversation.id, &conversation.workspace, &title)
-            .and_then(|()| store.load_active(conversation.id));
+        let (id, workspace) = (conversation.id, &conversation.workspace);
+        let named = if replace {
+            store.rename(id, workspace, &title)
+        } else {
+            store.suggest_title(id, workspace, &title)
+        };
+        let named = named.and_then(|()| store.load_active(conversation.id));
         match named {
             Ok(Some(conversation)) => {
                 if let Some(saved) = self.0.saved.borrow().clone() {
@@ -914,7 +943,7 @@ impl Chat {
         record.cut(exchange + 1);
         self.0.live.borrow_mut().insert(id, Live::new(record));
         self.save(id);
-        self.write_title(&copy);
+        self.write_title(&copy, false);
         self.changed();
         Ok(copy)
     }

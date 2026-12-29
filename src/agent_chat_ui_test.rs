@@ -1134,3 +1134,96 @@ fn a_second_account_with_variables_is_added_and_used_by_a_thread() {
     let used = fs::read_to_string(used).unwrap();
     assert!(used.contains("/profile/accounts/claude-") && used.trim().ends_with("|secret"));
 }
+
+#[test]
+fn a_scheduled_task_is_added_and_starts_a_thread() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        "read open\nread turn\necho \"$turn\" >> used\nread forever\n",
+    );
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.wait_for("Scheduled tasks");
+    window.act(|sim| sim.click("Scheduled tasks").unwrap());
+    window.wait_for("New scheduled task");
+    window.act(|sim| sim.click("Add scheduled task").unwrap());
+    window.wait_for("Give the task a name and a prompt.");
+    for (field, text) in [("Task name", "Nightly"), ("Task prompt", "Tidy the notes")] {
+        window.act(move |sim| {
+            sim.focus(field).unwrap();
+            sim.type_text(text).unwrap();
+        });
+    }
+    window.act(|sim| sim.click("Repeating").unwrap());
+    window.wait_for("Minutes between runs");
+    window.act(|sim| sim.click("Add scheduled task").unwrap());
+    window.wait_for("Nightly");
+    let used = window._folder.0.join("used");
+    let runs = || {
+        fs::read_to_string(&used).map_or(0, |used| used.matches("Tidy the notes").count())
+    };
+    assert_eq!(runs(), 0, "nothing runs before its time");
+
+    // The hour is over: the clock starts it with nobody pressing anything.
+    let file = window.state.join("scheduled-tasks.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    saved[0]["next"] = "2026-01-01T00:00:00Z".into();
+    fs::write(&file, saved.to_string()).unwrap();
+    window.reopen();
+    window.wait("the agent ran", |_| runs() > 0);
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait("the thread is listed", |labels| {
+        labels.iter().any(|label| label.contains("Tidy the notes"))
+    });
+    assert_eq!(runs(), 1);
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("2026-01-01T00:00:00Z") && after.contains("\"last\": \"2"));
+}
+
+#[test]
+fn a_thread_is_marked_unread_kept_open_and_deleted_after_a_question() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read turn\nread forever\n");
+    let store = ThreadStore::new(&window.state);
+    let id = uuid::Uuid::new_v4();
+    butler::scratch::ScratchWorkspaces::new(&window.state)
+        .prepare(id, "2026-11-24", "Old thread")
+        .unwrap();
+    store
+        .save(&Conversation {
+            id,
+            workspace: Workspace::Scratch,
+            prompt: "Old thread".into(),
+            reply: "Fine.".into(),
+            follow_ups: Vec::new(),
+            worktree: None,
+        })
+        .unwrap();
+    window.reopen();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    let open_menu = |window: &mut AgentWindow| {
+        window.wait_for("Open thread: Old thread");
+        window.act(|sim| {
+            sim.focus("Open thread: Old thread").unwrap();
+            sim.press(Code::ContextMenu).unwrap();
+        });
+        window.wait_for("Delete thread");
+    };
+    open_menu(&mut window);
+    window.act(|sim| sim.click("Mark unread").unwrap());
+    window.wait("the mark is saved", |_| store.places().unwrap()[&id].unread);
+    open_menu(&mut window);
+    window.act(|sim| sim.click("Auto-settle behavior").unwrap());
+    window.wait_for("Never");
+    window.act(|sim| sim.click("Never").unwrap());
+    window.wait("it stays open", |_| store.places().unwrap()[&id].stays);
+    window.act(|sim| sim.click("Open thread: Old thread").unwrap());
+    window.wait("opening it clears the mark", |_| !store.places().unwrap()[&id].unread);
+    open_menu(&mut window);
+    window.act(|sim| sim.click("Delete thread").unwrap());
+    window.wait_for("Confirm");
+    assert!(store.load(id).unwrap().is_some());
+    window.act(|sim| sim.click("Confirm").unwrap());
+    window.wait("it is gone", |_| store.load(id).unwrap().is_none());
+    let labels = window.labels();
+    assert!(!labels.iter().any(|label| label.contains("Old thread") || label.contains("Undo")));
+}

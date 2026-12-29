@@ -520,6 +520,28 @@ impl Preferences {
         )
     }
 
+    pub fn confirmations(&self, compact: bool) -> Widget {
+        page(
+            compact,
+            None,
+            vec![(
+                "Confirmations",
+                vec![
+                    self.switch(
+                        "Archive confirmation",
+                        "Ask before a thread is archived.",
+                        |settings| &mut settings.confirm_archive,
+                    ),
+                    self.switch(
+                        "Delete confirmation",
+                        "Ask before deleting a thread and its chat history.",
+                        |settings| &mut settings.confirm_delete,
+                    ),
+                ],
+            )],
+        )
+    }
+
     pub fn source_control(&self, compact: bool) -> Widget {
         let style = self.get().writing_style;
         let mut rows = vec![self.select(

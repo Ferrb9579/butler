@@ -32,6 +32,13 @@ const MENU_WIDTH: f32 = 208.0;
 pub struct Actions {
     pub arrange: Rc<dyn Fn(Uuid, Move)>,
     pub archive: Rc<dyn Fn(Uuid)>,
+    /// Asks first, unless the user turned that off.
+    pub delete: Rc<dyn Fn(Uuid)>,
+    pub retitle: Rc<dyn Fn(Uuid)>,
+    /// Its folder, for copying.
+    pub folder: Rc<dyn Fn(Uuid) -> Option<PathBuf>>,
+    pub copy: Rc<dyn Fn(String)>,
+    pub project_settings: Rc<dyn Fn()>,
     pub rename: Rc<dyn Fn(Uuid, &str)>,
 }
 
@@ -39,6 +46,8 @@ pub struct Actions {
 enum Page {
     Main,
     Snooze,
+    Settling,
+    Copy,
     /// A date and time, or a length, that the user types.
     Custom,
 }
@@ -273,6 +282,7 @@ impl Shown {
     /// Two lines: the project with a time or status, then the title.
     fn card(&self, thread: &Thread, activity: Option<Activity>) -> Widget {
         let woke = thread.thread.place.woke(self.now) && self.current != Some(thread.id());
+        let activity = activity.or(thread.thread.place.unread.then_some(Activity::Completed));
         let status = match (activity, woke) {
             (Some(activity), _) => {
                 let (words, mark, ink) = status(activity);
@@ -461,6 +471,8 @@ impl Shown {
             let lines = match page.get() {
                 Page::Main => shown.main_page(&item, &dismiss),
                 Page::Snooze => shown.snooze_page(id, &dismiss),
+                Page::Settling => shown.settling_page(&item, &dismiss),
+                Page::Copy => shown.copy_page(id, &dismiss),
                 Page::Custom => shown.custom_page(id, &dismiss),
             };
             let height = lines.iter().map(|(height, _)| height).sum::<f32>() + 10.0;
@@ -573,6 +585,12 @@ impl Shown {
             close.close();
             rename(id, &title);
         }));
+        let (retitle, close) = (self.actions.retitle.clone(), menu.clone());
+        lines.push(entry("Regenerate title", "refresh-cw", None, move || {
+            close.close();
+            retitle(id);
+        }));
+        lines.push(arrange("Mark unread", "mail-open", Move::Unread));
         let filter = self.shelves.filter.clone();
         let root = thread.root().cloned();
         let (label, next) = if filter.get().is_some() {
@@ -585,13 +603,69 @@ impl Shown {
             close.close();
             filter.set(next.clone());
         }));
+        let more = |label: &str, mark: &str, next: Page| {
+            let page = self.shelves.page.clone();
+            entry(label, mark, Some("chevron-right"), move || {
+                page.set(next);
+            })
+        };
+        lines.push(more("Auto-settle behavior", "timer", Page::Settling));
+        lines.push(divider());
+        lines.push(more("Copy", "copy", Page::Copy));
+        let (settings, close) = (self.actions.project_settings.clone(), menu.clone());
+        lines.push(entry("Project settings", "settings", None, move || {
+            close.close();
+            settings();
+        }));
         lines.push(divider());
         let (archive, close) = (self.actions.archive.clone(), menu.clone());
         lines.push(entry("Archive", "archive", None, move || {
             close.close();
             archive(id);
         }));
+        let (delete, close) = (self.actions.delete.clone(), menu.clone());
+        lines.push(entry("Delete thread", "trash-2", None, move || {
+            close.close();
+            delete(id);
+        }));
         lines
+    }
+
+    fn settling_page(&self, thread: &Thread, menu: &MenuController) -> Vec<(f32, Widget)> {
+        let (id, stays) = (thread.id(), thread.thread.place.stays);
+        [("Follow settings", true), ("Never", false)]
+            .map(|(label, on)| {
+                let (arrange, close) = (self.actions.arrange.clone(), menu.clone());
+                let mark = (on != stays).then_some("check");
+                entry(label, "timer", mark, move || {
+                    close.close();
+                    arrange(id, Move::AutoSettle(on));
+                })
+            })
+            .into()
+    }
+
+    fn copy_page(&self, id: Uuid, menu: &MenuController) -> Vec<(f32, Widget)> {
+        let folder = (self.actions.folder)(id);
+        let branch = folder.as_deref().and_then(butler::workspace_branch::named);
+        [
+            (
+                "Copy path",
+                "folder",
+                folder.map(|folder| folder.display().to_string()),
+            ),
+            ("Copy branch", "git-branch", branch),
+            ("Copy thread ID", "hash", Some(id.to_string())),
+        ]
+        .into_iter()
+        .filter_map(|(label, mark, words)| {
+            let (copy, close, words) = (self.actions.copy.clone(), menu.clone(), words?);
+            Some(entry(label, mark, None, move || {
+                close.close();
+                copy(words.clone());
+            }))
+        })
+        .collect()
     }
 
     fn snooze_page(&self, id: Uuid, menu: &MenuController) -> Vec<(f32, Widget)> {

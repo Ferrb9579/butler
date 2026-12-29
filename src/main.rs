@@ -76,12 +76,14 @@ mod provider_programs;
 mod provider_settings;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pull_requests_page;
+mod question;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_word_marks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod right_panel_layout;
 mod root_palette;
 mod saved_composer;
+mod schedule_settings;
 mod settings_icons;
 mod shell_keys;
 mod sidebar_search;
@@ -235,12 +237,20 @@ fn application_with_services(
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let project_pages = project_settings::Projects::new(projects.clone());
+    let thread_history = thread_list::ThreadList::new(history_store.clone(), projects.clone());
+    let schedules = schedule_settings::ScheduledTasks::new(
+        chat.clone(),
+        threads_state.clone(),
+        projects.clone(),
+        thread_history.clone(),
+    );
     let settings_navigation = provider_settings::Navigation::new(
         archive_settings::Archive::new(history_store.clone(), projects.clone()),
         local_keys.clone(),
         terminal_close.clone(),
         preferences.clone(),
         project_pages.clone(),
+        schedules.clone(),
     );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
@@ -251,7 +261,6 @@ fn application_with_services(
             .and_then(|p| p.first())
             .cloned(),
     );
-    let thread_history = thread_list::ThreadList::new(history_store.clone(), projects.clone());
     let history_error = Signal::new(thread_history.refresh());
     let selected_thread = Signal::new(None::<Conversation>);
     let message_jump = Signal::new(None::<message_jump::Jump>);
@@ -375,6 +384,7 @@ fn application_with_services(
     let thread_projects = ThreadProjects::new();
     let sidebar_search = sidebar_search::Search::new();
     let shelves = thread_rows::Shelves::default();
+    let thread_question = question::Question::default();
     let trail = trail::Trail::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let open_in = open_in::OpenIn::new(profile.clone());
@@ -599,7 +609,14 @@ fn application_with_services(
             let show_sidebar = sidebar_open.get();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             files.poll(cx, picker.get() == Picker::Files);
-            let workspace = if project.is_some() || scratch_open.get() {
+            let opened = project.is_some() || scratch_open.get();
+            // Agents also work, and scheduled ones start, with nothing open.
+            chat.poll(
+                cx,
+                provider_names.enabled(),
+                selected_thread.get().filter(|_| opened).map(|turn| turn.id),
+            );
+            let workspace = if opened {
                 let settings_open = settings_open.clone();
                 let settings_navigation = settings_navigation.clone();
                 let title = project.as_ref().map(|project| project.title());
@@ -633,11 +650,7 @@ fn application_with_services(
                 let saved_input = current
                     .as_ref()
                     .map(|turn| unsent_saved_drafts.editor(turn.id));
-                chat.poll(
-                    cx,
-                    provider_names.enabled(),
-                    current.as_ref().map(|turn| turn.id),
-                );
+
                 composer_menus.commands.poll(cx);
                 let pane = {
                     let view = match &current {
@@ -1511,7 +1524,7 @@ fn application_with_services(
                 let archive_title = thread_title_editor.clone();
                 let archive_offer = archive_undo.clone();
                 let archive_chat = chat.clone();
-                let archive_thread = move |id| {
+                let archive_thread = move |id: uuid::Uuid| {
                     let Some(archive_workspace) = archive_history.workspace(id) else {
                         return;
                     };
@@ -1548,6 +1561,58 @@ fn application_with_services(
                     archive_revision.set(archive_revision.get().wrapping_add(1));
                     archive_error.set(None);
                 };
+                let archive_thread: Rc<dyn Fn(uuid::Uuid)> = Rc::new(archive_thread);
+                let ask_archive: Rc<dyn Fn(uuid::Uuid)> = {
+                    let (question, list) = (thread_question.clone(), thread_history.clone());
+                    let (settings, archive) = (preferences.clone(), archive_thread.clone());
+                    Rc::new(move |id| {
+                        if !settings.get().confirm_archive {
+                            return archive(id);
+                        }
+                        let archive = archive.clone();
+                        question.ask(
+                            format!("Archive thread \"{}\"?", list.title(id)),
+                            "You can restore it from Settings > Archive.",
+                            move || archive(id),
+                        );
+                    })
+                };
+                let ask_delete: Rc<dyn Fn(uuid::Uuid)> = {
+                    let (question, list) = (thread_question.clone(), thread_history.clone());
+                    let (settings, error) = (preferences.clone(), history_error.clone());
+                    let (chat, archive) = (chat.clone(), archive_thread.clone());
+                    let (undo, bin) = (archive_undo.clone(), settings_navigation.archive().clone());
+                    Rc::new(move |id| {
+                        let Some(workspace) = list.workspace(id) else {
+                            return;
+                        };
+                        let title = list.title(id);
+                        let (chat, archive) = (chat.clone(), archive.clone());
+                        let (undo, bin, error) = (undo.clone(), bin.clone(), error.clone());
+                        let delete = move || {
+                            // Its agent stops first. What the archive already
+                            // does then takes it out of the window.
+                            chat.close(id);
+                            archive(id);
+                            if error.get().is_some() {
+                                return;
+                            }
+                            undo.invalidate(id, &workspace);
+                            if let Err(cause) = bin.delete(id, &workspace) {
+                                error.set(Some(format!("Failed to delete thread: {cause}")));
+                            }
+                        };
+                        if settings.get().confirm_delete {
+                            question.ask(
+                                format!("Delete thread \"{title}\"?"),
+                                "This permanently clears conversation history for this thread.",
+                                delete,
+                            );
+                        } else {
+                            delete();
+                        }
+                    })
+                };
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 {
                     let (actions, state) = (action_controls.clone(), threads_state.clone());
@@ -1580,7 +1645,8 @@ fn application_with_services(
                                         | butler::places::Section::Pinned
                                 );
                                 // One that the user took back stays open.
-                                open && row.thread.place.kept_at.is_none()
+                                open && !row.thread.place.stays
+                                    && row.thread.place.kept_at.is_none()
                                     && !chat.running(row.id())
                             })
                             .map(thread_list::Row::id)
@@ -1602,7 +1668,39 @@ fn application_with_services(
                                 error.set(list.arrange(id, change));
                             })
                         },
-                        archive: Rc::new(archive_thread),
+                        archive: ask_archive,
+                        delete: ask_delete,
+                        retitle: {
+                            let (store, chat) = (history_store.clone(), chat.clone());
+                            Rc::new(move |id| {
+                                let turn =
+                                    store.as_ref().and_then(|store| store.load_active(id).ok()?);
+                                if let Some(turn) = turn {
+                                    chat.write_title(&turn, true);
+                                }
+                            })
+                        },
+                        folder: {
+                            let store = history_store.clone();
+                            Rc::new(move |id| {
+                                let store = store.as_ref()?;
+                                store
+                                    .workspace_directory(&store.load_active(id).ok()??)
+                                    .ok()
+                            })
+                        },
+                        copy: {
+                            let clipboard = clipboard_for_rows.clone();
+                            Rc::new(move |words| clipboard.write(words))
+                        },
+                        project_settings: {
+                            let (open, pages) =
+                                (settings_open.clone(), settings_navigation.clone());
+                            Rc::new(move || {
+                                pages.open_projects();
+                                open.set(true);
+                            })
+                        },
                         rename: {
                             let titles = thread_title_editor.clone();
                             Rc::new(move |id, title| titles.rename_in_sidebar(id, title))
@@ -1709,6 +1807,7 @@ fn application_with_services(
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let terminal_drawer = None;
                 let leave_page = side_page.clone();
+                let seen_threads = thread_history.clone();
                 let open_thread = Rc::new(
                     move |id: uuid::Uuid, seed: Option<(message_search::MessageHit, String)>| {
                         leave_page.set(None);
@@ -1757,6 +1856,11 @@ fn application_with_services(
                                     && let Some(store) = &store
                                 {
                                     let _ = store.mark_opened(turn.id);
+                                    let place = seen_threads.place(turn.id);
+                                    let now = butler::places::now_millis();
+                                    if place.is_some_and(|place| place.unread || place.woke(now)) {
+                                        let _ = seen_threads.arrange(turn.id, Move::Seen);
+                                    }
                                 }
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 hydrate_from_history(&turn);
@@ -2853,7 +2957,9 @@ fn application_with_services(
                 }
                 _ => desktop,
             };
+            let desktop = thread_question.overlay(desktop);
             let show_settings = settings_open.get();
+            schedules.poll(cx);
             settings_navigation.poll(cx, show_settings, refresh_archived_history);
             if show_settings {
                 let settings_open = settings_open.clone();

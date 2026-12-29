@@ -26,6 +26,12 @@ pub struct Place {
     /// When the user last took it off the Settled shelf.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_at: Option<u64>,
+    /// Marked to be looked at again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// It settles only when the user settles it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,8 +48,15 @@ pub enum Move {
     Unpin,
     Settle,
     Unsettle,
-    Snooze { until: u64 },
+    Snooze {
+        until: u64,
+    },
     Wake,
+    Unread,
+    /// The user opened it.
+    Seen,
+    /// Whether it may settle by itself.
+    AutoSettle(bool),
 }
 
 impl Place {
@@ -57,6 +70,7 @@ impl Place {
         } else if self.pinned_at.is_some() {
             Section::Pinned
         } else if let Some(at) = idle
+            .filter(|_| !self.stays)
             .map(|idle| {
                 changed_at
                     .max(self.kept_at.unwrap_or(0))
@@ -80,6 +94,8 @@ impl Place {
             Move::Pin => {
                 *self = Self {
                     pinned_at: Some(now),
+                    unread: self.unread,
+                    stays: self.stays,
                     ..Self::default()
                 };
             }
@@ -87,6 +103,7 @@ impl Place {
             Move::Settle => {
                 *self = Self {
                     settled_at: Some(now),
+                    stays: self.stays,
                     ..Self::default()
                 };
             }
@@ -99,6 +116,12 @@ impl Place {
                 self.settled_at = None;
             }
             Move::Wake => self.snoozed_until = None,
+            Move::Unread => self.unread = true,
+            Move::Seen => {
+                self.unread = false;
+                self.snoozed_until = self.snoozed_until.filter(|until| *until > now);
+            }
+            Move::AutoSettle(on) => self.stays = !on,
         }
     }
 }
@@ -347,12 +370,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_thread_can_be_unread_and_can_stay_open() {
+        let mut place = Place::default();
+        place.apply(Move::Unread, 10);
+        place.apply(Move::AutoSettle(false), 10);
+        place.apply(Move::Pin, 10);
+        place.apply(Move::Unpin, 11);
+        assert!(place.unread && place.stays);
+        assert_eq!(place.section(1, 1_000, Some(5)), Section::Active);
+        place.apply(Move::Snooze { until: 20 }, 11);
+        place.apply(Move::Seen, 30);
+        assert!(!place.unread && !place.woke(30));
+        place.apply(Move::AutoSettle(true), 30);
+        assert_eq!(place.section(1, 1_000, Some(5)), Section::Settled { at: 6 });
+    }
+
+    #[test]
     fn a_thread_returns_when_its_snooze_ends_or_it_changes() {
         let snoozed = Place {
             snoozed_until: Some(100),
             pinned_at: Some(1),
             settled_at: None,
-            kept_at: None,
+            ..Place::default()
         };
         assert_eq!(
             snoozed.section(10, 99, None),

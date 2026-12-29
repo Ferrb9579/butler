@@ -234,6 +234,19 @@ fn square(label: &str, glyph: &'static str, press: impl Fn() + 'static) -> Widge
         .into()
 }
 
+/// A field of a set width.
+pub fn entry_box(
+    input: &TextEditingController,
+    label: &'static str,
+    placeholder: &'static str,
+    width: f32,
+) -> Widget {
+    SizedBox::new()
+        .width(width)
+        .child(field(input, label, placeholder, 28.0, None))
+        .into()
+}
+
 fn entry(
     input: &TextEditingController,
     label: &'static str,

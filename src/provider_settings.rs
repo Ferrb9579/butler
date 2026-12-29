@@ -245,6 +245,7 @@ enum Section {
     Chat,
     Providers,
     Threads,
+    Scheduled,
     Worktrees,
     Projects,
     Diffs,
@@ -263,6 +264,7 @@ impl Section {
             Self::Chat => "Chat",
             Self::Providers => "Providers",
             Self::Threads => "Threads",
+            Self::Scheduled => "Scheduled tasks",
             Self::Worktrees => "Worktrees",
             Self::Projects => "Projects",
             Self::Diffs => "Diffs & pull requests",
@@ -305,6 +307,7 @@ pub struct Navigation {
     archive: crate::archive_settings::Archive,
     terminal_close: crate::terminal_close_setting::Preference,
     projects: crate::project_settings::Projects,
+    schedules: crate::schedule_settings::ScheduledTasks,
 }
 
 impl Navigation {
@@ -318,8 +321,10 @@ impl Navigation {
         terminal_close: crate::terminal_close_setting::Preference,
         preferences: crate::preferences::Preferences,
         projects: crate::project_settings::Projects,
+        schedules: crate::schedule_settings::ScheduledTasks,
     ) -> Self {
         Self {
+            schedules,
             projects,
             preferences,
             archive,
@@ -372,6 +377,10 @@ impl Navigation {
                 self.archive.poll_keybinding_scope(cx);
             }
         }
+    }
+
+    pub fn open_projects(&self) {
+        self.navigate(Section::Projects);
     }
 
     fn navigate(&self, section: Section) {
@@ -464,11 +473,13 @@ pub fn overlay(
                 crate::thread_settings::view(project_base.clone(), compact),
                 navigation.preferences.new_threads(compact),
                 navigation.preferences.auto_settle(compact),
+                navigation.preferences.confirmations(compact),
             ])
             .spacing(32.0)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .main_axis_size(MainAxisSize::Min)
             .into(),
+            Section::Scheduled => navigation.schedules.view(),
             Section::Projects => navigation.projects.view(compact),
             Section::Worktrees => navigation.preferences.worktrees(compact),
             Section::Diffs => navigation.preferences.diffs(compact),
@@ -635,6 +646,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Chat" => Some(Section::Chat),
                 "Providers" => Some(Section::Providers),
                 "Threads" => Some(Section::Threads),
+                "Scheduled tasks" => Some(Section::Scheduled),
                 "Worktrees" => Some(Section::Worktrees),
                 "Projects" => Some(Section::Projects),
                 "Diffs & pull requests" => Some(Section::Diffs),

@@ -27,7 +27,7 @@ is a stand-in too. No signed-in account has been used.
 | Agent chats | Claude Code, Codex and Cursor sessions: streaming, stop, resume after a restart, steering or queueing a follow-up, approvals with feedback, questions, tool activity, tasks, errors | Pair, Test |
 | Messages | Markdown with colored code, times, copy, edit an earlier message, fork from a reply, quote, open files a reply names | Pair (reply, tools, code), Test |
 | Message box | `/` commands, `$` skills, `@` files, pictures, model, effort and permission choices, plan mode, drafts per thread | Pair, Test |
-| Threads | Files, diffs and terminals beside a thread, also before its first message; every project's threads in one list, search, rename, pin, settle (also after some days or when its pull request merges), snooze (also to a typed time), archive, back and forward, short titles | Pair, Test |
+| Threads | Files, diffs and terminals beside a thread, also before its first message; every project's threads in one list, search, rename, pin, settle (also after some days or when its pull request merges), snooze (also to a typed time), mark unread, new title, copy, archive or delete with an optional question, back and forward, short titles | Pair, Test |
 | Projects | Open, create, clone, rename, remove; scripts from the details card or `t3.json`, one of them on each new worktree, others when a thread settles, each with its own shortcut | Test, Looked |
 | Worktrees and branches | Threads in their own worktree, branch switch and create, unused ones deleted | Test |
 | Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
@@ -37,7 +37,7 @@ is a stand-in too. No signed-in account has been used.
 | Terminals | Tabs, splits, drawer, scrollback, copy and paste | Test |
 | Usage | What is left of each plan; tokens and their cost by day, provider and model, from the agents' own local records and a public price list | Test, Looked |
 | Palettes and shortcuts | Commands, files, threads and messages; shortcuts can be changed | Test |
-| Settings | General, Appearance, Chat, Diffs, Keybindings, Providers with several accounts and environment variables each, Threads, Projects, Source control, Worktrees, About, Archive | Test, Looked |
+| Settings | General, Appearance, Chat, Diffs, Keybindings, Providers with several accounts and environment variables each, Threads, Scheduled tasks (on days, repeating or once), Projects, Source control, Worktrees, About, Archive | Test, Looked |
 | Look | Light and dark, T3 Code's fonts, icons, code and diff colors | Pair (light), Looked (dark) |
 
 ## What is still different
@@ -59,18 +59,19 @@ Ranked by how soon someone who knows T3 Code would notice.
    provider, and no limits in the message box.
 7. **Other machines.** No remote, SSH or WSL environments, sharing, phone
     pairing or guests. Their settings pages are labels.
-8. **Scheduled tasks, SnapShots, Devices, Secrets, Integrations, Labs and
+8. **SnapShots, Devices, Secrets, Integrations, Labs and
     Maintenance.** Labels or absent.
-9. **Smaller ones.** Holding an agent until a worktree script ends, issue trackers other than
-    GitHub, pull requests on GitLab and other hosts, an archive confirmation setting, native
+9. **Smaller ones.** Scheduled tasks cannot be started by a webhook, edited, or kept in one
+    thread. Holding an agent until a worktree script ends, issue trackers other than
+    GitHub, pull requests on GitLab and other hosts, native
     folder picker ([IG-012](INCULAR-GAPS.md)), Commits menu on hover.
 10. **macOS and Windows.** Only Linux X11 has been run. The Git, terminal and
     file parts are not built for Windows.
 
 ## Where to go on
 
-Start with 1, because it can turn up faults that no stand-in shows. Then 8
-and 9, which are mostly local work that needs nothing new from Incular.
+Start with 1, because it can turn up faults that no stand-in shows. Then 9,
+which is mostly local work that needs nothing new from Incular.
 
 Source mappings are in [docs/t3-source-parity.md](docs/t3-source-parity.md),
 dated work in [status-report.md](status-report.md), and framework limits in

@@ -376,6 +376,21 @@ impl Archive {
         }
     }
 
+    /// Delete a thread that was just archived, with its unused worktree.
+    pub fn delete(&self, id: uuid::Uuid, workspace: &Workspace) -> io::Result<()> {
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| io::Error::other("No local profile."))?;
+        let row = store
+            .archived(std::slice::from_ref(workspace))?
+            .into_iter()
+            .find(|row| row.thread.summary.id == id)
+            .ok_or_else(|| io::Error::other("Thread is no longer available."))?;
+        self.enqueue(row, Disposition::Delete);
+        Ok(())
+    }
+
     fn cancel_delete(&self) {
         let Some(row) = self.pending_delete.get() else {
             return;

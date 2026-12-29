@@ -118,6 +118,12 @@ impl ThreadList {
             .map(|row| row.thread.workspace.clone())
     }
 
+    pub fn title(&self, id: Uuid) -> String {
+        let rows = self.get();
+        let row = rows.iter().find(|row| row.id() == id);
+        row.map_or_else(String::new, |row| row.title().to_owned())
+    }
+
     pub fn place(&self, id: Uuid) -> Option<Place> {
         self.get()
             .iter()
