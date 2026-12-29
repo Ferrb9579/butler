@@ -693,9 +693,22 @@ impl Panel {
         let mut command = butler::terminal_worker::interactive_shell_command();
         #[cfg(test)]
         let mut command = {
-            let mut command = CommandBuilder::new("/bin/sh");
-            command.env_clear();
-            command.env("PATH", "/usr/bin:/bin");
+            #[cfg(unix)]
+            let mut command = {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.env_clear();
+                command.env("PATH", "/usr/bin:/bin");
+                command
+            };
+            // Git for Windows brings the same programs.
+            #[cfg(windows)]
+            let mut command = {
+                let git = which::which("git").unwrap();
+                let tools = git.ancestors().nth(2).unwrap().join("usr").join("bin");
+                let mut command = CommandBuilder::new(tools.join("sh.exe"));
+                command.env("PATH", tools);
+                command
+            };
             command.args(["-c", r#"
                 printf 'FixtureReady\n'
                 while IFS= read -r line; do

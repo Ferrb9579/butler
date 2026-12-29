@@ -69,8 +69,22 @@ pub fn interactive_shell_command() -> CommandBuilder {
         let shell = inherited.get_shell();
         return posix_shell_command(&shell, cfg!(target_os = "macos"));
     }
-    #[cfg(not(unix))]
-    CommandBuilder::new_default_prog()
+    #[cfg(windows)]
+    windows_shell_command()
+}
+
+/// PowerShell 7, or else the PowerShell that Windows has. Both print other
+/// programs' words in the console's old code page unless they are told not to.
+#[cfg(windows)]
+fn windows_shell_command() -> CommandBuilder {
+    const UTF_8: &str =
+        "[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new()";
+    let Ok(shell) = which::which("pwsh.exe").or_else(|_| which::which("powershell.exe")) else {
+        return CommandBuilder::new_default_prog();
+    };
+    let mut command = CommandBuilder::new(shell);
+    command.args(["-NoLogo", "-NoExit", "-Command", UTF_8]);
+    command
 }
 
 #[cfg(unix)]
@@ -334,9 +348,22 @@ mod tests {
     }
 
     fn shell(script: &str) -> CommandBuilder {
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.env_clear();
-        command.env("PATH", "/usr/bin:/bin");
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.env_clear();
+            command.env("PATH", "/usr/bin:/bin");
+            command
+        };
+        // Git for Windows brings the same programs.
+        #[cfg(windows)]
+        let mut command = {
+            let git = which::which("git").unwrap();
+            let tools = git.ancestors().nth(2).unwrap().join("usr").join("bin");
+            let mut command = CommandBuilder::new(tools.join("sh.exe"));
+            command.env("PATH", tools);
+            command
+        };
         command.args(["-c", script]);
         command
     }
@@ -435,6 +462,33 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_shell_that_windows_has_starts_and_takes_a_command() {
+        let worker = TerminalWorker::start(interactive_shell_command(), size(24, 110)).unwrap();
+        let mut grid = TerminalGrid::new(24, 110).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut sent = false;
+        while worker.status() != SessionStatus::Exited(7) {
+            worker.drain(&mut grid, 8);
+            let text = grid.screen().contents();
+            assert!(Instant::now() < deadline, "{:?}: {text}", worker.status());
+            if !sent && text.contains("PS ") {
+                sent = true;
+                worker
+                    .send("'seen:' + (6 * 7) + [char]0x00e9; exit 7\r".as_bytes())
+                    .unwrap();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        until(|| {
+            worker.drain(&mut grid, 8);
+            worker.output_closed()
+        });
+        let text = grid.screen().contents();
+        assert!(text.contains("seen:42\u{e9}"), "{text}");
+    }
+
     #[test]
     fn real_terminal_worker_orders_resize_input_and_final_colored_output() {
         let worker = TerminalWorker::start(
@@ -442,7 +496,7 @@ mod tests {
             size(24, 80),
         ).unwrap();
         worker.resize(size(31, 92)).unwrap();
-        worker.send(b"fixture-input\n").unwrap();
+        worker.send(b"fixture-input\r").unwrap();
         assert_eq!(worker.resize(size(0, 92)), Err(RejectedInput::InvalidSize));
         assert_eq!(
             worker.send(&[0; CHUNK_BYTES + 1]),

@@ -438,7 +438,9 @@ impl FileReference {
             }
         }
         (!result.is_empty()).then(|| LocalTarget {
-            path: result.iter().collect(),
+            path: result.iter().fold(PathBuf::new(), |path, name| {
+                crate::folder::below(&path, name)
+            }),
             line: self.line,
         })
     }

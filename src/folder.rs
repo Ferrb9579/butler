@@ -8,7 +8,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::File,
     io,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,6 +27,16 @@ pub struct Identity {
 }
 
 pub use native::{Folder, identity};
+
+/// A name below a path in a project, which is shown with `/` everywhere.
+pub fn below(path: &Path, name: &OsStr) -> PathBuf {
+    let mut whole = path.as_os_str().to_owned();
+    if !whole.is_empty() {
+        whole.push("/");
+    }
+    whole.push(name);
+    whole.into()
+}
 
 /// A path as Git writes it, with slashes between its parts. `None` where the
 /// computer cannot have such a name.

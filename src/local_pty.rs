@@ -121,12 +121,31 @@ mod cancellable {
 mod cancellable {
     use super::*;
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     };
 
+    /// The console asks this terminal where its cursor is and what kind it
+    /// is, and shows nothing until it knows. It answers programs itself, so
+    /// these questions are only ever its own.
+    const ASKED: [(&[u8], &[u8]); 2] = [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?61c")];
+
+    #[derive(Clone)]
+    struct Shared(Arc<Mutex<InputWriter>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("terminal input lock").write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.lock().expect("terminal input lock").flush()
+        }
+    }
+
     pub struct PollingOutput {
         output: OutputReader,
+        input: Shared,
         stopped: Arc<AtomicBool>,
     }
 
@@ -144,11 +163,27 @@ mod cancellable {
                 return Ok(0);
             }
             let count = self.output.read(buffer)?;
-            Ok(if self.stopped.load(Ordering::Acquire) {
-                0
-            } else {
-                count
-            })
+            if self.stopped.load(Ordering::Acquire) {
+                return Ok(0);
+            }
+            for (question, answer) in ASKED {
+                if buffer[..count]
+                    .windows(question.len())
+                    .any(|part| part == question)
+                {
+                    self.input.write_all(answer)?;
+                }
+            }
+            Ok(count)
+        }
+    }
+
+    impl Drop for PollingOutput {
+        /// A console waits for someone to read its last output before it
+        /// closes.
+        fn drop(&mut self) {
+            let mut rest = [0; 4096];
+            while self.output.read(&mut rest).is_ok_and(|count| count > 0) {}
         }
     }
 
@@ -156,13 +191,16 @@ mod cancellable {
         master: &dyn MasterPty,
     ) -> io::Result<(InputWriter, (PollingOutput, CancelOutput))> {
         let output = master.try_clone_reader().map_err(pty_error)?;
-        let input = master.take_writer().map_err(pty_error)?;
+        let input = Shared(Arc::new(Mutex::new(
+            master.take_writer().map_err(pty_error)?,
+        )));
         let stopped = Arc::new(AtomicBool::new(false));
         Ok((
-            input,
+            Box::new(input.clone()),
             (
                 PollingOutput {
                     output,
+                    input,
                     stopped: stopped.clone(),
                 },
                 CancelOutput(stopped),

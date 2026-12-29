@@ -1,6 +1,6 @@
 //! Local text preview foundation, following the pinned T3 WorkspaceFileSystem.
 //! A file is opened relative to the registered workspace, never the process cwd.
-use crate::folder::{Folder, Kind};
+use crate::folder::{Folder, Kind, below};
 use std::{
     io,
     path::{Component, Path},
@@ -138,7 +138,7 @@ pub fn index_local(root: &Path) -> io::Result<Index> {
             if name.to_str().is_none() {
                 continue;
             }
-            let path = path.join(&name);
+            let path = below(path, &name);
             match kind {
                 Kind::File => out.paths.push(path),
                 Kind::Folder => {
@@ -385,7 +385,7 @@ pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<Explo
             continue;
         }
         entries.push(ExplorerEntry {
-            path: folder.unwrap_or_else(|| Path::new("")).join(name),
+            path: below(folder.unwrap_or_else(|| Path::new("")), &name),
             directory: kind == Kind::Folder,
         });
     }

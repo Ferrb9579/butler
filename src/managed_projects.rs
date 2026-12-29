@@ -834,6 +834,11 @@ mod tests {
         assert!(named_icon("🚂").contains(">🚂</text>"));
     }
 
+    /// A backslash escapes the next letter in Git's configuration.
+    fn slashed(path: &Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     #[test]
     fn scaffold_initial_commit_uses_only_identity_and_branch_from_configuration() {
         let temp = Temp::new();
@@ -856,7 +861,7 @@ mod tests {
         fs::write(&attrs, "* filter=disallowed\n").unwrap();
         let git = temp.git(&format!(
             "[init]\n   defaultBranch = trunk\n   templateDir = {}\n[user]\n   name = Local Developer\n   email = developer@example.invalid\n[core]\n   hooksPath = {}\n   attributesFile = {}\n[commit]\n   gpgsign = true\n[gpg]\n   program = intentionally-missing-gpg\n[filter \"disallowed\"]\n   clean = intentionally-missing-filter\n   required = true\n",
-            template.display(), hook_source.display(), attrs.display()
+            slashed(&template), slashed(&hook_source), slashed(&attrs)
         ));
         let parent = prepare_parent(&temp.0.join("profile")).unwrap();
         let folder = claim(&parent, "cafe-deja".as_ref()).unwrap();

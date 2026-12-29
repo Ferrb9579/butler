@@ -838,6 +838,8 @@ mod tests {
         assert!((7.0..9.0).contains(&expected));
     }
 
+    // Windows' own code font is narrower.
+    #[cfg(not(windows))]
     #[test]
     fn word_wrap_aligns_real_logical_lines_and_their_reveal_geometry() {
         let text = "First line is quite long and must wrap\nSecond line\n";

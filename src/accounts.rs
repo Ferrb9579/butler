@@ -218,10 +218,18 @@ impl Accounts {
             .ok()
             .and_then(|account| account.folder);
         match (folder, folder_variable(provider)) {
-            (Some(folder), Some(variable)) => format!(
-                "{variable}='{}' {command}",
-                folder.to_string_lossy().replace('\'', r"'\''")
-            ),
+            (Some(folder), Some(variable)) => {
+                let folder = folder.to_string_lossy();
+                if cfg!(windows) {
+                    // For PowerShell, which Butler's terminals start.
+                    format!(
+                        "$env:{variable} = '{}'; {command}",
+                        folder.replace('\'', "''")
+                    )
+                } else {
+                    format!("{variable}='{}' {command}", folder.replace('\'', r"'\''"))
+                }
+            }
             _ => command.into(),
         }
     }
@@ -262,14 +270,16 @@ mod tests {
         assert_eq!(read, accounts);
         let environment = read.environment(Provider::Claude, &work.id).unwrap();
         assert_eq!(environment["TOKEN"], "a=b c");
-        assert!(environment["CLAUDE_CONFIG_DIR"].contains("accounts/claude-"));
+        assert!(
+            Path::new(&environment["CLAUDE_CONFIG_DIR"])
+                .parent()
+                .is_some_and(|parent| parent.ends_with("accounts"))
+        );
         let usual = read.environment(Provider::Claude, USUAL).unwrap();
         assert_eq!(usual.into_keys().collect::<Vec<_>>(), ["HTTPS_PROXY"]);
         assert!(read.environment(Provider::Codex, USUAL).unwrap().is_empty());
         let command = read.sign_in(Provider::Claude, &work.id, "claude auth login");
-        assert!(
-            command.starts_with("CLAUDE_CONFIG_DIR='") && command.ends_with("claude auth login")
-        );
+        assert!(command.contains("CLAUDE_CONFIG_DIR") && command.ends_with("claude auth login"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
