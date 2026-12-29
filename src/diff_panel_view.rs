@@ -701,6 +701,32 @@ fn split_prepared(
         .into()
 }
 
+/// Each line of one hunk by itself, so that more can stand between them.
+pub fn stacked_rows(
+    hunk: &Hunk<'_>,
+    index: usize,
+    digits: u32,
+    palette: DiffPalette,
+    marks: &PreparedMarks,
+) -> Vec<Widget> {
+    let neutral = HunkMarks::default();
+    let marks = marks.0.get(index).unwrap_or(&neutral);
+    let row = |line: &Line<'_>| {
+        stacked_line(
+            line.new.or(line.old),
+            line.text,
+            line.kind,
+            digits,
+            true,
+            palette,
+            marks.inks(line),
+            marks.row(line),
+            &[],
+        )
+    };
+    hunk.lines.iter().map(row).collect()
+}
+
 #[derive(Default)]
 pub struct ContextBand<'view, 'text> {
     pub before: &'view [Line<'text>],

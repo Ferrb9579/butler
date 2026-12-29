@@ -28,6 +28,7 @@ SETS = {
             "pen-line",
             "unlink-2",
             "users",
+            "arrow-up-down",
         ),
     ),
     "chat": (

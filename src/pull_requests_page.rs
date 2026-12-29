@@ -6,9 +6,10 @@ use crate::{
     archive_settings::destructive_confirmation_overlay,
     chat_markdown_view,
     diff_panel::Lookup,
-    diff_panel_view::{ContextBand, DiffPalette, FileFind, PreparedMarks, patch_with_context},
+    diff_panel_view::PreparedMarks,
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
     git_controls::{GitControls, primary_footer_style},
+    issues_page::StartThread,
     popover,
     settings_icons::icon,
     thread_details::ClipboardWriter,
@@ -16,23 +17,39 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
+    git_actions::Runner,
     places::{age, now_millis},
     projects::LocalProjects,
     pull_request_query,
     pull_requests::{
-        self, Act, ChangedFile, Changes, Check, CheckState, Decision, Detail, Entry, Group,
-        Listing, Method, Reply, Shown, State, Summary, overall,
+        self, Act, Changes, Check, CheckState, Choices, Decision, Detail, Entry, Group, Listing,
+        Method, Reply, Shown, Sort, State, Summary, Thread, overall,
     },
-    review_patch::{DiffLayout, parse_file_patch},
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
-use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    rc::Rc,
+};
+
+mod code;
+use code::{Code, Writing};
 
 type Chosen = (PathBuf, u64);
 type Read = Result<Detail, String>;
 
 pub(crate) const HEADER: f32 = 40.0;
 const DETAIL: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tab {
+    Summary,
+    Code,
+}
+
+type MarkKey = (Chosen, String, usize, u64);
 
 /// Why the buttons rest, or what one of them asks first.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +79,20 @@ struct Inner {
     /// The changed files that show their lines.
     opened: Signal<BTreeSet<String>>,
     changes: Lookup<(Chosen, u64), Result<Changes, String>>,
+    threads: Lookup<(Chosen, u64), Result<Vec<Thread>, String>>,
+    /// Labels and people, once one of their menus was opened.
+    choices: Lookup<(PathBuf, u64), Result<Choices, String>>,
+    choosing: Signal<bool>,
+    label_menu: MenuController,
+    people_menu: MenuController,
+    sort: Signal<Sort>,
+    sort_menu: MenuController,
+    tab: Signal<Tab>,
+    writing: Signal<Option<Writing>>,
+    note: TextEditingController,
+    /// Resolved conversations that are shown all the same.
+    unfolded: Signal<BTreeSet<usize>>,
+    marks: RefCell<HashMap<MarkKey, Rc<PreparedMarks>>>,
     comment: TextEditingController,
     asked: Signal<Option<Asked>>,
     focus: (FocusNode, FocusNode),
@@ -294,7 +325,20 @@ pub(crate) fn heading(text: &str) -> Widget {
         .into()
 }
 
+/// What the open pull request's panel is drawn from.
+struct Parts<'a> {
+    changes: Option<&'a Result<Changes, String>>,
+    threads: Option<&'a Result<Vec<Thread>, String>>,
+    choices: Option<&'a Result<Choices, String>>,
+    clipboard: &'a ClipboardWriter,
+    start: &'a StartThread,
+}
+
 impl PullRequests {
+    fn runner(&self, root: &std::path::Path) -> Result<Runner, String> {
+        self.0.git.runner(root).map_err(|error| error.to_string())
+    }
+
     pub fn new(git: GitControls, projects: Option<LocalProjects>) -> Self {
         Self(Rc::new(Inner {
             git,
@@ -311,6 +355,18 @@ impl PullRequests {
             detail: Lookup::default(),
             opened: Signal::new(BTreeSet::new()),
             changes: Lookup::default(),
+            threads: Lookup::default(),
+            choices: Lookup::default(),
+            choosing: Signal::new(false),
+            label_menu: MenuController::new(),
+            people_menu: MenuController::new(),
+            sort: Signal::new(Sort::default()),
+            sort_menu: MenuController::new(),
+            tab: Signal::new(Tab::Summary),
+            writing: Signal::new(None),
+            note: TextEditingController::new(),
+            unfolded: Signal::new(BTreeSet::new()),
+            marks: RefCell::default(),
             comment: TextEditingController::new(),
             asked: Signal::new(None),
             focus: (FocusNode::new(), FocusNode::new()),
@@ -331,6 +387,9 @@ impl PullRequests {
         self.0.problem.set(None);
         self.0.asked.set(None);
         self.0.opened.set(BTreeSet::new());
+        self.0.unfolded.set(BTreeSet::new());
+        self.0.tab.set(Tab::Summary);
+        self.write(None);
         self.0.chosen.set(chosen);
     }
 
@@ -363,6 +422,7 @@ impl PullRequests {
             act,
             Act::Comment(_) | Act::Approve(_) | Act::RequestChanges(_)
         );
+        let noted = matches!(act, Act::Note { .. } | Act::Answer { .. });
         let page = self.clone();
         let _ = cx.spawn_blocking(
             move || {
@@ -379,6 +439,9 @@ impl PullRequests {
                         if spoken {
                             page.0.comment.clear();
                         }
+                        if noted {
+                            page.write(None);
+                        }
                         page.refresh();
                     }
                     Err(problem) => {
@@ -390,7 +453,13 @@ impl PullRequests {
     }
 
     /// The whole page. `inset` leaves room for the sidebar's button.
-    pub fn view(&self, cx: &BuildContext, inset: f32, clipboard: &ClipboardWriter) -> Widget {
+    pub fn view(
+        &self,
+        cx: &BuildContext,
+        inset: f32,
+        clipboard: &ClipboardWriter,
+        start: &StartThread,
+    ) -> Widget {
         self.carry_out(cx);
         let shown = self.0.shown.get();
         let revision = self.0.revision.get();
@@ -445,6 +514,33 @@ impl PullRequests {
                 }))
             })
         };
+        let threads = {
+            let chosen = chosen.clone();
+            let runner = chosen.as_ref().map(|(root, _)| self.runner(root));
+            let key = chosen.clone().map(|chosen| (chosen, revision));
+            self.0.threads.latest(cx, key, move || {
+                let (_, number) = chosen?;
+                Some(runner?.and_then(|runner| {
+                    runner
+                        .pull_request_threads(number)
+                        .map_err(|error| error.to_string())
+                }))
+            })
+        };
+        let choices = {
+            let root = chosen.clone().filter(|_| self.0.choosing.get());
+            let root = root.map(|(root, _)| root);
+            let runner = root.as_ref().map(|root| self.runner(root));
+            self.0
+                .choices
+                .latest(cx, root.map(|root| (root, revision)), move || {
+                    Some(runner?.and_then(|runner| {
+                        runner
+                            .pull_request_choices()
+                            .map_err(|error| error.to_string())
+                    }))
+                })
+        };
         let list = self.list(
             inset,
             projects.is_empty(),
@@ -454,7 +550,17 @@ impl PullRequests {
         let Some(chosen) = chosen else {
             return list;
         };
-        let panel = self.panel(&chosen, read.as_deref(), changes.as_deref(), clipboard);
+        let panel = self.panel(
+            &chosen,
+            read.as_deref(),
+            &Parts {
+                changes: changes.as_deref(),
+                threads: threads.as_deref(),
+                choices: choices.as_deref(),
+                clipboard,
+                start,
+            },
+        );
         beside(list, panel)
     }
 
@@ -499,6 +605,16 @@ impl PullRequests {
                 state.into(),
                 Shown::ALL.map(|shown| (shown, shown.label())).to_vec(),
                 self.0.shown.clone(),
+            ),
+            choice_menu(
+                &self.0.sort_menu,
+                200.0,
+                square("Sort pull requests", "arrow-up-down", {
+                    let toggle = popover::toggle(&self.0.sort_menu);
+                    move || toggle()
+                }),
+                Sort::ALL.map(|sort| (sort, sort.label())).to_vec(),
+                self.0.sort.clone(),
             ),
             square("Refresh pull requests", "refresh-cw", move || {
                 page.refresh()
@@ -591,10 +707,15 @@ impl PullRequests {
             return rows;
         }
         for group in Group::ALL {
-            let members = found
+            let mut members = found
                 .iter()
+                .copied()
                 .filter(|entry| listing.group(entry) == group)
                 .collect::<Vec<_>>();
+            self.0
+                .sort
+                .get()
+                .arrange(group, !query.text.is_empty(), &mut members);
             if members.is_empty() {
                 continue;
             }
@@ -684,13 +805,7 @@ impl PullRequests {
         .into()
     }
 
-    fn panel(
-        &self,
-        chosen: &Chosen,
-        read: Option<&Read>,
-        changes: Option<&Result<Changes, String>>,
-        clipboard: &ClipboardWriter,
-    ) -> Widget {
+    fn panel(&self, chosen: &Chosen, read: Option<&Read>, with: &Parts<'_>) -> Widget {
         let page = self.clone();
         let mut bar = vec![
             say(
@@ -715,7 +830,7 @@ impl PullRequests {
         let body = match read {
             None => notice("Loading pull request…", ""),
             Some(Err(problem)) => notice("Could not load the pull request", problem),
-            Some(Ok(detail)) => self.detail(chosen, detail, changes, clipboard),
+            Some(Ok(detail)) => self.detail(chosen, detail, with),
         };
         Column::new([
             Widget::from(
@@ -735,17 +850,11 @@ impl PullRequests {
         .into()
     }
 
-    fn detail(
-        &self,
-        chosen: &Chosen,
-        detail: &Detail,
-        changes: Option<&Result<Changes, String>>,
-        clipboard: &ClipboardWriter,
-    ) -> Widget {
+    fn detail(&self, chosen: &Chosen, detail: &Detail, with: &Parts<'_>) -> Widget {
         let request = &detail.summary;
         let (glyph, color, state) = state_mark(request);
         let markdown = chat_markdown_view::Page {
-            clipboard,
+            clipboard: with.clipboard,
             files: None,
         };
         let mut facts = vec![
@@ -779,7 +888,7 @@ impl PullRequests {
                         .cross_axis_alignment(CrossAxisAlignment::Center),
                 )
                 .into(),
-            self.actions(chosen, detail),
+            self.actions(chosen, detail, with.start),
         ];
         if request.state == State::Open
             && let Some(blocked) = detail.blocked()
@@ -791,43 +900,49 @@ impl PullRequests {
             parts.push(SizedBox::new().height(8.0).into());
             parts.push(problem_line(&problem));
         }
+        parts.push(SizedBox::new().height(12.0).into());
+        parts.push(self.tabs(detail.files.len(), with.threads));
+        if self.0.tab.get() == Tab::Code {
+            parts.extend(self.code(&Code {
+                chosen,
+                detail,
+                changes: with.changes,
+                threads: with.threads,
+                markdown: &markdown,
+            }));
+            return Column::new(parts)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into();
+        }
         parts.push(heading("Description"));
         parts.push(if detail.body.trim().is_empty() {
             prose("No description.")
         } else {
             chat_markdown_view::view(&detail.body, false, &markdown)
         });
-        if !request.labels.is_empty() {
-            parts.push(heading("Labels"));
-            let names = request
-                .labels
-                .iter()
-                .map(|label| label.name.as_str())
-                .collect::<Vec<_>>();
-            parts.push(prose(&names.join(", ")));
-        }
+        let labels: Vec<_> = request
+            .labels
+            .iter()
+            .map(|label| label.name.clone())
+            .collect();
+        parts.push(
+            self.edited(chosen, with, "Labels", &labels, |name, on| Act::Label {
+                name,
+                on,
+            }),
+        );
+        let people: Vec<_> = request.reviewers().map(str::to_owned).collect();
+        parts.push(
+            self.edited(chosen, with, "Reviewers", &people, |login, on| {
+                Act::Reviewer { login, on }
+            }),
+        );
         parts.push(heading("Checks"));
         if request.checks.is_empty() {
             parts.push(prose("No checks reported."));
         }
         parts.extend(request.checks.iter().map(check_row));
-        parts.push(heading(&format!(
-            "{} changed {}",
-            detail.files.len(),
-            if detail.files.len() == 1 {
-                "file"
-            } else {
-                "files"
-            }
-        )));
-        let opened = self.0.opened.get();
-        for file in &detail.files {
-            let open = opened.contains(&file.path);
-            parts.push(self.file_row(file, open));
-            if open {
-                parts.push(lines_of(&file.path, changes));
-            }
-        }
         parts.push(heading("Conversation"));
         parts.extend(conversation(&detail.conversation(), &markdown));
         parts.push(self.reply_form(chosen, request));
@@ -837,49 +952,178 @@ impl PullRequests {
             .into()
     }
 
-    fn file_row(&self, file: &ChangedFile, open: bool) -> Widget {
-        let (page, path) = (self.clone(), file.path.clone());
-        Button::with_child(
-            format!("{} {path}", if open { "Collapse" } else { "Expand" }),
-            Row::new([
-                icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    14.0,
-                    muted_color(),
-                ),
-                crate::settings_icons::file_tree_file(
-                    std::path::Path::new(&file.path),
-                    16.0,
-                    muted_color(),
-                ),
-                Expanded::new(say(&file.path, 13.0, FontWeight::W400, ink_color())).into(),
-                counts(file.additions, file.deletions),
-            ])
-            .spacing(8.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center)
-            .into(),
+    fn tabs(&self, files: usize, threads: Option<&Result<Vec<Thread>, String>>) -> Widget {
+        let open = threads
+            .and_then(|threads| threads.as_ref().ok())
+            .map_or(0, |all| {
+                all.iter().filter(|thread| !thread.resolved).count()
+            });
+        let mut code = format!("Code ({files})");
+        if open > 0 {
+            code += &format!(" · {open} open");
+        }
+        let tab = |name: String, tab: Tab| {
+            let (current, active) = (self.0.tab.clone(), self.0.tab.get() == tab);
+            Widget::from(
+                Button::new(name)
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .height(28.0)
+                            .padding(EdgeInsets::symmetric(10.0, 0.0))
+                            .foreground(if active { ink_color() } else { muted_color() })
+                            .background(if active {
+                                crate::theme::rgba(244, 244, 245, 255)
+                            } else {
+                                Color::TRANSPARENT
+                            }),
+                    )
+                    .on_click(move || {
+                        current.set(tab);
+                    }),
+            )
+        };
+        row_of(vec![
+            tab("Summary".into(), Tab::Summary),
+            tab(code, Tab::Code),
+        ])
+    }
+
+    /// Names with a menu that adds and removes them.
+    fn edited(
+        &self,
+        chosen: &Chosen,
+        with: &Parts<'_>,
+        title: &'static str,
+        names: &[String],
+        act: fn(String, bool) -> Act,
+    ) -> Widget {
+        let labels = title == "Labels";
+        let menu = if labels {
+            &self.0.label_menu
+        } else {
+            &self.0.people_menu
+        };
+        let (toggle, page) = (popover::toggle(menu), self.clone());
+        let trigger = Button::with_child(
+            if labels {
+                "Change labels"
+            } else {
+                "Request a review"
+            },
+            icon("pencil", 12.0, muted_color()),
         )
         .style(
             ButtonStyle::new()
                 .variant(ButtonVariant::Ghost)
-                .height(28.0)
+                .fixed_size(Size::new(20.0, 20.0))
                 .padding(EdgeInsets::ZERO),
         )
         .on_click(move || {
-            page.0.opened.update(|opened| {
-                if !opened.remove(&path) {
-                    opened.insert(path.clone());
+            page.0.choosing.set(true);
+            toggle();
+        });
+        let offered = with.choices.map(|choices| {
+            choices.as_ref().map(|choices| {
+                let all = if labels {
+                    &choices.labels
+                } else {
+                    &choices.people
+                };
+                let mut all = all.clone();
+                all.extend(
+                    names
+                        .iter()
+                        .filter(|name| !all.contains(name))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+                all
+            })
+        });
+        let offered = match offered {
+            Some(Ok(all)) => Ok(all),
+            Some(Err(problem)) => Err(problem.clone()),
+            None => Err("Loading…".to_owned()),
+        };
+        #[expect(clippy::cast_precision_loss, reason = "the menu is capped")]
+        let height = offered.as_ref().map_or(56.0, |all| {
+            (all.len().max(1) as f32 * 32.0 + 10.0).min(320.0)
+        });
+        let (page, chosen, current) = (self.clone(), chosen.clone(), names.to_vec());
+        let panel = popover::panel(menu, Size::new(240.0, height), trigger.into(), move || {
+            let rows: Vec<Widget> = match &offered {
+                Err(words) => vec![prose(words)],
+                Ok(all) if all.is_empty() => vec![prose(if labels {
+                    "This repository has no labels."
+                } else {
+                    "Nobody else has access to this repository."
+                })],
+                Ok(all) => {
+                    let row = |name: &String| {
+                        let on = current.contains(name);
+                        let mut line = vec![Widget::from(Expanded::new(say(
+                            name,
+                            14.0,
+                            FontWeight::W400,
+                            ink_color(),
+                        )))];
+                        if on {
+                            line.push(icon("check", 14.0, ink_color()));
+                        }
+                        let (page, chosen, name) = (page.clone(), chosen.clone(), name.clone());
+                        Button::with_child(
+                            format!("{} {name}", if on { "Remove" } else { "Add" }),
+                            Row::new(line)
+                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                .into(),
+                        )
+                        .style(
+                            ButtonStyle::new()
+                                .variant(ButtonVariant::Ghost)
+                                .height(32.0)
+                                .padding(EdgeInsets::symmetric(8.0, 0.0)),
+                        )
+                        .on_click(move || page.act(&chosen, act(name.clone(), !on)))
+                        .into()
+                    };
+                    all.iter().map(row).collect()
                 }
-            });
-        })
+            };
+            SingleChildScrollView::new(
+                Container::new().padding(EdgeInsets::all(4.0)).child(
+                    Column::new(rows)
+                        .main_axis_size(MainAxisSize::Min)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                ),
+            )
+            .into()
+        });
+        Column::new([
+            Widget::from(
+                Row::new([
+                    heading(title),
+                    Container::new()
+                        .padding(EdgeInsets::only(0.0, 0.0, 0.0, 7.0))
+                        .child(panel)
+                        .into(),
+                ])
+                .spacing(4.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::End),
+            ),
+            prose(&if names.is_empty() {
+                "None".to_owned()
+            } else {
+                names.join(", ")
+            }),
+        ])
+        .main_axis_size(MainAxisSize::Min)
+        .cross_axis_alignment(CrossAxisAlignment::Start)
         .into()
     }
 
-    fn actions(&self, chosen: &Chosen, detail: &Detail) -> Widget {
+    fn actions(&self, chosen: &Chosen, detail: &Detail, start: &StartThread) -> Widget {
         let request = &detail.summary;
         let idle = !self.0.busy.get();
         let mut buttons = Vec::new();
@@ -951,7 +1195,38 @@ impl PullRequests {
                 );
             }
             State::Closed => buttons.push(button("Reopen", Act::Reopen)),
-            State::Merged => return SizedBox::shrink().into(),
+            State::Merged => {}
+        }
+        if request.state == State::Open {
+            if !request.is_draft && detail.waits() {
+                let (page, method) = (self.clone(), self.0.method.get());
+                let asked = Asked {
+                    act: Act::MergeWhenReady(method),
+                    title: format!("Merge pull request #{} when it is ready?", request.number),
+                    consequence: format!(
+                        "GitHub merges it into {} on its own once its requirements are met.",
+                        request.base_ref_name
+                    ),
+                };
+                buttons.push(
+                    Button::new("Enable auto-merge")
+                        .style(plain())
+                        .enabled(idle)
+                        .on_click(move || page.ask(asked.clone()))
+                        .into(),
+                );
+            }
+            buttons.push(button("Check out", Act::CheckOut));
+            let (start, root, prompt) = (start.clone(), chosen.0.clone(), detail.prompt());
+            buttons.push(
+                Button::new("Start thread")
+                    .style(plain())
+                    .on_click(move || start(root.clone(), prompt.clone()))
+                    .into(),
+            );
+        }
+        if buttons.is_empty() {
+            return SizedBox::shrink().into();
         }
         if !idle {
             buttons.push(small("Working…"));
@@ -1123,79 +1398,6 @@ pub(crate) fn conversation(replies: &[Reply], page: &chat_markdown_view::Page<'_
             .into()
     });
     cards.collect()
-}
-
-/// More than this in one file is left to GitHub's own page.
-const LONGEST_FILE: usize = 3_000;
-
-fn lines_of(path: &str, changes: Option<&Result<Changes, String>>) -> Widget {
-    let patch = match changes {
-        None => return prose("Loading changes…"),
-        Some(Err(problem)) => return problem_line(problem),
-        Some(Ok(changes)) => changes.file(path),
-    };
-    let Some(Ok(patch)) =
-        patch.map(|patch| parse_file_patch(patch.as_bytes()).map(|parsed| (patch, parsed)))
-    else {
-        return prose("GitHub gave no readable lines for this file.");
-    };
-    let (raw, patch) = patch;
-    if patch.binary {
-        return prose("This is a binary file.");
-    }
-    if patch.hunks.is_empty() {
-        return prose("Only the file's name or mode changed.");
-    }
-    if patch
-        .hunks
-        .iter()
-        .map(|hunk| hunk.lines.len())
-        .sum::<usize>()
-        > LONGEST_FILE
-    {
-        return prose("This file has too many changed lines to show here.");
-    }
-    let last = patch
-        .hunks
-        .iter()
-        .map(|hunk| (hunk.old_start + hunk.old_count).max(hunk.new_start + hunk.new_count))
-        .max()
-        .unwrap_or(1);
-    let mut pieces = Vec::new();
-    for hunk in &patch.hunks {
-        pieces.push(ContextBand {
-            separator: Some(
-                Container::new()
-                    .padding(EdgeInsets::symmetric(8.0, 4.0))
-                    .child(small(&format!(
-                        "Line {}  {}",
-                        hunk.new_start,
-                        String::from_utf8_lossy(hunk.heading).trim()
-                    )))
-                    .into(),
-            ),
-            ..ContextBand::default()
-        });
-    }
-    let body = patch_with_context(
-        &patch.hunks,
-        &pieces,
-        &PreparedMarks::from_patch(raw.as_bytes(), std::path::Path::new(path)),
-        &FileFind::new(),
-        DiffLayout::Stacked,
-        last.max(1).ilog10() + 1,
-        true,
-        DiffPalette::current(),
-    );
-    Container::new()
-        .margin(EdgeInsets::only(0.0, 2.0, 0.0, 8.0))
-        .decoration(
-            BoxDecoration::new()
-                .border(Border::new(1.0, rule_color()))
-                .border_radius(BorderRadius::circular(8.0)),
-        )
-        .child(body)
-        .into()
 }
 
 fn check_row(check: &Check) -> Widget {

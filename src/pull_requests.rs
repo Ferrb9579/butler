@@ -14,8 +14,8 @@ use std::{
 };
 
 const LISTED: &str = "50";
-const LIST_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt";
-const DETAIL_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt,body,mergeable,mergeStateStatus,files,comments,reviews";
+const LIST_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt,createdAt,mergeable";
+const DETAIL_FIELDS: &str = "number,title,url,state,isDraft,author,baseRefName,headRefName,labels,reviewDecision,reviewRequests,statusCheckRollup,additions,deletions,updatedAt,createdAt,body,mergeable,headRefOid,mergeStateStatus,files,comments,reviews";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
@@ -183,6 +183,27 @@ pub struct Summary {
     pub deletions: u64,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    mergeable: String,
+}
+
+impl Summary {
+    fn conflicts(&self) -> bool {
+        self.mergeable == "CONFLICTING"
+    }
+
+    fn size(&self) -> u64 {
+        self.additions + self.deletions
+    }
+
+    /// Who was asked for a review. Teams are not listed.
+    pub fn reviewers(&self) -> impl Iterator<Item = &str> {
+        self.review_requests
+            .iter()
+            .filter_map(|reviewer| reviewer.login.as_deref())
+    }
 }
 
 /// One row, and the project it was found through.
@@ -364,7 +385,7 @@ pub struct Detail {
     #[serde(default)]
     pub body: String,
     #[serde(default)]
-    mergeable: String,
+    head_ref_oid: String,
     #[serde(default)]
     merge_state_status: String,
     #[serde(default)]
@@ -380,7 +401,7 @@ impl Detail {
     pub fn blocked(&self) -> Option<String> {
         if self.summary.is_draft {
             Some("This pull request is still a draft.".into())
-        } else if self.mergeable == "CONFLICTING" {
+        } else if self.summary.conflicts() {
             Some(format!(
                 "This branch has conflicts with {}.",
                 self.summary.base_ref_name
@@ -390,6 +411,27 @@ impl Detail {
         } else {
             None
         }
+    }
+
+    /// Whether GitHub could merge it by itself later.
+    pub fn waits(&self) -> bool {
+        matches!(
+            self.merge_state_status.as_str(),
+            "BLOCKED" | "UNSTABLE" | "BEHIND"
+        ) && !self.summary.conflicts()
+    }
+
+    /// The first message of a thread that works on it.
+    pub fn prompt(&self) -> String {
+        format!(
+            "Work on pull request #{}: {}\n{}\nIts branch is {}.",
+            self.summary.number, self.summary.title, self.summary.url, self.summary.head_ref_name
+        )
+    }
+
+    /// The commit that a comment on a line is about.
+    pub fn commit(&self) -> &str {
+        &self.head_ref_oid
     }
 
     pub fn conversation(&self) -> Vec<Reply> {
@@ -435,9 +477,217 @@ impl Method {
     }
 }
 
+/// The order inside each group. Pinned T3 pullRequestListOptions.ts and
+/// sortPullRequestGroups.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Sort {
+    #[default]
+    Ready,
+    Blocked,
+    Updated,
+    Newest,
+    Oldest,
+    Largest,
+    Smallest,
+}
+
+impl Sort {
+    pub const ALL: [Self; 7] = [
+        Self::Ready,
+        Self::Blocked,
+        Self::Updated,
+        Self::Newest,
+        Self::Oldest,
+        Self::Largest,
+        Self::Smallest,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Merge readiness",
+            Self::Blocked => "Blocked on me",
+            Self::Updated => "Recently updated",
+            Self::Newest => "Newest shown",
+            Self::Oldest => "Oldest shown",
+            Self::Largest => "Largest shown",
+            Self::Smallest => "Smallest shown",
+        }
+    }
+
+    /// `entries` are one group's, most recently updated first.
+    pub fn arrange(self, group: Group, searched: bool, entries: &mut [&Entry]) {
+        let approved = |request: &Summary| {
+            overall(&request.checks) == Some(CheckState::Passing)
+                && request.review_decision == Some(Decision::Approved)
+        };
+        // Sorting is stable, so equal ones stay in the order of their update.
+        match self {
+            Self::Ready | Self::Blocked if searched => {}
+            Self::Updated => {}
+            Self::Ready => entries.sort_by_key(|entry| {
+                let request = &entry.request;
+                let tier = if request.conflicts() {
+                    4
+                } else if request.state != State::Open {
+                    3
+                } else if request.is_draft {
+                    2
+                } else if approved(request) {
+                    0
+                } else if overall(&request.checks) == Some(CheckState::Passing) {
+                    1
+                } else {
+                    2
+                };
+                (tier, request.size() == 0, request.size())
+            }),
+            Self::Blocked => entries.sort_by_key(|entry| {
+                let request = &entry.request;
+                match group {
+                    Group::Others => 0,
+                    Group::ReviewRequested => u8::from(request.state != State::Open),
+                    Group::Authored if request.state != State::Open => 6,
+                    Group::Authored if request.conflicts() => 0,
+                    Group::Authored
+                        if request.review_decision == Some(Decision::ChangesRequested) =>
+                    {
+                        1
+                    }
+                    Group::Authored if overall(&request.checks) == Some(CheckState::Failing) => 2,
+                    Group::Authored if request.is_draft => 3,
+                    Group::Authored if approved(request) => 5,
+                    Group::Authored => 4,
+                }
+            }),
+            // GitHub's times sort as text.
+            Self::Newest => {
+                entries.sort_by(|a, b| b.request.created_at.cmp(&a.request.created_at));
+            }
+            Self::Oldest => {
+                entries.sort_by(|a, b| a.request.created_at.cmp(&b.request.created_at));
+            }
+            Self::Largest => entries.sort_by_key(|entry| std::cmp::Reverse(entry.request.size())),
+            Self::Smallest => {
+                entries.sort_by_key(|entry| (entry.request.size() == 0, entry.request.size()))
+            }
+        }
+    }
+}
+
+/// A line of a pull request's patch.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct Spot {
+    pub path: String,
+    pub line: u64,
+    /// The file as it was, for a removed line.
+    pub before: bool,
+}
+
+/// A conversation on one line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Thread {
+    id: String,
+    first: u64,
+    pub path: String,
+    /// None once the line is no longer in the patch.
+    pub spot: Option<Spot>,
+    pub resolved: bool,
+    pub replies: Vec<Reply>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThread {
+    id: String,
+    is_resolved: bool,
+    path: String,
+    line: Option<u64>,
+    diff_side: Option<String>,
+    comments: Nodes<RawNote>,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNote {
+    database_id: Option<u64>,
+    // A deleted account has none.
+    author: Option<Actor>,
+    body: String,
+    created_at: String,
+}
+
+impl RawThread {
+    fn read(self) -> Option<Thread> {
+        let notes = self.comments.nodes;
+        let before = self.diff_side.as_deref() == Some("LEFT");
+        Some(Thread {
+            id: self.id,
+            first: notes.first()?.database_id?,
+            spot: self.line.map(|line| Spot {
+                path: self.path.clone(),
+                line,
+                before,
+            }),
+            path: self.path,
+            resolved: self.is_resolved,
+            replies: notes
+                .into_iter()
+                .map(|note| Reply {
+                    author: note.author.map(|author| author.login).unwrap_or_default(),
+                    did: "commented",
+                    body: note.body,
+                    at: note.created_at,
+                })
+                .collect(),
+        })
+    }
+}
+
+const THREADS: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved path line diffSide comments(first:50){nodes{databaseId author{login} body createdAt}}}}}}}";
+const RESOLVE: &str = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id}}}";
+const UNRESOLVE: &str =
+    "mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id}}}";
+
+/// What a pull request here can be given.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Choices {
+    pub labels: Vec<String>,
+    pub people: Vec<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Act {
     Merge(Method),
+    MergeWhenReady(Method),
+    Label {
+        name: String,
+        on: bool,
+    },
+    Reviewer {
+        login: String,
+        on: bool,
+    },
+    /// A new conversation on a line of this commit.
+    Note {
+        at: Spot,
+        commit: String,
+        body: String,
+    },
+    Answer {
+        thread: Thread,
+        body: String,
+    },
+    Resolve {
+        thread: Thread,
+        resolved: bool,
+    },
+    /// Switch the project's own folder to the branch.
+    CheckOut,
     Close,
     Reopen,
     Ready,
@@ -542,12 +792,139 @@ impl Runner {
         .map(|patch| Changes::split(&patch))
     }
 
+    /// The conversations on lines, in the order they began.
+    pub fn pull_request_threads(&self, number: u64) -> Result<Vec<Thread>, ActionError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Pull {
+            review_threads: Nodes<RawThread>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Holder {
+            pull_request: Pull,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            repository: Holder,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            data: Data,
+        }
+        let repository = self.repository().ok_or(ActionError::NoGitHub)?;
+        let said = self.github(
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={THREADS}"),
+                "-f",
+                &format!("owner={}", repository.owner()),
+                "-f",
+                &format!("name={}", repository.name()),
+                "-F",
+                &format!("number={number}"),
+            ],
+            None,
+        )?;
+        let answer = serde_json::from_str::<Answer>(&said).map_err(unreadable)?;
+        let found = answer.data.repository.pull_request.review_threads.nodes;
+        Ok(found.into_iter().filter_map(RawThread::read).collect())
+    }
+
+    /// The repository's labels and the people who can review.
+    pub fn pull_request_choices(&self) -> Result<Choices, ActionError> {
+        let repository = self.repository().ok_or(ActionError::NoGitHub)?;
+        let list = |what: &str, field: &str| {
+            let said = self.github(
+                &[
+                    "api",
+                    &format!("repos/{}/{what}?per_page=100", repository.slug()),
+                    "--jq",
+                    &format!(".[].{field}"),
+                ],
+                None,
+            )?;
+            Ok::<_, ActionError>(said.lines().map(str::to_owned).collect::<Vec<_>>())
+        };
+        Ok(Choices {
+            labels: list("labels", "name")?,
+            people: list("assignees", "login")?,
+        })
+    }
+
+    /// The acts that `gh pr` has no command for.
+    fn act_through_api(&self, number: u64, act: &Act) -> Option<Result<(), ActionError>> {
+        let post = |path: String, body: serde_json::Value| {
+            let Some(repository) = self.repository() else {
+                return Err(ActionError::NoGitHub);
+            };
+            let place = format!("repos/{}/pulls/{number}/{path}", repository.slug());
+            self.github(
+                &["api", &place, "--method", "POST", "--input", "-"],
+                Some(body.to_string().as_bytes()),
+            )
+            .map(drop)
+        };
+        Some(match act {
+            Act::Note { at, commit, body } => post(
+                "comments".into(),
+                serde_json::json!({
+                    "body": body,
+                    "commit_id": commit,
+                    "path": at.path,
+                    "line": at.line,
+                    "side": if at.before { "LEFT" } else { "RIGHT" },
+                }),
+            ),
+            Act::Answer { thread, body } => post(
+                format!("comments/{}/replies", thread.first),
+                serde_json::json!({ "body": body }),
+            ),
+            Act::Resolve { thread, resolved } => {
+                let query = if *resolved { RESOLVE } else { UNRESOLVE };
+                let (query, id) = (format!("query={query}"), format!("id={}", thread.id));
+                self.github(&["api", "graphql", "-f", &query, "-f", &id], None)
+                    .map(drop)
+            }
+            _ => return None,
+        })
+    }
+
     pub fn act_on_pull_request(&self, number: u64, act: &Act) -> Result<(), ActionError> {
+        if let Some(done) = self.act_through_api(number, act) {
+            return done;
+        }
         let number = number.to_string();
         let (arguments, body): (&[&str], Option<&str>) = match act {
             Act::Merge(Method::Squash) => (&["merge", &number, "--squash"], None),
             Act::Merge(Method::Merge) => (&["merge", &number, "--merge"], None),
             Act::Merge(Method::Rebase) => (&["merge", &number, "--rebase"], None),
+            Act::MergeWhenReady(method) => (
+                match method {
+                    Method::Squash => &["merge", &number, "--auto", "--squash"],
+                    Method::Merge => &["merge", &number, "--auto", "--merge"],
+                    Method::Rebase => &["merge", &number, "--auto", "--rebase"],
+                },
+                None,
+            ),
+            Act::Label { name, on: true } => {
+                (&["edit", &number, "--add-label", &listed(name)], None)
+            }
+            Act::Label { name, on: false } => {
+                (&["edit", &number, "--remove-label", &listed(name)], None)
+            }
+            Act::Reviewer { login, on: true } => {
+                (&["edit", &number, "--add-reviewer", login], None)
+            }
+            Act::Reviewer { login, on: false } => {
+                (&["edit", &number, "--remove-reviewer", login], None)
+            }
+            Act::CheckOut => (&["checkout", &number], None),
+            Act::Note { .. } | Act::Answer { .. } | Act::Resolve { .. } => {
+                unreachable!("these go through the API")
+            }
             Act::Close => (&["close", &number], None),
             Act::Reopen => (&["reopen", &number], None),
             Act::Ready => (&["ready", &number], None),
@@ -568,6 +945,15 @@ impl Runner {
         let mut words = vec!["pr"];
         words.extend(arguments);
         self.github(&words, body.map(str::as_bytes)).map(drop)
+    }
+}
+
+/// `gh` reads a list with commas there, so a name with one is quoted.
+fn listed(name: &str) -> String {
+    if name.contains([',', '"']) {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    } else {
+        name.to_owned()
     }
 }
 
@@ -696,6 +1082,63 @@ mod tests {
  {"number":9,"title":"Old","url":"https://github.com/o/r/pull/9","state":"MERGED","isDraft":false,
   "author":{"login":"bob"},"baseRefName":"main","headRefName":"old","updatedAt":"2026-12-03T00:00:00Z"}]"#;
 
+    const THREAD_LIST: &str = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+ {"id":"T1","isResolved":false,"path":"a.rs","line":4,"diffSide":"LEFT","comments":{"nodes":[
+  {"databaseId":11,"author":{"login":"ann"},"body":"Why?","createdAt":"2026-12-01T00:00:00Z"}]}},
+ {"id":"T2","isResolved":true,"path":"a.rs","line":null,"diffSide":"RIGHT","comments":{"nodes":[
+  {"databaseId":12,"author":null,"body":"Old","createdAt":"2026-12-01T00:00:00Z"}]}}]}}}}}"#;
+
+    #[test]
+    fn sorting_puts_what_can_go_first_and_what_is_stuck_first() {
+        let make = |number: u64, more: &str| {
+            let request: Summary = serde_json::from_str(&format!(
+                r#"{{"number":{number},"title":"t","url":"https://x","state":"OPEN","author":{{"login":"me"}},
+                "baseRefName":"main","headRefName":"h","updatedAt":"2026-12-0{number}T00:00:00Z",
+                "createdAt":"2026-11-0{number}T00:00:00Z",{more}}}"#
+            ))
+            .unwrap();
+            Entry {
+                project: "/r".into(),
+                project_title: "r".into(),
+                request,
+            }
+        };
+        let passing = r#""statusCheckRollup":[{"__typename":"CheckRun","name":"c","status":"COMPLETED","conclusion":"SUCCESS"}]"#;
+        let entries = [
+            make(
+                1,
+                &format!(
+                    r#""isDraft":false,"mergeable":"CONFLICTING","additions":1,"deletions":1,{passing}"#
+                ),
+            ),
+            make(
+                2,
+                &format!(
+                    r#""isDraft":false,"reviewDecision":"APPROVED","additions":90,"deletions":1,{passing}"#
+                ),
+            ),
+            make(3, r#""isDraft":true,"additions":5,"deletions":0"#),
+            make(
+                4,
+                &format!(r#""isDraft":false,"additions":7,"deletions":0,{passing}"#),
+            ),
+        ];
+        let order = |sort: Sort, searched: bool| {
+            let mut all = entries.iter().rev().collect::<Vec<_>>();
+            sort.arrange(Group::Authored, searched, &mut all);
+            all.iter()
+                .map(|entry| entry.request.number)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(Sort::Ready, false), [2, 4, 3, 1]);
+        assert_eq!(order(Sort::Ready, true), [4, 3, 2, 1]);
+        assert_eq!(order(Sort::Blocked, false), [1, 3, 4, 2]);
+        assert_eq!(order(Sort::Oldest, false), [1, 2, 3, 4]);
+        assert_eq!(order(Sort::Newest, false), [4, 3, 2, 1]);
+        assert_eq!(order(Sort::Largest, false), [2, 4, 3, 1]);
+        assert_eq!(order(Sort::Smallest, false), [1, 3, 4, 2]);
+    }
+
     #[test]
     fn a_detail_tells_why_it_waits_and_what_was_said() {
         let mut detail: Detail = serde_json::from_str(
@@ -708,7 +1151,7 @@ mod tests {
         )
         .unwrap();
         assert!(detail.blocked().unwrap().contains("conflicts with main"));
-        detail.mergeable = "MERGEABLE".into();
+        detail.summary.mergeable = "MERGEABLE".into();
         assert_eq!(detail.blocked(), None);
         let said = detail
             .conversation()
@@ -730,6 +1173,7 @@ mod tests {
         let bin = folder.path().join("bin");
         fs::create_dir(&bin).unwrap();
         fs::write(bin.join("list"), LIST).unwrap();
+        fs::write(bin.join("threads"), THREAD_LIST).unwrap();
         let git = which::which("git").unwrap();
         for (name, script) in [
             ("git", format!("exec {} \"$@\"\n", git.display())),
@@ -739,6 +1183,9 @@ mod tests {
 case "$*" in
 "api user"*) echo me ;;
 "pr list"*) cat "$here/list" ;;
+"api graphql"*reviewThreads*) cat "$here/threads" ;;
+"api repos/o/r/labels"*) printf 'bug\nneeds, care\n' ;;
+"api repos/o/r/assignees"*) echo ann ;;
 *) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
 esac
 "#
@@ -810,6 +1257,68 @@ esac
         assert_eq!(
             fs::read_to_string(bin.join("acts")).unwrap(),
             "pr comment 7 --body-file -\n--body hipr merge 7 --squash\n"
+        );
+        fs::remove_file(bin.join("acts")).unwrap();
+
+        let threads = runner.pull_request_threads(7).unwrap();
+        assert_eq!(threads.len(), 2);
+        let spot = Spot {
+            path: "a.rs".into(),
+            line: 4,
+            before: true,
+        };
+        assert_eq!(threads[0].spot.as_ref(), Some(&spot));
+        assert_eq!((threads[0].first, threads[0].resolved), (11, false));
+        assert_eq!(threads[0].replies[0].author, "ann");
+        // Its line is gone, and so is the account that wrote it.
+        assert!(threads[1].spot.is_none() && threads[1].resolved);
+        assert_eq!(threads[1].replies[0].author, "");
+        let choices = runner.pull_request_choices().unwrap();
+        assert_eq!(choices.labels, ["bug", "needs, care"]);
+        assert_eq!(choices.people, ["ann"]);
+
+        let thread = threads[0].clone();
+        for act in [
+            Act::Note {
+                at: spot,
+                commit: "abc".into(),
+                body: "Why?".into(),
+            },
+            Act::Answer {
+                thread: thread.clone(),
+                body: "Done".into(),
+            },
+            Act::Resolve {
+                thread,
+                resolved: true,
+            },
+            Act::Label {
+                name: "needs, care".into(),
+                on: true,
+            },
+            Act::Reviewer {
+                login: "ann".into(),
+                on: false,
+            },
+            Act::MergeWhenReady(Method::Rebase),
+            Act::CheckOut,
+        ] {
+            runner.act_on_pull_request(7, &act).unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(bin.join("acts")).unwrap(),
+            [
+                "api repos/o/r/pulls/7/comments --method POST --input -\n",
+                r#"{"body":"Why?","commit_id":"abc","path":"a.rs","line":4,"side":"LEFT"}"#,
+                "api repos/o/r/pulls/7/comments/11/replies --method POST --input -\n",
+                r#"{"body":"Done"}"#,
+                &format!("api graphql -f query={RESOLVE} -f id=T1\n"),
+                "pr edit 7 --add-label \"needs, care\"\n",
+                "pr edit 7 --remove-reviewer ann\n",
+                "pr merge 7 --auto --rebase\n",
+                "pr checkout 7\n",
+            ]
+            .concat()
         );
     }
 }

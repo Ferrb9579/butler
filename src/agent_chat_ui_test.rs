@@ -711,7 +711,7 @@ fn pull_requests_are_listed_searched_and_merged_only_after_the_question() {
     let list = format!("[{}}},{}}}]", one(7, "Stop the queue", "me"), one(8, "Docs", "ann"));
     fs::write(tools.join("list"), list).unwrap();
     let view = format!(
-        r#"{},"body":"Waits first.","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","files":[{{"path":"src/a.rs"}}]}}"#,
+        r#"{},"body":"Waits first.","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","files":[{{"path":"src/a.rs"}}]}}"#,
         one(7, "Stop the queue", "me")
     );
     fs::write(tools.join("view"), view).unwrap();
@@ -725,6 +725,9 @@ case "$*" in
 "api user"*) echo me ;;
 "pr list"*) cat "$here/list" ;;
 "pr view"*) cat "$here/view" ;;
+"api graphql"*reviewThreads*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"path":"src/a.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":[{"databaseId":11,"author":{"login":"ann"},"body":"Why wait here?","createdAt":"2026-12-01T00:00:00Z"}]}}]}}}}}' ;;
+"api repos/o/r/labels"*) echo bug ;;
+"api repos/o/r/assignees"*) echo ann ;;
 "pr diff 7"*) printf 'diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@ fn run()\n-stop();\n+wait();\n' ;;
 *) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
 esac
@@ -753,11 +756,44 @@ esac
     });
     window.act(|sim| sim.click("Open pull request 7: Stop the queue").unwrap());
     window.wait_for("Waits first.");
+    window.act(|sim| sim.click("Code (1) · 1 open").unwrap());
     window.act(|sim| sim.click("Expand src/a.rs").unwrap());
     window.wait("the file's lines", |labels| {
-        has(labels, "wait();") && has(labels, "stop();") && has(labels, "Line 1  fn run()")
+        has(labels, "Comment on line 1: wait();") && has(labels, "Comment on removed line 1: stop();") && has(labels, "Line 1  fn run()")
     });
+    let labels = window.wait_for("Why wait here?");
+    assert!(has(&labels, "Code (1) · 1 open"));
+    let acts = tools.join("acts");
+    let told = |window: &mut AgentWindow, expected: &str| {
+        window.wait("gh was told", |_| acts.exists());
+        window.wait("the buttons are back", |labels| !has(labels, "Working…"));
+        assert_eq!(fs::read_to_string(&acts).unwrap(), expected);
+        fs::remove_file(&acts).unwrap();
+    };
+    window.act(|sim| sim.click("Comment on removed line 1: stop();").unwrap());
+    window.wait_for("Line comment");
+    window.act(|sim| {
+        sim.focus("Line comment").unwrap();
+        sim.type_text("Keep it").unwrap();
+    });
+    window.act(|sim| sim.click("Comment").unwrap());
+    told(
+        &mut window,
+        "api repos/o/r/pulls/7/comments --method POST --input -\n{\"body\":\"Keep it\",\"commit_id\":\"abc\",\"path\":\"src/a.rs\",\"line\":1,\"side\":\"LEFT\"}",
+    );
+    window.wait("the form is gone", |labels| !has(labels, "Line comment"));
+    window.act(|sim| sim.click("Resolve").unwrap());
+    window.wait("gh was told", |_| acts.exists());
+    window.wait("the buttons are back", |labels| !has(labels, "Working…"));
+    assert!(fs::read_to_string(&acts).unwrap().contains("resolveReviewThread"));
+    fs::remove_file(&acts).unwrap();
     window.act(|sim| sim.click("Collapse src/a.rs").unwrap());
+    window.act(|sim| sim.click("Summary").unwrap());
+    window.wait_for("Waits first.");
+    window.act(|sim| sim.click("Change labels").unwrap());
+    window.wait_for("Add bug");
+    window.act(|sim| sim.click("Add bug").unwrap());
+    told(&mut window, "pr edit 7 --add-label bug\n");
     window.act(|sim| sim.click("Squash and merge").unwrap());
     window.wait_for("Merge pull request #7?");
     window.act(|sim| sim.click("Cancel").unwrap());

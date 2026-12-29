@@ -159,7 +159,9 @@ impl TerminalWorker {
     }
 
     fn submit(&self, input: Input) -> Result<(), RejectedInput> {
-        if self.shared.closing.load(Ordering::Acquire) {
+        // An ended shell reads nothing more, even while its writer still stops.
+        let ended = matches!(self.status(), SessionStatus::Exited(_));
+        if ended || self.shared.closing.load(Ordering::Acquire) {
             return Err(RejectedInput::Closed);
         }
         self.input.try_send(input).map_err(|error| match error {

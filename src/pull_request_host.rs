@@ -57,6 +57,14 @@ impl Repository {
         Self::new(owner, name.strip_suffix(".git").unwrap_or(name))
     }
 
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn slug(&self) -> String {
         format!("{}/{}", self.owner, self.name)
     }

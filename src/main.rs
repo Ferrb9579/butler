@@ -1780,35 +1780,39 @@ fn application_with_services(
                         leave
                     }),
                 };
+                let start_with: issues_page::StartThread = {
+                    let (projects, active) = (projects.clone(), active_project.clone());
+                    let (scratch, selected) = (scratch_open.clone(), selected_thread.clone());
+                    let (icons, error) = (project_icon_revision.clone(), history_error.clone());
+                    let (draft, side_page) = (composer_menus.draft.clone(), side_page.clone());
+                    Rc::new(move |root, prompt| {
+                        let Some(projects) = &projects else { return };
+                        match projects.open(&root) {
+                            Ok(project) => {
+                                side_page.set(None);
+                                scratch.set(false);
+                                active.set(Some(project));
+                                icons.set(icons.get().wrapping_add(1));
+                                selected.set(None);
+                                draft.set_text(prompt);
+                            }
+                            Err(cause) => {
+                                error.set(Some(format!("Could not open project: {cause}")));
+                            }
+                        }
+                    })
+                };
                 let page = open_page.map(|page| match page {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     SidePage::PullRequests => pull_requests.view(
                         cx,
                         if show_sidebar { 16.0 } else { 52.0 },
                         &clipboard_for_rows,
+                        &start_with,
                     ),
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     SidePage::Issues => {
-                        let (projects, active) = (projects.clone(), active_project.clone());
-                        let (scratch, selected) = (scratch_open.clone(), selected_thread.clone());
-                        let (icons, error) = (project_icon_revision.clone(), history_error.clone());
-                        let (draft, side_page) = (composer_menus.draft.clone(), side_page.clone());
-                        let start: issues_page::StartThread = Rc::new(move |root, prompt| {
-                            let Some(projects) = &projects else { return };
-                            match projects.open(&root) {
-                                Ok(project) => {
-                                    side_page.set(None);
-                                    scratch.set(false);
-                                    active.set(Some(project));
-                                    icons.set(icons.get().wrapping_add(1));
-                                    selected.set(None);
-                                    draft.set_text(prompt);
-                                }
-                                Err(cause) => {
-                                    error.set(Some(format!("Could not open project: {cause}")));
-                                }
-                            }
-                        });
+                        let start = start_with.clone();
                         issues.view(
                             cx,
                             if show_sidebar { 16.0 } else { 52.0 },

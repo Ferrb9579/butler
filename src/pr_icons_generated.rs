@@ -7,6 +7,25 @@ use super::{
 #[rustfmt::skip]
 pub(super) fn glyph(name: &str) -> Option<&'static Glyph> {
     Some(match name {
+        "arrow-up-down" => {
+            static GLYPH: Glyph = Glyph::new(
+                &[
+                    M(21.000000, 16.000000),
+                    L(17.000000, 20.000000),
+                    L(13.000000, 16.000000),
+                    M(17.000000, 20.000000),
+                    L(17.000000, 4.000000),
+                    M(3.000000, 8.000000),
+                    L(7.000000, 4.000000),
+                    L(11.000000, 8.000000),
+                    M(7.000000, 4.000000),
+                    L(7.000000, 20.000000),
+                ],
+                &[
+                ],
+            );
+            &GLYPH
+        }
         "git-merge" => {
             static GLYPH: Glyph = Glyph::new(
                 &[
