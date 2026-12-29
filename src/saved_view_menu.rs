@@ -1,59 +1,79 @@
-//! Searches of the list that were saved under a name. Pinned T3
-//! SavedViewsMenu.tsx and pullRequestSavedViews.ts.
+//! The menu that saves a search of a list under a name and brings it back.
+//! Pinned T3 SavedViewsMenu.tsx.
 
-use super::*;
-use butler::pull_requests::SavedView;
+use crate::{
+    empty_workspace::{ink_color, muted_color},
+    popover,
+    preferences::Preferences,
+    pull_requests_page::{field, ghost, plain, say, square},
+    settings_icons::icon,
+    ui::{Button, ButtonStyle, ButtonVariant},
+};
+use butler::{
+    saved_views::{self, SavedView},
+    settings::Settings,
+};
+use incular::{prelude::*, widgets::MenuController};
+use std::rc::Rc;
 
-const NAME_LIMIT: usize = 80;
-const MENU: f32 = 260.0;
+const WIDTH: f32 = 260.0;
 
-impl PullRequests {
-    fn current_view(&self, name: String) -> SavedView {
-        SavedView {
-            name,
-            search: self.0.search.text().trim().to_owned(),
-            shown: self.0.shown.get(),
-            sort: self.0.sort.get(),
+type Read<F> = fn(&Settings) -> &Vec<SavedView<F>>;
+type Kept<F> = fn(&mut Settings) -> &mut Vec<SavedView<F>>;
+
+#[derive(Clone)]
+pub struct SavedViewMenu<F> {
+    preferences: Preferences,
+    menu: MenuController,
+    name: TextEditingController,
+    label: &'static str,
+    read: Read<F>,
+    kept: Kept<F>,
+}
+
+impl<F: Copy + PartialEq + 'static> SavedViewMenu<F> {
+    pub fn new(
+        preferences: Preferences,
+        label: &'static str,
+        read: Read<F>,
+        kept: Kept<F>,
+    ) -> Self {
+        Self {
+            preferences,
+            menu: MenuController::new(),
+            name: TextEditingController::new(),
+            label,
+            read,
+            kept,
         }
     }
 
-    /// A view with a name that is taken changes the one that has it.
-    fn save_view(&self) {
-        let name = self.0.view_name.text().trim().to_owned();
-        if name.is_empty() || name.chars().count() > NAME_LIMIT {
-            return;
-        }
-        let view = self.current_view(name);
-        self.0.view_name.clear();
-        self.0.views_menu.close();
-        self.0.preferences.update(|settings| {
-            let views = &mut settings.pull_request_views;
-            match views.iter_mut().find(|old| old.name == view.name) {
-                Some(old) => *old = view,
-                None => views.push(view),
-            }
+    fn save(&self, mut view: SavedView<F>) {
+        view.name = self.name.text();
+        let mut saved = false;
+        self.preferences.update(|settings| {
+            saved = saved_views::save((self.kept)(settings), view);
         });
+        if saved {
+            self.name.clear();
+            self.menu.close();
+        }
     }
 
-    fn show_view(&self, view: &SavedView) {
-        self.0.search.set_text(view.search.clone());
-        self.0.typed.set(view.search.clone());
-        self.0.shown.set(view.shown);
-        self.0.sort.set(view.sort);
-        self.0.views_menu.close();
-    }
-
-    pub(super) fn views(&self) -> Widget {
-        self.0.typed.get();
-        let saved = self.0.preferences.get().pull_request_views.clone();
-        let current = self.current_view(String::new());
-        let fits = |view: &SavedView| {
-            (&view.search, view.shown, view.sort) == (&current.search, current.shown, current.sort)
+    /// `show` puts a saved search back on the page.
+    pub fn view(&self, search: &str, filters: F, show: Rc<dyn Fn(&SavedView<F>)>) -> Widget {
+        let saved = (self.read)(&self.preferences.get()).clone();
+        let current = SavedView {
+            name: String::new(),
+            search: search.trim().to_owned(),
+            filters,
         };
-        let chosen = saved.iter().find(|view| fits(view));
+        let chosen = saved
+            .iter()
+            .find(|view| (&view.search, view.filters) == (&current.search, current.filters));
         let label = chosen.map_or("Views", |view| view.name.as_str());
         let anchor = Button::with_child(
-            format!("Saved pull request views: {label}"),
+            format!("{} {label}", self.label),
             Row::new([
                 icon("bookmark", 16.0, muted_color()),
                 Container::new()
@@ -73,14 +93,14 @@ impl PullRequests {
                 .height(32.0)
                 .padding(EdgeInsets::symmetric(10.0, 0.0)),
         )
-        .on_click(popover::toggle(&self.0.views_menu));
+        .on_click(popover::toggle(&self.menu));
         #[expect(clippy::cast_precision_loss, reason = "a menu has few rows")]
         let height = (32.0 * saved.len() as f32).min(256.0) + 48.0;
         let chosen = chosen.map(|view| view.name.clone());
-        let page = self.clone();
+        let menu = self.clone();
         popover::panel(
-            &self.0.views_menu,
-            Size::new(MENU, height),
+            &self.menu,
+            Size::new(WIDTH, height),
             anchor.into(),
             move || {
                 let rows = saved.iter().map(|view| {
@@ -89,7 +109,7 @@ impl PullRequests {
                     } else {
                         "bookmark"
                     };
-                    let (show, remove) = (page.clone(), page.clone());
+                    let (own, show) = (menu.clone(), show.clone());
                     let (shown, name) = (view.clone(), view.name.clone());
                     Row::new([
                         Expanded::new(
@@ -114,13 +134,19 @@ impl PullRequests {
                                     .height(32.0)
                                     .padding(EdgeInsets::symmetric(8.0, 0.0)),
                             )
-                            .on_click(move || show.show_view(&shown)),
+                            .on_click(move || {
+                                own.menu.close();
+                                show(&shown);
+                            }),
                         )
                         .into(),
-                        ghost(&format!("Delete view: {}", view.name), "x", move || {
-                            remove.0.preferences.update(|settings| {
-                                settings.pull_request_views.retain(|view| view.name != name);
-                            });
+                        ghost(&format!("Delete view: {}", view.name), "x", {
+                            let menu = menu.clone();
+                            move || {
+                                menu.preferences.update(|settings| {
+                                    (menu.kept)(settings).retain(|view| view.name != name);
+                                });
+                            }
                         }),
                     ])
                     .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -129,16 +155,16 @@ impl PullRequests {
                 let list = Column::new(rows.collect::<Vec<Widget>>())
                     .main_axis_size(MainAxisSize::Min)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch);
-                let save = page.clone();
+                let (save, current) = (menu.clone(), current.clone());
                 let entry = Row::new([
                     Widget::from(Expanded::new(field(
-                        &page.0.view_name,
+                        &menu.name,
                         "View name",
                         "Save this search as",
                         32.0,
                         None,
                     ))),
-                    square("Save view", "plus", move || save.save_view()),
+                    square("Save view", "plus", move || save.save(current.clone())),
                 ])
                 .spacing(8.0);
                 Container::new()

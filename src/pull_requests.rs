@@ -479,15 +479,6 @@ impl Method {
     }
 }
 
-/// A search of the list that has a name.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct SavedView {
-    pub name: String,
-    pub search: String,
-    pub shown: Shown,
-    pub sort: Sort,
-}
-
 /// The order inside each group. Pinned T3 pullRequestListOptions.ts and
 /// sortPullRequestGroups.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

@@ -1084,6 +1084,18 @@ esac
     window.reopen();
     window.act(|sim| sim.click("Issues").unwrap());
     window.wait_for("Open issue 4: Queue stops");
+    window.act(|sim| sim.click("Saved issue views: Views").unwrap());
+    window.wait_for("View name");
+    window.act(|sim| {
+        sim.focus("View name").unwrap();
+        sim.type_text("Open ones").unwrap();
+        sim.click("Save view").unwrap();
+    });
+    window.wait_for("Saved issue views: Open ones");
+    window.act(|sim| sim.click("Saved issue views: Open ones").unwrap());
+    window.act(|sim| sim.click("Delete view: Open ones").unwrap());
+    window.wait_for("Saved issue views: Views");
+    window.act(|sim| sim.press(Code::Escape).unwrap());
     window.act(|sim| sim.click("Open issue 4: Queue stops").unwrap());
     window.wait_for("It hangs.");
     window.act(|sim| {

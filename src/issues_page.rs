@@ -7,10 +7,12 @@ use crate::{
     empty_workspace::{ink_color, muted_color},
     git_controls::{GitControls, primary_footer_style},
     popover,
+    preferences::Preferences,
     pull_requests_page::{
         HEADER, beside, choice_menu, conversation, field, ghost, green, group_heading, heading,
         notice, plain, problem_line, prose, row_of, say, since, small, square,
     },
+    saved_view_menu::SavedViewMenu,
     settings_icons::icon,
     thread_details::ClipboardWriter,
     typography,
@@ -20,6 +22,7 @@ use butler::{
     issues::{self, Act, Detail, Entry, Group, Issue, Listing, Shown, State},
     projects::LocalProjects,
     pull_request_query,
+    saved_views::{IssueFilters, SavedView},
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -35,6 +38,7 @@ pub struct Issues(Rc<Inner>);
 struct Inner {
     git: GitControls,
     projects: Option<LocalProjects>,
+    views: SavedViewMenu<IssueFilters>,
     search: TextEditingController,
     typed: Signal<String>,
     shown: Signal<Shown>,
@@ -61,10 +65,20 @@ fn state_mark(issue: &Issue) -> (&'static str, Color, &'static str) {
 }
 
 impl Issues {
-    pub fn new(git: GitControls, projects: Option<LocalProjects>) -> Self {
+    pub fn new(
+        git: GitControls,
+        projects: Option<LocalProjects>,
+        preferences: Preferences,
+    ) -> Self {
         Self(Rc::new(Inner {
             git,
             projects,
+            views: SavedViewMenu::new(
+                preferences,
+                "Saved issue views:",
+                |settings| &settings.issue_views,
+                |settings| &mut settings.issue_views,
+            ),
             search: TextEditingController::new(),
             typed: Signal::new(String::new()),
             shown: Signal::new(Shown::Open),
@@ -222,6 +236,16 @@ impl Issues {
         )
         .style(plain().height(32.0))
         .on_click(popover::toggle(&self.0.state_menu));
+        let views = {
+            let page = self.clone();
+            let show = Rc::new(move |view: &SavedView<IssueFilters>| {
+                page.0.search.set_text(view.search.clone());
+                page.0.typed.set(view.search.clone());
+                page.0.shown.set(view.filters.shown);
+            });
+            let typed = self.0.typed.get();
+            self.0.views.view(&typed, IssueFilters { shown }, show)
+        };
         let controls = Row::new([
             Widget::from(Expanded::new(field(
                 &self.0.search,
@@ -237,6 +261,7 @@ impl Issues {
                 Shown::ALL.map(|shown| (shown, shown.label())).to_vec(),
                 self.0.shown.clone(),
             ),
+            views,
             square("Refresh issues", "refresh-cw", move || page.refresh()),
         ])
         .spacing(8.0)

@@ -8,6 +8,7 @@ use crate::{
     profile::Provider,
     project_actions::ProjectAction,
     review_patch::DiffLayout,
+    saved_views::{IssueFilters, PullRequestFilters, SavedView},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -275,7 +276,8 @@ pub struct Settings {
     pub usage_period: crate::usage::Period,
     /// Providers that the Usage page leaves out.
     pub usage_hidden: Vec<Provider>,
-    pub pull_request_views: Vec<crate::pull_requests::SavedView>,
+    pub pull_request_views: Vec<SavedView<PullRequestFilters>>,
+    pub issue_views: Vec<SavedView<IssueFilters>>,
     pub prompt_font_size: u8,
     pub chat_width: ChatWidth,
     /// Long lines in code blocks wrap instead of scrolling.
@@ -348,6 +350,7 @@ impl Default for Settings {
             usage_period: crate::usage::Period::default(),
             usage_hidden: Vec::new(),
             pull_request_views: Vec::new(),
+            issue_views: Vec::new(),
             prompt_font_size: 14,
             chat_width: ChatWidth::default(),
             word_wrap: true,

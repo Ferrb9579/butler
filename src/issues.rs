@@ -6,7 +6,7 @@ use crate::{
     pull_request_query::Filters,
     pull_requests::{Actor, Label, Remark, Reply, hosted, unreadable},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const FIELDS: &str = "number,title,url,state,author,assignees,labels,updatedAt";
@@ -20,7 +20,8 @@ pub enum State {
     Closed,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Shown {
     All,
     #[default]

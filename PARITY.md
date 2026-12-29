@@ -32,7 +32,7 @@ is a stand-in too. No signed-in account has been used.
 | Worktrees and branches | Threads in their own worktree, branch switch and create, unused ones deleted | Test |
 | Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
 | Diffs | Uncommitted, branch and commit views, split or stacked, wrap, whitespace, find, more context, word marks, colored code | Pair, Test |
-| Pull requests and issues | List with search, filters and sorting, detail with checks, changed lines and conversation; comments on lines with replies and resolving; labels and reviewers; stacks; merge now or when ready, close, reopen, draft, review, comment, check out; start a thread from either | Test, Looked |
+| Pull requests and issues | List with search, filters and sorting, detail with checks, changed lines and conversation; comments on lines with replies and resolving; labels and reviewers; stacks, merged or rebased as one; saved searches; merge now or when ready, close, reopen, draft, review, comment, check out; start a thread from either | Test, Looked |
 | Files | Tree, tabs, colored editor that saves by itself, Markdown preview, pictures, content search | Pair, Test |
 | Terminals | Tabs, splits, drawer, scrollback, copy and paste | Test |
 | Usage | What is left of each plan; tokens and their cost by day, provider and model, from the agents' own local records, a public price list and prices of your own | Test, Looked |
@@ -55,8 +55,8 @@ Ranked by how soon someone who knows T3 Code would notice.
    them), no search for VS Code themes online, no glass opacity or sidebar
    grouping, and no other interface language. A larger interface font makes
    words larger, but not the rows around them.
-5. **Pull requests page.** A stack is shown but not merged or rebased as one.
-   No review guide or reactions, and no saved views on the Issues page.
+5. **Pull requests page.** 
+   No review guide or reactions.
 6. **Other hosts.** Pull requests and issues come from GitHub only.
 7. **Usage page.** No reset credits.
 8. **Other machines.** No remote, SSH or WSL environments, sharing, phone

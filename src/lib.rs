@@ -53,6 +53,7 @@ pub mod review_search;
 pub mod review_worktree_candidates;
 pub mod review_worktree_patch;
 mod review_worktree_renames;
+pub mod saved_views;
 pub mod schedules;
 pub mod scratch;
 pub mod settings;

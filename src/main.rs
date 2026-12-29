@@ -60,6 +60,7 @@ mod review_word_marks;
 mod right_panel_layout;
 mod root_palette;
 mod saved_composer;
+mod saved_view_menu;
 mod schedule_settings;
 mod server_list;
 mod settings_icons;
@@ -292,7 +293,8 @@ fn application_with_services(
             Rc::new(move || watch.look_soon())
         },
     );
-    let issues = issues_page::Issues::new(git_controls.clone(), projects.clone());
+    let issues =
+        issues_page::Issues::new(git_controls.clone(), projects.clone(), preferences.clone());
     let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
     let worktree_choice = worktree_choice::WorktreeChoice::new(
         git_controls.clone(),

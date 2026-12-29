@@ -12,6 +12,7 @@ use crate::{
     issues_page::StartThread,
     popover,
     preferences::Preferences,
+    saved_view_menu::SavedViewMenu,
     settings_icons::icon,
     thread_details::ClipboardWriter,
     typography,
@@ -26,6 +27,7 @@ use butler::{
         self, Act, Changes, Check, CheckState, Choices, Decision, Detail, Entry, Group, Listing,
         Method, Reply, Shown, Sort, State, Summary, Thread, overall,
     },
+    saved_views::{PullRequestFilters, SavedView},
     stacks::Stack,
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
@@ -37,7 +39,6 @@ use std::{
 };
 
 mod code;
-mod views;
 use code::{Code, Writing};
 
 type Chosen = (PathBuf, u64);
@@ -66,9 +67,7 @@ struct Asked {
 pub struct PullRequests(Rc<Inner>);
 
 struct Inner {
-    preferences: Preferences,
-    views_menu: MenuController,
-    view_name: TextEditingController,
+    views: SavedViewMenu<PullRequestFilters>,
     git: GitControls,
     projects: Option<LocalProjects>,
     merged: Rc<dyn Fn()>,
@@ -360,9 +359,12 @@ impl PullRequests {
         merged: Rc<dyn Fn()>,
     ) -> Self {
         Self(Rc::new(Inner {
-            preferences,
-            views_menu: MenuController::new(),
-            view_name: TextEditingController::new(),
+            views: SavedViewMenu::new(
+                preferences,
+                "Saved pull request views:",
+                |settings| &settings.pull_request_views,
+                |settings| &mut settings.pull_request_views,
+            ),
             git,
             projects,
             merged,
@@ -644,6 +646,20 @@ impl PullRequests {
                 .padding(EdgeInsets::symmetric(10.0, 0.0)),
         )
         .on_click(popover::toggle(&self.0.state_menu));
+        let views = {
+            let page = self.clone();
+            let filters = PullRequestFilters {
+                shown,
+                sort: self.0.sort.get(),
+            };
+            let show = Rc::new(move |view: &SavedView<PullRequestFilters>| {
+                page.0.search.set_text(view.search.clone());
+                page.0.typed.set(view.search.clone());
+                page.0.shown.set(view.filters.shown);
+                page.0.sort.set(view.filters.sort);
+            });
+            self.0.views.view(&self.0.typed.get(), filters, show)
+        };
         let controls = Row::new([
             Widget::from(Expanded::new(field(
                 &self.0.search,
@@ -669,7 +685,7 @@ impl PullRequests {
                 Sort::ALL.map(|sort| (sort, sort.label())).to_vec(),
                 self.0.sort.clone(),
             ),
-            self.views(),
+            views,
             square("Refresh pull requests", "refresh-cw", move || {
                 page.refresh()
             }),
