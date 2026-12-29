@@ -1,5 +1,6 @@
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
+use butler::profile::Provider;
 use incular::{
     prelude::*,
     widgets::{
@@ -10,7 +11,7 @@ use incular::{
         },
     },
 };
-use std::{f32::consts::PI, time::Duration};
+use std::{f32::consts::PI, rc::Rc, time::Duration};
 
 fn background_color() -> Color {
     crate::theme::rgba(252, 252, 252, 255)
@@ -39,8 +40,31 @@ fn trigger_ring_color() -> Color {
 }
 const AGENTS_LANE_START: f32 = 96.0 + 40.0;
 
+/// How far an agent is from being used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Found {
+    Checking,
+    Missing,
+    /// Installed, and turned off in Butler.
+    Off,
+    Ready,
+}
+
+#[derive(Clone)]
+pub struct Agents {
+    pub found: [Found; Provider::COUNT],
+    pub turn_on: Rc<dyn Fn(Provider)>,
+}
+
+impl Agents {
+    fn ready(&self) -> bool {
+        self.found.contains(&Found::Ready)
+    }
+}
+
 pub fn view(
     device: &str,
+    agents: Agents,
     agents_open: Signal<bool>,
     error: Option<String>,
     complete: impl Fn() + Clone + 'static,
@@ -68,7 +92,7 @@ pub fn view(
                 gap(48.0),
                 divider(),
                 gap(16.0),
-                agents_section(narrow, expanded, agents_open.clone()),
+                agents_section(narrow, expanded, agents_open.clone(), &agents),
                 gap(16.0),
                 divider(),
                 gap(18.0),
@@ -76,7 +100,7 @@ pub fn view(
                 gap(18.0),
                 divider(),
                 gap(24.0),
-                actions(narrow, complete.clone()),
+                actions(narrow, agents.ready(), complete.clone()),
             ];
             if let Some(error) = &error {
                 sections.extend([
@@ -177,24 +201,31 @@ fn agent_trigger(expanded: bool, agents_open: Signal<bool>) -> Widget {
     )
 }
 
-fn agents_section(narrow: bool, expanded: bool, agents_open: Signal<bool>) -> Widget {
+fn agents_section(
+    narrow: bool,
+    expanded: bool,
+    agents_open: Signal<bool>,
+    agents: &Agents,
+) -> Widget {
     let mut right = vec![agent_trigger(expanded, agents_open)];
     if expanded {
         // The reference panel's provider grid touches the 40px trigger.
+        // T3 Code's order. Butler cannot run the ones without a provider.
         let left = [
-            ("Antigravity", "Turn on"),
-            ("Codex", "Set up"),
-            ("fx", "Turn on"),
-            ("Kiro", "Turn on"),
-            ("OpenCode", "Turn on"),
+            ("Antigravity", None),
+            ("Codex", Some(Provider::Codex)),
+            ("fx", None),
+            ("Kiro", Some(Provider::Kiro)),
+            ("OpenCode", Some(Provider::OpenCode)),
         ];
         let other = [
-            ("Claude", "Install"),
-            ("Cursor", "Turn on"),
-            ("Grok", "Turn on"),
-            ("Muse Code", "Turn on"),
-            ("Pi", "Turn on"),
+            ("Claude", Some(Provider::Claude)),
+            ("Cursor", Some(Provider::Cursor)),
+            ("Grok", Some(Provider::Grok)),
+            ("Muse Code", None),
+            ("Pi", None),
         ];
+        let agent = |entry| agent(entry, agents);
         if narrow {
             right.extend(left.into_iter().chain(other).map(agent));
         } else {
@@ -234,10 +265,7 @@ fn registry_row() -> Widget {
                     ink_color(),
                 ))
                 .into(),
-                Button::new("Browse")
-                    .style(button_style(24.0, crate::theme::white(), ink_color()))
-                    .enabled(false)
-                    .into(),
+                note(NOT_YET),
             ])
             .spacing(12.0)
             .cross_axis_alignment(CrossAxisAlignment::Center),
@@ -257,7 +285,7 @@ fn phone_section(narrow: bool) -> Widget {
                 .child(icon("smartphone", 16.0, muted_color()))
                 .into(),
             "Use Butler on your phone",
-            "Set up",
+            note(NOT_YET),
             0.0,
         ),
     )
@@ -282,7 +310,29 @@ fn section(label: &str, narrow: bool, lane_start: f32, body: Widget) -> Widget {
     }
 }
 
-fn agent((name, action): (&str, &str)) -> Widget {
+const NOT_YET: &str = "Not in Butler yet";
+
+fn note(words: &str) -> Widget {
+    text(words, 12.0, FontWeight::W400, muted_color())
+}
+
+fn agent((name, provider): (&str, Option<Provider>), agents: &Agents) -> Widget {
+    let action = match provider.map(|provider| (provider, agents.found[provider as usize])) {
+        None => note(NOT_YET),
+        Some((_, Found::Checking)) => note("Checking..."),
+        Some((_, Found::Missing)) => note("Not installed"),
+        Some((_, Found::Ready)) => note("Installed"),
+        Some((provider, Found::Off)) => {
+            let turn_on = agents.turn_on.clone();
+            Button::with_child(
+                format!("Turn on {name}"),
+                text("Turn on", 12.0, FontWeight::W500, ink_color()),
+            )
+            .style(button_style(24.0, crate::theme::white(), ink_color()))
+            .on_click(move || turn_on(provider))
+            .into()
+        }
+    };
     setup_row(
         row_icon(crate::settings_icons::provider_brand(
             name,
@@ -296,35 +346,33 @@ fn agent((name, action): (&str, &str)) -> Widget {
     )
 }
 
-fn setup_row(leading: Widget, name: &str, action: &str, spacing: f32) -> Widget {
+fn setup_row(leading: Widget, name: &str, action: Widget, spacing: f32) -> Widget {
     Container::new()
         .height(36.0)
         .child(
             Row::new([
                 leading,
                 Expanded::new(text(name, 14.0, FontWeight::W400, ink_color())).into(),
-                Button::new(action)
-                    .style(button_style(
-                        24.0,
-                        crate::theme::rgba(255, 255, 255, 255),
-                        ink_color(),
-                    ))
-                    .enabled(false)
-                    .into(),
+                action,
             ])
-            .spacing(spacing),
+            .spacing(spacing)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
         )
         .into()
 }
 
-fn actions(narrow: bool, complete: impl Fn() + 'static) -> Widget {
+fn actions(narrow: bool, ready: bool, complete: impl Fn() + Clone + 'static) -> Widget {
     let bypass: Widget = Button::new("Start without an agent")
         .style(button_style(32.0, background_color(), muted_color()).variant(ButtonVariant::Ghost))
-        .on_click(complete)
+        .on_click(complete.clone())
         .into();
     let start: Widget = Row::new(vec![
         text(
-            "Set up one agent to start.",
+            if ready {
+                ""
+            } else {
+                "Set up one agent to start."
+            },
             12.0,
             FontWeight::W400,
             muted_color(),
@@ -335,7 +383,8 @@ fn actions(narrow: bool, complete: impl Fn() + 'static) -> Widget {
                 button_style(32.0, accent_color(), crate::theme::rgba(255, 255, 255, 255))
                     .variant(ButtonVariant::Primary),
             )
-            .enabled(false)
+            .enabled(ready)
+            .on_click(complete)
             .into(),
     ])
     .main_axis_size(MainAxisSize::Min)
@@ -455,7 +504,16 @@ mod tests {
         crate::typography::register();
         let root = Directionality::new(
             TextDirection::Ltr,
-            view("Local device", Signal::new(true), None, || {}),
+            view(
+                "Local device",
+                Agents {
+                    found: [Found::Off; Provider::COUNT],
+                    turn_on: Rc::new(|_| {}),
+                },
+                Signal::new(true),
+                None,
+                || {},
+            ),
         );
         let mut runtime = Runtime::new(root.into()).unwrap();
         let (display, _) = runtime

@@ -512,26 +512,48 @@ fn application_with_services(
             let error_signal = error.clone();
             let profile = profile.clone();
             let attach_settings = settings_navigation.clone();
-            welcome::view(&device, agents_open.clone(), error.get(), move || {
-                let result = profile
-                    .as_ref()
-                    .ok_or_else(|| {
-                        std::io::Error::other("No local profile directory is available.")
-                    })
-                    .and_then(Profile::complete_onboarding);
-                match result {
-                    Ok(()) => {
-                        if let Some(profile) = &profile {
-                            attach_settings.attach_owned_keybindings(profile.clone());
-                        }
-                        error_signal.set(None);
-                        route.set(Route::Workspace);
-                    }
-                    Err(error) => {
-                        error_signal.set(Some(format!("Could not save setup: {error}")));
-                    }
+            let programs = chat.programs();
+            programs.check(cx);
+            let on = provider_names.enabled();
+            let found = std::array::from_fn(|index| {
+                match programs.found(butler::profile::Provider::ALL[index]) {
+                    None => welcome::Found::Checking,
+                    Some(false) => welcome::Found::Missing,
+                    Some(true) if on[index] => welcome::Found::Ready,
+                    Some(true) => welcome::Found::Off,
                 }
-            })
+            });
+            let names = provider_names.clone();
+            let agents = welcome::Agents {
+                found,
+                turn_on: Rc::new(move |provider| names.turn_on(provider)),
+            };
+            welcome::view(
+                &device,
+                agents,
+                agents_open.clone(),
+                error.get(),
+                move || {
+                    let result = profile
+                        .as_ref()
+                        .ok_or_else(|| {
+                            std::io::Error::other("No local profile directory is available.")
+                        })
+                        .and_then(Profile::complete_onboarding);
+                    match result {
+                        Ok(()) => {
+                            if let Some(profile) = &profile {
+                                attach_settings.attach_owned_keybindings(profile.clone());
+                            }
+                            error_signal.set(None);
+                            route.set(Route::Workspace);
+                        }
+                        Err(error) => {
+                            error_signal.set(Some(format!("Could not save setup: {error}")));
+                        }
+                    }
+                },
+            )
         } else {
             let project = active_project.get();
             let commit_target =
@@ -3528,6 +3550,38 @@ mod ui_tests {
         assert_eq!(open, Some(false));
         assert!(!visible);
         assert!(!Profile::new(&profile).onboarding_completed().unwrap());
+    }
+
+    #[test]
+    fn welcome_turns_on_an_installed_agent_and_starts() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        fs::create_dir_all(&state).unwrap();
+        let program = std::env::current_exe().unwrap();
+        fs::write(
+            state.join("settings.json"),
+            serde_json::json!({ "providerBinaries": { "grok": program } }).to_string(),
+        )
+        .unwrap();
+        let mut app =
+            application(Some(state.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact(&mut app, |sim| {
+            for _ in 0..200 {
+                if sim.click("Turn on Grok").is_ok() {
+                    sim.click("Start").unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("Grok was never found");
+        });
+        let profile = Profile::new(&state);
+        assert!(profile.onboarding_completed().unwrap());
+        assert!(
+            profile
+                .provider_enabled(butler::profile::Provider::Grok)
+                .unwrap()
+        );
     }
 
     #[test]

@@ -172,6 +172,14 @@ impl Names {
         }
     }
 
+    pub fn turn_on(&self, provider: Provider) {
+        if let Some(index) = Provider::ALL.iter().position(|each| *each == provider)
+            && !self.enabled.get()[index]
+        {
+            self.toggle(index);
+        }
+    }
+
     fn toggle(&self, index: usize) {
         let mut enabled = self.enabled.get();
         let next = !enabled[index];

@@ -200,6 +200,20 @@ impl ProviderPrograms {
         }
     }
 
+    /// Whether the last look found it. None while it is still looking.
+    pub fn found(&self, provider: Provider) -> Option<bool> {
+        match self
+            .0
+            .known
+            .borrow()
+            .get(&(provider, self.chosen(provider)))
+        {
+            None | Some(State::Checking) => None,
+            Some(State::Missing) => Some(false),
+            Some(State::Installed { .. }) => Some(true),
+        }
+    }
+
     pub fn status(&self, provider: Provider) -> String {
         let known = self.0.known.borrow();
         match known.get(&(provider, self.chosen(provider))) {
