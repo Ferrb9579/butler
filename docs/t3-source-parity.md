@@ -478,6 +478,7 @@ that message. Older records and cross-project indexing are still unported.
 | `src/saved_views.rs`, `src/saved_view_menu.rs` | `SavedViewsMenu.tsx` |
 | `src/agent/acp.rs` | `acpSupport.ts` of `provider-grok` and `provider-kiro`; T3 Code drives OpenCode through its server, Butler through `opencode acp` |
 | `src/theme_maker.rs` | `createVividThemeColors` in `themePalette.ts`, `vscodeThemeImport.ts` |
+| `src/theme_search.rs`, `src/preferences/theme_panel.rs` | `openVsxThemes.ts`, `ThemeSearchSection.tsx`, `ThemeEditorPanel.tsx` |
 | `src/dev_servers.rs` | `ThreadServersPanel.tsx`; it reads `/proc`, so it finds nothing outside Linux |
 
 T3 Code reads code with other grammars than Butler (bat's, through `two-face`), so

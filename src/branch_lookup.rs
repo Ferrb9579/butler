@@ -31,6 +31,8 @@ struct State {
     generation: u64,
     busy: bool,
     settled: bool,
+    /// The branch may have changed since the lookup under way began.
+    again: bool,
     branch: Option<String>,
 }
 
@@ -48,8 +50,14 @@ impl State {
         self.busy = false;
         if self.generation == generation {
             self.branch = result;
-            self.settled = true;
+            self.settled = !std::mem::take(&mut self.again);
         }
+    }
+
+    /// The branch that is known stays until the new answer.
+    fn look_again(&mut self) {
+        self.settled = false;
+        self.again = self.busy;
     }
 }
 
@@ -77,6 +85,12 @@ impl Lookup {
             probe,
             ..Self::default()
         }
+    }
+
+    /// A thread's branch gets its name, or is switched, while it is shown.
+    pub fn look_again(&self) {
+        self.state.borrow_mut().look_again();
+        self.revision.set(self.revision.get().wrapping_add(1));
     }
 
     pub fn poll(&self, cx: &BuildContext, target: Option<(Uuid, &Path)>) -> Option<String> {
@@ -110,6 +124,21 @@ impl Lookup {
 mod tests {
     use super::*;
     use butler::threads::Workspace;
+
+    #[test]
+    fn a_change_during_a_lookup_is_looked_up_after_it() {
+        let mut state = State::default();
+        state.select(Some((Uuid::nil(), "/work".into())));
+        state.busy = true;
+        state.look_again();
+        state.complete(state.generation, Some("old".into()));
+        assert!(!state.settled && state.branch.as_deref() == Some("old"));
+        state.busy = true;
+        state.complete(state.generation, Some("new".into()));
+        assert!(state.settled && state.branch.as_deref() == Some("new"));
+        state.look_again();
+        assert!(!state.settled && state.branch.as_deref() == Some("new"));
+    }
 
     #[test]
     fn only_an_open_saved_local_thread_in_the_registered_project_can_probe() {

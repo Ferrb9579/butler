@@ -38,7 +38,7 @@ is a stand-in too. No signed-in account has been used.
 | Usage | What is left of each plan; tokens and their cost by day, provider and model, from the agents' own local records, a public price list and prices of your own | Test, Looked |
 | Palettes and shortcuts | Commands, files, threads and messages; shortcuts can be changed | Test |
 | Settings | General, Appearance, Chat, Diffs, Keybindings, Providers with several accounts and environment variables each, Threads, Scheduled tasks (on days, repeating or once, in new threads or one), Projects, Source control, Worktrees, About, Archive | Test, Looked |
-| Look | Light and dark, T3 Code's fonts, icons, code and diff colors; T3 Code's six themes, theme files, VS Code theme files, and new themes from two colors | Pair (light), Looked (dark) |
+| Look | Light and dark, T3 Code's fonts, icons, code and diff colors; T3 Code's six themes, theme files, VS Code theme files, themes found on Open VSX, new ones from two colors, and each color edited | Pair (light), Looked (dark) |
 
 ## What is still different
 
@@ -50,10 +50,10 @@ Ranked by how soon someone who knows T3 Code would notice.
    so there is no built-in browser or preview, and no browser tools for the
    agent. A thread's web servers are listed and open in the user's browser.
 3. **Voice input.** The Voice page is only a label.
-4. **Appearance.** No editor for each color of a theme (a theme file can set
-   them), no search for VS Code themes online, no glass opacity or sidebar
-   grouping, and no other interface language. A larger interface font makes
-   words larger, but not the rows around them.
+4. **Appearance.** No glass opacity or sidebar grouping, and no other
+   interface language. A theme has the 15 colors that Butler paints with, fewer
+   than T3 Code's. A larger interface font makes words larger, but not the rows
+   around them.
 5. **Pull requests page.** 
    No review guide or reactions.
 6. **Other hosts.** Pull requests and issues come from GitHub only.

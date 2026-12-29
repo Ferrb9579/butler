@@ -356,7 +356,9 @@ fn application_with_services(
         let error = history_error.clone();
         let revision = message_history_revision.clone();
         let selected = selected_thread.clone();
+        let branch = workspace_branch.clone();
         Rc::new(move |turn: Conversation| {
+            branch.look_again();
             error.set(history.refresh());
             revision.set(revision.get().wrapping_add(1));
             if selected.get().is_some_and(|open| open.id == turn.id) {

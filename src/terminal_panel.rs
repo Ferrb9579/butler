@@ -714,6 +714,8 @@ impl Panel {
                 command
             };
             command.args(["-c", r#"
+                # Where a resize would end `read`, as in Git's shell on Windows.
+                trap '' WINCH
                 printf 'FixtureReady\n'
                 while IFS= read -r line; do
                     case "$line" in
