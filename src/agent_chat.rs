@@ -496,7 +496,7 @@ impl Chat {
         let own = self.draft_options().model.provider;
         candidates.sort_by_key(|provider| *provider != own);
         let writer = Writer::choose(
-            programs.programs(),
+            &programs.programs(),
             candidates
                 .into_iter()
                 .map(|provider| (provider, programs.chosen(provider))),
@@ -688,8 +688,13 @@ impl Chat {
             .map_err(|error| AgentError::Rejected(error.to_string()))?;
         let session = self.0.sessions.get() + 1;
         self.0.sessions.set(session);
+        let programs = self
+            .0
+            .programs
+            .programs_for(&options.model)
+            .map_err(|error| AgentError::Rejected(error.to_string()))?;
         let started = AgentSession::start(
-            self.0.programs.programs(),
+            &programs,
             SessionConfig {
                 cwd: folder,
                 resume: live.record.native_id.clone(),
@@ -1050,6 +1055,7 @@ impl Chat {
 /// Cursor read theirs at launch; Codex takes them with every turn.
 fn continues(used: &TurnOptions, wanted: &TurnOptions) -> bool {
     used.model.provider == wanted.model.provider
+        && used.model.account == wanted.model.account
         && match wanted.model.provider {
             Provider::Codex => true,
             Provider::Claude => {

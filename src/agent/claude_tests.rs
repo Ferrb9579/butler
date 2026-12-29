@@ -10,6 +10,7 @@ fn options(runtime: RuntimeMode) -> TurnOptions {
             model: "claude-sonnet-5-5".into(),
             effort: Some(Effort::High),
             fast: false,
+            account: None,
         },
         runtime,
         interaction: InteractionMode::Default,

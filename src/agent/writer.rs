@@ -6,7 +6,7 @@
 //! ClaudeTextGeneration.ts and CodexTextGeneration.ts.
 
 use super::program::Programs;
-use crate::profile::Provider;
+use crate::{accounts::Environment, profile::Provider};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -76,6 +76,7 @@ pub struct RequestChanges<'a> {
 pub struct Writer {
     provider: Provider,
     program: PathBuf,
+    environment: Environment,
 }
 
 impl Writer {
@@ -89,7 +90,11 @@ impl Writer {
             .filter(|(provider, _)| *provider != Provider::Cursor)
             .find_map(|(provider, chosen)| {
                 let program = programs.find(provider, chosen.as_deref()).ok()?;
-                Some(Self { provider, program })
+                Some(Self {
+                    provider,
+                    program,
+                    environment: programs.environment(provider),
+                })
             })
     }
 
@@ -166,7 +171,7 @@ impl Writer {
         }
         let name = self.provider.label();
         let mut command = Command::new(&self.program);
-        command.current_dir(root).args([
+        command.current_dir(root).envs(&self.environment).args([
             "-p",
             "--output-format",
             "json",
@@ -209,6 +214,7 @@ impl Writer {
         let mut command = Command::new(&self.program);
         command
             .current_dir(root)
+            .envs(&self.environment)
             .args([
                 "exec",
                 "--ephemeral",

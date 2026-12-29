@@ -148,7 +148,9 @@ pub fn read(
         return Err(LimitsError::NoPlan);
     }
     let mut command = Command::new(programs.find(provider, chosen)?);
-    command.env("PATH", programs.search_path());
+    command
+        .env("PATH", programs.search_path())
+        .envs(programs.environment(provider));
     let mut lines = Vec::new();
     match provider {
         Provider::Claude => {

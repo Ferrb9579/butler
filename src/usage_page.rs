@@ -12,6 +12,7 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::{
+    agent::{ModelChoice, catalog},
     online::{self, Shelf},
     profile::Provider,
     usage::{Bucket, Metric, Period, Places, Share, Summary, Tokens, Usage, short_count},
@@ -39,7 +40,7 @@ pub struct UsagePage {
 }
 
 /// When the agents were asked, and what each said.
-type Asked = (i64, Vec<(Provider, Result<Limits, LimitsError>)>);
+type Asked = (i64, Vec<(Provider, String, Result<Limits, LimitsError>)>);
 
 fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
     Text::new(text)
@@ -172,11 +173,23 @@ impl UsagePage {
     }
 
     fn asked(&self, cx: &BuildContext) -> Option<Rc<Asked>> {
-        let programs = self.programs.programs().clone();
+        let accounts = self.programs.accounts();
         let agents = [Provider::Claude, Provider::Codex]
             .into_iter()
             .filter(|provider| self.programs.installed(*provider))
-            .map(|provider| (provider, self.programs.chosen(provider)))
+            .flat_map(|provider| {
+                let all = accounts.of(provider);
+                all.into_iter().map(move |account| (provider, account))
+            })
+            .filter_map(|(provider, account)| {
+                let choice = ModelChoice {
+                    account: Some(account.id),
+                    ..catalog::default_choice(provider)
+                };
+                let programs = self.programs.programs_for(&choice).ok()?;
+                let chosen = self.programs.chosen(provider);
+                Some((provider, account.name, programs, chosen))
+            })
             .collect::<Vec<_>>();
         self.limits
             .latest(cx, Some(((), self.revision.0.get())), move || {
@@ -184,19 +197,19 @@ impl UsagePage {
                 // Each agent takes its time, so they are asked side by side.
                 let told = std::thread::scope(|scope| {
                     let asked = agents
-                        .iter()
-                        .map(|(provider, chosen)| {
-                            let programs = &programs;
-                            scope.spawn(move || {
-                                usage_limits::read(programs, *provider, chosen.as_deref())
-                            })
+                        .into_iter()
+                        .map(|(provider, name, programs, chosen)| {
+                            let told = scope.spawn(move || {
+                                usage_limits::read(&programs, provider, chosen.as_deref())
+                            });
+                            (provider, name, told)
                         })
                         .collect::<Vec<_>>();
-                    agents
-                        .iter()
-                        .zip(asked)
-                        .map(|((provider, _), told)| {
-                            (*provider, told.join().unwrap_or(Err(LimitsError::Silent)))
+                    asked
+                        .into_iter()
+                        .map(|(provider, name, told)| {
+                            let told = told.join().unwrap_or(Err(LimitsError::Silent));
+                            (provider, name, told)
                         })
                         .collect()
                 });
@@ -205,7 +218,8 @@ impl UsagePage {
     }
 
     fn records(&self, cx: &BuildContext) -> Option<Rc<Vec<(Period, Summary)>>> {
-        let (places, shelf) = (self.places.clone(), self.shelf.clone());
+        let places = self.places.clone().and(&self.programs.accounts());
+        let shelf = self.shelf.clone();
         self.read
             .latest(cx, Some(((), self.revision.1.get())), move || {
                 let usage = Usage::read(&places);
@@ -382,8 +396,12 @@ fn limits((now, asked): &Asked, width: f32) -> Widget {
     if asked.is_empty() {
         return small("Install Claude Code or Codex to see what is left of your plan.");
     }
-    let accounts = asked.iter().map(|(provider, told)| {
+    let several = |provider: Provider| asked.iter().filter(|(of, ..)| *of == provider).count() > 1;
+    let accounts = asked.iter().map(|(provider, name, told)| {
         let mut title = vec![mark(*provider, 16.0), heading(provider.label())];
+        if several(*provider) {
+            title.push(heading(name));
+        }
         if let Ok(Limits {
             plan: Some(plan), ..
         }) = told

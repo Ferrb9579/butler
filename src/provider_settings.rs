@@ -297,6 +297,9 @@ pub struct Navigation {
     section: Signal<Section>,
     expanded: Signal<Option<usize>>,
     sidebar_scroll: ScrollController,
+    /// Kept here, or each change on a page would send it back to its top.
+    page_scroll: ScrollController,
+    card_scroll: ScrollController,
     license_search: about_settings::LicenseSearch,
     keybindings: keybinding_settings::Keybindings,
     archive: crate::archive_settings::Archive,
@@ -324,6 +327,8 @@ impl Navigation {
             section: Signal::new(Section::Providers),
             expanded: Signal::new(None),
             sidebar_scroll: ScrollController::default(),
+            page_scroll: ScrollController::default(),
+            card_scroll: ScrollController::default(),
             license_search: about_settings::LicenseSearch::new(),
             keybindings: keybinding_settings::Keybindings::new(local_keys),
         }
@@ -371,6 +376,7 @@ impl Navigation {
 
     fn navigate(&self, section: Section) {
         if self.section.get() != section {
+            self.page_scroll.jump_to(0.0);
             self.archive.dismiss_delete();
             self.projects.close();
             if section == Section::Projects {
@@ -445,6 +451,7 @@ pub fn overlay(
                 compact,
                 selected,
                 provider_selection.clone(),
+                navigation.card_scroll.clone(),
                 names.clone(),
                 &programs,
                 &saved,
@@ -493,7 +500,14 @@ pub fn overlay(
                 )
             }
         };
-        let detail = settings_page(&layout, section, compact, body, go_back.clone());
+        let detail = settings_page(
+            &layout,
+            section,
+            compact,
+            body,
+            navigation.page_scroll.clone(),
+            go_back.clone(),
+        );
         let row = Row::new(vec![
             Widget::from(first),
             Container::new().width(1.0).color(rule_color()).into(),
@@ -929,6 +943,7 @@ fn details(
     compact: bool,
     selected: usize,
     selection: Signal<usize>,
+    card_scroll: ScrollController,
     names: Names,
     programs: &ProviderPrograms,
     saved: &[String; 3],
@@ -936,12 +951,11 @@ fn details(
     name_error: Option<&str>,
     #[cfg(test)] fixture_enabled: Signal<bool>,
 ) -> Widget {
-    let title = Provider::ALL[selected].label();
     let choice_buttons: Vec<Widget> = saved
         .iter()
         .enumerate()
         .map(|(index, name)| {
-            let selection = selection.clone();
+            let (selection, scroll) = (selection.clone(), card_scroll.clone());
             let checked = enabled[index];
             let row_status = if checked {
                 programs.status(Provider::ALL[index])
@@ -989,6 +1003,7 @@ fn details(
                     list_hover_color()
                 })
                 .on_press(move || {
+                    scroll.jump_to(0.0);
                     selection.set(index);
                 }),
             )
@@ -1057,6 +1072,10 @@ fn details(
             )
             .into(),
     );
+    let account_rows =
+        programs
+            .account_settings()
+            .view(Provider::ALL[selected], &programs, programs.clipboard());
     let detail_state = if enabled[selected] {
         programs.status(Provider::ALL[selected])
     } else {
@@ -1131,28 +1150,13 @@ fn details(
         space(24.0),
         section_title("Setup"),
         space(10.0),
-        inset_content(label("Account", 14.0, FontWeight::W500, ink_color())),
-        space(4.0),
-        inset_content(label(
-            &format!(
-                "{title} keeps its own sign-in. To sign in, run \"{}\" in a terminal.",
-                ProviderPrograms::sign_in(Provider::ALL[selected])
-            ),
-            13.0,
-            FontWeight::W400,
-            muted_color(),
-        )),
-        space(24.0),
-        section_title("Environment"),
-        space(10.0),
-        inset_content(label("Variables", 14.0, FontWeight::W500, ink_color())),
-        space(4.0),
-        inset_content(label(
-            "Per-provider environment variables aren't available in this build.",
-            13.0,
-            FontWeight::W400,
-            muted_color(),
-        )),
+        inset_content(
+            Column::new(account_rows)
+                .spacing(10.0)
+                .main_axis_size(MainAxisSize::Min)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .into(),
+        ),
     ]);
     let properties = Column::new(property_rows)
         .main_axis_size(MainAxisSize::Min)
@@ -1177,7 +1181,8 @@ fn details(
                         .width(1.0)
                         .color(crate::theme::rgba(228, 228, 231, 153))
                         .into(),
-                    Expanded::new(SingleChildScrollView::new(properties)).into(),
+                    Expanded::new(SingleChildScrollView::new(properties).controller(card_scroll))
+                        .into(),
                 ])
                 .cross_axis_alignment(CrossAxisAlignment::Stretch),
             )
@@ -1267,6 +1272,7 @@ fn settings_page(
     section: Section,
     compact: bool,
     content: Widget,
+    scroll: ScrollController,
     go_back: impl Fn() + 'static,
 ) -> Widget {
     let gap = if compact { 8.0 } else { 12.0 };
@@ -1302,19 +1308,22 @@ fn settings_page(
     Column::new(vec![
         Widget::from(heading),
         Container::new().height(1.0).color(rule_color()).into(),
-        Expanded::new(SingleChildScrollView::new(
-            Container::new().alignment(Alignment::TOP_CENTER).child(
-                Container::new()
-                    .width(layout.page)
-                    .padding(EdgeInsets::from_ltrb(
-                        layout.gutter,
-                        24.0,
-                        layout.gutter,
-                        48.0,
-                    ))
-                    .child(content),
-            ),
-        ))
+        Expanded::new(
+            SingleChildScrollView::new(
+                Container::new().alignment(Alignment::TOP_CENTER).child(
+                    Container::new()
+                        .width(layout.page)
+                        .padding(EdgeInsets::from_ltrb(
+                            layout.gutter,
+                            24.0,
+                            layout.gutter,
+                            48.0,
+                        ))
+                        .child(content),
+                ),
+            )
+            .controller(scroll),
+        )
         .into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Stretch)

@@ -3,8 +3,9 @@
 //! per-user install folders are searched as well.
 
 use super::AgentError;
-use crate::profile::Provider;
+use crate::{accounts::Environment, profile::Provider};
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     path::{Path, PathBuf},
@@ -29,6 +30,8 @@ impl Provider {
 #[derive(Clone, Debug)]
 pub struct Programs {
     search: OsString,
+    /// What each provider's program is started with, besides Butler's own.
+    environments: BTreeMap<Provider, Environment>,
 }
 
 impl Default for Programs {
@@ -54,6 +57,7 @@ impl Default for Programs {
         Self {
             search: env::join_paths(folders)
                 .unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default()),
+            environments: BTreeMap::new(),
         }
     }
 }
@@ -62,7 +66,22 @@ impl Programs {
     pub fn only_in(folder: &Path) -> Self {
         Self {
             search: folder.as_os_str().to_owned(),
+            environments: BTreeMap::new(),
         }
+    }
+
+    /// The same programs, with this provider's run in one account.
+    #[must_use]
+    pub fn in_account(mut self, provider: Provider, environment: Environment) -> Self {
+        self.environments.insert(provider, environment);
+        self
+    }
+
+    pub(crate) fn environment(&self, provider: Provider) -> Environment {
+        self.environments
+            .get(&provider)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Any other program on the same search path, such as `git` or `gh`.

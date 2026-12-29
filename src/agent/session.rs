@@ -64,6 +64,7 @@ impl AgentSession {
         process
             .current_dir(&config.cwd)
             .env("PATH", programs.search_path())
+            .envs(programs.environment(provider))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

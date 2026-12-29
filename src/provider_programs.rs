@@ -1,8 +1,14 @@
 //! Which agents are installed, for the Providers settings page and the
 //! composer. Version checks run in the background and never sign in.
 
-use crate::preferences::Preferences;
-use butler::{agent::program::Programs, profile::Provider};
+use crate::{
+    account_settings::AccountSettings, preferences::Preferences, thread_details::ClipboardWriter,
+};
+use butler::{
+    accounts::{AccountError, Accounts, USUAL},
+    agent::{ModelChoice, program::Programs},
+    profile::Provider,
+};
 use incular::{prelude::*, runtime::BuildContext};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
@@ -20,6 +26,9 @@ struct Inner {
     changed: Signal<u64>,
     inputs: [TextEditingController; 3],
     models: [TextEditingController; 3],
+    accounts: Signal<Rc<Accounts>>,
+    settings: AccountSettings,
+    clipboard: ClipboardWriter,
 }
 
 #[derive(Clone)]
@@ -47,8 +56,15 @@ impl ProviderPrograms {
             }
             input
         });
+        let accounts = Accounts::load(preferences.directory().as_deref()).unwrap_or_else(|error| {
+            eprintln!("Butler: {error}");
+            Accounts::default()
+        });
         Self(Rc::new(Inner {
             models,
+            accounts: Signal::new(Rc::new(accounts)),
+            settings: AccountSettings::new(),
+            clipboard: ClipboardWriter::default(),
             programs,
             preferences,
             known: RefCell::default(),
@@ -57,8 +73,54 @@ impl ProviderPrograms {
         }))
     }
 
-    pub fn programs(&self) -> &Programs {
-        &self.0.programs
+    /// Each provider's program in its usual account.
+    pub fn programs(&self) -> Programs {
+        let accounts = self.0.accounts.get();
+        Provider::ALL
+            .into_iter()
+            .fold(self.0.programs.clone(), |programs, provider| match accounts
+                .environment(provider, USUAL)
+            {
+                Ok(environment) => programs.in_account(provider, environment),
+                Err(_) => programs,
+            })
+    }
+
+    /// The program in the account that a thread uses.
+    pub fn programs_for(&self, choice: &ModelChoice) -> Result<Programs, AccountError> {
+        let account = choice.account.as_deref().unwrap_or(USUAL);
+        let environment = self
+            .0
+            .accounts
+            .get()
+            .environment(choice.provider, account)?;
+        Ok(self
+            .0
+            .programs
+            .clone()
+            .in_account(choice.provider, environment))
+    }
+
+    pub fn account_settings(&self) -> &AccountSettings {
+        &self.0.settings
+    }
+
+    pub fn clipboard(&self) -> &ClipboardWriter {
+        &self.0.clipboard
+    }
+
+    pub fn accounts(&self) -> Rc<Accounts> {
+        self.0.accounts.get()
+    }
+
+    pub fn change_accounts<T>(
+        &self,
+        change: impl FnOnce(&mut Accounts) -> Result<T, AccountError>,
+    ) -> Result<T, AccountError> {
+        let mut accounts = (*self.0.accounts.get()).clone();
+        let done = change(&mut accounts)?;
+        self.0.accounts.set(Rc::new(accounts));
+        Ok(done)
     }
 
     /// Where to find Git and the GitHub CLI.

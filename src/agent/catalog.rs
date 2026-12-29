@@ -57,6 +57,9 @@ pub struct ModelChoice {
     pub effort: Option<Effort>,
     #[serde(default)]
     pub fast: bool,
+    /// Which of the provider's accounts; none is the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -78,6 +81,7 @@ impl Model {
             model: self.id.into(),
             effort: self.default_effort,
             fast: false,
+            account: None,
         }
     }
 }
@@ -466,6 +470,7 @@ mod tests {
             model: "claude-test-9".into(),
             effort: None,
             fast: false,
+            account: None,
         })
         .unwrap();
         assert_eq!(listed.choice().effort, None);

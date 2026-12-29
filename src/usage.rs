@@ -3,6 +3,7 @@
 //! computer. Pinned T3 claudeUsage.ts, codexUsage.ts and usageAggregation.ts.
 
 use crate::{
+    accounts::Accounts,
     profile::Provider,
     usage_prices::{Cost, Prices, Request},
 };
@@ -75,8 +76,8 @@ struct Record {
 /// Where the agents keep their records.
 #[derive(Clone, Debug, Default)]
 pub struct Places {
-    claude: Option<PathBuf>,
-    codex: Option<PathBuf>,
+    claude: Vec<PathBuf>,
+    codex: Vec<PathBuf>,
 }
 
 impl Places {
@@ -87,6 +88,8 @@ impl Places {
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
                 .or_else(|| Some(home.as_ref()?.join(folder)))
+                .into_iter()
+                .collect()
         };
         Self {
             claude: place("CLAUDE_CONFIG_DIR", ".claude"),
@@ -94,10 +97,18 @@ impl Places {
         }
     }
 
+    /// The folders of further accounts count too.
+    #[must_use]
+    pub fn and(mut self, accounts: &Accounts) -> Self {
+        self.claude.extend(accounts.folders(Provider::Claude));
+        self.codex.extend(accounts.folders(Provider::Codex));
+        self
+    }
+
     pub fn under(home: &Path) -> Self {
         Self {
-            claude: Some(home.join(".claude")),
-            codex: Some(home.join(".codex")),
+            claude: vec![home.join(".claude")],
+            codex: vec![home.join(".codex")],
         }
     }
 }
@@ -200,7 +211,7 @@ impl Usage {
             .checked_sub(Duration::from_secs(91 * 86_400))
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let mut files = Vec::new();
-        if let Some(claude) = &places.claude {
+        for claude in &places.claude {
             collect(
                 &claude.join("projects"),
                 oldest,
@@ -209,7 +220,7 @@ impl Usage {
                 &mut files,
             );
         }
-        if let Some(codex) = &places.codex {
+        for codex in &places.codex {
             for folder in ["sessions", "archived_sessions"] {
                 collect(&codex.join(folder), oldest, Provider::Codex, 0, &mut files);
             }

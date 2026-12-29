@@ -9,6 +9,7 @@ fn options(runtime: RuntimeMode) -> TurnOptions {
             model: "gpt-6.1-sol".into(),
             effort: Some(Effort::High),
             fast: false,
+            account: None,
         },
         runtime,
         interaction: InteractionMode::Default,

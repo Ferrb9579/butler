@@ -16,6 +16,7 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant, destructive_color},
 };
 use butler::{
+    accounts::Accounts,
     agent::{InteractionMode, Model, RuntimeMode, TurnOptions, catalog},
     profile::Provider,
     settings::FavoriteModel,
@@ -560,6 +561,8 @@ fn model_picker(
             }
         })
     };
+    let accounts = chat.programs().accounts();
+    let locked = view.locked;
     let options = view.options.clone();
     let providers = if view.locked {
         vec![choice.provider]
@@ -569,6 +572,7 @@ fn model_picker(
     let state = menus.clone();
     popover::panel(&menus.model, Size::new(554.0, 393.0), anchor, move || {
         let options = options.clone();
+        let accounts = accounts.clone();
         let providers = providers.clone();
         let change = change.clone();
         let state = state.clone();
@@ -588,7 +592,10 @@ fn model_picker(
                 Row::new([
                     provider_rail(&providers, shown, &state),
                     Container::new().width(1.0).color(rule_color()).into(),
-                    Expanded::new(model_list(shown, &options, &state, &change)).into(),
+                    Expanded::new(model_list(
+                        shown, &options, &state, &change, &accounts, locked,
+                    ))
+                    .into(),
                     Container::new().width(1.0).color(rule_color()).into(),
                     SizedBox::new()
                         .width(192.0)
@@ -693,6 +700,9 @@ fn picked(options: &TurnOptions, model: &'static Model) -> TurnOptions {
     let mut next = options.clone();
     let kept = next.model.effort;
     next.model = model.choice();
+    if options.model.provider == model.provider {
+        next.model.account = options.model.account.clone();
+    }
     if let Some(effort) = kept.filter(|effort| model.efforts.contains(effort)) {
         next.model.effort = Some(effort);
     }
@@ -713,6 +723,8 @@ fn model_list(
     options: &TurnOptions,
     menus: &Menus,
     change: &Rc<dyn Fn(TurnOptions)>,
+    accounts: &Accounts,
+    locked: bool,
 ) -> Widget {
     menus.typed.get();
     let query = menus.search.text();
@@ -880,7 +892,56 @@ fn model_list(
         .on_changed(move |_| edited.typed())
         .max_lines(Some(1))
         .style(typography::interface().font_size(14.0).color(ink_color()));
+    // A started thread stays in the account that holds its session.
+    let accounts = accounts.of(provider);
+    let choices = if accounts.len() > 1 && !locked {
+        let chips = accounts.into_iter().map(|account| {
+            let used = options.model.account.as_deref().unwrap_or_default();
+            let on = options.model.provider == provider && used == account.id;
+            let (options, change) = (options.clone(), change.clone());
+            Button::with_child(
+                format!("Account: {}", account.name),
+                text(
+                    &account.name,
+                    12.0,
+                    FontWeight::W500,
+                    if on { ink_color() } else { muted_color() },
+                ),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .height(24.0)
+                    .border_radius(6.0)
+                    .background(if on { hover_color() } else { white_color() })
+                    .padding(EdgeInsets::symmetric(8.0, 0.0)),
+            )
+            .on_click(move || {
+                let mut next = options.clone();
+                if next.model.provider != provider {
+                    next.model = catalog::default_choice(provider);
+                }
+                next.model.account = Some(account.id.clone()).filter(|id| !id.is_empty());
+                change(next);
+            })
+            .into()
+        });
+        Container::new()
+            .padding(EdgeInsets::from_ltrb(8.0, 6.0, 8.0, 0.0))
+            .child(
+                SingleChildScrollView::new(
+                    Row::new(chips.collect::<Vec<Widget>>())
+                        .spacing(4.0)
+                        .main_axis_size(MainAxisSize::Min),
+                )
+                .scroll_direction(Axis::Horizontal),
+            )
+            .into()
+    } else {
+        SizedBox::shrink().into()
+    };
     Column::new([
+        choices,
         Container::new()
             .height(40.0)
             .padding(EdgeInsets::symmetric(12.0, 0.0))

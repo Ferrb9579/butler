@@ -1,4 +1,5 @@
 mod about_settings;
+mod account_settings;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod action_controls;
 mod agent_chat;
@@ -226,6 +227,7 @@ fn application_with_services(
     let unsent_saved_drafts = composer_drafts::Drafts::new(state.clone());
     let preferences = preferences::Preferences::new(profile.clone());
     let chat = agent_chat::Chat::new(state.clone(), preferences.clone());
+    let account_clipboard = chat.programs().clipboard().clone();
     let composer_menus = agent_composer::Menus::new(state.clone(), preferences.clone());
     let shelf = state.clone().map(butler::online::Shelf::new);
     let projects = state.map(LocalProjects::new);
@@ -2837,6 +2839,7 @@ fn application_with_services(
     })?;
     app.dispatch(move |runtime| {
         details_clipboard.bind(runtime.dispatcher());
+        account_clipboard.bind(runtime.dispatcher());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         terminal_clipboard.bind(runtime.dispatcher());
         #[cfg(any(target_os = "linux", target_os = "macos"))]

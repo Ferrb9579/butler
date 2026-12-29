@@ -19,6 +19,7 @@ fn options(runtime: RuntimeMode) -> TurnOptions {
             model: "auto".into(),
             effort: None,
             fast: false,
+            account: None,
         },
         runtime,
         interaction: InteractionMode::Default,

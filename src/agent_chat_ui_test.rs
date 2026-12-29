@@ -1025,3 +1025,65 @@ fn a_theme_file_and_fonts_are_chosen_in_settings() {
     theme::set_colors(None);
     typography::choose("", "", 13, 14);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_account_with_variables_is_added_and_used_by_a_thread() {
+    let mut window = AgentWindow::new(
+        butler::profile::Provider::Claude,
+        "read turn\necho \"$CLAUDE_CONFIG_DIR|$TOKEN\" >> used\nread forever\n",
+    );
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.wait_for("Select Claude");
+    window.act(|sim| sim.click("Select Claude").unwrap());
+    window.wait_for("Add account");
+    window.act(|sim| {
+        sim.focus("New account's name").unwrap();
+        sim.type_text("Work").unwrap();
+    });
+    window.act(|sim| sim.click("Add account").unwrap());
+    window.wait_for("Work");
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(900.0, 400.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 900.0)).unwrap();
+    });
+    window.wait_for("Environment variables");
+    // The rest is further down the page around the card.
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(900.0, 400.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 900.0)).unwrap();
+    });
+    window.wait_for("New variable");
+    window.act(|sim| {
+        sim.focus("New variable").unwrap();
+        sim.type_text("TOKEN").unwrap();
+    });
+    window.act(|sim| sim.click("Add variable").unwrap());
+    window.wait("what is wrong is said", |labels| {
+        labels.iter().any(|label| label.starts_with("Write it as NAME=value"))
+    });
+    window.act(|sim| {
+        sim.focus("New variable").unwrap();
+        for _ in 0..5 {
+            sim.press(Code::Backspace).unwrap();
+            sim.press(Code::Delete).unwrap();
+        }
+        sim.type_text("TOKEN=secret").unwrap();
+    });
+    window.act(|sim| sim.click("Add variable").unwrap());
+    let labels = window.wait_for("Remove TOKEN");
+    assert!(!labels.iter().any(|label| label.contains("secret")));
+    window.reopen();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Claude Opus 5.5, Medium");
+    window.act(|sim| sim.click("Claude Opus 5.5, Medium").unwrap());
+    window.labels();
+    // The menu's labels end where the message box does (IG-018), so this
+    // points at the account named "Work".
+    window.act(|sim| sim.click_at(Offset::new(862.0, 30.0)).unwrap());
+    window.send("Message New thread", "Hello");
+    let used = window._folder.0.join("used");
+    window.wait("the agent ran", |_| used.exists());
+    let used = fs::read_to_string(used).unwrap();
+    assert!(used.contains("/profile/accounts/claude-") && used.trim().ends_with("|secret"));
+}

@@ -97,6 +97,10 @@ impl Preferences {
         }
     }
 
+    pub fn directory(&self) -> Option<std::path::PathBuf> {
+        Some(self.profile.as_ref()?.directory().to_owned())
+    }
+
     pub fn get(&self) -> Rc<Settings> {
         self.current.get()
     }

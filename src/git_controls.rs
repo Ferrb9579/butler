@@ -143,7 +143,7 @@ impl GitControls {
         Self::new(move |root| {
             let programs = chat.programs();
             let writer = Writer::choose(
-                programs.programs(),
+                &programs.programs(),
                 chat.available()
                     .into_iter()
                     .map(|provider| (provider, programs.chosen(provider))),
