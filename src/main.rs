@@ -11898,6 +11898,7 @@ mod ui_tests {
         });
         let window = app.primary_window();
         let wait_output = |app: &mut Application, expected: &'static str| {
+            let mut shown = Vec::new();
             for _ in 0..180 {
                 std::thread::sleep(std::time::Duration::from_millis(8));
                 app.process_runtime_work();
@@ -11914,16 +11915,19 @@ mod ui_tests {
                             .tree()
                             .semantics()
                             .iter()
-                            .any(|(_, n)| n.label.as_deref() == Some(expected)),
+                            .filter_map(|(_, n)| n.label.clone())
+                            .filter(|label| label.starts_with("Fixture"))
+                            .collect::<Vec<_>>(),
                     )
                     .unwrap()
                 });
                 app.process_runtime_work();
-                if recv.try_recv().unwrap() {
+                shown = recv.try_recv().unwrap();
+                if shown.iter().any(|label| label == expected) {
                     return;
                 }
             }
-            panic!("terminal output never appeared: {expected}");
+            panic!("terminal output never appeared: {expected} in {shown:?}");
         };
         wait_output(&mut app, "FixtureScroll:80");
         let (send, receive) = std::sync::mpsc::channel();
@@ -12053,9 +12057,11 @@ mod ui_tests {
             sim.key_down(Code::ShiftLeft).unwrap();
             sim.press(Code::PageDown).unwrap();
             sim.key_up(Code::ShiftLeft).unwrap();
-            // A one-page transition reaches this interior sentinel without
-            // requiring the last row to fit at either PTY resize boundary.
-            sim.focus("FixtureScroll:55").unwrap();
+        });
+        // A one-page transition reaches this interior sentinel without
+        // requiring the last row to fit at either PTY resize boundary.
+        wait_output(&mut app, "FixtureScroll:55");
+        interact_with_frames(&mut app, viewport, move |sim| {
             sim.focus("Terminal input").unwrap();
             sim.key_down(primary).unwrap();
             sim.key_down(Code::ShiftLeft).unwrap();

@@ -1070,4 +1070,9 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - Added Grok, OpenCode and Kiro over the Agent Client Protocol, stacks that merge or rebase as one, saved searches, and the previous worktree for a new thread. OpenCode 1.19.6 was started for real: opening a session and naming its models needs no sign-in. No message was sent to it.
 - Files, Git, clones, terminals and editors no longer call Unix directly. `src/folder.rs` opens each part of a path without following links on Linux, macOS and Windows.
 - On Windows a terminal starts PowerShell. The console asks where the cursor is and shows nothing until it is told; Butler answers it.
+- Tests on Linux: 346 library and 358 window tests pass. In CI ([run](https://github.com/ferrb9579/butler/actions/runs/52510772686)) macOS passed all 323 and 330, and Windows 267 of 267 and 296 of 297. The [Agent chat](https://github.com/ferrb9579/butler/actions/runs/52510769866) comparison passed on the same commit.
+- Left on Windows: `terminal_scrollback_routes_wheel_and_history_keys_to_the_mounted_grid`. Paging down after a split is closed does not show the expected line there.
+- Windows and macOS have fewer tests because some look for Linux's fonts or Unix's files.
+- Found by macOS: a thread's branch kept its first name on screen until the thread was opened again. It is looked up again now.
+- `open-vsx.org` could not be reached from the computer this was written on, so the search for themes has only met a stand-in.
 - Not checked: any signed-in agent or GitHub account, or a Mac or Windows window by eye.
