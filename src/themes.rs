@@ -1,6 +1,7 @@
 //! Color themes in T3 Code's own theme files: the ones it comes with, and any
 //! that the user adds. Reference: themePalettes.ts and themePalette.ts.
 
+use crate::theme_maker;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::{
     collections::BTreeMap,
@@ -25,7 +26,8 @@ static BUILT_IN: LazyLock<Vec<Theme>> = LazyLock::new(|| {
     files.into_iter().map(|file| file.over(&standard)).collect()
 });
 
-fn standard() -> [Colors; 2] {
+/// The standard look, light and dark.
+pub(crate) fn standard() -> [Colors; 2] {
     let colors = |dark| BUILT_IN[0].colors(dark).cloned();
     [false, true].map(|dark| colors(dark).expect("in both schemes"))
 }
@@ -43,6 +45,22 @@ impl<'de> Deserialize<'de> for Rgb {
     }
 }
 
+impl std::fmt::Display for Rgb {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [red, green, blue] = self.0;
+        write!(to, "#{red:02x}{green:02x}{blue:02x}")
+    }
+}
+
+/// "text_muted" as "textMuted".
+fn spelled(role: &str) -> String {
+    let mut words = role.split('_');
+    let first = words.next().unwrap_or_default().to_owned();
+    words.fold(first, |name, word| {
+        name + &word[..1].to_uppercase() + &word[1..]
+    })
+}
+
 macro_rules! roles {
     ($($role:ident),* $(,)?) => {
         /// The roles of a theme that Butler paints with.
@@ -53,6 +71,13 @@ macro_rules! roles {
         #[derive(Clone, Debug, Default, Deserialize)]
         #[serde(default, rename_all = "camelCase")]
         struct Named { $($role: Option<Rgb>),* }
+
+        impl Colors {
+            /// As a theme file spells them.
+            pub(crate) fn named(&self) -> BTreeMap<String, String> {
+                BTreeMap::from([$((spelled(stringify!($role)), self.$role.to_string())),*])
+            }
+        }
 
         impl Named {
             fn over(&self, standard: &Colors) -> Colors {
@@ -86,7 +111,7 @@ roles!(
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Appearance {
+pub(crate) enum Appearance {
     Light,
     Dark,
 }
@@ -148,11 +173,15 @@ impl File {
 pub enum BadTheme {
     #[error("Could not read the theme file: {0}")]
     Read(#[from] io::Error),
-    #[error("This is not a T3 Code theme file: {0}")]
+    #[error("This is not a T3 Code or VS Code theme file: {0}")]
     Format(#[from] serde_json::Error),
     #[error("This theme file has version {0}, and Butler reads version 1.")]
     Version(u32),
-    #[error("Theme files need a name of 48 characters or fewer.")]
+    #[error("“{0}” is not a color. Type one like #1b4ed8.")]
+    Color(String),
+    #[error("This VS Code theme has no \"editor.background\" color to start from.")]
+    NoBackground,
+    #[error("Themes need a name of 48 characters or fewer.")]
     Name,
     #[error("Theme ids hold only lowercase letters, numbers and hyphens.")]
     Id,
@@ -233,6 +262,16 @@ impl Library {
     /// Keep a copy of a theme file. One with the same id is replaced.
     pub fn add(&mut self, path: &Path) -> Result<Theme, BadTheme> {
         let (theme, text) = load(path)?;
+        self.keep(theme, &text)
+    }
+
+    /// Make a theme of two colors, and keep it.
+    pub fn make(&mut self, name: &str, background: &str, accent: &str) -> Result<Theme, BadTheme> {
+        let text = theme_maker::made(name, background, accent)?;
+        self.keep(read(&text)?, &text)
+    }
+
+    fn keep(&mut self, theme: Theme, text: &str) -> Result<Theme, BadTheme> {
         if let Some(folder) = &self.folder {
             fs::create_dir_all(folder)?;
             let mut file = tempfile::NamedTempFile::new_in(folder)?;
@@ -251,6 +290,13 @@ fn load(path: &Path) -> Result<(Theme, String), BadTheme> {
         return Err(io::Error::other("it is not a file of a usual size").into());
     }
     let text = fs::read_to_string(path)?;
+    // VS Code's have comments and commas that plain JSON does not know.
+    if let Ok(theme) = json5::from_str::<serde_json::Value>(&text)
+        && theme_maker::is_vscode(&theme)
+    {
+        let text = theme_maker::from_vscode(&theme)?.to_string();
+        return Ok((read(&text)?, text));
+    }
     Ok((read(&text)?, text))
 }
 
@@ -292,10 +338,30 @@ mod tests {
     }
 
     #[test]
+    fn vs_code_themes_and_two_colors_become_theme_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("night-color-theme.json");
+        fs::write(
+            &file,
+            "{ // a comment\n\"name\": \"Night\", \"colors\": {\"editor.background\": \"#1a1b26\",},}",
+        )
+        .unwrap();
+        let mut library = Library::open(Some(folder.path()));
+        assert_eq!(library.add(&file).unwrap().id, "night");
+        library.make("Dusk", "#fffaf0", "#aa3300").unwrap();
+        let library = Library::open(Some(folder.path()));
+        let night = library.colors("night", true).unwrap();
+        assert_eq!(night.canvas, Rgb([0x1a, 0x1b, 0x26]));
+        assert_eq!(library.colors("dusk", true), None);
+        let dusk = library.colors("dusk", false).unwrap();
+        assert_eq!(dusk.accent, Rgb([0xaa, 0x33, 0]));
+    }
+
+    #[test]
     fn what_is_wrong_with_a_file_is_said() {
         let said = |text: &str| read(text).unwrap_err().to_string();
         let theme = |more: &str| format!(r#"{{"name":"A","appearance":"light",{more}}}"#);
-        assert!(said("nothing").contains("not a T3 Code theme"));
+        assert!(said("nothing").contains("not a T3 Code or VS Code theme"));
         assert!(said(&theme(r#""version":2"#)).contains("version 2"));
         assert!(said(&theme(r#""version":1,"id":"../a""#)).contains("lowercase"));
         assert!(said(&theme(r#""version":1,"id":"ocean""#)).contains("comes with Butler"));

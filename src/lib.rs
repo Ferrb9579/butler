@@ -61,6 +61,7 @@ pub mod terminal_grid;
 pub mod terminal_surface;
 pub mod terminal_view;
 pub mod terminal_worker;
+pub mod theme_maker;
 pub mod themes;
 pub mod threads;
 pub mod usage;

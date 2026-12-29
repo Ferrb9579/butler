@@ -200,7 +200,7 @@ impl BranchMenu {
             Rc::new(move || menu.toggle())
         };
         let rows = branches.len().clamp(2, VISIBLE_ROWS) as f32;
-        let size = Size::new(320.0, SEARCH + 8.0 + ROW * rows + 2.0);
+        let size = Size::new(320.0, SEARCH + 8.0 + ROW * rows);
         let menu = self.clone();
         popover::panel(&self.menu, size, anchor(toggle), move || {
             let (menu, pick, branches) = (menu.clone(), pick.clone(), branches.clone());

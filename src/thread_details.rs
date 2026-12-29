@@ -910,7 +910,7 @@ impl LocalDetails {
                     }
                 })
                 .collect();
-            let height = 8.0 + 28.0 * rows.len() as f32;
+            let height = 10.0 + 28.0 * rows.len() as f32;
             let width = layout
                 .anchor_rect
                 .size

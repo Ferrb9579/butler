@@ -564,7 +564,7 @@ fn paint_code(
 /// The reference's unified layout paints only one line number: the old
 /// number for a deletion, otherwise the new number. The alternate number
 /// remains route data, not a second visible gutter.
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, target_os = "linux"))]
 fn stacked_hunk(hunk: &Hunk<'_>, line_digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
     stacked_prepared(
         hunk,
@@ -616,7 +616,7 @@ fn stacked_prepared(
         .into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn split_hunk(hunk: &Hunk<'_>, digits: u32, wrap: bool, palette: DiffPalette) -> Widget {
     split_prepared(
         hunk,
@@ -1462,8 +1462,8 @@ fn stacked_line(
 mod tests {
     use super::*;
 
-    // Windows' own code font is narrower.
-    #[cfg(not(windows))]
+    // Other systems have code fonts of another width.
+    #[cfg(target_os = "linux")]
     #[test]
     fn number_gutter_reserves_the_measured_seam_outside_the_character_cells() {
         assert!((number_gutter_width(1) - 33.2).abs() < 0.001);
@@ -1512,8 +1512,8 @@ mod tests {
         assert_eq!(limit.retained_bytes(), 0);
     }
 
-    // Windows' own code font is narrower.
-    #[cfg(not(windows))]
+    // Other systems have code fonts of another width.
+    #[cfg(target_os = "linux")]
     #[test]
     fn word_backgrounds_are_narrow_and_visible_in_all_four_review_layouts() {
         use incular::rendering::{Brush, PaintCommand};
@@ -1577,8 +1577,8 @@ mod tests {
         }
     }
 
-    // Windows' own code font is narrower.
-    #[cfg(not(windows))]
+    // Other systems have code fonts of another width.
+    #[cfg(target_os = "linux")]
     #[test]
     fn search_paints_active_and_ordinary_hits_in_all_four_review_layouts() {
         use incular::rendering::{Brush, PaintCommand};
@@ -1659,6 +1659,8 @@ mod tests {
         }
     }
 
+    // Other systems have code fonts of another width.
+    #[cfg(target_os = "linux")]
     #[test]
     fn split_preview_places_deleted_and_added_text_in_opposite_lanes() {
         use incular::runtime::Application;

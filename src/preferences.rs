@@ -14,7 +14,7 @@ use butler::{
     agent::catalog::{self, ExtraModel},
     profile::{Profile, Provider},
     settings::{Choice, ColorScheme, Settings, WritingStyle},
-    themes::{self, Library},
+    themes::{self, BadTheme, Library, Theme},
 };
 use incular::{
     gestures::GestureCallbacks,
@@ -31,6 +31,9 @@ fn ink_color() -> Color {
 const LOCATION: &str = "Worktree location";
 const PREFIX: &str = "Branch prefix";
 const THEME_FILE: &str = "Add a theme";
+const THEME_NAME: &str = "New theme's name";
+const THEME_BACKGROUND: &str = "New theme's background";
+const THEME_ACCENT: &str = "New theme's accent";
 const INTERFACE_FONT: &str = "Interface font";
 const PROMPT_FONT: &str = "Prompt font";
 const TERMINAL_FONT: &str = "Terminal font";
@@ -82,6 +85,9 @@ impl Preferences {
         };
         let fields = HashMap::from([
             field(THEME_FILE, ""),
+            field(THEME_NAME, ""),
+            field(THEME_BACKGROUND, ""),
+            field(THEME_ACCENT, ""),
             field(INTERFACE_FONT, &current.interface_font),
             field(CODE_FONT, &current.code_font),
             field(PROMPT_FONT, &current.prompt_font),
@@ -232,29 +238,76 @@ impl Preferences {
                     return;
                 }
                 let added = preferences.themes.borrow_mut().add(Path::new(&typed));
-                match added {
-                    Ok(theme) => {
-                        input.clear();
-                        preferences.update(|settings| {
-                            if theme.colors(false).is_some() {
-                                settings.light_theme.clone_from(&theme.id);
-                            }
-                            if theme.colors(true).is_some() {
-                                settings.dark_theme.clone_from(&theme.id);
-                            }
-                        });
-                    }
-                    Err(error) => {
-                        preferences.error.set(Some(error.to_string()));
-                    }
+                if preferences.wear(added) {
+                    input.clear();
                 }
             })
         };
         SettingsRow {
             title: THEME_FILE.into(),
-            description: "Type the path of a T3 Code theme file and press Enter.".into(),
+            description: "Type the path of a T3 Code or VS Code theme file and press Enter.".into(),
             reset: None,
             control: text_field(&input, "/path/to/theme.json", commit),
+        }
+    }
+
+    /// Choose a theme that was just added, for each scheme it has.
+    fn wear(&self, added: Result<Theme, BadTheme>) -> bool {
+        match added {
+            Ok(theme) => {
+                self.update(|settings| {
+                    if theme.colors(false).is_some() {
+                        settings.light_theme.clone_from(&theme.id);
+                    }
+                    if theme.colors(true).is_some() {
+                        settings.dark_theme.clone_from(&theme.id);
+                    }
+                });
+                true
+            }
+            Err(error) => {
+                self.error.set(Some(error.to_string()));
+                false
+            }
+        }
+    }
+
+    fn new_theme(&self) -> SettingsRow {
+        let part = |title: &'static str, example: &str| {
+            text_field(&self.fields[title], example, Rc::new(|| {}))
+        };
+        let preferences = self.clone();
+        let make = Button::new("Make theme")
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Outline)
+                    .height(30.0),
+            )
+            .on_click(move || {
+                let typed = |title| preferences.fields[title].text();
+                let made = preferences.themes.borrow_mut().make(
+                    &typed(THEME_NAME),
+                    &typed(THEME_BACKGROUND),
+                    &typed(THEME_ACCENT),
+                );
+                preferences.wear(made);
+            });
+        SettingsRow {
+            title: "Make a theme".into(),
+            description:
+                "Its other colors follow from these two. The same name again changes the theme."
+                    .into(),
+            reset: None,
+            control: Column::new([
+                part(THEME_NAME, "Theme name"),
+                part(THEME_BACKGROUND, "Background, like #101418"),
+                part(THEME_ACCENT, "Accent, like #ff8800"),
+                make.into(),
+            ])
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::End)
+            .into(),
         }
     }
 
@@ -284,6 +337,7 @@ impl Preferences {
                         self.theme("Light theme", false),
                         self.theme("Dark theme", true),
                         self.theme_file(),
+                        self.new_theme(),
                     ],
                 ),
                 (

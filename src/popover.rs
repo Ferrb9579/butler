@@ -10,7 +10,7 @@ use incular::{
 const GAP: f32 = 6.0;
 const MARGIN: f32 = 8.0;
 
-/// `size` is the panel's fixed size; the content fills it.
+/// `size` is the content's fixed size, inside the panel's border.
 pub fn panel(
     menu: &MenuController,
     size: Size,
@@ -19,8 +19,8 @@ pub fn panel(
 ) -> Widget {
     let dismiss = menu.clone();
     RawMenuAnchor::new(menu.clone(), move |_, info| {
-        let width = size.width.min(info.overlay_size.width - 2.0 * MARGIN);
-        let height = size.height.min(info.overlay_size.height - 2.0 * MARGIN);
+        let width = (size.width + 2.0).min(info.overlay_size.width - 2.0 * MARGIN);
+        let height = (size.height + 2.0).min(info.overlay_size.height - 2.0 * MARGIN);
         let anchor = info.anchor_rect;
         let x = anchor
             .origin

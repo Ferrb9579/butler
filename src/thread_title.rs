@@ -170,10 +170,10 @@ impl Editor {
                 close.close();
                 editor.start(id, &original, Place::Header);
             });
-            let width = 168.0;
+            let width = 170.0;
             let panel = Container::new()
                 .width(width)
-                .height(64.0)
+                .height(66.0)
                 .padding(EdgeInsets::all(4.0))
                 .decoration(
                     BoxDecoration::new()

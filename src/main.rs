@@ -3273,6 +3273,12 @@ mod ui_tests {
     use incular::testing::Simulation;
     use std::{fs, thread, time::Duration};
 
+    const PRIMARY: Code = if cfg!(target_os = "macos") {
+        Code::MetaLeft
+    } else {
+        Code::ControlLeft
+    };
+
     fn interact<R: Send + 'static>(
         app: &mut Application,
         test: impl FnOnce(Simulation) -> R + Send + 'static,
@@ -4386,13 +4392,9 @@ mod ui_tests {
                 }
             };
             // The newest thread is first.
-            shortcut(&[Code::ControlLeft], "1", Code::Digit1);
+            shortcut(&[PRIMARY], "1", Code::Digit1);
             sim.focus("Beta reply").unwrap();
-            shortcut(
-                &[Code::ControlLeft, Code::ShiftLeft],
-                "}",
-                Code::BracketRight,
-            );
+            shortcut(&[PRIMARY, Code::ShiftLeft], "}", Code::BracketRight);
             sim.focus("Alpha reply").unwrap();
 
             // The header buttons do what their shortcuts do.
@@ -4484,10 +4486,10 @@ mod ui_tests {
             sim.click("Projects").unwrap();
             sim.click("Manage Beta").unwrap();
             sim.focus("Project name").unwrap();
-            sim.key_down(Code::ControlLeft).unwrap();
+            sim.key_down(PRIMARY).unwrap();
             sim.press_key(KeyboardKey::Character("a".into()), Code::KeyA)
                 .unwrap();
-            sim.key_up(Code::ControlLeft).unwrap();
+            sim.key_up(PRIMARY).unwrap();
             sim.type_text("Gamma").unwrap();
             sim.press(Code::Enter).unwrap();
             sim.click("All projects").unwrap();
@@ -12419,8 +12421,12 @@ mod ui_tests {
                 .layout(hint, &hint_style, None, TextAlign::Start)
                 .lines
                 .iter()
-                .flat_map(|line| line.runs.iter())
-                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.id))
+                // On macOS the shortcut's sign comes from another font.
+                .find_map(|line| line.runs.first())
+                .unwrap()
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.id)
                 .collect::<Vec<_>>()
         });
         let mut painted = None;
@@ -15861,9 +15867,9 @@ let preview_anchor = 73;
             sim.focus("Open provider settings").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
             sim.focus("Provider display name").unwrap();
-            sim.key_down("ControlLeft".parse().unwrap()).unwrap();
+            sim.key_down(PRIMARY).unwrap();
             sim.press("KeyA".parse().unwrap()).unwrap();
-            sim.key_up("ControlLeft".parse().unwrap()).unwrap();
+            sim.key_up(PRIMARY).unwrap();
             sim.type_text("Cursor Local").unwrap();
             sim.press("Enter".parse().unwrap()).unwrap();
             sim.click("Select Cursor Local").unwrap();
@@ -15896,9 +15902,9 @@ let preview_anchor = 73;
             sim.click("Start without a project").unwrap();
             sim.click("Open provider settings").unwrap();
             sim.focus("Provider display name").unwrap();
-            sim.key_down("ControlLeft".parse().unwrap()).unwrap();
+            sim.key_down(PRIMARY).unwrap();
             sim.press("KeyA".parse().unwrap()).unwrap();
-            sim.key_up("ControlLeft".parse().unwrap()).unwrap();
+            sim.key_up(PRIMARY).unwrap();
             sim.type_text("Alternate Cursor").unwrap();
             assert_eq!(
                 check_before_blur.provider_name(Provider::Cursor).unwrap(),

@@ -303,9 +303,9 @@ read forever
             .unwrap();
     });
     window.act(|sim| {
-        sim.key_down(Code::ControlLeft).unwrap();
+        sim.key_down(PRIMARY).unwrap();
         sim.press_key(KeyboardKey::Character("v".into()), Code::KeyV).unwrap();
-        sim.key_up(Code::ControlLeft).unwrap();
+        sim.key_up(PRIMARY).unwrap();
     });
     window.wait_for("Remove picture 1");
     window.act(|sim| sim.click("Submit message").unwrap());
@@ -343,9 +343,10 @@ fn settings_pages_change_the_app_at_once_and_after_a_restart() {
     window.act(|sim| sim.click("Chat").unwrap());
     window.wait_for("Send shortcut: Enter");
     window.act(|sim| sim.click("Send shortcut: Enter").unwrap());
-    window.wait_for("Ctrl + Enter always");
-    window.act(|sim| sim.click("Ctrl + Enter always").unwrap());
-    window.wait_for("Send shortcut: Ctrl + Enter always");
+    let always = if cfg!(target_os = "macos") { "⌘ + Enter always" } else { "Ctrl + Enter always" };
+    window.wait_for(always);
+    window.act(move |sim| sim.click(always).unwrap());
+    window.wait_for(&format!("Send shortcut: {always}"));
     let saved = Profile::new(&window.state).settings().unwrap();
     assert_eq!(saved.color_scheme, ColorScheme::Dark);
     assert_eq!(saved.send_shortcut, SendShortcut::ModEnter);
@@ -363,9 +364,9 @@ fn settings_pages_change_the_app_at_once_and_after_a_restart() {
         .unwrap()
         .is_empty());
     window.act(|sim| {
-        sim.key_down(Code::ControlLeft).unwrap();
+        sim.key_down(PRIMARY).unwrap();
         sim.press(Code::Enter).unwrap();
-        sim.key_up(Code::ControlLeft).unwrap();
+        sim.key_up(PRIMARY).unwrap();
     });
     window.wait_for("Stop generation");
     theme::set_dark(false);
@@ -551,7 +552,7 @@ fn an_earlier_message_is_edited_and_a_reply_forked_with_the_conversation_retold(
 read open
 while read turn; do
 echo "$turn" >> turns
-n=$(wc -l < turns)
+n=$(($(wc -l < turns)))
 echo '{"type":"system","subtype":"init","session_id":"native-1"}'
 echo '{"type":"assistant","message":{"id":"m'$n'","content":[{"type":"text","text":"Answer '$n'"}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
@@ -697,11 +698,11 @@ read forever
 
     // Its shortcut is recorded from the keys, and runs it.
     let shortcut = |sim: &Simulation| {
-        sim.key_down(Code::ControlLeft).unwrap();
+        sim.key_down(PRIMARY).unwrap();
         sim.key_down(Code::ShiftLeft).unwrap();
         sim.press_key(KeyboardKey::Character("U".into()), Code::KeyU).unwrap();
         sim.key_up(Code::ShiftLeft).unwrap();
-        sim.key_up(Code::ControlLeft).unwrap();
+        sim.key_up(PRIMARY).unwrap();
     };
     window.act(move |sim| {
         sim.click("Script actions").unwrap();
@@ -1050,9 +1051,9 @@ read forever
     LocalProjects::new(&window.state).open(&root).unwrap();
     window.reopen();
     window.act(|sim| {
-        sim.key_down(Code::ControlLeft).unwrap();
+        sim.key_down(PRIMARY).unwrap();
         sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP).unwrap();
-        sim.key_up(Code::ControlLeft).unwrap();
+        sim.key_up(PRIMARY).unwrap();
         sim.type_text("notes").unwrap();
     });
     window.wait_for("Open file: notes.txt");
@@ -1303,7 +1304,8 @@ fn a_thread_is_marked_unread_kept_open_and_deleted_after_a_question() {
     assert!(!labels.iter().any(|label| label.contains("Old thread") || label.contains("Undo")));
 }
 
-#[cfg(unix)]
+// Butler finds servers through /proc.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_server_that_the_agent_started_is_listed_and_can_be_stopped() {
     let mut window = AgentWindow::new(
@@ -1348,7 +1350,7 @@ fn a_prompt_is_stashed_listed_restored_and_kept_over_a_restart() {
     let stash = |window: &mut AgentWindow| {
         window.act(|sim| {
             sim.focus(NEW).unwrap();
-            chord(&sim, &[Code::ControlLeft], Code::KeyS);
+            chord(&sim, &[PRIMARY], Code::KeyS);
         });
     };
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read open");
@@ -1380,7 +1382,7 @@ fn a_prompt_is_stashed_listed_restored_and_kept_over_a_restart() {
     window.wait_for("Stashed prompts: 2. Open stash.");
     window.act(|sim| sim.click("Stashed prompts: 2. Open stash.").unwrap());
     window.wait_for("Restore stashed prompt: First idea");
-    window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::Backspace));
+    window.act(|sim| chord(&sim, &[PRIMARY], Code::Backspace));
     window.wait("one is deleted", |labels| {
         !has(labels, "Restore stashed prompt: First idea")
             && has(labels, "Restore stashed prompt: Second idea")
@@ -1413,7 +1415,7 @@ echo "$turn" > second
     window.act(|sim| {
         sim.focus("Message New thread").unwrap();
         sim.type_text("Behind").unwrap();
-        chord(&sim, &[Code::ControlLeft], Code::Enter);
+        chord(&sim, &[PRIMARY], Code::Enter);
     });
     let labels = window.wait_for("Open thread: Behind");
     assert!(has(&labels, "Message New thread"), "a new thread stays open");
@@ -1447,11 +1449,11 @@ fn shortcuts_open_and_steer_the_usage_page_but_not_while_a_price_is_typed() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read open");
     window.act(|sim| sim.click("Start without a project").unwrap());
     window.wait_for("Message New thread");
-    window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::KeyU));
+    window.act(|sim| chord(&sim, &[PRIMARY], Code::KeyU));
     window.wait_for("Usage metric: Limits");
     window.act(|sim| sim.press(Code::KeyC).unwrap());
     window.wait_for("Usage metric: Cost");
-    window.act(|sim| chord(&sim, &[Code::ControlLeft, Code::ShiftLeft], Code::Digit2));
+    window.act(|sim| chord(&sim, &[PRIMARY, Code::ShiftLeft], Code::Digit2));
     window.wait_for("Usage period: 7 days");
     window.act(|sim| {
         sim.focus("Model id").unwrap();
@@ -1461,7 +1463,7 @@ fn shortcuts_open_and_steer_the_usage_page_but_not_while_a_price_is_typed() {
     window.act(|sim| sim.click("Back to threads").unwrap());
     window.wait_for("Message New thread");
     window.act(|sim| sim.press(Code::KeyT).unwrap());
-    window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::KeyU));
+    window.act(|sim| chord(&sim, &[PRIMARY], Code::KeyU));
     window.wait_for("Usage metric: Cost");
 }
 
@@ -1484,4 +1486,31 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"l
     window.wait("the limits are gone", |labels| {
         !labels.iter().any(|label| label.contains("Session: 80% left"))
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_theme_is_made_of_two_colors_and_worn_at_once() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.act(|sim| sim.click("Appearance").unwrap());
+    window.wait_for("Make theme");
+    for (field, text) in [("Theme name", "Dusk"), ("Background, like #101418", "#101418"), ("Accent, like #ff8800", "orange-ish")] {
+        window.act(move |sim| {
+            sim.focus(field).unwrap();
+            sim.type_text(text).unwrap();
+        });
+    }
+    window.act(|sim| sim.click("Make theme").unwrap());
+    window.wait_for("“orange-ish” is not a color. Type one like #1b4ed8.");
+    window.act(|sim| {
+        sim.focus("Accent, like #ff8800").unwrap();
+        for _ in 0.."orange-ish".len() {
+            sim.press(Code::Backspace).unwrap();
+        }
+        sim.type_text("orange").unwrap();
+    });
+    window.act(|sim| sim.click("Make theme").unwrap());
+    window.wait_for("Dark theme: Dusk");
+    assert_eq!(Profile::new(&window.state).settings().unwrap().dark_theme, "dusk");
 }

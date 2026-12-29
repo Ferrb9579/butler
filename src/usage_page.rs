@@ -449,7 +449,7 @@ impl UsagePage {
         let page = self.clone();
         crate::popover::panel(
             &self.choosing,
-            Size::new(184.0, 8.0 + 32.0 * 3.0 + 9.0 + 2.0),
+            Size::new(184.0, 8.0 + 32.0 * 3.0 + 9.0),
             anchor.into(),
             move || {
                 let hidden = page.preferences.get().usage_hidden.clone();
