@@ -818,10 +818,19 @@ esac
 #[cfg(target_os = "linux")]
 #[test]
 fn the_usage_page_opens_beside_settings_and_goes_back() {
-    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, r#"read a; read b
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"subscription_type":"pro","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20}}}}}'
+"#);
     window.act(|sim| sim.click("Start without a project").unwrap());
     window.act(|sim| sim.click("Usage").unwrap());
+    window.wait_for("Usage metric: Limits");
+    window.wait_for("Session: 80% left");
+    window.act(|sim| sim.click("Tokens").unwrap());
     window.wait_for("No activity in this window.");
+    window.act(|sim| sim.click("Day").unwrap());
+    window.wait_for("Usage breakdown: Day");
+    window.act(|sim| sim.click("Cost").unwrap());
+    window.wait_for("$0.00");
     window.act(|sim| sim.click("7 days").unwrap());
     window.wait_for("Usage period: 7 days");
     window.act(|sim| sim.click("Back to threads").unwrap());

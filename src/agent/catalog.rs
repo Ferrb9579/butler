@@ -17,6 +17,12 @@ pub enum Effort {
 }
 
 impl Effort {
+    pub fn named(id: &str) -> Option<Self> {
+        [Low, Medium, High, Xhigh, Max, Ultracode, Ultrathink]
+            .into_iter()
+            .find(|effort| effort.id() == id)
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Low => "low",
@@ -284,6 +290,93 @@ impl ExtraModel {
     }
 }
 
+/// A model of a list that is newer than the one below.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Listed {
+    pub provider: Provider,
+    pub id: String,
+    pub name: String,
+    pub legacy: bool,
+    pub efforts: Vec<Effort>,
+    pub default_effort: Option<Effort>,
+    pub fast: bool,
+}
+
+impl Listed {
+    /// Codex models all have the same controls.
+    pub(super) fn set_codex_controls(&mut self) {
+        self.efforts = CODEX.to_vec();
+        self.default_effort = Some(Medium);
+        self.fast = true;
+    }
+
+    fn is(&self, model: &Model) -> bool {
+        self.provider == model.provider
+            && self.id == model.id
+            && self.name == model.name
+            && self.legacy == model.legacy
+            && self.efforts == model.efforts
+            && self.default_effort == model.default_effort
+            && self.fast == model.fast
+    }
+
+    fn keep(self) -> &'static Model {
+        Box::leak(Box::new(Model {
+            provider: self.provider,
+            id: String::leak(self.id),
+            name: String::leak(self.name),
+            legacy: self.legacy,
+            efforts: Vec::leak(self.efforts),
+            default_effort: self.default_effort,
+            fast: self.fast,
+        }))
+    }
+}
+
+/// The newer list with what Butler knows beyond it. A thread may still run
+/// on a model that is no longer listed, so those move to the older ones.
+fn merged(listed: Vec<Listed>) -> Vec<&'static Model> {
+    let providers = listed.iter().map(|model| model.provider);
+    let covered = providers.collect::<std::collections::BTreeSet<_>>();
+    let mut all = listed
+        .into_iter()
+        .map(|new| {
+            let same = MODELS.iter().find(|model| new.is(model));
+            same.unwrap_or_else(|| new.keep())
+        })
+        .collect::<Vec<_>>();
+    for model in MODELS {
+        if !covered.contains(&model.provider) {
+            all.push(model);
+        } else if !all
+            .iter()
+            .any(|new| new.provider == model.provider && new.id == model.id)
+        {
+            all.push(Box::leak(Box::new(Model {
+                legacy: true,
+                ..*model
+            })));
+        }
+    }
+    all
+}
+
+static NEWER: RwLock<Option<Vec<&'static Model>>> = RwLock::new(None);
+
+/// Use a newer list from now on.
+pub fn renew(listed: Vec<Listed>) {
+    let all = merged(listed);
+    *NEWER.write().unwrap_or_else(|lock| lock.into_inner()) = Some(all);
+}
+
+fn base() -> Vec<&'static Model> {
+    NEWER
+        .read()
+        .unwrap_or_else(|lock| lock.into_inner())
+        .clone()
+        .unwrap_or_else(|| MODELS.iter().collect())
+}
+
 /// Kept for the life of the app, as the listed models are. An agent reports
 /// a handful, so nothing is ever dropped.
 static EXTRA: RwLock<Vec<&'static Model>> = RwLock::new(Vec::new());
@@ -300,9 +393,11 @@ pub fn known(provider: Provider, id: &str) -> bool {
 
 /// Offer another model. Returns whether it was new.
 pub fn offer(extra: &ExtraModel) -> bool {
+    let listed = base();
     let mut offered = EXTRA.write().unwrap_or_else(|lock| lock.into_inner());
-    if MODELS
+    if listed
         .iter()
+        .copied()
         .chain(offered.iter().copied())
         .any(|model| model.provider == extra.provider && same_id(model.id, &extra.id))
     {
@@ -325,8 +420,18 @@ pub fn models(provider: Provider) -> impl Iterator<Item = &'static Model> {
         .read()
         .unwrap_or_else(|lock| lock.into_inner())
         .clone();
-    MODELS
-        .iter()
+    let listed = base();
+    // One that an agent reported may have been listed since.
+    let offered = offered
+        .into_iter()
+        .filter(|extra| {
+            !listed
+                .iter()
+                .any(|model| model.provider == extra.provider && same_id(model.id, extra.id))
+        })
+        .collect::<Vec<_>>();
+    listed
+        .into_iter()
         .chain(offered)
         .filter(move |model| model.provider == provider)
 }
@@ -365,6 +470,34 @@ mod tests {
         .unwrap();
         assert_eq!(listed.choice().effort, None);
         assert!(models(Provider::Codex).all(|model| model.id != "claude-test-9"));
+    }
+
+    #[test]
+    fn a_newer_list_goes_first_and_unlisted_models_stay_as_older_ones() {
+        let new = |provider, id: &str| Listed {
+            provider,
+            id: id.into(),
+            name: id.into(),
+            legacy: false,
+            efforts: vec![High],
+            default_effort: Some(High),
+            fast: false,
+        };
+        let all = merged(vec![
+            new(Provider::Claude, "claude-next"),
+            new(Provider::Claude, "claude-opus-5-5"),
+        ]);
+        assert_eq!((all[0].id, all[1].id), ("claude-next", "claude-opus-5-5"));
+        assert_eq!(all[1].efforts, [High]);
+        let find = |id: &str| {
+            all.iter()
+                .filter(|model| model.id == id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find("claude-opus-5-5").len(), 1);
+        assert!(find("claude-sonnet-5-5")[0].legacy);
+        // A provider that the list leaves out keeps its models.
+        assert!(!find("gpt-6.1-sol")[0].legacy && !find("auto")[0].legacy);
     }
 
     #[test]

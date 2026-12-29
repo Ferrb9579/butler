@@ -56,6 +56,9 @@ impl Preferences {
             }
             None => Settings::default(),
         };
+        if let Some(profile) = &profile {
+            butler::online::Shelf::new(profile.directory().into()).use_saved_models();
+        }
         for model in &current.reported_models {
             catalog::offer(model);
         }

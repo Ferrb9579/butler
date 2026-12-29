@@ -29,6 +29,9 @@ SETS = {
             "unlink-2",
             "users",
             "arrow-up-down",
+            "gauge",
+            "trending-down",
+            "trending-up",
         ),
     ),
     "chat": (

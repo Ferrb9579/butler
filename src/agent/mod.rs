@@ -10,6 +10,7 @@ mod claude;
 mod codex;
 pub mod commands;
 pub mod error;
+pub mod manifest;
 pub mod program;
 mod protocol;
 pub mod session;

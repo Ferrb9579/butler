@@ -227,6 +227,7 @@ fn application_with_services(
     let preferences = preferences::Preferences::new(profile.clone());
     let chat = agent_chat::Chat::new(state.clone(), preferences.clone());
     let composer_menus = agent_composer::Menus::new(state.clone(), preferences.clone());
+    let shelf = state.clone().map(butler::online::Shelf::new);
     let projects = state.map(LocalProjects::new);
     let local_keys = local_keybindings::LocalKeybindings::new(profile.as_ref());
     let project_pages = project_settings::Projects::new(projects.clone());
@@ -281,11 +282,16 @@ fn application_with_services(
         .with_keybindings(local_keys.clone());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let measured_drawer_thread = Cell::new(None);
-    let usage_page = usage_page::UsagePage::new(if cfg!(test) {
-        butler::usage::Places::default()
+    // Tests read no records of the person who runs them, and stay offline.
+    let (places, shelf) = if cfg!(test) {
+        Default::default()
     } else {
-        butler::usage::Places::of_user()
-    });
+        let shelf = shelf.unwrap_or_default();
+        shelf.keep_models_new();
+        (butler::usage::Places::of_user(), shelf)
+    };
+    let usage_page =
+        usage_page::UsagePage::new(places, shelf, chat.programs().clone(), preferences.clone());
     // The page that is open in place of a thread. Choosing a thread leaves it.
     let side_page = Signal::new(None::<(SidePage, Option<uuid::Uuid>)>);
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -251,6 +251,8 @@ pub struct Settings {
     pub interface_font: String,
     pub code_font: String,
     pub code_font_size: u8,
+    pub usage_metric: crate::usage::Metric,
+    pub usage_period: crate::usage::Period,
     pub prompt_font_size: u8,
     pub chat_width: ChatWidth,
     /// Long lines in code blocks wrap instead of scrolling.
@@ -309,6 +311,8 @@ impl Default for Settings {
             interface_font: String::new(),
             code_font: String::new(),
             code_font_size: 13,
+            usage_metric: crate::usage::Metric::default(),
+            usage_period: crate::usage::Period::default(),
             prompt_font_size: 14,
             chat_width: ChatWidth::default(),
             word_wrap: true,

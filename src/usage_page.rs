@@ -1,16 +1,22 @@
-//! The Usage page: tokens that the agents on this computer have used.
-//! Pinned T3 UsagePage.tsx and UsageProviderChart.tsx.
+//! The Usage page: what is left of each plan, and what the agents on this
+//! computer have used and what that costs.
+//! Pinned T3 UsagePage.tsx, UsageProviderChart.tsx and UsageLimits.tsx.
 
 use crate::{
     diff_panel::Lookup,
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
+    preferences::Preferences,
+    provider_programs::ProviderPrograms,
     settings_icons::{icon, provider_brand},
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::{
+    online::{self, Shelf},
     profile::Provider,
-    usage::{Bucket, Period, Places, Share, Summary, Tokens, Usage, short_count},
+    usage::{Bucket, Metric, Period, Places, Share, Summary, Tokens, Usage, short_count},
+    usage_limits::{self, Limits, LimitsError, Pace, Window},
+    usage_prices::{Cost, Prices, dollars},
 };
 use incular::widgets::internal::ExplicitSemantics;
 use incular::{prelude::*, runtime::BuildContext};
@@ -22,10 +28,18 @@ const WIDTH: f32 = 960.0;
 #[derive(Clone)]
 pub struct UsagePage {
     places: Places,
-    period: Signal<Period>,
-    revision: Signal<u64>,
+    shelf: Shelf,
+    programs: ProviderPrograms,
+    preferences: Preferences,
+    /// Changes when a list should be read again: the limits, the records.
+    revision: (Signal<u64>, Signal<u64>),
+    by_day: Signal<bool>,
+    limits: Lookup<((), u64), Asked>,
     read: Lookup<((), u64), Vec<(Period, Summary)>>,
 }
+
+/// When the agents were asked, and what each said.
+type Asked = (i64, Vec<(Provider, Result<Limits, LimitsError>)>);
 
 fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
     Text::new(text)
@@ -90,6 +104,22 @@ fn part(value: u64, whole: u64) -> f32 {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only for lengths on screen"
+)]
+fn share_of(value: f64, whole: f64) -> f32 {
+    if whole > 0.0 {
+        (value / whole) as f32
+    } else {
+        0.0
+    }
+}
+
+fn ratio(value: f64, whole: f64) -> String {
+    format!("{:.1}%", share_of(value, whole) * 100.0).replace(".0%", "%")
+}
+
 fn percent(value: u64, whole: u64) -> String {
     format!("{:.1}%", part(value, whole) * 100.0).replace(".0%", "%")
 }
@@ -114,70 +144,164 @@ fn block(width: f32, height: f32, color: Color, radius: f32) -> Widget {
 }
 
 impl UsagePage {
-    pub fn new(places: Places) -> Self {
+    pub fn new(
+        places: Places,
+        shelf: Shelf,
+        programs: ProviderPrograms,
+        preferences: Preferences,
+    ) -> Self {
         Self {
             places,
-            period: Signal::new(Period::Month),
-            revision: Signal::new(0),
+            shelf,
+            programs,
+            preferences,
+            revision: (Signal::new(0), Signal::new(0)),
+            by_day: Signal::new(false),
+            limits: Lookup::default(),
             read: Lookup::default(),
         }
     }
 
     pub fn refresh(&self) {
-        self.revision
-            .update(|revision| *revision = revision.wrapping_add(1));
+        let (limits, records) = &self.revision;
+        let shown = match self.preferences.get().usage_metric {
+            Metric::Limits => limits,
+            _ => records,
+        };
+        shown.update(|revision| *revision = revision.wrapping_add(1));
     }
 
-    pub fn view(&self, cx: &BuildContext, inset: f32) -> Widget {
-        let places = self.places.clone();
-        let read = self
-            .read
-            .latest(cx, Some(((), self.revision.get())), move || {
+    fn asked(&self, cx: &BuildContext) -> Option<Rc<Asked>> {
+        let programs = self.programs.programs().clone();
+        let agents = [Provider::Claude, Provider::Codex]
+            .into_iter()
+            .filter(|provider| self.programs.installed(*provider))
+            .map(|provider| (provider, self.programs.chosen(provider)))
+            .collect::<Vec<_>>();
+        self.limits
+            .latest(cx, Some(((), self.revision.0.get())), move || {
+                let now = jiff::Timestamp::now().as_millisecond();
+                // Each agent takes its time, so they are asked side by side.
+                let told = std::thread::scope(|scope| {
+                    let asked = agents
+                        .iter()
+                        .map(|(provider, chosen)| {
+                            let programs = &programs;
+                            scope.spawn(move || {
+                                usage_limits::read(programs, *provider, chosen.as_deref())
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    agents
+                        .iter()
+                        .zip(asked)
+                        .map(|((provider, _), told)| {
+                            (*provider, told.join().unwrap_or(Err(LimitsError::Silent)))
+                        })
+                        .collect()
+                });
+                Some((now, told))
+            })
+    }
+
+    fn records(&self, cx: &BuildContext) -> Option<Rc<Vec<(Period, Summary)>>> {
+        let (places, shelf) = (self.places.clone(), self.shelf.clone());
+        self.read
+            .latest(cx, Some(((), self.revision.1.get())), move || {
                 let usage = Usage::read(&places);
+                let table = |text: Option<String>| {
+                    text.and_then(|text| Prices::read(&text).ok())
+                        .filter(|prices| !prices.is_empty())
+                };
+                let mut prices = table(shelf.saved(&online::PRICES));
+                // A model that came out since is worth another look.
+                let eager = prices
+                    .as_ref()
+                    .is_some_and(|prices| usage.outgrew(prices))
+                    .then_some(std::time::Duration::from_secs(3_600));
+                if let Some(Ok(newer)) = shelf.renewed(&online::PRICES, eager) {
+                    prices = table(Some(newer)).or(prices);
+                }
+                let prices = prices.unwrap_or_default();
                 let now = jiff::Timestamp::now();
                 let zone = jiff::tz::TimeZone::system();
                 Some(
                     Period::ALL
-                        .map(|period| (period, usage.summary(period, now, &zone)))
+                        .map(|period| (period, usage.summary(period, now, &zone, &prices)))
                         .to_vec(),
                 )
-            });
-        let period = self.period.get();
+            })
+    }
+
+    pub fn view(&self, cx: &BuildContext, inset: f32) -> Widget {
+        let settings = self.preferences.get();
+        let (metric, period) = (settings.usage_metric, settings.usage_period);
         let mut bar = vec![
             say("Usage", 14.0, FontWeight::W500, ink_color()),
             Expanded::new(SizedBox::shrink()).into(),
         ];
-        bar.push(self.periods(period));
+        // Limits are always the current ones, so they have no period.
+        if metric != Metric::Limits {
+            bar.push(self.choices(
+                "Usage period",
+                period,
+                Period::ALL.map(|period| (period, period.label())).to_vec(),
+                |settings, period| settings.usage_period = period,
+            ));
+        }
+        bar.push(self.choices(
+            "Usage metric",
+            metric,
+            Metric::ALL.map(|metric| (metric, metric.label())).to_vec(),
+            |settings, metric| settings.usage_metric = metric,
+        ));
         let page = self.clone();
         bar.push(
-            Button::with_child("Refresh usage", icon("refresh-cw", 16.0, muted_color()))
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .background(Color::TRANSPARENT)
-                        .fixed_size(Size::new(28.0, 28.0))
-                        .padding(EdgeInsets::ZERO),
-                )
-                .on_click(move || page.refresh())
-                .into(),
+            Button::with_child(
+                if metric == Metric::Limits {
+                    "Refresh limits"
+                } else {
+                    "Refresh usage"
+                },
+                icon("refresh-cw", 16.0, muted_color()),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .background(Color::TRANSPARENT)
+                    .fixed_size(Size::new(28.0, 28.0))
+                    .padding(EdgeInsets::ZERO),
+            )
+            .on_click(move || page.refresh())
+            .into(),
         );
-        let summary = read.and_then(|read| {
-            read.iter()
-                .find(|(of, _)| *of == period)
-                .map(|(_, summary)| Rc::new(summary.clone()))
-        });
+        let shown: Rc<dyn Fn(f32) -> Widget> = if metric == Metric::Limits {
+            let asked = self.asked(cx);
+            Rc::new(move |width| match &asked {
+                None => small("Asking the agents…"),
+                Some(asked) => limits(asked, width),
+            })
+        } else {
+            let summary = self.records(cx).and_then(|read| {
+                read.iter()
+                    .find(|(of, _)| *of == period)
+                    .map(|(_, summary)| summary.clone())
+            });
+            let by_day = self.by_day.clone();
+            let daily = by_day.get();
+            Rc::new(move |width| match &summary {
+                None => small("Reading the agents' records…"),
+                Some(summary) => overview(summary, period, metric, width, daily, &by_day),
+            })
+        };
         let body = LayoutBuilder::new(move |_, room| {
             let width = (room.max_width() - 32.0).clamp(1.0, WIDTH);
-            let body = match &summary {
-                None => small("Reading the agents' records…"),
-                Some(summary) => overview(summary, period, width),
-            };
             let margin = (room.max_width() - width) / 2.0;
             SingleChildScrollView::new(
                 Container::new()
                     .width(room.max_width())
                     .padding(EdgeInsets::symmetric(margin, 20.0))
-                    .child(body),
+                    .child(shown(width)),
             )
             .into()
         });
@@ -194,63 +318,240 @@ impl UsagePage {
         .into()
     }
 
-    fn periods(&self, current: Period) -> Widget {
-        let choices = Period::ALL.map(|period| {
-            let chosen = self.period.clone();
-            let on = period == current;
-            Widget::from(
-                Button::with_child(
-                    if on {
-                        format!("Usage period: {}", period.label())
-                    } else {
-                        period.label().into()
-                    },
-                    say(
-                        period.label(),
-                        12.0,
-                        FontWeight::W500,
-                        if on { ink_color() } else { muted_color() },
-                    ),
-                )
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .background(if on {
-                            white_color()
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .height(24.0)
-                        .border_radius(6.0)
-                        .padding(EdgeInsets::symmetric(8.0, 0.0)),
-                )
-                .on_click(move || {
-                    chosen.set(period);
-                }),
-            )
+    /// A row of choices that is remembered in the settings.
+    fn choices<T: Copy + PartialEq + 'static>(
+        &self,
+        name: &str,
+        current: T,
+        all: Vec<(T, &'static str)>,
+        keep: fn(&mut butler::settings::Settings, T),
+    ) -> Widget {
+        let choices = all.into_iter().map(|(value, label)| {
+            let preferences = self.preferences.clone();
+            choice(name, label, value == current, move || {
+                preferences.update(|settings| keep(settings, value));
+            })
         });
-        Container::new()
-            .padding(EdgeInsets::all(2.0))
-            .decoration(
-                BoxDecoration::new()
-                    .color(crate::theme::rgba(244, 244, 245, 255))
-                    .border_radius(BorderRadius::circular(8.0)),
-            )
-            .child(Row::new(choices).main_axis_size(MainAxisSize::Min))
-            .into()
+        segmented(choices.collect())
     }
 }
 
-fn overview(summary: &Summary, period: Period, width: f32) -> Widget {
+fn choice(name: &str, label: &str, on: bool, press: impl Fn() + 'static) -> Widget {
+    Button::with_child(
+        if on {
+            format!("{name}: {label}")
+        } else {
+            label.into()
+        },
+        say(
+            label,
+            12.0,
+            FontWeight::W500,
+            if on { ink_color() } else { muted_color() },
+        ),
+    )
+    .style(
+        ButtonStyle::new()
+            .variant(ButtonVariant::Ghost)
+            .background(if on {
+                white_color()
+            } else {
+                Color::TRANSPARENT
+            })
+            .height(24.0)
+            .border_radius(6.0)
+            .padding(EdgeInsets::symmetric(8.0, 0.0)),
+    )
+    .on_click(press)
+    .into()
+}
+
+fn segmented(choices: Vec<Widget>) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::all(2.0))
+        .decoration(
+            BoxDecoration::new()
+                .color(crate::theme::rgba(244, 244, 245, 255))
+                .border_radius(BorderRadius::circular(8.0)),
+        )
+        .child(Row::new(choices).main_axis_size(MainAxisSize::Min))
+        .into()
+}
+
+fn limits((now, asked): &Asked, width: f32) -> Widget {
+    if asked.is_empty() {
+        return small("Install Claude Code or Codex to see what is left of your plan.");
+    }
+    let accounts = asked.iter().map(|(provider, told)| {
+        let mut title = vec![mark(*provider, 16.0), heading(provider.label())];
+        if let Ok(Limits {
+            plan: Some(plan), ..
+        }) = told
+        {
+            title.push(small(plan));
+        }
+        let mut parts = vec![row(title, 8.0)];
+        match told {
+            Err(problem) => parts.push(small(&problem.to_string())),
+            Ok(told) if told.windows.is_empty() => parts.push(small("No limits reported.")),
+            Ok(told) => parts.extend(
+                told.windows
+                    .iter()
+                    .map(|window| limit(window, *provider, *now, width)),
+            ),
+        }
+        column(parts, 8.0)
+    });
+    column(accounts.collect(), 28.0)
+}
+
+/// One allowance: its name, a bar of what is left with a line where even
+/// spending would be, and when it refills.
+fn limit(window: &Window, provider: Provider, now: i64, width: f32) -> Widget {
+    let (left, time_left) = (window.left(), window.time_left(now));
+    let resets = window.resets_in(now).unwrap_or_default();
+    let name = (width * 0.34).min(208.0);
+    let refill = (width * 0.3).min(150.0);
+    let bar = (width - name - refill - 32.0).max(1.0);
+    #[expect(clippy::cast_precision_loss, reason = "a percent")]
+    let at = |percent: u32| bar * percent as f32 / 100.0;
+    let mut layers: Vec<Widget> = vec![
+        Positioned::new(block(
+            bar,
+            12.0,
+            crate::theme::rgba(244, 244, 245, 255),
+            6.0,
+        ))
+        .left(0.0)
+        .top(6.0)
+        .into(),
+    ];
+    if left > 0 {
+        layers.push(
+            Positioned::new(block(at(left).max(12.0), 12.0, color(provider), 6.0))
+                .left(0.0)
+                .top(6.0)
+                .into(),
+        );
+    }
+    if let Some(time_left) = time_left {
+        // A gap on each side keeps the line readable over the bar.
+        let place = at(time_left).clamp(3.0, (bar - 3.0).max(3.0));
+        layers.push(
+            Positioned::new(block(6.0, 14.0, white_color(), 0.0))
+                .left(place - 3.0)
+                .top(5.0)
+                .into(),
+        );
+        layers.push(
+            Positioned::new(block(2.0, 16.0, ink_color(), 1.0))
+                .left(place - 1.0)
+                .top(4.0)
+                .into(),
+        );
+    }
+    let mut words = format!("{}: {left}% left", window.label);
+    let mut tip = format!("{left}% left");
+    if let Some(time_left) = time_left {
+        words += &format!(", {time_left}% of the window left");
+        tip += &format!(" · {time_left}% of the window left");
+    }
+    if !resets.is_empty() {
+        words += &format!(", {resets}");
+    }
+    let mut last = Vec::new();
+    if let Some(pace) = window.pace(now) {
+        let (glyph, meaning) = match pace {
+            Pace::Ahead => (
+                "trending-up",
+                "Ahead of pace: spending faster than the window elapses",
+            ),
+            Pace::Even => ("gauge", "On pace with the window"),
+            Pace::Under => (
+                "trending-down",
+                "Under pace: headroom left for the rest of the window",
+            ),
+        };
+        last.push(
+            Widget::from(RawTooltip::new(meaning, icon(glyph, 14.0, muted_color())))
+                .semantics(ExplicitSemantics::new(SemanticRole::Image).label(meaning)),
+        );
+    }
+    last.push(Expanded::new(small(&resets)).into());
+    row(
+        vec![
+            SizedBox::new()
+                .width(name)
+                .child(row(
+                    vec![
+                        Expanded::new(small(&window.label)).into(),
+                        say(
+                            &format!("{left}% left"),
+                            12.0,
+                            FontWeight::W500,
+                            ink_color(),
+                        ),
+                    ],
+                    8.0,
+                ))
+                .into(),
+            Widget::from(RawTooltip::new(
+                &tip,
+                SizedBox::new()
+                    .width(bar)
+                    .height(24.0)
+                    .child(Stack::new(layers)),
+            ))
+            .semantics(ExplicitSemantics::new(SemanticRole::Image).label(words)),
+            SizedBox::new().width(refill).child(row(last, 8.0)).into(),
+        ],
+        16.0,
+    )
+}
+
+fn overview(
+    summary: &Summary,
+    period: Period,
+    metric: Metric,
+    width: f32,
+    daily: bool,
+    by_day: &Signal<bool>,
+) -> Widget {
     let total = summary.total.total();
+    let cost = metric == Metric::Cost;
+    let mut under = sessions(summary.sessions);
+    if cost {
+        under += " · API estimate";
+    }
     let mut left = vec![column(
         vec![
-            say(&short_count(total), 36.0, FontWeight::W600, ink_color()),
-            small(&sessions(summary.sessions)),
+            say(
+                &if cost {
+                    dollars(summary.cost.total)
+                } else {
+                    short_count(total)
+                },
+                36.0,
+                FontWeight::W600,
+                ink_color(),
+            ),
+            small(&under),
+            small(&if cost && summary.cost.unpriced > 0 {
+                format!(
+                    "Excludes {} unpriced requests",
+                    percent(summary.cost.unpriced, summary.cost.requests)
+                )
+            } else {
+                String::new()
+            }),
         ],
         4.0,
     )];
-    left.extend(summary.providers.iter().map(|share| {
+    let mut providers = summary.providers.iter().collect::<Vec<_>>();
+    if cost {
+        providers.sort_by(|a, b| b.cost.total.total_cmp(&a.cost.total));
+    }
+    left.extend(providers.into_iter().map(|share| {
         column(
             vec![
                 row(
@@ -259,14 +560,27 @@ fn overview(summary: &Summary, period: Period, width: f32) -> Widget {
                         mark(share.provider, 16.0),
                         heading(&share.name),
                         Expanded::new(small(&sessions(share.sessions))).into(),
-                        heading(&short_count(share.tokens.total())),
+                        heading(&if cost {
+                            dollars(share.cost.total)
+                        } else {
+                            short_count(share.tokens.total())
+                        }),
                     ],
                     8.0,
                 ),
-                small(&format!(
-                    "{} of tokens",
-                    percent(share.tokens.total(), total)
-                )),
+                small(&if cost {
+                    format!(
+                        "{} of cost · {} tokens",
+                        ratio(share.cost.total, summary.cost.total),
+                        short_count(share.tokens.total())
+                    )
+                } else {
+                    format!(
+                        "{} of tokens · {}",
+                        percent(share.tokens.total(), total),
+                        dollars(share.cost.total)
+                    )
+                }),
             ],
             4.0,
         )
@@ -275,12 +589,13 @@ fn overview(summary: &Summary, period: Period, width: f32) -> Widget {
     let chart_width = if wide { width - 288.0 - 24.0 } else { width };
     let chart = column(
         vec![
-            heading(if period == Period::Day {
-                "Hourly processed tokens"
-            } else {
-                "Daily processed tokens"
+            heading(match (period, cost) {
+                (Period::Day, false) => "Hourly processed tokens",
+                (Period::Day, true) => "Hourly cost",
+                (_, false) => "Daily processed tokens",
+                (_, true) => "Daily cost",
             }),
-            chart(&summary.buckets, chart_width),
+            chart(&summary.buckets, cost, chart_width),
         ],
         12.0,
     );
@@ -301,42 +616,66 @@ fn overview(summary: &Summary, period: Period, width: f32) -> Widget {
     column(
         vec![
             top,
-            totals(summary.total),
-            types(summary.total),
-            models(&summary.models, total),
+            totals(summary),
+            types(summary, cost),
+            breakdown(summary, period, cost, daily, by_day),
         ],
         24.0,
     )
 }
 
-fn chart(buckets: &[Bucket], width: f32) -> Widget {
+#[expect(clippy::cast_precision_loss, reason = "only for lengths on screen")]
+fn heights(bucket: &Bucket, cost: bool) -> (f64, f64) {
+    if cost {
+        (bucket.claude_cost, bucket.codex_cost)
+    } else {
+        (bucket.claude as f64, bucket.codex as f64)
+    }
+}
+
+fn figure(value: f64, cost: bool) -> String {
+    if cost {
+        dollars(value)
+    } else {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a count"
+        )]
+        short_count(value as u64)
+    }
+}
+
+fn chart(buckets: &[Bucket], cost: bool, width: f32) -> Widget {
     let peak = buckets
         .iter()
-        .map(|bucket| bucket.claude + bucket.codex)
-        .max()
-        .unwrap_or_default();
+        .map(|bucket| heights(bucket, cost))
+        .map(|(claude, codex)| claude + codex)
+        .fold(0.0, f64::max);
     #[expect(clippy::cast_precision_loss, reason = "at most ninety bars")]
     let step = width / buckets.len().max(1) as f32;
     let gap = if step > 8.0 { 3.0 } else { 1.0 };
     let bars = buckets.iter().map(|bucket| {
-        let total = bucket.claude + bucket.codex;
-        let bar = |tokens, provider| {
+        let (claude, codex) = heights(bucket, cost);
+        let bar = |value: f64, provider| {
             block(
                 step - gap,
-                (CHART * part(tokens, peak)).max(if tokens > 0 { 1.0 } else { 0.0 }),
+                (CHART * share_of(value, peak)).max(if value > 0.0 { 1.0 } else { 0.0 }),
                 color(provider),
                 2.0,
             )
         };
-        let label = format!("{}: {} tokens", bucket.label, short_count(total));
+        let label = format!(
+            "{}: {}{}",
+            bucket.label,
+            figure(claude + codex, cost),
+            if cost { "" } else { " tokens" }
+        );
         Widget::from(RawTooltip::new(
             &label,
             SizedBox::new().width(step).height(CHART).child(
-                Column::new([
-                    bar(bucket.codex, Provider::Codex),
-                    bar(bucket.claude, Provider::Claude),
-                ])
-                .main_axis_alignment(MainAxisAlignment::End),
+                Column::new([bar(codex, Provider::Codex), bar(claude, Provider::Claude)])
+                    .main_axis_alignment(MainAxisAlignment::End),
             ),
         ))
         .semantics(ExplicitSemantics::new(SemanticRole::Text).label(label))
@@ -348,7 +687,7 @@ fn chart(buckets: &[Bucket], width: f32) -> Widget {
     };
     column(
         vec![
-            small(&short_count(peak)),
+            small(&figure(peak, cost)),
             Row::new(bars.collect::<Vec<_>>()).into(),
             Container::new().height(1.0).color(rule_color()).into(),
             Row::new([
@@ -363,18 +702,23 @@ fn chart(buckets: &[Bucket], width: f32) -> Widget {
     )
 }
 
-fn totals(total: Tokens) -> Widget {
+fn totals(summary: &Summary) -> Widget {
+    let total = summary.total;
     let figures = [
-        ("Processed tokens", total.total()),
-        ("Cached input", total.cached),
-        ("Uncached input", total.uncached + total.cache_writes),
-        ("Output", total.output),
+        ("Processed tokens", short_count(total.total())),
+        ("Cached input", short_count(total.cached)),
+        (
+            "Uncached input",
+            short_count(total.uncached + total.cache_writes),
+        ),
+        ("Output", short_count(total.output)),
+        ("Cache savings", dollars(summary.cost.saved)),
     ];
     let figures = figures.map(|(label, value)| {
         Widget::from(Expanded::new(column(
             vec![
                 small(label),
-                say(&short_count(value), 18.0, FontWeight::W500, ink_color()),
+                say(&value, 18.0, FontWeight::W500, ink_color()),
             ],
             2.0,
         )))
@@ -382,20 +726,35 @@ fn totals(total: Tokens) -> Widget {
     column(vec![heading("Totals"), Row::new(figures).into()], 8.0)
 }
 
-fn types(total: Tokens) -> Widget {
-    let whole = total.total();
-    if whole == 0 {
+fn types(summary: &Summary, cost: bool) -> Widget {
+    let Tokens {
+        uncached,
+        cached,
+        cache_writes,
+        output,
+    } = summary.total;
+    let Cost {
+        input,
+        cached: cached_cost,
+        writes,
+        output: output_cost,
+        ..
+    } = summary.cost;
+    #[expect(clippy::cast_precision_loss, reason = "only for lengths on screen")]
+    let of = |tokens: u64, dollars: f64| if cost { dollars } else { tokens as f64 };
+    let kinds = [
+        ("Cache read", of(cached, cached_cost), (147, 197, 253)),
+        ("Input", of(uncached, input), (59, 130, 246)),
+        ("Cache write", of(cache_writes, writes), (167, 139, 250)),
+        ("Output", of(output, output_cost), (16, 185, 129)),
+    ];
+    let whole = kinds.iter().map(|(_, value, _)| value).sum::<f64>();
+    if whole <= 0.0 {
         return SizedBox::shrink().into();
     }
-    let kinds = [
-        ("Cached input", total.cached, (147, 197, 253)),
-        ("Uncached input", total.uncached, (59, 130, 246)),
-        ("Cache writes", total.cache_writes, (167, 139, 250)),
-        ("Output", total.output, (16, 185, 129)),
-    ];
     let shown = kinds
         .into_iter()
-        .filter(|(_, value, _)| *value > 0)
+        .filter(|(_, value, _)| *value > 0.0)
         .map(|(label, value, (r, g, b))| (label, value, crate::theme::rgba(r, g, b, 255)))
         .collect::<Vec<_>>();
     let parts = shown.clone();
@@ -403,7 +762,7 @@ fn types(total: Tokens) -> Widget {
         #[expect(clippy::cast_precision_loss, reason = "at most four parts")]
         let width = room.max_width() - 2.0 * (parts.len() - 1) as f32;
         let slivers = parts.iter().map(|(_, value, color)| {
-            block((width * part(*value, whole)).max(2.0), 8.0, *color, 2.0)
+            block((width * share_of(*value, whole)).max(2.0), 8.0, *color, 2.0)
         });
         ClipRRect::new(4.0, Row::new(slivers.collect::<Vec<_>>()).spacing(2.0)).into()
     });
@@ -411,7 +770,7 @@ fn types(total: Tokens) -> Widget {
         Row::new([
             block(8.0, 8.0, *color, 2.0),
             small(label),
-            say(&short_count(*value), 12.0, FontWeight::W400, ink_color()),
+            say(&figure(*value, cost), 12.0, FontWeight::W400, ink_color()),
         ])
         .spacing(6.0)
         .main_axis_size(MainAxisSize::Min)
@@ -420,7 +779,11 @@ fn types(total: Tokens) -> Widget {
     });
     column(
         vec![
-            heading("Tokens by type"),
+            heading(if cost {
+                "Cost by type"
+            } else {
+                "Tokens by type"
+            }),
             SizedBox::new().height(8.0).child(bar).into(),
             Wrap::new(legend.collect::<Vec<Widget>>())
                 .spacing(16.0)
@@ -431,21 +794,94 @@ fn types(total: Tokens) -> Widget {
     )
 }
 
-fn models(models: &[Share], total: u64) -> Widget {
-    let cell = |child: Widget, width: f32| {
-        Widget::from(
-            Container::new()
-                .width(width)
-                .alignment(Alignment::CENTER_RIGHT)
-                .child(child),
-        )
-    };
-    let line = || Widget::from(Container::new().height(1.0).color(rule_color()));
+fn cell(child: Widget, width: f32) -> Widget {
+    Container::new()
+        .width(width)
+        .alignment(Alignment::CENTER_RIGHT)
+        .child(child)
+        .into()
+}
+
+fn line() -> Widget {
+    Container::new().height(1.0).color(rule_color()).into()
+}
+
+fn breakdown(
+    summary: &Summary,
+    period: Period,
+    cost: bool,
+    daily: bool,
+    by_day: &Signal<bool>,
+) -> Widget {
+    let time = if period == Period::Day { "Hour" } else { "Day" };
+    let choices = [("Model", false), (time, true)].map(|(label, value)| {
+        let by_day = by_day.clone();
+        choice("Usage breakdown", label, daily == value, move || {
+            by_day.set(value);
+        })
+    });
+    let mut parts = vec![row(
+        vec![
+            heading("Breakdown"),
+            Expanded::new(SizedBox::shrink()).into(),
+            segmented(choices.into()),
+        ],
+        8.0,
+    )];
+    if daily {
+        parts.extend(times(&summary.buckets, time));
+    } else {
+        parts.extend(models(summary, cost));
+    }
+    column(parts, 8.0)
+}
+
+/// The newest first, each with what either agent cost.
+fn times(buckets: &[Bucket], time: &str) -> Vec<Widget> {
     let mut parts = vec![
-        heading("Breakdown"),
+        row(
+            vec![
+                Expanded::new(small(time)).into(),
+                cell(small(Provider::Claude.label()), 104.0),
+                cell(small(Provider::Codex.label()), 104.0),
+                cell(small("Cost"), 104.0),
+                cell(small("Tokens"), 80.0),
+            ],
+            0.0,
+        ),
+        line(),
+    ];
+    let used = buckets
+        .iter()
+        .rev()
+        .filter(|bucket| bucket.claude + bucket.codex > 0);
+    for bucket in used {
+        let money =
+            |value: f64, color| cell(say(&dollars(value), 14.0, FontWeight::W400, color), 104.0);
+        parts.push(row(
+            vec![
+                Expanded::new(say(&bucket.label, 14.0, FontWeight::W400, ink_color())).into(),
+                money(bucket.claude_cost, muted_color()),
+                money(bucket.codex_cost, muted_color()),
+                money(bucket.claude_cost + bucket.codex_cost, ink_color()),
+                cell(small(&short_count(bucket.claude + bucket.codex)), 80.0),
+            ],
+            0.0,
+        ));
+        parts.push(line());
+    }
+    if parts.len() == 2 {
+        parts.push(small("No activity in this window."));
+    }
+    parts
+}
+
+fn models(summary: &Summary, cost: bool) -> Vec<Widget> {
+    let mut parts = vec![
         row(
             vec![
                 Expanded::new(small("Model")).into(),
+                cell(small("Cost"), 104.0),
                 cell(small("Share"), 80.0),
                 cell(small("Tokens"), 80.0),
             ],
@@ -453,12 +889,25 @@ fn models(models: &[Share], total: u64) -> Widget {
         ),
         line(),
     ];
-    if models.is_empty() {
+    if summary.models.is_empty() {
         parts.push(small("No activity in this window."));
     }
-    let peak = models.first().map_or(0, |model| model.tokens.total());
+    let mut models = summary.models.iter().collect::<Vec<&Share>>();
+    if cost {
+        models.sort_by(|a, b| b.cost.total.total_cmp(&a.cost.total));
+    }
+    #[expect(clippy::cast_precision_loss, reason = "only for lengths on screen")]
+    let value = |model: &Share| {
+        if cost {
+            model.cost.total
+        } else {
+            model.tokens.total() as f64
+        }
+    };
+    let whole = models.iter().map(|model| value(model)).sum::<f64>();
+    let peak = models.first().map_or(0.0, |model| value(model));
     for model in models {
-        let tokens = model.tokens.total();
+        let unknown = model.cost.unknown();
         parts.push(row(
             vec![
                 mark(model.provider, 14.0),
@@ -466,7 +915,11 @@ fn models(models: &[Share], total: u64) -> Widget {
                     vec![
                         say(&model.name, 14.0, FontWeight::W400, ink_color()),
                         Row::new([block(
-                            (192.0 * part(tokens, peak)).max(8.0),
+                            if value(model) > 0.0 {
+                                (192.0 * share_of(value(model), peak)).max(8.0)
+                            } else {
+                                0.0
+                            },
                             2.0,
                             color(model.provider),
                             1.0,
@@ -476,15 +929,28 @@ fn models(models: &[Share], total: u64) -> Widget {
                     4.0,
                 ))
                 .into(),
-                cell(small(&percent(tokens, total)), 72.0),
                 cell(
-                    say(&short_count(tokens), 14.0, FontWeight::W400, ink_color()),
+                    if unknown {
+                        small("Unpriced")
+                    } else {
+                        let dollars = dollars(model.cost.total);
+                        say(&dollars, 14.0, FontWeight::W400, ink_color())
+                    },
+                    96.0,
+                ),
+                cell(
+                    small(&if cost && unknown {
+                        String::new()
+                    } else {
+                        ratio(value(model), whole)
+                    }),
                     72.0,
                 ),
+                cell(small(&short_count(model.tokens.total())), 72.0),
             ],
             8.0,
         ));
         parts.push(line());
     }
-    column(parts, 8.0)
+    parts
 }

@@ -32,10 +32,10 @@ is a stand-in too. No signed-in account has been used.
 | Worktrees and branches | Threads in their own worktree, branch switch and create, unused ones deleted | Test |
 | Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
 | Diffs | Uncommitted, branch and commit views, split or stacked, wrap, whitespace, find, more context, word marks, colored code | Pair, Test |
-| Pull requests and issues | List with search and filters, detail with checks, changed lines and conversation; merge, close, reopen, draft, review, comment; start a thread from an issue | Test, Looked |
+| Pull requests and issues | List with search, filters and sorting, detail with checks, changed lines and conversation; comments on lines with replies and resolving; labels and reviewers; merge now or when ready, close, reopen, draft, review, comment, check out; start a thread from either | Test, Looked |
 | Files | Tree, tabs, colored editor that saves by itself, Markdown preview, pictures, content search | Pair, Test |
 | Terminals | Tabs, splits, drawer, scrollback, copy and paste | Test |
-| Usage | Tokens by day, provider and model, from the agents' own local records | Test, Looked |
+| Usage | What is left of each plan; tokens and their cost by day, provider and model, from the agents' own local records and a public price list | Test, Looked |
 | Palettes and shortcuts | Commands, files, threads and messages; shortcuts can be changed | Test |
 | Settings | General, Appearance, Chat, Diffs, Keybindings, Providers, Threads, Projects, Source control, Worktrees, About, Archive | Test, Looked |
 | Look | Light and dark, T3 Code's fonts, icons, code and diff colors | Pair (light), Looked (dark) |
@@ -50,29 +50,29 @@ Ranked by how soon someone who knows T3 Code would notice.
 2. **Browser panel.** No built-in browser, dev-server preview or ports list, and
    no browser tools for the agent. Script preview addresses are missing with it.
 3. **Voice input.** The Voice page is only a label.
-4. **Appearance.** No font, font size, custom theme, theme import or sidebar
-   grouping settings, and no other interface language.
-5. **Model list.** T3 Code refreshes its list online. Butler shows a bundled list,
-   what the agent reports and ids typed in Providers.
-6. **Pull requests page.** No line comments, reviewer or label editing, checkout,
-   stacks or sort menu. Files show one below another, not in their own tab.
-7. **Usage page.** No cost, and no plan limits.
-8. **Several accounts per provider** and environment variables per provider.
-9. **Other machines.** No remote, SSH or WSL environments, sharing, phone
+4. **Appearance.** No interface font size, contrast, separate prompt and
+   terminal fonts, theme editor, VS Code theme import or sidebar grouping, and
+   no other interface language.
+5. **Pull requests page.** No stacks, and no answers to a review's suggested
+   changes.
+6. **Usage page.** No own prices for models, no reset credits, no filter by
+   provider, and no limits in the message box.
+7. **Several accounts per provider** and environment variables per provider.
+8. **Other machines.** No remote, SSH or WSL environments, sharing, phone
     pairing or guests. Their settings pages are labels.
-10. **Scheduled tasks, SnapShots, Devices, Secrets, Integrations, Labs and
+9. **Scheduled tasks, SnapShots, Devices, Secrets, Integrations, Labs and
     Maintenance.** Labels or absent.
-11. **Smaller ones.** Snooze to a chosen time, settling when a pull request is
+10. **Smaller ones.** Snooze to a chosen time, settling when a pull request is
     merged, shortcuts and settling roles for scripts, issue trackers other than
     GitHub, pull requests on GitLab and other hosts, an archive confirmation setting, native
     folder picker ([IG-012](INCULAR-GAPS.md)), Commits menu on hover.
-12. **macOS and Windows.** Only Linux X11 has been run. The Git, terminal and
+11. **macOS and Windows.** Only Linux X11 has been run. The Git, terminal and
     file parts are not built for Windows.
 
 ## Where to go on
 
-Start with 1, because it can turn up faults that no stand-in shows. Then 4,
-which is local work that needs nothing new from Incular.
+Start with 1, because it can turn up faults that no stand-in shows. Then 7
+and 10, which are local work that needs nothing new from Incular.
 
 Source mappings are in [docs/t3-source-parity.md](docs/t3-source-parity.md),
 dated work in [status-report.md](status-report.md), and framework limits in
