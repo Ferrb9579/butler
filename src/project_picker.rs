@@ -1028,6 +1028,13 @@ mod local_browse_tests {
 pub struct RemoteFlow {
     url: TextEditingController,
     url_text: Signal<String>,
+    /// The address stands for a repository on GitHub, as `owner/repo`.
+    github: Signal<bool>,
+    /// What the list of sources is searched for.
+    sources: TextEditingController,
+    sources_text: Signal<String>,
+    sources_focus: FocusNode,
+    url_focus: FocusNode,
     destination: TextEditingController,
     destination_focus: FocusNode,
     destination_text: Signal<String>,
@@ -1048,6 +1055,11 @@ impl RemoteFlow {
         Self {
             url: TextEditingController::new(),
             url_text: Signal::new(String::new()),
+            github: Signal::new(false),
+            sources: TextEditingController::new(),
+            sources_text: Signal::new(String::new()),
+            sources_focus: FocusNode::new(),
+            url_focus: FocusNode::new(),
             destination: TextEditingController::new(),
             destination_focus: FocusNode::new(),
             destination_text: Signal::new(String::new()),
@@ -1064,7 +1076,22 @@ impl RemoteFlow {
         }
     }
 
+    /// Shows where a project can come from, ready to be searched. What had the
+    /// focus before the window opened would keep it otherwise.
+    pub fn open_sources(&self, step: &Signal<Picker>) {
+        self.forget_search();
+        step.set(Picker::Sources);
+        self.sources_focus.request_focus();
+    }
+
+    fn forget_search(&self) {
+        self.sources.clear();
+        self.sources_text.set(String::new());
+    }
+
     fn reset(&self) {
+        self.forget_search();
+        self.github.set(false);
         self.url.clear();
         self.url_text.set(String::new());
         self.destination.clear();
@@ -1503,8 +1530,12 @@ pub fn overlay(
     let return_to_root = root.returns_to_root();
     let back_root = root.clone();
     let back = step.clone();
+    let back_sources = remote.clone();
     let close = step.clone();
     let shortcut_step = step.clone();
+    let outside = step.clone();
+    let (forget, forget_too) = (remote.clone(), remote.clone());
+    let shortcut_sources = remote.sources.clone();
     let shortcut_edit = new_project.clone();
     let shortcut_url = remote.url.clone();
     let shortcut_root = root.edit.clone();
@@ -1702,27 +1733,25 @@ pub fn overlay(
                         if creating {
                             return;
                         }
-                        back.set(
-                            if return_to_root
-                                && matches!(
-                                    current,
-                                    Picker::Sources | Picker::New | Picker::ThreadProjects
-                                )
-                            {
-                                back_root.focus.request_focus();
-                                Picker::Root
-                            } else if matches!(
+                        if return_to_root
+                            && matches!(
                                 current,
-                                Picker::Local
-                                    | Picker::New
-                                    | Picker::RemoteUrl
-                                    | Picker::CloneDestination
-                            ) {
-                                Picker::Sources
-                            } else {
-                                Picker::Closed
-                            },
-                        );
+                                Picker::Sources | Picker::New | Picker::ThreadProjects
+                            )
+                        {
+                            back_root.focus.request_focus();
+                            back.set(Picker::Root);
+                        } else if matches!(
+                            current,
+                            Picker::Local
+                                | Picker::New
+                                | Picker::RemoteUrl
+                                | Picker::CloneDestination
+                        ) {
+                            back_sources.open_sources(&back);
+                        } else {
+                            back.set(Picker::Closed);
+                        }
                     })
                     .into()
             },
@@ -1824,7 +1853,13 @@ pub fn overlay(
                 Expanded::new(
                     EditableText::new(remote.url.clone())
                         .center_single_line_vertically(true)
-                        .placeholder("Enter Git clone URL")
+                        .focus_node(remote.url_focus.clone())
+                        .autofocus(true)
+                        .placeholder(if remote.github.get() {
+                            "Enter GitHub repository (owner/repo)"
+                        } else {
+                            "Enter Git clone URL"
+                        })
                         .placeholder_color(muted_color())
                         .style(
                             crate::typography::interface()
@@ -1958,7 +1993,24 @@ pub fn overlay(
                 )
                 .into()
             } else {
-                label("Search...", 14.0, FontWeight::W400, muted_color())
+                let typed = remote.sources_text.clone();
+                Expanded::new(
+                    EditableText::new(remote.sources.clone())
+                        .center_single_line_vertically(true)
+                        .focus_node(remote.sources_focus.clone())
+                        .autofocus(true)
+                        .placeholder("Search...")
+                        .placeholder_color(muted_color())
+                        .style(
+                            crate::typography::interface()
+                                .font_size(14.0)
+                                .color(ink_color()),
+                        )
+                        .on_changed(move |value| {
+                            typed.set(value.to_owned());
+                        }),
+                )
+                .into()
             },
             header_create,
         ])
@@ -2195,10 +2247,14 @@ pub fn overlay(
             }
         }
         Picker::Sources => {
+            let query = remote.sources_text.get().trim().to_lowercase();
+            // Pinned T3 CommandPalette.tsx, `buildAddProjectSourceGroups`.
+            let wanted = |terms: &str| query.is_empty() || terms.contains(&query);
             rows.push(row(
                 28.0,
                 label("Sources", 12.0, FontWeight::W500, muted_color()),
             ));
+            let before = rows.len();
             let create_source = row(
                 48.0,
                 source(
@@ -2208,7 +2264,9 @@ pub fn overlay(
                     project_data.is_some(),
                 ),
             );
-            if project_data.is_some() {
+            if !wanted("new project create empty repository git init") {
+                // Not what the search is for.
+            } else if project_data.is_some() {
                 let step = step.clone();
                 let new_project = new_project.clone();
                 rows.push(
@@ -2225,70 +2283,95 @@ pub fn overlay(
             } else {
                 rows.push(create_source);
             }
-            rows.push(
-                ActionSurface::with_child(row(
-                    48.0,
-                    source(
-                        "palette-folder-plus",
-                        "Local folder",
-                        "Browse a folder on disk",
-                        true,
-                    ),
-                ))
-                .label("Local folder")
-                .size(Size::new(574.0, 48.0))
-                .hover_color(crate::theme::rgba(241, 241, 244, 255))
-                .on_press({
-                    let local_browse = local_browse.clone();
-                    let local_editor = path.clone();
-                    let step = step.clone();
-                    let project_root = current_project.map(Path::to_owned);
-                    move || {
-                        local_browse.reset(
-                            home.as_deref(),
-                            project_root.as_deref(),
-                            &configured_start,
-                            &local_editor,
-                        );
-                        step.set(Picker::Local);
-                        // The source picker swaps its input into an already
-                        // open modal. Request the incoming editor, rather than
-                        // competing with the source row's retained focus.
-                        local_browse.focus.request_focus();
-                    }
-                })
-                .into(),
-            );
-            let git_source = row(
-                48.0,
-                source(
+            if wanted("local folder directory browse") {
+                rows.push(
+                    ActionSurface::with_child(row(
+                        48.0,
+                        source(
+                            "palette-folder-plus",
+                            "Local folder",
+                            "Browse a folder on disk",
+                            true,
+                        ),
+                    ))
+                    .label("Local folder")
+                    .size(Size::new(574.0, 48.0))
+                    .hover_color(crate::theme::rgba(241, 241, 244, 255))
+                    .on_press({
+                        let local_browse = local_browse.clone();
+                        let local_editor = path.clone();
+                        let step = step.clone();
+                        let project_root = current_project.map(Path::to_owned);
+                        move || {
+                            local_browse.reset(
+                                home.as_deref(),
+                                project_root.as_deref(),
+                                &configured_start,
+                                &local_editor,
+                            );
+                            step.set(Picker::Local);
+                            // The source picker swaps its input into an already
+                            // open modal. Request the incoming editor, rather than
+                            // competing with the source row's retained focus.
+                            local_browse.focus.request_focus();
+                        }
+                    })
+                    .into(),
+                );
+            }
+            for (glyph, title, description, terms, github) in [
+                (
                     "palette-link",
                     "Git URL",
                     "Clone from a remote URL",
-                    project_data.is_some(),
+                    "git url clone remote repository repo",
+                    false,
                 ),
-            );
-            if project_data.is_some() {
-                let remote = remote.clone();
-                let git_step = step.clone();
+                (
+                    "palette-git",
+                    "GitHub repository",
+                    "Clone GitHub owner/repo",
+                    "github repository clone remote repo git",
+                    true,
+                ),
+            ] {
+                if !wanted(terms) {
+                    continue;
+                }
+                let line = row(
+                    48.0,
+                    source(glyph, title, description, project_data.is_some()),
+                );
+                if project_data.is_none() {
+                    rows.push(line);
+                    continue;
+                }
+                let (remote, step) = (remote.clone(), step.clone());
                 rows.push(
-                    ActionSurface::with_child(git_source)
-                        .label("Git URL")
+                    ActionSurface::with_child(line)
+                        .label(title)
                         .size(Size::new(574.0, 48.0))
                         .hover_color(crate::theme::rgba(241, 241, 244, 255))
                         .on_press(move || {
                             remote.reset();
-                            git_step.set(Picker::RemoteUrl);
+                            remote.github.set(github);
+                            step.set(Picker::RemoteUrl);
+                            remote.url_focus.request_focus();
                         })
                         .into(),
                 );
-            } else {
-                rows.push(git_source);
             }
-            rows.push(row(
-                48.0,
-                source("◉", "GitHub repository", "Clone GitHub owner/repo", false),
-            ));
+            if rows.len() == before {
+                rows.push(row(
+                    48.0,
+                    label(
+                        "No matching sources.",
+                        14.0,
+                        FontWeight::W400,
+                        muted_color(),
+                    ),
+                ));
+            }
         }
         Picker::Local if relative_without_project || local_creation_hint => {
             // CommandPaletteResults.tsx uses py-10, centered text-sm and
@@ -2481,7 +2564,12 @@ pub fn overlay(
                     .height(100.0)
                     .alignment(Alignment::CENTER)
                     .child(
-                        Text::new("Enter a Git clone URL and press Enter to continue.").style(
+                        Text::new(if remote.github.get() {
+                            "Enter a repository path and press Enter to continue."
+                        } else {
+                            "Enter a Git clone URL and press Enter to continue."
+                        })
+                        .style(
                             crate::typography::interface()
                                 .font_size(14.0)
                                 .line_height_absolute(20.0)
@@ -2774,7 +2862,14 @@ pub fn overlay(
         workspace,
         BackdropFilter::new(
             GaussianBlur::uniform(4.0),
-            Container::new().color(Color::rgba(252, 252, 252, 84)),
+            GestureDetector::new(Container::new().color(Color::rgba(252, 252, 252, 84))).on_tap(
+                move || {
+                    if !creating {
+                        forget.forget_search();
+                        outside.set(Picker::Closed);
+                    }
+                },
+            ),
         )
         .into(),
         GestureDetector::new(popup)
@@ -2785,6 +2880,7 @@ pub fn overlay(
                         Picker::ThreadProjects => Some(&shortcut_thread_picker),
                         Picker::New => Some(&shortcut_edit.editor),
                         Picker::RemoteUrl => Some(&shortcut_url),
+                        Picker::Sources => Some(&shortcut_sources),
                         Picker::Local => Some(&shortcut_local),
                         Picker::CloneDestination => Some(&shortcut_clone),
                         _ => None,
@@ -2798,6 +2894,7 @@ pub fn overlay(
                         return false;
                     }
                     if event.code == Code::Escape {
+                        forget_too.forget_search();
                         shortcut_step.set(Picker::Closed);
                         true
                     } else if event.code == Code::Backspace
@@ -2817,7 +2914,7 @@ pub fn overlay(
                             shortcut_step.set(Picker::Root);
                             shortcut_root_focus.request_focus();
                         } else {
-                            shortcut_step.set(Picker::Sources);
+                            forget_too.open_sources(&shortcut_step);
                         }
                         true
                     } else {

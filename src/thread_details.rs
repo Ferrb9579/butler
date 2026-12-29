@@ -613,6 +613,7 @@ impl LocalDetails {
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(row);
+            let panel = ClipRRect::new(8.0, BackdropFilter::blur(12.0, panel));
             let dismiss = close.clone();
             let panel = TapRegion::new(panel)
                 .group_id(layout.tap_region_group_id.clone())
@@ -933,6 +934,7 @@ impl LocalDetails {
                         .border_radius(BorderRadius::circular(8.0)),
                 )
                 .child(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch));
+            let panel = ClipRRect::new(8.0, BackdropFilter::blur(12.0, panel));
             let dismiss = row_close.clone();
             let body = TapRegion::new(panel)
                 .group_id(layout.tap_region_group_id.clone())

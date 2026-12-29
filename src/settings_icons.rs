@@ -656,6 +656,7 @@ fn glyph(name: &str) -> Option<&'static Glyph> {
     }
     let slug = match name {
         "palette-link" => "link",
+        "palette-git" => "git-branch",
         "palette-folder-git" => "folder-git-2",
         "palette-folder-plus" => "folder-plus",
         "General" => "settings-2",

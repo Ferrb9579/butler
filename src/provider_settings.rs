@@ -443,7 +443,7 @@ pub fn overlay(
                 ))
                 .controller(navigation.sidebar_scroll.clone()),
             );
-        let body = match section {
+        let body: Widget = match section {
             Section::General => Column::new([
                 navigation.preferences.notifications(compact),
                 navigation.terminal_close.section(compact),
@@ -513,6 +513,9 @@ pub fn overlay(
                 )
             }
         };
+        // Each page has rows of its own. One that took over another page's row
+        // could paint a control where that row had it (INCULAR-GAPS.md, IG-028).
+        let body = body.with_key(ValueKey::new(section as u64));
         let detail = settings_page(
             &layout,
             section,

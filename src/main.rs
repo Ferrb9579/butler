@@ -579,10 +579,11 @@ fn application_with_services(
                     let picker = picker.clone();
                     let path = path.clone();
                     let error = picker_error.clone();
+                    let project_sources = remote_flow.clone();
                     move || {
                         path.clear();
                         error.set(None);
-                        picker.set(Picker::Sources);
+                        project_sources.open_sources(&picker);
                     }
                 });
                 let selected = selected_thread.clone();
@@ -2241,6 +2242,7 @@ fn application_with_services(
                     } => {
                         let scratch_open = scratch_open.clone();
                         let picker = picker.clone();
+                        let project_sources = remote_flow.clone();
                         let path = path.clone();
                         let settings_open = settings_open.clone();
                         let settings_navigation = settings_navigation.clone();
@@ -2252,7 +2254,7 @@ fn application_with_services(
                             },
                             move || {
                                 path.clear();
-                                picker.set(Picker::Sources);
+                                project_sources.open_sources(&picker);
                             },
                             move || {
                                 settings_navigation.open_providers();
@@ -2511,6 +2513,7 @@ fn application_with_services(
             let active_for_clone = active_root.clone();
             let menu = root_palette.clone();
             let menu_step = picker.clone();
+            let menu_sources = remote_flow.clone();
             let menu_threads = thread_projects.clone();
             let menu_scratch = scratch_open.clone();
             let menu_new = new_project.clone();
@@ -2724,7 +2727,7 @@ fn application_with_services(
                                 }
                                 root_palette::Action::AddProject if projects.is_some() => {
                                     menu.remember_root(true);
-                                    menu_step.set(Picker::Sources);
+                                    menu_sources.open_sources(&menu_step);
                                 }
                                 action @ (root_palette::Action::OpenRecent(_)
                                 | root_palette::Action::OpenMessage(_)
@@ -3658,6 +3661,39 @@ mod ui_tests {
             sim.focus("Local folder").unwrap();
         });
         assert!(LocalProjects::new(state).list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn project_sources_are_searched_and_escape_or_a_press_outside_closes_them() {
+        let tmp = Fixture::new();
+        let state = tmp.0.join("profile");
+        Profile::new(&state).complete_onboarding().unwrap();
+        let mut app = application_with_transport(
+            Some(state),
+            Some(tmp.0.clone()),
+            "Fixture".into(),
+            |_, _| panic!("nothing is cloned here"),
+        )
+        .unwrap();
+        interact(&mut app, |sim| {
+            sim.click("Add project").unwrap();
+            sim.focus("Search...").unwrap();
+            sim.type_text("github").unwrap();
+            assert!(sim.focus("Local folder").is_err());
+            sim.click("GitHub repository").unwrap();
+            sim.focus("Enter GitHub repository (owner/repo)").unwrap();
+            sim.type_text("acme/web-app").unwrap();
+            sim.press(Code::Enter).unwrap();
+            sim.focus("Enter path (e.g. ~/projects/my-app)").unwrap();
+            sim.press(Code::Escape).unwrap();
+            sim.click("Add project").unwrap();
+            sim.press(Code::Escape).unwrap();
+            assert!(sim.focus("Local folder").is_err());
+            sim.click("Add project").unwrap();
+            sim.focus("Local folder").unwrap();
+            sim.click_at(Offset::new(30.0, 700.0)).unwrap();
+            assert!(sim.focus("Local folder").is_err());
+        });
     }
 
     #[test]
