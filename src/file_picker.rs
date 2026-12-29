@@ -49,7 +49,20 @@ struct TextView {
 struct MarkdownProjection {
     file_id: u64,
     source: String,
-    blocks: Option<Rc<Vec<butler::file_markdown_source::PreviewBlock>>>,
+    shown: Preview,
+}
+
+/// A longer file is read as text: every line of a preview is laid out.
+const MARKDOWN_LIMIT: usize = 512 * 1024;
+
+/// How a Markdown file is shown.
+#[derive(Clone)]
+enum Preview {
+    /// Selected and copied like T3 Code's own preview.
+    Blocks(Rc<Vec<butler::file_markdown_source::PreviewBlock>>),
+    /// Holds something that the preview above can't show, such as a colored
+    /// code block or a web link, so it is laid out like a reply.
+    Page(Rc<str>),
 }
 
 type PictureView = crate::file_media::FileImage;
@@ -1667,14 +1680,14 @@ impl Files {
         }
     }
 
-    pub fn terminal_title(&self, root: &Path, thread: uuid::Uuid) -> (Widget, bool) {
+    pub fn terminal_title(&self, root: &Path, thread: uuid::Uuid) -> Widget {
         let tabs = self
             .opened
             .get()
             .into_iter()
             .filter(|file| file.key.in_scope(root, Some(thread)))
             .collect::<Vec<_>>();
-        self.file_tabs_strip(root, Some(thread), &tabs, None)
+        self.file_tabs_strip(root, Some(thread), &tabs, None).0
     }
 
     pub(crate) fn mixed_review_title(&self, root: &Path, thread: uuid::Uuid) -> Option<Widget> {
@@ -1768,25 +1781,24 @@ impl Files {
         )
     }
 
-    fn project_markdown(
-        &self,
-        file_id: u64,
-        source: &str,
-    ) -> Option<Rc<Vec<butler::file_markdown_source::PreviewBlock>>> {
+    fn project_markdown(&self, file_id: u64, source: &str) -> Preview {
         let mut cache = self.markdown_projection.borrow_mut();
         if let Some(projection) = cache.as_ref()
             && projection.file_id == file_id
             && projection.source == source
         {
-            return projection.blocks.clone();
+            return projection.shown.clone();
         }
-        let blocks = butler::file_markdown_source::preview_blocks(source).map(Rc::new);
+        let shown = match butler::file_markdown_source::preview_blocks(source) {
+            Some(blocks) => Preview::Blocks(Rc::new(blocks)),
+            None => Preview::Page(butler::file_markdown_source::mask_frontmatter(source).into()),
+        };
         *cache = Some(MarkdownProjection {
             file_id,
             source: source.to_owned(),
-            blocks: blocks.clone(),
+            shown: shown.clone(),
         });
-        blocks
+        shown
     }
 
     fn file_tabs_strip(
@@ -1981,13 +1993,9 @@ impl Files {
             .spacing(4.0)
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Center);
-        let tab_row: Widget = if has_root_files_tab {
-            // Center 24px root tab in the 40px toolbar without
-            // changing the toolbar controls or the horizontal scroll.
-            Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tab_row).into()
-        } else {
-            tab_row.into()
-        };
+        // The 24px tabs sit in the middle of the 40px toolbar, without changing
+        // the toolbar's controls or the horizontal scroll.
+        let tab_row = Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tab_row);
         let tabs = incular::widgets::ScrollConfiguration::new(
             SingleChildScrollView::new(tab_row)
                 .scroll_direction(Axis::Horizontal)
@@ -2143,16 +2151,18 @@ impl Files {
             if matches!(content.as_ref(), PaneContent::Large(_) | PaneContent::LargePrefix(_)));
         let markdown = match &active.body {
             Loading::Ready(content) => match content.as_ref() {
-                PaneContent::Text(preview) if !preview.truncated => {
-                    preview.markdown.as_ref().and_then(|source| {
+                PaneContent::Text(preview) if !preview.truncated => preview
+                    .markdown
+                    .as_ref()
+                    .filter(|source| source.len() <= MARKDOWN_LIMIT)
+                    .map(|source| {
                         let draft = self
                             .editors
                             .borrow()
                             .get(&(active.key.root.clone(), active.key.path.clone()))
                             .map(crate::file_editor::Editor::markdown_source);
                         self.project_markdown(active.id, draft.as_deref().unwrap_or(source))
-                    })
-                }
+                    }),
                 _ => None,
             },
             _ => None,
@@ -2328,25 +2338,42 @@ impl Files {
                     let opened = self.clone();
                     let owner = active.key.root.clone();
                     let thread = active.key.thread;
-                    let links = crate::file_markdown_view::LinkContext {
-                        markdown_file: active.key.path.clone(),
-                        open: Rc::new(move |target| {
-                            opened.open_path_with_origin(
-                                owner.clone(),
-                                thread,
-                                target.path,
-                                target.line,
-                                true,
-                            )
-                        }),
+                    let open = move |path, line| {
+                        opened.open_path_with_origin(owner.clone(), thread, path, line, true);
                     };
-                    crate::file_markdown_view::view(
-                        markdown.expect("supported Markdown blocks"),
-                        toggle_task,
-                        selection,
-                        self.clipboard.clone(),
-                        links,
-                    )
+                    match markdown.expect("a preview of this file") {
+                        Preview::Blocks(blocks) => crate::file_markdown_view::view(
+                            blocks,
+                            toggle_task,
+                            selection,
+                            self.clipboard.clone(),
+                            crate::file_markdown_view::LinkContext {
+                                markdown_file: active.key.path.clone(),
+                                open: Rc::new(move |target| open(target.path, target.line)),
+                            },
+                        ),
+                        Preview::Page(source) => {
+                            let files = crate::chat_markdown_view::FileLinks {
+                                root: active.key.root.clone(),
+                                folder: active
+                                    .key
+                                    .path
+                                    .parent()
+                                    .map(Path::to_owned)
+                                    .unwrap_or_default(),
+                                open: Rc::new(open),
+                                folders: Rc::default(),
+                            };
+                            crate::chat_markdown_view::document(
+                                &source,
+                                &crate::chat_markdown_view::Page {
+                                    clipboard: &self.clipboard,
+                                    files: Some(&files),
+                                    tasks: toggle_task.as_ref(),
+                                },
+                            )
+                        }
+                    }
                 }
                 PaneContent::Text(_) if has_text => {
                     let editor = self

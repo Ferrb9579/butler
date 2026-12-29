@@ -43,6 +43,8 @@ pub enum Alert {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListItem {
     pub checked: Option<bool>,
+    /// Where the item's box stands in the source.
+    pub mark: usize,
     pub blocks: Vec<Block>,
 }
 
@@ -79,7 +81,8 @@ pub fn parse(source: &str) -> Vec<Block> {
         | Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS;
     let mut tree = Tree::default();
-    for event in Parser::new_ext(source, options) {
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        tree.at = range.start;
         tree.event(event);
     }
     tree.finish()
@@ -97,7 +100,7 @@ enum Open {
         start: Option<u64>,
         items: Vec<ListItem>,
     },
-    Item(Option<bool>),
+    Item(Option<bool>, usize),
 }
 
 struct Frame {
@@ -124,6 +127,8 @@ struct Tree {
     links: Vec<String>,
     code: Option<(String, String)>,
     table: Option<Table>,
+    /// Where the current event starts in the source.
+    at: usize,
 }
 
 impl Default for Tree {
@@ -142,6 +147,7 @@ impl Default for Tree {
             links: Vec::new(),
             code: None,
             table: None,
+            at: 0,
         }
     }
 }
@@ -216,9 +222,10 @@ impl Tree {
                 blocks: frame.blocks,
             }),
             Open::List { start, items } => self.push(Block::List { start, items }),
-            Open::Item(checked) => {
+            Open::Item(checked, mark) => {
                 let item = ListItem {
                     checked,
+                    mark,
                     blocks: frame.blocks,
                 };
                 if let Some(Frame {
@@ -262,11 +269,12 @@ impl Tree {
             Event::TaskListMarker(done) => {
                 if self.skipped == 0
                     && let Some(Frame {
-                        open: Open::Item(checked),
+                        open: Open::Item(checked, mark),
                         ..
                     }) = self.frames.last_mut()
                 {
                     *checked = Some(done);
+                    *mark = self.at;
                 }
             }
         }
@@ -301,7 +309,7 @@ impl Tree {
                 start,
                 items: Vec::new(),
             }),
-            Tag::Item => self.open(Open::Item(None)),
+            Tag::Item => self.open(Open::Item(None, 0)),
             Tag::Table(columns) => {
                 self.flush();
                 self.table = Some(Table {

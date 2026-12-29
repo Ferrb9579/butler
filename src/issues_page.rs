@@ -486,6 +486,7 @@ impl Issues {
         let markdown = chat_markdown_view::Page {
             clipboard,
             files: None,
+            tasks: None,
         };
         let (start, project, prompt) = (start.clone(), chosen.0.clone(), detail.prompt());
         let mut buttons = vec![Widget::from(

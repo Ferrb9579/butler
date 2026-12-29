@@ -912,6 +912,7 @@ fn transcript(
                         &crate::chat_markdown_view::Page {
                             clipboard: &pane.clipboard,
                             files: pane.files.as_ref(),
+                            tasks: None,
                         },
                     ))
                     .into()

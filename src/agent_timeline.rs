@@ -50,6 +50,7 @@ impl<'a> Context<'a> {
         Page {
             clipboard: self.clipboard,
             files: self.files,
+            tasks: None,
         }
     }
 }

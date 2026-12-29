@@ -51,7 +51,10 @@ struct Shared {
     status: Mutex<SessionStatus>,
     applied_size: Mutex<PtySize>,
     cancel: Mutex<Option<CancelOutput>>,
+    wake: Mutex<Option<Wake>>,
 }
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct TerminalWorker {
     input: mpsc::SyncSender<Input>,
@@ -114,6 +117,7 @@ impl TerminalWorker {
             status: Mutex::new(SessionStatus::Starting),
             applied_size: Mutex::new(size),
             cancel: Mutex::new(None),
+            wake: Mutex::new(None),
         });
         let controller = shared.clone();
         thread::Builder::new()
@@ -138,6 +142,13 @@ impl TerminalWorker {
             output,
             shared,
         })
+    }
+
+    /// Calls `wake` from another thread whenever there is something new to
+    /// read here, so that the owner need not keep asking.
+    pub fn on_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        *self.shared.wake.lock().expect("terminal wake lock") = Some(Arc::new(wake));
+        self.shared.changed();
     }
 
     pub fn status(&self) -> SessionStatus {
@@ -223,8 +234,16 @@ impl Shared {
         }
     }
 
+    fn changed(&self) {
+        let wake = self.wake.lock().expect("terminal wake lock").clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
     fn set(&self, status: SessionStatus) {
         *self.status.lock().expect("terminal status lock") = status;
+        self.changed();
     }
 }
 
@@ -263,9 +282,11 @@ fn work(
                 if count == 0 || bytes.send_blocking(buffer[..count].to_vec()).is_err() {
                     break;
                 }
+                read_state.changed();
             }
             bytes.close();
             read_state.reader_done.store(true, Ordering::Release);
+            read_state.changed();
         });
     if let Err(error) = reader_thread {
         shared.reader_done.store(true, Ordering::Release);
@@ -320,6 +341,7 @@ fn work(
                         terminal.resize(size)?;
                         *shared.applied_size.lock().expect("terminal size lock") =
                             terminal.size()?;
+                        shared.changed();
                     }
                 }
             }

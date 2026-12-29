@@ -4,13 +4,14 @@
 use crate::{
     code_colors::{self, Language},
     empty_workspace::{ink_color, muted_color, rule_color},
-    file_markdown_view::{css_text, file_chip, markdown_ink_color},
+    file_markdown_view::{TaskToggle, css_text, file_chip, markdown_ink_color},
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::{
     chat_markdown::{Alert, Align as ColumnAlign, Block, ListItem, Span, parse},
     file_markdown_links::{FileReference, LocalTarget, inline_code_candidate, parent_suffixes},
+    file_markdown_source::TaskMarker,
 };
 use incular::{
     prelude::*,
@@ -92,12 +93,17 @@ pub fn wrap_code(wrap: bool) {
 pub struct Page<'a> {
     pub clipboard: &'a ClipboardWriter,
     pub files: Option<&'a FileLinks>,
+    /// Checks and unchecks a task, where the text can be edited.
+    pub tasks: Option<&'a TaskToggle>,
 }
 
 /// Opens the project files that a reply names, beside the chat.
 #[derive(Clone)]
 pub struct FileLinks {
     pub root: PathBuf,
+    /// Where links start from, inside the root. Inline code always names a
+    /// file from the root itself.
+    pub folder: PathBuf,
     pub open: Rc<dyn Fn(PathBuf, Option<usize>)>,
     /// Filled in for each reply: what tells files of one name apart.
     pub folders: Rc<HashMap<String, String>>,
@@ -128,6 +134,18 @@ impl FileLinks {
         FileReference::parse(inside.as_deref().unwrap_or(&written))
     }
 
+    fn resolve(&self, span: &Span, file: &FileReference) -> Option<LocalTarget> {
+        let absolute = |link: &String| {
+            let path = link.strip_prefix("file://").unwrap_or(link);
+            Path::new(path).starts_with(&self.root)
+        };
+        let from = match &span.link {
+            Some(link) if !absolute(link) => self.folder.as_path(),
+            _ => Path::new(""),
+        };
+        file.resolve_in(from)
+    }
+
     fn full_path(&self, target: &LocalTarget) -> String {
         let path = self.root.join(&target.path);
         path.to_string_lossy().replace('\\', "/")
@@ -136,7 +154,7 @@ impl FileLinks {
     /// The path is checked again when the file is opened.
     fn target(&self, span: &Span) -> Option<Named> {
         let reference = self.reference(span)?;
-        let target = reference.resolve_in(Path::new(""))?;
+        let target = self.resolve(span, &reference)?;
         let folders = self.folders.get(&self.full_path(&target));
         Some(Named {
             words: (span.link.is_some() && !reference.label_names_file(&span.text))
@@ -153,7 +171,7 @@ impl FileLinks {
         spans(blocks, &mut |span| {
             if let Some(target) = self
                 .reference(span)
-                .and_then(|file| file.resolve_in(Path::new("")))
+                .and_then(|file| self.resolve(span, &file))
             {
                 paths.insert(self.full_path(&target));
             }
@@ -206,6 +224,22 @@ pub fn view(source: &str, live: bool, page: &Page<'_>) -> Widget {
             ..*page
         },
     )
+}
+
+/// A whole Markdown file, which scrolls by itself.
+pub fn document(source: &str, page: &Page<'_>) -> Widget {
+    let text = view(source, false, page);
+    let contents = LayoutBuilder::new(move |_, bounds| {
+        SingleChildScrollView::new(incular::widgets::Align::new(
+            Alignment::TOP_CENTER,
+            Container::new()
+                .width(bounds.max_width().min(896.0))
+                .padding(EdgeInsets::symmetric(24.0, 20.0))
+                .child(text.clone()),
+        ))
+        .into()
+    });
+    incular::widgets::SelectableRegion::new(contents).into()
 }
 
 /// CSS margins collapse: the gap is the larger of the two neighbours'.
@@ -368,7 +402,10 @@ fn list(start: Option<u64>, items: &[ListItem], page: &Page<'_>) -> Widget {
         let marker: Widget = match (item.checked, start) {
             (Some(done), _) => Container::new()
                 .padding(EdgeInsets::only(0.0, 4.4, 0.0, 0.0))
-                .child(checkbox(done))
+                .child(match page.tasks {
+                    Some(toggle) => task(item.mark, done, toggle.clone()),
+                    None => checkbox(done),
+                })
                 .into(),
             (None, Some(start)) => Text::new(format!("{}.", start + index as u64))
                 .style(css_text(14.0, 22.75).color(muted_color()))
@@ -388,6 +425,18 @@ fn list(start: Option<u64>, items: &[ListItem], page: &Page<'_>) -> Widget {
         .spacing(4.0)
         .main_axis_size(MainAxisSize::Min)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+fn task(byte: usize, checked: bool, toggle: TaskToggle) -> Widget {
+    Button::with_child("Toggle task", checkbox(checked))
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .fixed_size(Size::new(14.0, 14.0))
+                .padding(EdgeInsets::ZERO),
+        )
+        .on_click(move || toggle(TaskMarker { byte, checked }))
         .into()
 }
 
@@ -697,6 +746,7 @@ mod tests {
     fn replies_name_project_files_but_not_ones_outside() {
         let files = FileLinks {
             root: "/work/app".into(),
+            folder: PathBuf::new(),
             open: Rc::new(|_, _| {}),
             folders: Rc::default(),
         };
@@ -747,6 +797,7 @@ mod tests {
     fn files_of_one_name_show_the_folders_that_differ() {
         let files = FileLinks {
             root: "/work/app".into(),
+            folder: PathBuf::new(),
             open: Rc::new(|_, _| {}),
             folders: Rc::default(),
         };
@@ -789,6 +840,7 @@ mod tests {
         let page = Page {
             clipboard: &clipboard,
             files: None,
+            tasks: None,
         };
         let reply = view(&source, false, &page);
         let mut runtime = Runtime::new(
@@ -813,6 +865,7 @@ mod tests {
             &Page {
                 clipboard: &clipboard,
                 files: None,
+                tasks: None,
             },
         );
         let mut runtime = Runtime::new(

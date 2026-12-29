@@ -246,6 +246,52 @@ struct Session {
     paste_too_large: Signal<bool>,
     paste_read: Arc<Mutex<PasteRead>>,
     deadline: RefCell<Option<FrameDeadlineHandle>>,
+    id: u64,
+    wake: Cell<Wake>,
+    /// How many more looks at the clipboard's answer are worth it.
+    paste_looks: Cell<u8>,
+}
+
+/// Whether the shell tells this window when it has written something. Until
+/// then the window has to ask, which costs a frame each time.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Wake {
+    Unasked,
+    Asked,
+    Ready,
+}
+
+thread_local! {
+    // A shell's thread names its session by number: the session itself stays
+    // on the window's thread.
+    static SESSIONS: RefCell<BTreeMap<u64, std::rc::Weak<Session>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+fn with_session(id: u64, act: impl FnOnce(&Rc<Session>)) {
+    let session =
+        SESSIONS.with_borrow(|sessions| sessions.get(&id).and_then(std::rc::Weak::upgrade));
+    if let Some(session) = session {
+        act(&session);
+    }
+}
+
+/// Runs with each build of the window, for the shells that started since.
+pub fn listen(context: &BuildContext) {
+    let sessions = SESSIONS.with_borrow(|sessions| {
+        sessions
+            .values()
+            .filter_map(std::rc::Weak::upgrade)
+            .collect::<Vec<_>>()
+    });
+    for session in sessions {
+        session.listen(context);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = SESSIONS.try_with(|sessions| sessions.borrow_mut().remove(&self.id));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +335,42 @@ impl Scrollbar {
 }
 
 impl Session {
+    fn listen(&self, context: &BuildContext) {
+        if self.wake.get() != Wake::Unasked {
+            return;
+        }
+        self.wake.set(Wake::Asked);
+        let id = self.id;
+        context.dispatch(move |runtime| {
+            let window = runtime.dispatcher();
+            with_session(id, |session| {
+                session.wake.set(Wake::Ready);
+                let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                session.worker.on_change(move || {
+                    if asked.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        return;
+                    }
+                    let asked = asked.clone();
+                    let _ = window.dispatch(move |runtime| {
+                        asked.store(false, std::sync::atomic::Ordering::Release);
+                        with_session(id, tick);
+                        runtime.request_frame();
+                    });
+                });
+            });
+        });
+    }
+
+    /// Whether to look again without being told to.
+    fn unfinished(&self, bytes: usize) -> bool {
+        let looks = self.paste_looks.get();
+        self.paste_looks.set(looks.saturating_sub(1));
+        bytes != 0
+            || looks != 0
+            || self.wake.get() != Wake::Ready
+            || self.target.get() != self.requested.get()
+    }
+
     fn write(&self, bytes: &[u8]) {
         self.paste_too_large.set(false);
         let sent = self.worker.send(bytes);
@@ -544,9 +626,9 @@ fn tick(session: &Rc<Session>) {
             *s.last_status.borrow_mut() = status.clone();
             s.changed.set(s.changed.get().wrapping_add(1));
         }
-        if matches!(status, SessionStatus::Starting | SessionStatus::Running)
-            || !s.worker.output_closed()
-        {
+        let open = matches!(status, SessionStatus::Starting | SessionStatus::Running)
+            || !s.worker.output_closed();
+        if open && s.unfinished(bytes) {
             tick(&s);
         }
     }));
@@ -760,6 +842,10 @@ impl Panel {
             command.env(name, value);
         }
         let worker = TerminalWorker::start(command, INITIAL)?;
+        thread_local! {
+            static NEXT: Cell<u64> = const { Cell::new(0) };
+        }
+        let id = NEXT.replace(NEXT.get() + 1);
         let session = Rc::new(Session {
             worker,
             grid: RefCell::new(TerminalGrid::new(INITIAL.rows, INITIAL.cols)?),
@@ -782,7 +868,11 @@ impl Panel {
             paste_too_large: Signal::new(false),
             paste_read: Arc::default(),
             deadline: RefCell::new(None),
+            id,
+            wake: Cell::new(Wake::Unasked),
+            paste_looks: Cell::new(0),
         });
+        SESSIONS.with_borrow_mut(|sessions| sessions.insert(id, Rc::downgrade(&session)));
         tick(&session);
         Ok(session)
     }
@@ -1136,20 +1226,11 @@ impl Panel {
     pub fn widget(
         &self,
         control: &Control,
-        tabs: (Widget, bool),
+        tabs: Widget,
         new_terminal: impl Fn() + 'static,
     ) -> Option<Widget> {
         let body = self.group_body(&control.scope, false, new_terminal)?;
 
-        let (tabs, already_inset) = tabs;
-        // The shared Files-root strip already applies this inset. The
-        // reference terminal tab is centered at y=20 regardless of its
-        // neighbors, so apply the same eight pixels exactly once.
-        let tabs = if already_inset {
-            tabs
-        } else {
-            Padding::new(EdgeInsets::only(0.0, 8.0, 0.0, 0.0), tabs).into()
-        };
         let head = Row::new([Widget::from(Expanded::new(tabs)), control.widget()])
             .cross_axis_alignment(CrossAxisAlignment::Center);
         Some(
@@ -1753,12 +1834,19 @@ impl Panel {
             let geometry = Geometry::measure(crate::typography::terminal_size());
             session.cell_height.set(geometry.cell.height);
             let (rows, cols) = geometry.grid_size(constraints.biggest());
-            session.target.set(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+            // Beside a panel that takes the whole window there is no room at
+            // all, and a shell of one column would wrap every line it wrote.
+            if constraints.max_width() >= 4.0 * geometry.cell.width {
+                session.target.set(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+            }
+            if session.target.get() != session.requested.get() {
+                tick(&session);
+            }
             let grid = session.grid.borrow();
             let focused = session.cursor_focused.get();
             let sized = constraints.biggest().width > 0.0 && constraints.biggest().height > 0.0;
@@ -1789,7 +1877,7 @@ impl Panel {
             let mut layers = vec![view];
             if let Some(notice) = notice {
                 layers.push(
-                    Positioned::new(Text::new(notice))
+                    Positioned::new(Text::new(notice).color(terminal_colors().foreground))
                         .left(4.0)
                         .bottom(4.0)
                         .into(),
@@ -1848,6 +1936,8 @@ impl Panel {
             }
             if is_paste_shortcut(&event, cfg!(target_os = "macos")) {
                 clipboard.read(keyboard.paste_read.clone());
+                keyboard.paste_looks.set(60);
+                tick(&keyboard);
                 return KeyEventResult::Handled;
             }
             if keyboard.history_key(&event) {

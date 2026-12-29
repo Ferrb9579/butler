@@ -1071,6 +1071,7 @@ impl PullRequests {
         let markdown = chat_markdown_view::Page {
             clipboard: with.clipboard,
             files: None,
+            tasks: None,
         };
         let mut facts = vec![
             icon(glyph, 14.0, color),

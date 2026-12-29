@@ -507,6 +507,7 @@ fn application_with_services(
                                 && matches!(code, Code::KeyP | Code::KeyF | Code::Escape)))))
         });
         shell_keys.set_archive_undo(None);
+        terminal_panel::listen(cx);
         let root = if route.get() == Route::Welcome {
             let route = route.clone();
             let error_signal = error.clone();
@@ -909,6 +910,7 @@ fn application_with_services(
                                 let (files, thread, root) = (files.clone(), turn.id, root.clone());
                                 chat_markdown_view::FileLinks {
                                     root: root.clone(),
+                                    folder: PathBuf::new(),
                                     open: Rc::new(move |path, line| {
                                         files.open_path(root.clone(), Some(thread), path, line);
                                     }),
@@ -13982,6 +13984,56 @@ mod ui_tests {
             });
             thread::sleep(Duration::from_millis(180));
         }
+    }
+
+    #[test]
+    fn a_readme_with_colored_code_and_web_links_renders_and_its_tasks_can_be_checked() {
+        use std::{thread, time::Duration};
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        let root = tmp.0.join("project");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let readme = root.join("docs").join("readme.md");
+        let source = "---\ntitle: hidden\n---\n# App\n\nSee https://example.com and/or this.\n\n```rust\nlet a = 1;\n```\n\nStarts in [the entry](../main.rs).\n\n- [x] First\n";
+        fs::write(&readme, source).unwrap();
+        LocalProjects::new(&profile)
+            .open_named(&root, "Readme")
+            .unwrap();
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app =
+            application(Some(profile.clone()), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact_with_frames(&mut app, Size::new(1200.0, 800.0), move |sim| {
+            let wait_for = |name: &str| {
+                (0..150).any(|_| {
+                    thread::sleep(Duration::from_millis(10));
+                    sim.focus(name).is_ok()
+                })
+            };
+            let primary = if cfg!(target_os = "macos") {
+                Code::MetaLeft
+            } else {
+                Code::ControlLeft
+            };
+            sim.key_down(primary).unwrap();
+            sim.press_key(KeyboardKey::Character("p".into()), Code::KeyP)
+                .unwrap();
+            sim.key_up(primary).unwrap();
+            sim.type_text("readme").unwrap();
+            assert!(wait_for("Open file: docs/readme.md"));
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for("Show rendered markdown"));
+            sim.click("Show rendered markdown").unwrap();
+            assert!(wait_for("App"));
+            assert!(sim.focus("title: hidden").is_err());
+            sim.click("Toggle task").unwrap();
+            assert!((0..150).any(|_| {
+                thread::sleep(Duration::from_millis(10));
+                fs::read_to_string(&readme).unwrap() == source.replace("[x]", "[ ]")
+            }));
+            sim.click("main.rs").unwrap();
+            assert!(wait_for("Edit file: main.rs"));
+        });
     }
 
     #[test]
