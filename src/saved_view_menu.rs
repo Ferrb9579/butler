@@ -5,7 +5,7 @@ use crate::{
     empty_workspace::{ink_color, muted_color},
     popover,
     preferences::Preferences,
-    pull_requests_page::{field, ghost, plain, say, square},
+    pull_requests_page::{field, ghost, say, square},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -19,6 +19,7 @@ use std::rc::Rc;
 const WIDTH: f32 = 260.0;
 
 type Read<F> = fn(&Settings) -> &Vec<SavedView<F>>;
+type Show<F> = Rc<dyn Fn(&SavedView<F>)>;
 type Kept<F> = fn(&mut Settings) -> &mut Vec<SavedView<F>>;
 
 #[derive(Clone)]
@@ -61,7 +62,7 @@ impl<F: Copy + PartialEq + 'static> SavedViewMenu<F> {
     }
 
     /// `show` puts a saved search back on the page.
-    pub fn view(&self, search: &str, filters: F, show: Rc<dyn Fn(&SavedView<F>)>) -> Widget {
+    pub fn view(&self, search: &str, filters: F, show: Show<F>) -> Widget {
         let saved = (self.read)(&self.preferences.get()).clone();
         let current = SavedView {
             name: String::new(),
@@ -130,7 +131,9 @@ impl<F: Copy + PartialEq + 'static> SavedViewMenu<F> {
                                 .into(),
                             )
                             .style(
-                                plain()
+                                ButtonStyle::new()
+                                    .variant(ButtonVariant::Ghost)
+                                    .background(Color::TRANSPARENT)
                                     .height(32.0)
                                     .padding(EdgeInsets::symmetric(8.0, 0.0)),
                             )

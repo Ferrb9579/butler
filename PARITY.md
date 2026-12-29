@@ -68,7 +68,9 @@ Ranked by how soon someone who knows T3 Code would notice.
     switching machines, previews and dictation do nothing, because Butler has
     none of those. The agent does not suggest a next prompt, which is a beta
     setting and off in T3 Code too.
-@@PLATFORMS@@
+11. **macOS and Windows.** CI builds Butler and runs its tests on both
+    ([Platforms](.github/workflows/platforms.yml)), but nobody has used it there
+    by hand. Listing running web servers works on Linux only.
 
 ## Where to go on
 

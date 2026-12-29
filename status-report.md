@@ -1069,5 +1069,4 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - The colors that follow from two others are the same as `createVividThemeColors` gives for the same input; a test holds them.
 - Files, Git, clones, terminals and editors no longer call Unix directly. `src/folder.rs` opens each part of a path without following links on Linux, macOS and Windows.
 - On Windows a terminal starts PowerShell. The console asks where the cursor is and shows nothing until it is told; Butler answers it.
-@@RESULTS@@
 - Not checked: any signed-in agent or GitHub account, or a Mac or Windows window by eye.

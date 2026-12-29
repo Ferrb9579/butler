@@ -883,6 +883,7 @@ impl PullRequests {
             FontWeight::W500,
             ink_color(),
         )];
+        bar.push(SizedBox::new().width(6.0).into());
         bar.extend(
             with.stack
                 .and_then(|stack| self.stack(chosen, stack, stack.position(chosen.1)?)),
@@ -937,7 +938,7 @@ impl PullRequests {
             .into(),
         )
         .style(
-            plain()
+            quiet()
                 .height(28.0)
                 .padding(EdgeInsets::symmetric(8.0, 0.0)),
         )
@@ -981,7 +982,7 @@ impl PullRequests {
                                 .into(),
                         )
                         .style(
-                            plain()
+                            quiet()
                                 .height(44.0)
                                 .border_radius(6.0)
                                 .padding(EdgeInsets::symmetric(8.0, 0.0)),
@@ -1527,6 +1528,13 @@ pub(crate) fn plain() -> ButtonStyle {
         .variant(ButtonVariant::Outline)
         .height(28.0)
         .padding(EdgeInsets::symmetric(10.0, 0.0))
+}
+
+/// A row of a menu, or a button that shows only its words.
+fn quiet() -> ButtonStyle {
+    ButtonStyle::new()
+        .variant(ButtonVariant::Ghost)
+        .background(Color::TRANSPARENT)
 }
 
 pub(crate) fn ghost(label: &str, glyph: &str, press: impl Fn() + 'static) -> Widget {
