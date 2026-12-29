@@ -1,7 +1,10 @@
 //! Commands a project keeps at hand, and the ones its checked-in `t3.json`
 //! offers. Pinned T3 projectScripts.ts and t3ProjectFile.ts.
 
-use crate::keybindings::{Rule, Shortcut, resolve_native};
+use crate::{
+    dev_servers,
+    keybindings::{Rule, Shortcut, resolve_native},
+};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path};
 
@@ -63,6 +66,8 @@ impl Default for ProjectAction {
             beside_agent: true,
             run_on_settle: false,
             stop_on_settle: false,
+            preview_url: None,
+            auto_open_preview: false,
             shortcut: None,
         }
     }
@@ -87,6 +92,12 @@ pub struct ProjectAction {
     /// Its terminal is closed when the thread that ran it settles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_on_settle: bool,
+    /// The page on this computer that it serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    /// Opens that page once it answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_open_preview: bool,
     /// As in keybindings.json: "mod+shift+t".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
@@ -100,6 +111,8 @@ pub enum Invalid {
     Command,
     #[error("Write the shortcut as mod+shift+t.")]
     Shortcut,
+    #[error("The preview must be an http address on this computer.")]
+    Preview,
 }
 
 impl ProjectAction {
@@ -110,6 +123,10 @@ impl ProjectAction {
             .shortcut
             .map(|keys| keys.trim().to_owned())
             .filter(|keys| !keys.is_empty());
+        self.preview_url = self
+            .preview_url
+            .map(|address| address.trim().to_owned())
+            .filter(|address| !address.is_empty());
         if self.name.is_empty() {
             Err(Invalid::Name)
         } else if self.command.is_empty() {
@@ -120,6 +137,12 @@ impl ProjectAction {
             .is_some_and(|keys| Shortcut::parse(keys).is_none())
         {
             Err(Invalid::Shortcut)
+        } else if self
+            .preview_url
+            .as_ref()
+            .is_some_and(|address| !dev_servers::is_local(address))
+        {
+            Err(Invalid::Preview)
         } else {
             Ok(self)
         }
@@ -220,7 +243,13 @@ pub fn offered(project: &Path) -> Vec<ProjectAction> {
         .unwrap_or_default()
         .into_iter()
         .take(MAX_IMPORTED)
-        .filter_map(|action| action.checked().ok())
+        .filter_map(|mut action| {
+            // An address elsewhere does not cost the project its script.
+            action.preview_url = action
+                .preview_url
+                .filter(|address| dev_servers::is_local(address.trim()));
+            action.checked().ok()
+        })
         .collect()
 }
 
@@ -306,7 +335,7 @@ mod tests {
         std::fs::write(
             folder.path().join(FILE),
             r#"{"iconPath":"a.svg","scripts":[
-                {"name":" Test ","command":"npm test","icon":"test","previewUrl":"http://localhost"},
+                {"name":" Test ","command":"npm test","icon":"test","previewUrl":"http://localhost:5173/","autoOpenPreview":true},
                 {"name":"","command":"x"},
                 {"name":"Setup","command":"npm i","runOnWorktreeCreate":true,"async":false}]}"#,
         )
@@ -318,7 +347,10 @@ mod tests {
             ("Test", Icon::Test)
         );
         assert!(offers[1].run_on_worktree_create && !offers[1].beside_agent);
-        assert!(offers[0].beside_agent);
+        assert!(offers[0].beside_agent && offers[0].auto_open_preview);
+        let mut away = offers[0].clone();
+        away.preview_url = Some("http://example.com".into());
+        assert_eq!(away.checked(), Err(Invalid::Preview));
         let mine = [action("TEST", false)];
         assert_eq!(importable(&offers, &mine)[0].name, "Setup");
     }

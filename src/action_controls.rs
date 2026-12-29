@@ -46,6 +46,8 @@ struct Editing {
     icon: Signal<Icon>,
     setup: Signal<bool>,
     hold: Signal<bool>,
+    preview: TextEditingController,
+    open_preview: Signal<bool>,
     run_on_settle: Signal<bool>,
     stop_on_settle: Signal<bool>,
     shortcut: TextEditingController,
@@ -171,6 +173,13 @@ impl ActionControls {
             line,
         );
         let runs = started.is_ok();
+        if let Some(address) = action
+            .preview_url
+            .clone()
+            .filter(|_| runs && action.auto_open_preview)
+        {
+            std::thread::spawn(move || open_once_served(&address));
+        }
         match started {
             Ok(key) => {
                 if action.stop_on_settle {
@@ -241,6 +250,8 @@ impl ActionControls {
             hold: Signal::new(!action.beside_agent),
             run_on_settle: Signal::new(action.run_on_settle),
             stop_on_settle: Signal::new(action.stop_on_settle),
+            preview: field(action.preview_url.as_deref().unwrap_or_default()),
+            open_preview: Signal::new(action.auto_open_preview),
             shortcut: field(action.shortcut.as_deref().unwrap_or_default()),
             problem: Signal::new(None),
             deleting: Signal::new(false),
@@ -256,6 +267,8 @@ impl ActionControls {
             beside_agent: !form.hold.get(),
             run_on_settle: form.run_on_settle.get(),
             stop_on_settle: form.stop_on_settle.get(),
+            preview_url: Some(form.preview.text()),
+            auto_open_preview: form.open_preview.get(),
             shortcut: Some(form.shortcut.text()),
         };
         match action.checked() {
@@ -355,6 +368,7 @@ impl ActionControls {
                 &form.run_on_settle,
             ),
             ("Stop when its thread settles", &form.stop_on_settle),
+            ("Open its preview once it answers", &form.open_preview),
         ]);
         let automatic = Container::new()
             .padding(EdgeInsets::symmetric(12.0, 0.0))
@@ -448,6 +462,15 @@ impl ActionControls {
                 field(&form.command, "Action command", "bun test", true),
             ),
             labeled("Shortcut", shortcut.into()),
+            labeled(
+                "Preview",
+                field(
+                    &form.preview,
+                    "Action preview",
+                    "http://localhost:5173",
+                    false,
+                ),
+            ),
             automatic.into(),
         ];
         if let Some(problem) = form.problem.get() {
@@ -459,6 +482,16 @@ impl ActionControls {
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
+    }
+}
+
+/// A server that never answers within ten minutes is not opened.
+fn open_once_served(address: &str) {
+    for _ in 0..600 {
+        if butler::dev_servers::answers(address) {
+            return crate::thread_details::open_link(address);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 

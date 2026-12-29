@@ -50,7 +50,7 @@ Ranked by how soon someone who knows T3 Code would notice.
 2. **Browser panel.** Incular cannot show a web page inside a window on Linux,
    so there is no built-in browser or preview, and no browser tools for the
    agent. A thread's web servers are listed and open in the user's browser.
-   Script preview addresses are missing.
+
 3. **Voice input.** The Voice page is only a label.
 4. **Appearance.** No theme editor, VS Code theme import, glass opacity or
    sidebar grouping, and no other interface language. A larger interface font

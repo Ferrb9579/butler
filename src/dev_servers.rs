@@ -29,6 +29,29 @@ pub enum StopError {
     Io(#[from] std::io::Error),
 }
 
+/// An http page that only this computer serves.
+pub fn is_local(address: &str) -> bool {
+    address.parse::<ureq::http::Uri>().is_ok_and(|address| {
+        matches!(address.scheme_str(), Some("http" | "https"))
+            && matches!(
+                address.host(),
+                Some("localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]")
+            )
+    })
+}
+
+/// Any answer counts, also an error page.
+pub fn answers(address: &str) -> bool {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(1)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .proxy(None)
+        .build()
+        .into();
+    agent.get(address).call().is_ok()
+}
+
 #[cfg(not(target_os = "linux"))]
 mod system {
     use super::{Server, StopError};
@@ -50,7 +73,7 @@ mod system {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use super::{Server, StopError, TERMINAL, THREAD};
+    use super::{Server, StopError, TERMINAL, THREAD, answers};
     use procfs::{
         net::TcpState,
         process::{FDTarget, Process, all_processes},
@@ -64,7 +87,6 @@ mod system {
     };
     use uuid::Uuid;
 
-    const ANSWER: Duration = Duration::from_secs(1);
     const GRACE: Duration = Duration::from_secs(3);
 
     #[derive(Debug, Default)]
@@ -86,7 +108,7 @@ mod system {
                 .into_iter()
                 .filter(|server| {
                     let key = (server.process, server.port);
-                    let known = self.web.contains(&key) || is_web(server);
+                    let known = self.web.contains(&key) || answers(&server.address());
                     if known {
                         self.web.insert(key);
                     }
@@ -145,18 +167,6 @@ mod system {
         let owner = environment.get(OsStr::new(THREAD))?;
         (owner.to_str() == Some(thread.to_string().as_str()))
             .then(|| environment.contains_key(OsStr::new(TERMINAL)))
-    }
-
-    /// Any answer counts, also an error page.
-    fn is_web(server: &Server) -> bool {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(ANSWER))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .build()
-            .into();
-        agent.get(server.address()).call().is_ok()
     }
 
     /// Ask the server to end, and end it if it does not. The commands that it
