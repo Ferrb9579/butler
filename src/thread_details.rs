@@ -495,21 +495,17 @@ impl LocalDetails {
                 }),
         )
         .on_click(move || next.toggle());
-        let button = Widget::from(
-            RawTooltip::new(
-                "Toggle thread details",
-                Widget::from(control).semantics(
-                    ExplicitSemantics::new(SemanticRole::Button)
-                        .label(TOGGLE)
-                        .state(SemanticState {
-                            toggled: Some(open),
-                            ..SemanticState::default()
-                        }),
-                ),
-            )
-            .trigger_mode(RawTooltipTriggerMode::Manual)
-            .enable_tap_to_dismiss(false),
-        );
+        let button = Widget::from(crate::tooltip::tip(
+            "Toggle thread details",
+            Widget::from(control).semantics(
+                ExplicitSemantics::new(SemanticRole::Button)
+                    .label(TOGGLE)
+                    .state(SemanticState {
+                        toggled: Some(open),
+                        ..SemanticState::default()
+                    }),
+            ),
+        ));
         self.popover_region(button)
     }
 
@@ -667,7 +663,7 @@ impl LocalDetails {
                 .spacing(10.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let row = Widget::from(RawTooltip::new(
+        let row = Widget::from(crate::tooltip::tip(
             &path,
             incular::widgets::ExcludeSemantics::new(row),
         ))
@@ -725,7 +721,7 @@ impl LocalDetails {
             let mut lines = vec![detail_label(title, strong_color(), 13.0)];
             if let Some(detail) = detail {
                 lines.push(
-                    RawTooltip::new(detail, detail_label(detail, muted_color(), 11.0))
+                    crate::tooltip::tip(detail, detail_label(detail, muted_color(), 11.0))
                         .prefer_below(true)
                         .into(),
                 );
@@ -833,7 +829,9 @@ impl LocalDetails {
             }
         });
         let primary: Widget = match reason {
-            Some(reason) => RawTooltip::new(reason, primary).prefer_below(true).into(),
+            Some(reason) => crate::tooltip::tip(reason, primary)
+                .prefer_below(true)
+                .into(),
             None => primary.into(),
         };
         let menu = self.visibility.commit_menu.clone();
@@ -858,7 +856,7 @@ impl LocalDetails {
         });
         let group = Row::new([
             Widget::from(Expanded::new(primary)),
-            RawTooltip::new("Git action options", arrow)
+            crate::tooltip::tip("Git action options", arrow)
                 .prefer_below(false)
                 .into(),
         ])
@@ -905,7 +903,9 @@ impl LocalDetails {
                         pick(action);
                     });
                     match reason {
-                        Some(reason) => RawTooltip::new(reason, button).prefer_below(false).into(),
+                        Some(reason) => crate::tooltip::tip(reason, button)
+                            .prefer_below(false)
+                            .into(),
                         None => button.into(),
                     }
                 })
@@ -1046,7 +1046,7 @@ impl LocalDetails {
                     .soft_wrap(false)
                     .overflow(TextOverflow::Ellipsis);
                 items.extend([
-                    Expanded::new(RawTooltip::new(&caption, label).prefer_below(false)).into(),
+                    Expanded::new(crate::tooltip::tip(&caption, label).prefer_below(false)).into(),
                     Padding::new(
                         EdgeInsets::only(8.0, 0.0, 0.0, 0.0),
                         Row::new([

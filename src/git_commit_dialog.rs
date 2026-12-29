@@ -608,9 +608,7 @@ fn start_path(path: String, color: Color) -> Widget {
             .max_lines(Some(1))
             .into()
     });
-    incular::widgets::RawTooltip::new(path, layout)
-        .prefer_below(false)
-        .into()
+    crate::tooltip::tip(path, layout).prefer_below(false).into()
 }
 
 fn truncate_start(path: &str, width: f32, style: &TextStyle) -> String {

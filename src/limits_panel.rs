@@ -88,8 +88,11 @@ pub fn limit(window: &Window, provider: Provider, now: i64, width: f32) -> Widge
             ),
         };
         last.push(
-            Widget::from(RawTooltip::new(meaning, icon(glyph, 14.0, muted_color())))
-                .semantics(ExplicitSemantics::new(SemanticRole::Image).label(meaning)),
+            Widget::from(crate::tooltip::tip(
+                meaning,
+                icon(glyph, 14.0, muted_color()),
+            ))
+            .semantics(ExplicitSemantics::new(SemanticRole::Image).label(meaning)),
         );
     }
     last.push(Expanded::new(small(&resets)).into());
@@ -110,7 +113,7 @@ pub fn limit(window: &Window, provider: Provider, now: i64, width: f32) -> Widge
                     8.0,
                 ))
                 .into(),
-            Widget::from(RawTooltip::new(
+            Widget::from(crate::tooltip::tip(
                 &tip,
                 SizedBox::new()
                     .width(bar)

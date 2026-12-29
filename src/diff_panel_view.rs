@@ -168,9 +168,8 @@ fn path_for_tip(action: Widget, copied: Signal<Option<String>>, path: &str) -> W
         } else {
             "Copy path"
         };
-        incular::widgets::RawTooltip::new(text, action.clone())
+        crate::tooltip::tip(text, action.clone())
             .prefer_below(false)
-            .vertical_offset(4.0)
             .enable_tap_to_dismiss(false)
             .into()
     })

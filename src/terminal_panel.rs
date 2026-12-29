@@ -1854,6 +1854,11 @@ impl Panel {
                 return KeyEventResult::Handled;
             }
             let encoded = match &event.key {
+                // Incular has no name for the desktop's Space key and calls it
+                // unidentified (INCULAR-GAPS.md, IG-024).
+                KeyboardKey::Named(NamedKey::Unidentified) if event.code == Code::Space => {
+                    encode_character(&KeyboardKey::Character(" ".into()), event.modifiers)
+                }
                 KeyboardKey::Named(key) => {
                     let grid = keyboard.grid.borrow();
                     let screen = grid.screen();
@@ -1884,48 +1889,9 @@ impl Panel {
 }
 
 fn terminal_action_tooltip(label: String, button: Widget) -> Widget {
-    use incular::widgets::{RawTooltip, TooltipTriggerMode};
-    let caption = label.clone();
-    RawTooltip::new(label.clone(), button)
-        .semantics_tooltip(label)
-        .trigger_mode(TooltipTriggerMode::Hover)
+    crate::tooltip::tip(label, button)
         .hover_delay(Duration::from_millis(300))
-        .exit_duration(Duration::ZERO)
-        .ignore_pointer(true)
         .prefer_below(true)
-        .vertical_offset(6.0)
-        .content(move || {
-            Container::new()
-                .constraints(Constraints::new(0.0, 320.0, 0.0, f32::INFINITY))
-                .padding(EdgeInsets::symmetric(8.0, 4.0))
-                .decoration(
-                    BoxDecoration::new()
-                        .color(crate::theme::rgba(252, 252, 252, 255))
-                        .border(Border::new(1.0, crate::theme::rgba(228, 228, 231, 255)))
-                        .border_radius(BorderRadius::circular(6.0)),
-                )
-                .child(
-                    Text::new(caption.clone()).style(
-                        crate::typography::interface()
-                            .font_size(12.0)
-                            .line_height_absolute(16.0)
-                            .color(crate::theme::rgba(24, 24, 27, 255)),
-                    ),
-                )
-                .into()
-        })
-        .position_delegate(|g| {
-            let min = 5.0_f32;
-            let max_y = (g.overlay_size.height - g.tooltip_size.height - min).max(min);
-            let below = g.target.y + g.target_size.height * 0.5 + 6.0;
-            let above = g.target.y - g.target_size.height * 0.5 - 6.0 - g.tooltip_size.height;
-            let y = if below <= max_y { below } else { above }.clamp(min, max_y);
-            let max_x = (g.overlay_size.width - g.tooltip_size.width - min).max(min);
-            Offset::new(
-                (g.target.x - g.tooltip_size.width * 0.5).clamp(min, max_x),
-                y,
-            )
-        })
         .into()
 }
 
@@ -1942,25 +1908,58 @@ fn is_paste_shortcut(event: &KeyboardEvent, mac: bool) -> bool {
     }
 }
 
+/// What a key that writes a character sends, as Ghostty's legacy encoding
+/// does: Ctrl makes a control byte and Alt puts Escape in front.
 fn encode_character(key: &KeyboardKey, modifiers: Modifiers) -> Option<Vec<u8>> {
-    if modifiers.meta() || modifiers.alt() {
+    let KeyboardKey::Character(text) = key else {
+        return None;
+    };
+    // Option writes characters of its own on a Mac.
+    if modifiers.meta() || (modifiers.alt() && cfg!(target_os = "macos")) {
         return None;
     }
-    if modifiers.ctrl() {
-        let KeyboardKey::Character(s) = key else {
-            return None;
+    let mut bytes = if modifiers.ctrl() {
+        vec![match text.as_bytes() {
+            [letter] if letter.is_ascii_alphabetic() => letter.to_ascii_uppercase() & 0x1f,
+            [b' ' | b'@'] => 0,
+            [b'['] => 27,
+            [b'\\'] => 28,
+            [b']'] => 29,
+            [b'^' | b'~'] => 30,
+            [b'_' | b'/'] => 31,
+            [b'?'] => 127,
+            // Ctrl with a digit belongs to Butler's own shortcuts.
+            _ => return None,
+        }]
+    } else if !text.is_empty() && !text.chars().any(char::is_control) {
+        text.as_bytes().to_vec()
+    } else {
+        return None;
+    };
+    if modifiers.alt() {
+        bytes.insert(0, 27);
+    }
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn keys_that_write_reach_the_shell_with_their_modifiers() {
+        let sent = |text: &str, modifiers| {
+            encode_character(&KeyboardKey::Character(text.into()), modifiers)
         };
-        let b = s.as_bytes();
-        if b.len() == 1 && b[0].is_ascii_alphabetic() {
-            return Some(vec![b[0].to_ascii_uppercase() & 0x1f]);
-        }
-        return None;
-    }
-    match key {
-        KeyboardKey::Character(s) if !s.is_empty() && !s.chars().any(char::is_control) => {
-            Some(s.as_bytes().to_vec())
-        }
-        _ => None,
+        assert_eq!(sent(" ", Modifiers::empty()), Some(b" ".to_vec()));
+        assert_eq!(sent("é", Modifiers::SHIFT), Some("é".into()));
+        assert_eq!(sent("c", Modifiers::CONTROL), Some(vec![3]));
+        assert_eq!(sent(" ", Modifiers::CONTROL), Some(vec![0]));
+        assert_eq!(sent("]", Modifiers::CONTROL), Some(vec![29]));
+        assert_eq!(sent("1", Modifiers::CONTROL), None);
+        assert_eq!(sent("k", Modifiers::META), None);
+        let alt = (!cfg!(target_os = "macos")).then(|| b"\x1bb".to_vec());
+        assert_eq!(sent("b", Modifiers::ALT), alt);
     }
 }
 

@@ -4,21 +4,22 @@
 use crate::{
     code_colors::{self, Language},
     empty_workspace::{ink_color, muted_color, rule_color},
-    file_markdown_view::{css_text, markdown_ink_color},
+    file_markdown_view::{css_text, file_chip, markdown_ink_color},
     thread_details::ClipboardWriter,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::{
     chat_markdown::{Alert, Align as ColumnAlign, Block, ListItem, Span, parse},
-    file_markdown_links::{FileReference, LocalTarget, inline_code_candidate},
+    file_markdown_links::{FileReference, LocalTarget, inline_code_candidate, parent_suffixes},
 };
 use incular::{
     prelude::*,
-    text::{TextSpanGesture, TextSpanGestureKind},
+    text::{InlineSpan, TextSpanGesture, TextSpanGestureKind, WidgetSpan, WidgetSpanAlignment},
+    widgets::ExcludeSemantics,
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
@@ -98,12 +99,22 @@ pub struct Page<'a> {
 pub struct FileLinks {
     pub root: PathBuf,
     pub open: Rc<dyn Fn(PathBuf, Option<usize>)>,
+    /// Filled in for each reply: what tells files of one name apart.
+    pub folders: Rc<HashMap<String, String>>,
+}
+
+/// A file of this project that a reply names.
+#[derive(Debug, PartialEq)]
+struct Named {
+    /// Words of the reply's own, which stand before the chip.
+    words: Option<String>,
+    label: String,
+    name: String,
+    target: LocalTarget,
 }
 
 impl FileLinks {
-    /// The words shown for a file of this project and where it is. The path
-    /// is checked again when it is opened.
-    fn target(&self, span: &Span) -> Option<(String, LocalTarget)> {
+    fn reference(&self, span: &Span) -> Option<FileReference> {
         let written = match &span.link {
             Some(link) => link.strip_prefix("file://").unwrap_or(link).to_owned(),
             None if span.style.code => inline_code_candidate(&span.text)?,
@@ -114,21 +125,66 @@ impl FileLinks {
             .ok()
             .and_then(Path::to_str)
             .map(|path| format!("./{path}"));
-        let reference = FileReference::parse(inside.as_deref().unwrap_or(&written))?;
+        FileReference::parse(inside.as_deref().unwrap_or(&written))
+    }
+
+    fn full_path(&self, target: &LocalTarget) -> String {
+        let path = self.root.join(&target.path);
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// The path is checked again when the file is opened.
+    fn target(&self, span: &Span) -> Option<Named> {
+        let reference = self.reference(span)?;
         let target = reference.resolve_in(Path::new(""))?;
-        let label = if span.link.is_none() || reference.label_names_file(&span.text) {
-            reference.chip_label()
-        } else {
-            span.text.clone()
-        };
-        Some((label, target))
+        let folders = self.folders.get(&self.full_path(&target));
+        Some(Named {
+            words: (span.link.is_some() && !reference.label_names_file(&span.text))
+                .then(|| span.text.clone()),
+            label: reference.label_beside(folders.map(String::as_str)),
+            name: reference.basename().to_owned(),
+            target,
+        })
+    }
+
+    /// Ready for a reply with these blocks.
+    fn for_reply(&self, blocks: &[Block]) -> Self {
+        let mut paths = BTreeSet::new();
+        spans(blocks, &mut |span| {
+            if let Some(target) = self
+                .reference(span)
+                .and_then(|file| file.resolve_in(Path::new("")))
+            {
+                paths.insert(self.full_path(&target));
+            }
+        });
+        Self {
+            folders: Rc::new(parent_suffixes(&paths)),
+            ..self.clone()
+        }
     }
 }
 
-thread_local! {
-    // A span's tap handler has to be Send, which the window's state is not
-    // (INCULAR-GAPS.md, IG-025). One chat is on screen, so one slot is enough.
-    static OPEN_FILE: RefCell<Option<Rc<dyn Fn(PathBuf, Option<usize>)>>> = const { RefCell::new(None) };
+fn spans(blocks: &[Block], visit: &mut impl FnMut(&Span)) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(line) | Block::Heading { spans: line, .. } => {
+                line.iter().for_each(&mut *visit);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    spans(&item.blocks, visit);
+                }
+            }
+            Block::Quote { blocks, .. } => spans(blocks, visit),
+            Block::Table { header, rows, .. } => header
+                .iter()
+                .chain(rows.iter().flatten())
+                .flatten()
+                .for_each(&mut *visit),
+            Block::Code { .. } | Block::Rule => {}
+        }
+    }
 }
 
 /// `live` text changes with every delta, so it is not worth remembering.
@@ -142,10 +198,14 @@ pub fn view(source: &str, live: bool, page: &Page<'_>) -> Widget {
             || Rc::new(parse(source)),
         )
     };
-    if let Some(files) = page.files {
-        OPEN_FILE.set(Some(files.open.clone()));
-    }
-    flow(&blocks, page)
+    let files = page.files.map(|files| files.for_reply(&blocks));
+    flow(
+        &blocks,
+        &Page {
+            files: files.as_ref(),
+            ..*page
+        },
+    )
 }
 
 /// CSS margins collapse: the gap is the larger of the two neighbours'.
@@ -223,17 +283,28 @@ fn inline(spans: &[Span], base: TextStyle, files: Option<&FileLinks>) -> Widget 
         return Text::new(&only.text).style(base).into();
     }
     let size = base.size;
-    let children = spans.iter().map(|span| {
-        if let Some((label, target)) = files.and_then(|files| files.target(span)) {
-            return TextSpan::new(label)
-                .style(TextStyle::new().color(link_color()))
-                .mouse_cursor(MouseCursor::Click)
-                .recognizer(TextSpanGesture::new(TextSpanGestureKind::Tap, move || {
-                    let open = OPEN_FILE.with_borrow(Clone::clone);
-                    if let Some(open) = open {
-                        open(target.path.clone(), target.line);
-                    }
-                }));
+    let mut chips = Vec::new();
+    let mut children: Vec<InlineSpan> = Vec::new();
+    for span in spans {
+        if let Some((files, named)) = files.and_then(|files| Some((files, files.target(span)?))) {
+            if let Some(words) = named.words {
+                children.push(TextSpan::new(format!("{words} ")).into());
+            }
+            let id = chips.len() as u64 + 1;
+            children.push(
+                WidgetSpan::new(id)
+                    .alignment(WidgetSpanAlignment::Middle)
+                    .into(),
+            );
+            let (open, target) = (files.open.clone(), named.target);
+            let open: Rc<dyn Fn()> = Rc::new(move || open(target.path.clone(), target.line));
+            chips.push((
+                id,
+                file_chip(named.label, &named.name, size, Some(open), |visual| {
+                    ExcludeSemantics::new(visual).into()
+                }),
+            ));
+            continue;
         }
         let mut style = TextStyle::new();
         if span.style.strong {
@@ -257,7 +328,7 @@ fn inline(spans: &[Span], base: TextStyle, files: Option<&FileLinks>) -> Widget 
             style = style.color(link_color());
         }
         let piece = TextSpan::new(&span.text).style(style);
-        match target {
+        let piece = match target {
             Some(url) => piece
                 .mouse_cursor(MouseCursor::Click)
                 .recognizer(TextSpanGesture::new(TextSpanGestureKind::Tap, move || {
@@ -266,9 +337,17 @@ fn inline(spans: &[Span], base: TextStyle, files: Option<&FileLinks>) -> Widget 
                     }
                 })),
             None => piece,
-        }
-    });
-    crate::typography::rich(TextSpan::empty().style(base).children(children)).into()
+        };
+        children.push(piece.into());
+    }
+    if chips.is_empty() {
+        return crate::typography::rich(TextSpan::empty().style(base).children(children)).into();
+    }
+    let mut text = Text::rich(TextSpan::empty().children(children)).style(base);
+    for (id, chip) in chips {
+        text = text.inline_child(id, chip);
+    }
+    text.into()
 }
 
 /// Only web and mail addresses leave the app. A reply can contain anything,
@@ -619,6 +698,7 @@ mod tests {
         let files = FileLinks {
             root: "/work/app".into(),
             open: Rc::new(|_, _| {}),
+            folders: Rc::default(),
         };
         let target = |text: &str, code, link: Option<&str>| {
             files
@@ -630,9 +710,10 @@ mod tests {
                     },
                     link: link.map(Into::into),
                 })
-                .map(|(label, target)| (label, target.path, target.line))
+                .map(|file| (file.words, file.label, file.target.path, file.target.line))
         };
-        let main = |label: &str, line| Some((label.to_owned(), "src/main.rs".into(), line));
+        let main =
+            |label: &str, line| Some((None, label.to_owned(), PathBuf::from("src/main.rs"), line));
         assert_eq!(target("src/main.rs", true, None), main("main.rs", None));
         assert_eq!(
             target("src/main.rs:7", true, None),
@@ -644,7 +725,12 @@ mod tests {
         );
         assert_eq!(
             target("the entry point", false, Some("/work/app/src/main.rs#L3")),
-            main("the entry point", Some(3))
+            Some((
+                Some("the entry point".into()),
+                "main.rs · L3".into(),
+                "src/main.rs".into(),
+                Some(3)
+            ))
         );
         for (text, code, link) in [
             ("src/main.rs", false, None),
@@ -655,6 +741,26 @@ mod tests {
         ] {
             assert_eq!(target(text, code, link), None, "{text}");
         }
+    }
+
+    #[test]
+    fn files_of_one_name_show_the_folders_that_differ() {
+        let files = FileLinks {
+            root: "/work/app".into(),
+            open: Rc::new(|_, _| {}),
+            folders: Rc::default(),
+        };
+        let blocks =
+            parse("| `src/queue.rs` | `src/lib.rs` |\n|--|--|\n| `tests/queue.rs:4` | b |");
+        let files = files.for_reply(&blocks);
+        let mut labels = Vec::new();
+        spans(&blocks, &mut |span| {
+            labels.extend(files.target(span).map(|file| file.label));
+        });
+        assert_eq!(
+            labels,
+            ["queue.rs · app/src", "lib.rs", "queue.rs · app/tests · L4"]
+        );
     }
 
     #[test]

@@ -541,7 +541,7 @@ impl Control {
             "Maximize panel"
         };
         let action = self.clone();
-        RawTooltip::new(
+        crate::tooltip::tip(
             name,
             Button::with_child(name, glyph(maximized))
                 .on_click(move || action.toggle())

@@ -1341,18 +1341,38 @@ fn inline_text(runs: &[InlineRun], base: TextStyle, links: &LinkContext) -> Widg
 }
 
 fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext) -> Widget {
-    let label = link.target.chip_label();
     let target = if link.from_workspace_root {
         link.target.resolve_in(std::path::Path::new(""))
     } else {
         link.target.resolve(&context.markdown_file)
     };
+    let activate = target.map(|target| {
+        let open = context.open.clone();
+        Rc::new(move || open(target.clone())) as Rc<dyn Fn()>
+    });
+    let row = |visual| {
+        SelectionContainer::disabled(incular::widgets::ExcludeSemantics::new(visual)).into()
+    };
+    file_chip(
+        link.target.chip_label(),
+        link.target.basename(),
+        base.size,
+        activate,
+        row,
+    )
+}
+
+/// The icon and name of a file, colored alike. Pinned T3 MarkdownFileLink.tsx.
+pub(crate) fn file_chip(
+    label: String,
+    name: &str,
+    size: f32,
+    activate: Option<Rc<dyn Fn()>>,
+    wrap: impl FnOnce(Widget) -> Widget,
+) -> Widget {
     // The source chip is unfilled, uses a 1em file icon and 0.2em spacing.
-    let size = base.size;
-    let (icon, ink) = crate::settings_icons::markdown_file_chip_artwork(
-        std::path::Path::new(link.target.basename()),
-        size,
-    );
+    let (icon, ink) =
+        crate::settings_icons::markdown_file_chip_artwork(std::path::Path::new(name), size);
     let hovered = Signal::new(false);
     let paint_hover = hovered.clone();
     let caption_label = label.clone();
@@ -1392,22 +1412,18 @@ fn file_link_chip(link: &InlineFileLink, base: &TextStyle, context: &LinkContext
     let row = Row::new([
         icon,
         SizedBox::new().width(size * 0.2).into(),
-        caption.into(),
+        Flexible::new(caption).into(),
     ])
     .main_axis_size(MainAxisSize::Min)
     .cross_axis_alignment(CrossAxisAlignment::Center);
-    let visual = SelectionContainer::disabled(incular::widgets::ExcludeSemantics::new(row));
-    let Some(target) = target else {
+    let visual = wrap(row.into());
+    let Some(activate) = activate else {
         return incular::widgets::Semantics::new(visual)
             .container(true)
             .role(SemanticRole::Link)
             .label(label)
             .enabled(false)
             .into();
-    };
-    let activate: Rc<dyn Fn()> = {
-        let open = context.open.clone();
-        Rc::new(move || open(target.clone()))
     };
     let focus = FocusNode::new();
     let tapped = activate.clone();

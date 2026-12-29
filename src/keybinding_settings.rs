@@ -8,11 +8,7 @@ use butler::{
     keybinding_rows::{self, Row as BindingRow, Source},
     keybindings::{RowData, Rule, catalog as default_rows, command_options, defaults, merge},
 };
-use incular::{
-    prelude::*,
-    runtime::Memo,
-    widgets::{RawTooltip, StackFit},
-};
+use incular::{prelude::*, runtime::Memo, widgets::StackFit};
 use std::{collections::HashSet, rc::Rc};
 
 #[path = "reference_keybindings_icon.rs"]
@@ -537,7 +533,7 @@ fn action_buttons(
                 .enabled(enable_add)
                 .on_click(add_keybinding),
         ),
-        RawTooltip::new(
+        crate::tooltip::tip(
             "Open keybindings.json",
             Button::with_child("Open keybindings.json", artwork::file_json(ink_color()))
                 .style(

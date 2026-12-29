@@ -14,7 +14,7 @@ use butler::{
 use incular::{
     gestures::KeyEventResult,
     prelude::*,
-    widgets::{Listener, MenuController, MouseRegion, RawMenuAnchor, RawTooltip, StackFit},
+    widgets::{Listener, MenuController, MouseRegion, RawMenuAnchor, StackFit},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -702,7 +702,7 @@ impl Editor {
                     )),
             )
             .accessibility_label(warning.clone());
-            controls.push(RawTooltip::new(
+            controls.push(crate::tooltip::tip(
                 format!("{warning} The most recent matching binding wins when both conditions can apply."),
                 trigger,
             ).prefer_below(false).into());

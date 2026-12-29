@@ -5,11 +5,7 @@ use crate::{
     typography,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use incular::{
-    gestures::GestureCallbacks,
-    prelude::*,
-    widgets::{RawTooltip, RawTooltipTriggerMode, internal::ExplicitSemantics},
-};
+use incular::{gestures::GestureCallbacks, prelude::*, widgets::internal::ExplicitSemantics};
 use std::{cell::Cell, rc::Rc};
 
 fn ink_color() -> Color {
@@ -386,7 +382,7 @@ fn search_action(search: LicenseSearch, open: bool, compact: bool, count: &str) 
     children.push(if open {
         search_field(search, compact, height)
     } else {
-        RawTooltip::new(
+        crate::tooltip::tip(
             "Search licenses",
             Button::with_child(SEARCH_LABEL, icon("search", 12.0, muted_color()))
                 .style(
@@ -399,8 +395,6 @@ fn search_action(search: LicenseSearch, open: bool, compact: bool, count: &str) 
                 )
                 .on_click(move || search.set_open(true)),
         )
-        .trigger_mode(RawTooltipTriggerMode::Manual)
-        .enable_tap_to_dismiss(false)
         .prefer_below(false)
         .into()
     });

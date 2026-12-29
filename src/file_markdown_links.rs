@@ -1,6 +1,7 @@
 //! Workspace-relative Markdown file targets. The click handler still opens the
 //! result with the workspace's descriptor-anchored file reader.
 use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsString,
     path::{Component, Path, PathBuf},
 };
@@ -337,6 +338,47 @@ pub fn inline_code_candidate(raw: &str) -> Option<String> {
     Some(normalized)
 }
 
+/// The folders to show with each file whose name another file shares. Pinned
+/// T3 fileLinks.ts, `buildFileLinkParentSuffixByPath`.
+pub fn parent_suffixes(paths: &BTreeSet<String>) -> HashMap<String, String> {
+    let parents = |path: &str| -> Vec<String> {
+        let mut parts: Vec<_> = path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        parts.pop();
+        parts
+    };
+    let last = |parts: &[String], depth: usize| parts[parts.len() - depth..].join("/");
+    let mut named: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for path in paths {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        named.entry(name).or_default().push(path);
+    }
+    let mut found = HashMap::new();
+    for group in named.into_values().filter(|group| group.len() > 1) {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for path in &group {
+            let parts = parents(path);
+            for depth in 1..=parts.len() {
+                *counts.entry(last(&parts, depth)).or_default() += 1;
+            }
+        }
+        for path in group {
+            let parts = parents(path);
+            if parts.is_empty() {
+                continue;
+            }
+            let own = (1..=parts.len())
+                .find(|depth| counts[&last(&parts, *depth)] == 1)
+                .unwrap_or(parts.len());
+            found.insert(path.clone(), last(&parts, own.max(2).min(parts.len())));
+        }
+    }
+    found
+}
+
 impl FileReference {
     pub fn parse(href: &str) -> Option<Self> {
         if href.is_empty() || href.len() > 4096 || href.trim() != href || href.contains('?') {
@@ -383,12 +425,20 @@ impl FileReference {
     }
 
     pub fn chip_label(&self) -> String {
-        let name = self.basename();
+        self.label_beside(None)
+    }
+
+    /// With the folders that tell it from another file of the same name.
+    pub fn label_beside(&self, folders: Option<&str>) -> String {
+        let name = match folders {
+            Some(folders) => format!("{} · {folders}", self.basename()),
+            None => self.basename().to_owned(),
+        };
         match (self.line, self.end_line, self.column) {
             (Some(line), Some(end), _) => format!("{name} · L{line}–{end}"),
             (Some(line), _, Some(column)) => format!("{name} · L{line}:C{column}"),
             (Some(line), _, _) => format!("{name} · L{line}"),
-            _ => name.to_owned(),
+            _ => name,
         }
     }
 

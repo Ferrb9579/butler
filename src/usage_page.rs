@@ -885,7 +885,7 @@ fn chart(buckets: &[Bucket], cost: bool, width: f32) -> Widget {
             figure(claude + codex, cost),
             if cost { "" } else { " tokens" }
         );
-        Widget::from(RawTooltip::new(
+        Widget::from(crate::tooltip::tip(
             &label,
             SizedBox::new().width(step).height(CHART).child(
                 Column::new([bar(codex, Provider::Codex), bar(claude, Provider::Claude)])

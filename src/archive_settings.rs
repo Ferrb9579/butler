@@ -19,7 +19,7 @@ use incular::{
     runtime::BuildContext,
     widgets::{
         BackdropFilter, BlockSemantics, DecoratedBox, DecorationPosition, GestureDetector,
-        HitTestBehavior, MenuController, RawMenuAnchor, RawTooltip, StackFit, TapRegion,
+        HitTestBehavior, MenuController, RawMenuAnchor, StackFit, TapRegion,
     },
 };
 use std::{
@@ -756,8 +756,8 @@ impl Archive {
                             compact,
                         );
                         let controls = Row::new([
-                            Widget::from(RawTooltip::new("Unarchive", restore)),
-                            RawTooltip::new("Delete", delete).into(),
+                            Widget::from(crate::tooltip::tip("Unarchive", restore)),
+                            crate::tooltip::tip("Delete", delete).into(),
                         ])
                         .spacing(8.0)
                         .main_axis_size(MainAxisSize::Min);

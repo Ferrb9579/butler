@@ -81,6 +81,7 @@ mod thread_list;
 mod thread_rows;
 mod thread_settings;
 mod thread_title;
+mod tooltip;
 mod trail;
 mod typography;
 mod ui;
@@ -888,6 +889,7 @@ fn application_with_services(
                                     open: Rc::new(move |path, line| {
                                         files.open_path(root.clone(), Some(thread), path, line);
                                     }),
+                                    folders: Rc::default(),
                                 }
                             });
                     agent_composer::Pane {
@@ -7419,18 +7421,12 @@ mod ui_tests {
             sim.click("Close thread find").unwrap();
         });
         assert_eq!(geometry(&mut app, 1000.0), Some(Offset::new(708.0, 48.0)));
-        // Flutter-compatible raw tooltips get the first Escape when visible.
-        // Confirm that this closes only the tooltip, then dismiss the popover.
-        assert!(
-            app.transient_surfaces(window)
-                .iter()
-                .any(|surface| { surface.role == incular::widgets::TransientRole::Tooltip })
-        );
+        // With no hint in the way, Escape reaches the card.
         interact(&mut app, |sim| {
-            sim.focus(thread_details::TOGGLE).unwrap();
-            sim.press(Code::Escape).unwrap();
+            sim.move_mouse_to(Offset::new(500.0, 500.0)).unwrap();
         });
-        assert_eq!(geometry(&mut app, 1000.0), Some(Offset::new(708.0, 48.0)));
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        interact(&mut app, |sim| sim.focus(thread_details::TOGGLE).unwrap());
         assert!(
             !app.transient_surfaces(window)
                 .iter()

@@ -1922,12 +1922,9 @@ impl Pane {
             left.push(
                 Row::new([
                     Widget::from(
-                        incular::widgets::RawTooltip::new(
-                            format!("{} → {shown}", refs.head),
-                            label,
-                        )
-                        .prefer_below(false)
-                        .vertical_offset(4.0),
+                        crate::tooltip::tip(format!("{} → {shown}", refs.head), label)
+                            .prefer_below(false)
+                            .vertical_offset(4.0),
                     ),
                     self.base_menu.view(
                         &refs,
@@ -2130,9 +2127,8 @@ impl Pane {
                     }),
             );
             controls.push(
-                incular::widgets::RawTooltip::new(label, filter)
+                crate::tooltip::tip(label, filter)
                     .prefer_below(false)
-                    .vertical_offset(4.0)
                     .exclude_from_semantics(true)
                     .into(),
             );
