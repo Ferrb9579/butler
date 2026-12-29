@@ -30,6 +30,7 @@ struct Actions {
     find_thread: Option<Action>,
     review_find: Option<Rc<dyn Fn(Code, bool) -> bool>>,
     modal_dismiss: Option<Rc<dyn Fn() -> bool>>,
+    settings_close: Option<Rc<dyn Fn()>>,
     thread_details: Option<Action>,
     diff_toggle: Option<Rc<dyn Fn() -> bool>>,
     right_panel_close: Option<Rc<dyn Fn() -> bool>>,
@@ -127,6 +128,7 @@ pub struct ShellKeys {
     installed: Rc<Cell<bool>>,
     subscription: Rc<RefCell<Option<incular::core::HardwareKeySubscription>>>,
     terminal_subscription: Rc<RefCell<Option<FocusKeySubscription>>>,
+    settings_subscription: Rc<RefCell<Option<FocusKeySubscription>>>,
     local_keys: LocalKeybindings,
 }
 
@@ -137,6 +139,7 @@ impl ShellKeys {
             installed: Rc::default(),
             subscription: Rc::default(),
             terminal_subscription: Rc::default(),
+            settings_subscription: Rc::default(),
             local_keys,
         }
     }
@@ -150,6 +153,7 @@ impl ShellKeys {
         let local_keys = self.local_keys.clone();
         let allowed = Rc::new(allowed);
         let terminal_slot = self.terminal_subscription.clone();
+        let settings_slot = self.settings_subscription.clone();
         cx.spawn_into(async {}, move |result, runtime| {
             if result.is_err() {
                 return;
@@ -254,6 +258,24 @@ impl ShellKeys {
                     KeyEventResult::Handled
                 });
                 *terminal_slot.borrow_mut() = Some(terminal_listener);
+            }
+            {
+                let actions = actions.clone();
+                let settings = runtime.add_late_focus_key_handler(move |event| {
+                    let plain = event.code == Code::Escape
+                        && event.state.is_down()
+                        && !event.is_composing
+                        && !event.repeat;
+                    let close = actions.borrow().settings_close.clone();
+                    match close.filter(|_| plain) {
+                        Some(close) => {
+                            close();
+                            KeyEventResult::Handled
+                        }
+                        None => KeyEventResult::Ignored,
+                    }
+                });
+                *settings_slot.borrow_mut() = Some(settings);
             }
             let listener = runtime.add_hardware_key_handler(move |event| {
                 let modifiers = event.modifiers;
@@ -490,6 +512,12 @@ impl ShellKeys {
 
     pub fn set_settings(&self, action: impl Fn() + 'static) {
         self.actions.borrow_mut().settings = Some(Rc::new(action));
+    }
+
+    /// Escape does this once nothing on the settings pages wanted it.
+    pub fn set_settings_close(&self, close: Option<impl Fn() + 'static>) {
+        self.actions.borrow_mut().settings_close =
+            close.map(|close| Rc::new(close) as Rc<dyn Fn()>);
     }
 
     pub fn set_modal_dismiss(&self, callback: impl Fn() -> bool + 'static) {

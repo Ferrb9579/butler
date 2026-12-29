@@ -15,7 +15,10 @@ use incular::{
         internal::{ActionSurface, ExplicitSemantics},
     },
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 // 8-bit sRGB conversions of the light OKLCH tokens in the pinned release CSS.
 #[path = "keybinding_settings.rs"]
@@ -247,7 +250,7 @@ impl Names {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
+pub enum Section {
     General,
     Appearance,
     Chat,
@@ -265,7 +268,7 @@ enum Section {
 }
 
 impl Section {
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
@@ -307,6 +310,10 @@ pub struct Navigation {
     preferences: crate::preferences::Preferences,
     section: Signal<Section>,
     expanded: Signal<Option<usize>>,
+    search: crate::settings_search::Search,
+    /// Has the keys while nothing in Settings asks for them.
+    keys: FocusNode,
+    shown: Rc<Cell<bool>>,
     sidebar_scroll: ScrollController,
     /// Kept here, or each change on a page would send it back to its top.
     page_scroll: ScrollController,
@@ -340,6 +347,9 @@ impl Navigation {
             terminal_close,
             section: Signal::new(Section::Providers),
             expanded: Signal::new(None),
+            search: crate::settings_search::Search::new(),
+            keys: FocusNode::new(),
+            shown: Rc::default(),
             sidebar_scroll: ScrollController::default(),
             page_scroll: ScrollController::default(),
             card_scroll: ScrollController::default(),
@@ -376,6 +386,20 @@ impl Navigation {
         visible: bool,
         archive_restored: impl Fn(uuid::Uuid, &butler::threads::Workspace) + Clone + 'static,
     ) {
+        if self.shown.replace(visible) != visible {
+            if visible {
+                // Once it is on the screen it takes the keys from the page
+                // behind it.
+                let keys = self.keys.clone();
+                cx.spawn_into(async {}, move |_, _| {
+                    if !keys.has_focus() {
+                        keys.request_focus();
+                    }
+                });
+            } else {
+                self.search.clear();
+            }
+        }
         // Explicit Archive actions still settle if Settings is closed.
         self.archive.poll_mutations(cx, archive_restored);
         self.keybindings.poll(cx);
@@ -434,6 +458,7 @@ pub fn overlay(
     let device = device.to_owned();
     let archive = navigation.archive.clone();
     let projects = navigation.projects.clone();
+    let (find, keys) = (navigation.search.focus.clone(), navigation.keys.clone());
     let modal = LayoutBuilder::new(move |_, constraints| {
         let width = constraints.max_width();
         let height = constraints.max_height();
@@ -589,11 +614,45 @@ pub fn overlay(
         .fit(StackFit::Expand)
         .into()
     });
-    projects.confirmation_overlay(archive.confirmation_overlay(modal.into()))
+    let modal = projects.confirmation_overlay(archive.confirmation_overlay(modal.into()));
+    Focus::new(modal)
+        .node(keys)
+        .include_semantics(false)
+        .skip_traversal(true)
+        .on_key_event(move |node, event| {
+            if !event.state.is_down() || event.is_composing {
+                return KeyEventResult::Ignored;
+            }
+            if event.code == Code::Slash && node.has_primary_focus() {
+                find.request_focus();
+                return KeyEventResult::Handled;
+            }
+            KeyEventResult::Ignored
+        })
+        .into()
 }
 
 fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
-    let mut rows = vec![nav("Search", false, compact), space(8.0)];
+    let query = navigation.search.query();
+    let mut rows = vec![
+        if compact {
+            nav("Search", false, true)
+        } else {
+            search_row(&navigation)
+        },
+        space(8.0),
+    ];
+    if !compact && !query.is_empty() {
+        rows.extend(search_results(&query, &navigation));
+        return Container::new()
+            .padding(EdgeInsets::symmetric(8.0, 8.0))
+            .child(
+                Column::new(rows)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            )
+            .into();
+    }
     for (heading, section) in [
         (
             "",
@@ -713,6 +772,122 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
         .into()
 }
 
+fn search_row(navigation: &Navigation) -> Widget {
+    let open = navigation.clone();
+    let field = navigation
+        .search
+        .field(move |section| open.navigate(section));
+    let end = if navigation.search.query().is_empty() {
+        Container::new()
+            .width(20.0)
+            .height(20.0)
+            .alignment(Alignment::CENTER)
+            .decoration(
+                BoxDecoration::new()
+                    .color(crate::theme::rgba(24, 24, 27, 18))
+                    .border_radius(BorderRadius::all(Radius::circular(4.0))),
+            )
+            .child(styled("/", 12.0, 16.0, FontWeight::W400, muted_color()))
+            .into()
+    } else {
+        let search = navigation.search.clone();
+        ActionSurface::with_child(icon("x", 12.0, muted_color()))
+            .label("Clear settings search")
+            .size(Size::new(20.0, 20.0))
+            .on_press(move || {
+                search.clear();
+                search.focus.request_focus();
+            })
+            .into()
+    };
+    Container::new()
+        .height(32.0)
+        .padding(EdgeInsets::symmetric(8.0, 0.0))
+        .child(
+            Row::new([
+                icon("Search", 16.0, sidebar_icon_color()),
+                Expanded::new(field).into(),
+                end,
+            ])
+            .spacing(8.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        )
+        .into()
+}
+
+fn search_results(query: &str, navigation: &Navigation) -> Vec<Widget> {
+    let found = crate::settings_search::matches(query);
+    if found.is_empty() {
+        return vec![
+            Container::new()
+                .padding(EdgeInsets::symmetric(8.0, 24.0))
+                .alignment(Alignment::CENTER)
+                .child(styled(
+                    "No settings found",
+                    12.0,
+                    16.0,
+                    FontWeight::W400,
+                    sidebar_muted_color(),
+                ))
+                .into(),
+        ];
+    }
+    let chosen = navigation.search.chosen();
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(index, (title, section))| {
+            let open = navigation.clone();
+            let line = |text: &str, size: f32, color| -> Widget {
+                Text::new(text)
+                    .style(
+                        typography::interface()
+                            .font_size(size)
+                            .line_height_absolute(size + 6.0)
+                            .color(color),
+                    )
+                    .max_lines(Some(1))
+                    .overflow(TextOverflow::Ellipsis)
+                    .into()
+            };
+            let words = Column::new([
+                line(title, 14.0, ink_color()),
+                line(section.title(), 11.0, sidebar_muted_color()),
+            ])
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Start);
+            let row = Container::new()
+                .padding(EdgeInsets::symmetric(10.0, 4.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .color(if index == chosen {
+                            white_color()
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .border_radius(BorderRadius::all(Radius::circular(8.0))),
+                )
+                .child(
+                    Row::new([
+                        icon(section.title(), 16.0, sidebar_icon_color()),
+                        Expanded::new(words).into(),
+                    ])
+                    .spacing(8.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                );
+            ActionSurface::with_child(row)
+                .label(format!("{title}, {}", section.title()))
+                .size(Size::new(0.0, 45.0))
+                .mouse_cursor(incular::widgets::MouseCursor::Click)
+                .on_press(move || {
+                    open.search.clear();
+                    open.navigate(section);
+                })
+                .into()
+        })
+        .collect()
+}
+
 fn nav(text: &str, selected: bool, compact: bool) -> Widget {
     let search = text == "Search";
     let mut items = vec![icon(
@@ -741,19 +916,6 @@ fn nav(text: &str, selected: bool, compact: bool) -> Widget {
             .max_lines(Some(1))
             .overflow(TextOverflow::Ellipsis);
         items.push(Expanded::new(words).into());
-        if search {
-            items.extend([Container::new()
-                .width(20.0)
-                .height(20.0)
-                .alignment(Alignment::CENTER)
-                .decoration(
-                    BoxDecoration::new()
-                        .color(crate::theme::rgba(24, 24, 27, 18))
-                        .border_radius(BorderRadius::all(Radius::circular(4.0))),
-                )
-                .child(styled("/", 12.0, 16.0, FontWeight::W400, muted_color()))
-                .into()]);
-        }
     }
     Container::new()
         .height(32.0)

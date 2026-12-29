@@ -1648,6 +1648,7 @@ mod tests {
                     .focus("Edit shortcut for Sidebar: Toggle: Ctrl+F9")
                     .unwrap();
                 assert!(simulation.focus("Command Palette: Toggle").is_err());
+                simulation.focus("Search keybindings").unwrap();
                 simulation.press(Code::Escape).unwrap();
                 simulation.type_into("Search keybindings", "f12").unwrap();
                 simulation.focus("Right Panel: Toggle Maximized").unwrap();

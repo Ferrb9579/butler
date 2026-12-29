@@ -64,6 +64,7 @@ mod saved_view_menu;
 mod schedule_settings;
 mod server_list;
 mod settings_icons;
+mod settings_search;
 mod shell_keys;
 mod sidebar_search;
 mod stash_drawer;
@@ -179,7 +180,8 @@ fn application_with_services(
 ) -> Result<Application, Box<dyn std::error::Error>> {
     typography::register();
     let settings_open = Signal::new(false);
-    let settings_provider = Signal::new(2_usize);
+    let settings_provider = Signal::new(0_usize);
+    let settings_guided = Rc::new(Cell::new(false));
     #[cfg(test)]
     let fixture_enabled = Signal::new(false);
     #[cfg(test)]
@@ -2213,9 +2215,25 @@ fn application_with_services(
                     },
                     choose_new.clone(),
                     start_here.clone(),
-                    move || {
-                        settings_navigation.open_providers();
-                        settings_open.set(true);
+                    {
+                        let (route, open) = (settings_navigation.clone(), settings_open.clone());
+                        move || {
+                            route.open_providers();
+                            open.set(true);
+                        }
+                    },
+                    {
+                        let (names, provider) = (provider_names.clone(), settings_provider.clone());
+                        let guided = settings_guided.clone();
+                        move || {
+                            // With no agent to talk to, start at one to turn on.
+                            if !guided.replace(true) {
+                                let off = names.enabled().iter().position(|on| !on);
+                                provider.set(off.unwrap_or(0));
+                            }
+                            settings_navigation.open_providers();
+                            settings_open.set(true);
+                        }
                     },
                     visits,
                     page,
@@ -3069,7 +3087,16 @@ fn application_with_services(
             preferences.poll(cx);
             settings_navigation.poll(cx, show_settings, refresh_archived_history);
             if show_settings {
-                let settings_open = settings_open.clone();
+                let close = {
+                    let (settings_open, chat) = (settings_open.clone(), chat.clone());
+                    move || {
+                        settings_open.set(false);
+                        // An agent may have been installed meanwhile.
+                        chat.programs().forget();
+                        chat.refresh_providers();
+                    }
+                };
+                shell_keys.set_settings_close(Some(close.clone()));
                 chat.programs().check(cx);
                 provider_settings::overlay(
                     desktop,
@@ -3079,19 +3106,12 @@ fn application_with_services(
                     provider_names.clone(),
                     chat.programs().clone(),
                     project_base.clone(),
-                    {
-                        let chat = chat.clone();
-                        move || {
-                            settings_open.set(false);
-                            // An agent may have been installed meanwhile.
-                            chat.programs().forget();
-                            chat.refresh_providers();
-                        }
-                    },
+                    close,
                     #[cfg(test)]
                     fixture_enabled.clone(),
                 )
             } else {
+                shell_keys.set_settings_close(None::<fn()>);
                 desktop
             }
         };
@@ -13984,6 +14004,43 @@ mod ui_tests {
             });
             thread::sleep(Duration::from_millis(180));
         }
+    }
+
+    #[test]
+    fn settings_are_searched_and_escape_closes_them() {
+        let tmp = Fixture::new();
+        let profile = tmp.0.join("profile");
+        Profile::new(&profile).complete_onboarding().unwrap();
+        let mut app = application(Some(profile), Some(tmp.0.clone()), "Fixture".into()).unwrap();
+        interact_with_frames(&mut app, Size::new(1200.0, 800.0), move |sim| {
+            let wait_for = |name: &str| {
+                (0..100).any(|_| {
+                    thread::sleep(Duration::from_millis(10));
+                    sim.focus(name).is_ok()
+                })
+            };
+            sim.key_down(PRIMARY).unwrap();
+            sim.press_key(KeyboardKey::Character(",".into()), Code::Comma)
+                .unwrap();
+            sim.key_up(PRIMARY).unwrap();
+            assert!(wait_for("Search settings"));
+            sim.click("Search settings").unwrap();
+            sim.type_text("prefix").unwrap();
+            assert!(wait_for("Branch prefix, Worktrees"));
+            assert!(sim.focus("Scheduled tasks").is_err());
+            sim.focus("Search settings").unwrap();
+            sim.press(Code::Enter).unwrap();
+            assert!(wait_for("Worktree location"));
+            sim.click("Scheduled tasks").unwrap();
+            assert!(wait_for(
+                "A scheduled task sends its prompt to an agent. Tasks run only while Butler is open."
+            ));
+            sim.press(Code::Escape).unwrap();
+            assert!((0..100).any(|_| {
+                thread::sleep(Duration::from_millis(10));
+                sim.focus("Search settings").is_err()
+            }));
+        });
     }
 
     #[test]

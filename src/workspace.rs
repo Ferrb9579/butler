@@ -90,6 +90,7 @@ pub fn draft(
     new_thread: impl Fn() + Clone + 'static,
     start_here: impl Fn() + 'static,
     open_settings: impl Fn() + Clone + 'static,
+    choose_agent: impl Fn() + Clone + 'static,
     visits: crate::empty_workspace::Visits,
     page: Option<Widget>,
     #[cfg(test)] offline: Option<OfflineDraft>,
@@ -437,7 +438,7 @@ pub fn draft(
                             space(top),
                             composer(
                                 &title,
-                                open_settings.clone(),
+                                choose_agent.clone(),
                                 &pane,
                                 #[cfg(test)]
                                 offline.clone(),
