@@ -56,6 +56,7 @@ mod review_worktree_renames;
 pub mod schedules;
 pub mod scratch;
 pub mod settings;
+pub mod stacks;
 pub mod stash;
 pub mod terminal_grid;
 pub mod terminal_surface;

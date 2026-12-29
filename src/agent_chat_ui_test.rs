@@ -832,7 +832,8 @@ case "$*" in
 "pr view"*) cat "$here/view" ;;
 "api graphql"*reviewThreads*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"path":"src/a.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":[{"databaseId":11,"author":{"login":"ann"},"body":"Why wait here?","createdAt":"2026-12-01T00:00:00Z"}]}}]}}}}}' ;;
 "api repos/o/r/labels"*) echo bug ;;
-"api repos/o/r/stacks"*) echo '[{"number":4,"base":"main","pull_requests":[{"number":6,"title":"Ground","head":{"ref":"ground"},"merged_at":"2026-12-01T00:00:00Z"},{"number":7,"title":"Stop the queue","head":{"ref":"b7"},"state":"open"}]}]' ;;
+"api repos/o/r/pulls/7/merge-async"*) echo "$@" >> "$here/acts"; echo '{"status":"enqueued"}' ;;
+"api repos/o/r/stacks"*) echo '[{"number":4,"base":"main","pull_requests":[{"number":6,"title":"Ground","head":{"ref":"ground"},"merged_at":"2026-12-01T00:00:00Z"},{"number":7,"title":"Stop the queue","head":{"ref":"b7","sha":"abc"},"state":"open"}]}]' ;;
 "api repos/o/r/assignees"*) echo ann ;;
 "pr diff 7"*) printf 'diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@ fn run()\n-stop();\n+wait();\n' ;;
 *) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
@@ -941,6 +942,17 @@ esac
     window.wait("gh was told", |_| tools.join("acts").exists());
     window.wait("the buttons are back", |labels| !has(labels, "Working…"));
     assert_eq!(fs::read_to_string(tools.join("acts")).unwrap(), "pr merge 7 --rebase\n");
+    fs::remove_file(tools.join("acts")).unwrap();
+    window.act(|sim| sim.click("Stack 4, layer 2 of 2").unwrap());
+    window.act(|sim| sim.click("Merge stack").unwrap());
+    window.wait_for("Merge 1 pull request?");
+    window.act(|sim| sim.click("Confirm").unwrap());
+    window.wait("gh was told", |_| tools.join("acts").exists());
+    window.wait("the buttons are back", |labels| !has(labels, "Working…"));
+    assert_eq!(
+        fs::read_to_string(tools.join("acts")).unwrap(),
+        "api repos/o/r/pulls/7/merge-async --method PUT --input -\n"
+    );
     window.act(|sim| sim.click("Back to threads").unwrap());
     window.wait_for("Message New thread");
     crate::provider_programs::TEST_TOOLS.set(None);

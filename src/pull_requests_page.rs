@@ -24,8 +24,9 @@ use butler::{
     pull_request_query,
     pull_requests::{
         self, Act, Changes, Check, CheckState, Choices, Decision, Detail, Entry, Group, Listing,
-        Method, Reply, Shown, Sort, Stack, State, Summary, Thread, overall,
+        Method, Reply, Shown, Sort, State, Summary, Thread, overall,
     },
+    stacks::Stack,
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
 use std::{
@@ -462,7 +463,7 @@ impl PullRequests {
             Act::Comment(_) | Act::Approve(_) | Act::RequestChanges(_)
         );
         let noted = matches!(act, Act::Note { .. } | Act::Answer { .. });
-        let merge = matches!(act, Act::Merge(_));
+        let merge = matches!(act, Act::Merge(_) | Act::MergeStack(..));
         let page = self.clone();
         let _ = cx.spawn_blocking(
             move || {
@@ -926,7 +927,9 @@ impl PullRequests {
         )
         .on_click(crate::popover::toggle(&self.0.stack_menu));
         #[expect(clippy::cast_precision_loss, reason = "a handful of layers")]
-        let height = (size as f32).mul_add(44.0, 40.0).min(360.0);
+        let height = (size as f32).mul_add(44.0, 80.0).min(400.0);
+        let idle = !self.0.busy.get();
+        let method = self.0.method.get();
         let (page, stack, chosen) = (self.clone(), stack.clone(), chosen.clone());
         Some(crate::popover::panel(
             &self.0.stack_menu,
@@ -981,6 +984,57 @@ impl PullRequests {
                     .child(small(&format!("Stack #{}", stack.number)));
                 let mut parts = vec![Widget::from(title)];
                 parts.extend(rows);
+                let button = |label: &str, count: Option<usize>, asked: Asked| {
+                    let page = page.clone();
+                    Button::new(label)
+                        .style(plain())
+                        .enabled(idle && count.is_some())
+                        .on_click(move || {
+                            page.0.stack_menu.close();
+                            page.ask(asked.clone());
+                        })
+                        .into()
+                };
+                let several = |count: Option<usize>| match count {
+                    Some(1) => "1 pull request".to_owned(),
+                    count => format!("{} pull requests", count.unwrap_or_default()),
+                };
+                let merged = stack.mergeable(chosen.1).map(|layers| layers.len());
+                let moved = stack.rebasable().map(|layers| layers.len());
+                let acts: [Widget; 2] = [
+                    button(
+                        "Merge stack",
+                        merged,
+                        Asked {
+                            act: Act::MergeStack((*stack).clone(), method),
+                            title: format!("Merge {}?", several(merged)),
+                            consequence: format!(
+                                "{}: #{} and the unmerged ones under it go into {}. GitHub checks their rules first, and moves the rest of the stack afterwards.",
+                                method.label(),
+                                chosen.1,
+                                stack.base
+                            ),
+                        },
+                    ),
+                    button(
+                        "Rebase stack",
+                        moved,
+                        Asked {
+                            act: Act::RebaseStack((*stack).clone()),
+                            title: format!("Rebase {}?", several(moved)),
+                            consequence: format!(
+                                "Each branch moves onto the one under it, the lowest onto {}. This rewrites their history on GitHub and may start checks again. If one does not apply, those before it stay moved.",
+                                stack.base
+                            ),
+                        },
+                    ),
+                ];
+                parts.push(
+                    Container::new()
+                        .padding(EdgeInsets::from_ltrb(8.0, 6.0, 8.0, 6.0))
+                        .child(Row::new(acts).spacing(8.0))
+                        .into(),
+                );
                 SingleChildScrollView::new(
                     Container::new().padding(EdgeInsets::all(4.0)).child(
                         Column::new(parts)
