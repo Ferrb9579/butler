@@ -2,6 +2,11 @@
 //! and notifications. Reference: T3 Code v0.1.11 SettingsPanels.tsx,
 //! AppearanceSettingsPanel.tsx and settingsLayout.tsx.
 
+mod theme_panel;
+
+#[cfg(all(test, unix))]
+pub(crate) use theme_panel::TEST_STORE;
+
 use crate::{
     empty_workspace::{muted_color, rule_color},
     popover,
@@ -48,6 +53,7 @@ pub struct Preferences {
     menus: Rc<RefCell<HashMap<&'static str, MenuController>>>,
     fields: Rc<HashMap<&'static str, TextEditingController>>,
     themes: Rc<RefCell<Library>>,
+    panel: Rc<theme_panel::ThemePanel>,
 }
 
 impl Preferences {
@@ -99,6 +105,7 @@ impl Preferences {
         let themes = Library::open(profile.as_ref().map(Profile::directory));
         Self {
             themes: Rc::new(RefCell::new(themes)),
+            panel: Rc::new(theme_panel::ThemePanel::new()),
             profile,
             current: Signal::new(Rc::new(current)),
             error: Signal::new(error),
@@ -195,6 +202,7 @@ impl Preferences {
             &settings.light_theme
         };
         crate::theme::set_dark(dark);
+        self.panel.painted(dark);
         crate::theme::set_colors(self.themes.borrow().colors(theme, dark));
         crate::theme::set_contrast(settings.contrast);
         typography::choose(&settings);
@@ -337,7 +345,9 @@ impl Preferences {
                         self.theme("Light theme", false),
                         self.theme("Dark theme", true),
                         self.theme_file(),
+                        self.search_themes(),
                         self.new_theme(),
+                        self.edit_colors(),
                     ],
                 ),
                 (

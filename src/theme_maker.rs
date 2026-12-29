@@ -229,7 +229,8 @@ fn file(name: &str, appearance: Appearance, colors: &Colors) -> Value {
     })
 }
 
-fn color(text: &str) -> Result<Rgb, BadTheme> {
+/// A color as people write it: `#1b4ed8`, `orange`, `oklch(…)`.
+pub fn color(text: &str) -> Result<Rgb, BadTheme> {
     let parsed =
         csscolorparser::parse(text.trim()).map_err(|_| BadTheme::Color(text.trim().to_owned()))?;
     let [red, green, blue, _] = parsed.to_rgba8();

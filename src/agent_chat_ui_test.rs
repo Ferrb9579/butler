@@ -1212,6 +1212,11 @@ fn a_theme_file_and_fonts_are_chosen_in_settings() {
     window.act(|sim| {
         sim.move_mouse_to(Offset::new(700.0, 600.0)).unwrap();
         sim.scroll(Offset::new(0.0, -2000.0)).unwrap();
+    });
+    window.act(|sim| {
+        sim.scroll(Offset::new(0.0, 150.0)).unwrap();
+    });
+    window.act(|sim| {
         sim.click("Contrast: 100%").unwrap();
     });
     window.act(|sim| sim.click("150%").unwrap());
@@ -1620,4 +1625,85 @@ fn a_theme_is_made_of_two_colors_and_worn_at_once() {
     window.act(|sim| sim.click("Make theme").unwrap());
     window.wait_for("Dark theme: Dusk");
     assert_eq!(Profile::new(&window.state).settings().unwrap().dark_theme, "dusk");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_theme_is_found_online_worn_and_its_colors_edited() {
+    use sha2::Digest as _;
+    use std::io::{BufRead as _, Write as _};
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in [
+        ("extension/package.json", r#"{"name":"night","publisher":"ann","version":"1.0.0","contributes":{"themes":[{"label":"Night Sky","uiTheme":"vs-dark","path":"./night.json"}]}}"#),
+        ("extension/night.json", r##"{"colors":{"editor.background":"#101418"}}"##),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    let package = zip.finish().unwrap().into_inner();
+    let sum = sha2::Sha256::digest(&package).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let facts = format!(
+        r#"{{"namespace":"ann","name":"night","version":"1.0.0","displayName":"Night Themes","license":"MIT","downloadCount":12,"files":{{"download":"{address}/vsix","sha256":"{address}/sum"}}}}"#
+    );
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let asked = lines.next().unwrap().unwrap();
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            let body: &[u8] = match asked.split([' ', '?']).nth(1).unwrap() {
+                "/api/-/search" => br#"{"extensions":[{"namespace":"ann","name":"night"}]}"#,
+                "/api/ann/night" => facts.as_bytes(),
+                "/vsix" => &package,
+                _ => sum.as_bytes(),
+            };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        }
+    });
+    crate::preferences::TEST_STORE.set(Some(butler::theme_search::Store::at(&address)));
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "read forever\n");
+    crate::preferences::TEST_STORE.set(None);
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.act(|sim| sim.click("Appearance").unwrap());
+    window.wait_for("Find a theme");
+    window.act(|sim| {
+        sim.click("Color scheme: System").unwrap();
+        sim.click("Dark").unwrap();
+    });
+    window.act(|sim| {
+        sim.focus("Search VS Code themes").unwrap();
+        sim.type_text("night").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("ann · MIT · 12 downloads");
+    window.act(|sim| sim.click("Add Night Themes").unwrap());
+    window.wait_for("Dark theme: Night Sky");
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(800.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 500.0)).unwrap();
+        sim.click("Edit colors").unwrap();
+    });
+    window.wait_for("Accent");
+    window.act(|sim| {
+        sim.focus("Accent").unwrap();
+        for _ in 0.."#rrggbb".len() {
+            sim.press(Code::Backspace).unwrap();
+        }
+        sim.type_text("orange").unwrap();
+    });
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(800.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 500.0)).unwrap();
+        sim.click("Save theme").unwrap();
+    });
+    let file = window.state.join("themes/night-sky.json");
+    window.wait("the theme is saved", |_| fs::read_to_string(&file).unwrap().contains("orange"));
+    let kept = fs::read_to_string(&file).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["colors"]["accent"], "orange");
+    assert_eq!(kept["colors"]["canvas"], "#101418");
 }

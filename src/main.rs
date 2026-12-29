@@ -3035,6 +3035,7 @@ fn application_with_services(
             let desktop = thread_question.overlay(desktop);
             let show_settings = settings_open.get();
             schedules.poll(cx);
+            preferences.poll(cx);
             settings_navigation.poll(cx, show_settings, refresh_archived_history);
             if show_settings {
                 let settings_open = settings_open.clone();

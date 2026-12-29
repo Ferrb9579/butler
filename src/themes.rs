@@ -74,7 +74,7 @@ macro_rules! roles {
 
         impl Colors {
             /// As a theme file spells them.
-            pub(crate) fn named(&self) -> BTreeMap<String, String> {
+            pub fn named(&self) -> BTreeMap<String, String> {
                 BTreeMap::from([$((spelled(stringify!($role)), self.$role.to_string())),*])
             }
         }
@@ -247,6 +247,11 @@ impl Library {
         Self { folder, added }
     }
 
+    /// Such a theme cannot be changed.
+    pub fn comes_with_butler(&self, id: &str) -> bool {
+        BUILT_IN.iter().any(|theme| theme.id == id)
+    }
+
     pub fn all(&self) -> impl Iterator<Item = &Theme> {
         BUILT_IN.iter().chain(self.added.values())
     }
@@ -269,6 +274,44 @@ impl Library {
     pub fn make(&mut self, name: &str, background: &str, accent: &str) -> Result<Theme, BadTheme> {
         let text = theme_maker::made(name, background, accent)?;
         self.keep(read(&text)?, &text)
+    }
+
+    /// Keep a theme file that was fetched.
+    pub fn take(&mut self, file: &serde_json::Value) -> Result<Theme, BadTheme> {
+        let text = format!("{file:#}\n");
+        self.keep(read(&text)?, &text)
+    }
+
+    /// Change some colors of a theme for one scheme, by the names that
+    /// [`Colors::named`] gives, and keep it as `name`. Its other scheme goes
+    /// along.
+    pub fn edit(
+        &mut self,
+        id: &str,
+        dark: bool,
+        name: &str,
+        colors: BTreeMap<String, String>,
+    ) -> Result<Theme, BadTheme> {
+        for color in colors.values() {
+            theme_maker::color(color)?;
+        }
+        let id = if id.is_empty() { STANDARD } else { id };
+        let other = self
+            .all()
+            .find(|theme| theme.id == id)
+            .and_then(|theme| theme.colors(!dark))
+            .map(Colors::named);
+        let scheme = |dark| if dark { "dark" } else { "light" };
+        let mut file = serde_json::json!({
+            "version": 1,
+            "name": name.trim(),
+            "appearance": scheme(dark),
+            "colors": colors,
+        });
+        if let Some(other) = other {
+            file["variants"] = serde_json::json!({ scheme(!dark): other });
+        }
+        self.take(&file)
     }
 
     fn keep(&mut self, theme: Theme, text: &str) -> Result<Theme, BadTheme> {
@@ -317,6 +360,29 @@ mod tests {
         let standard = BUILT_IN[0].colors(false).unwrap();
         assert_eq!(standard.accent, Rgb([27, 78, 216]));
         assert_eq!(standard.canvas, Rgb([252, 252, 252]));
+    }
+
+    #[test]
+    fn a_built_in_theme_is_edited_as_a_copy() {
+        let mut library = Library::open(None);
+        let mut colors = library.all().nth(3).unwrap().colors(true).unwrap().named();
+        assert_eq!(colors.len(), 15);
+        colors.insert("accent".into(), "#ff8800".into());
+        let taken = library.edit("ocean", true, "Ocean", colors.clone());
+        assert!(matches!(taken, Err(BadTheme::Taken(_))));
+        let mine = library
+            .edit("ocean", true, "My Ocean", colors.clone())
+            .unwrap();
+        assert_eq!(mine.colors(true).unwrap().accent, Rgb([255, 136, 0]));
+        let ocean = library.all().nth(3).unwrap();
+        assert_eq!(mine.colors(false), ocean.colors(false));
+        assert_eq!(
+            mine.colors(true).unwrap().canvas,
+            ocean.colors(true).unwrap().canvas
+        );
+        colors.insert("canvas".into(), "nice".into());
+        let bad = library.edit("my-ocean", true, "My Ocean", colors);
+        assert!(matches!(bad, Err(BadTheme::Color(_))));
     }
 
     #[test]
