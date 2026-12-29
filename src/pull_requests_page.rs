@@ -23,7 +23,7 @@ use butler::{
     pull_request_query,
     pull_requests::{
         self, Act, Changes, Check, CheckState, Choices, Decision, Detail, Entry, Group, Listing,
-        Method, Reply, Shown, Sort, State, Summary, Thread, overall,
+        Method, Reply, Shown, Sort, Stack, State, Summary, Thread, overall,
     },
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
@@ -86,6 +86,8 @@ struct Inner {
     /// Labels and people, once one of their menus was opened.
     choices: Lookup<(PathBuf, u64), Result<Choices, String>>,
     choosing: Signal<bool>,
+    stack: Lookup<(Chosen, u64), Stack>,
+    stack_menu: MenuController,
     label_menu: MenuController,
     people_menu: MenuController,
     sort: Signal<Sort>,
@@ -141,9 +143,9 @@ fn amber() -> Color {
     crate::theme::rgba(217, 119, 6, 255)
 }
 
-fn state_mark(request: &Summary) -> (&'static str, Color, &'static str) {
-    match request.state {
-        State::Open if request.is_draft => ("git-pull-request-draft", muted_color(), "Draft"),
+fn state_mark(state: State, is_draft: bool) -> (&'static str, Color, &'static str) {
+    match state {
+        State::Open if is_draft => ("git-pull-request-draft", muted_color(), "Draft"),
         State::Open => ("git-pull-request-arrow", green(), "Open"),
         State::Closed => ("git-pull-request-closed", destructive_color(), "Closed"),
         State::Merged => ("git-merge", crate::theme::rgba(124, 58, 237, 255), "Merged"),
@@ -334,6 +336,7 @@ struct Parts<'a> {
     changes: Option<&'a Result<Changes, String>>,
     threads: Option<&'a Result<Vec<Thread>, String>>,
     choices: Option<&'a Result<Choices, String>>,
+    stack: Option<&'a Rc<Stack>>,
     clipboard: &'a ClipboardWriter,
     start: &'a StartThread,
 }
@@ -364,6 +367,8 @@ impl PullRequests {
             changes: Lookup::default(),
             threads: Lookup::default(),
             choices: Lookup::default(),
+            stack: Lookup::default(),
+            stack_menu: MenuController::new(),
             choosing: Signal::new(false),
             label_menu: MenuController::new(),
             people_menu: MenuController::new(),
@@ -552,6 +557,14 @@ impl PullRequests {
                 }))
             })
         };
+        let stack = {
+            let chosen = chosen.clone();
+            let runner = chosen.as_ref().and_then(|(root, _)| self.runner(root).ok());
+            let key = chosen.clone().map(|chosen| (chosen, revision));
+            self.0
+                .stack
+                .latest(cx, key, move || runner?.pull_request_stack(chosen?.1))
+        };
         let choices = {
             let root = chosen.clone().filter(|_| self.0.choosing.get());
             let root = root.map(|(root, _)| root);
@@ -582,6 +595,7 @@ impl PullRequests {
                 changes: changes.as_deref(),
                 threads: threads.as_deref(),
                 choices: choices.as_deref(),
+                stack: stack.as_ref(),
                 clipboard,
                 start,
             },
@@ -760,7 +774,7 @@ impl PullRequests {
         let request = &entry.request;
         let target = (entry.project.clone(), request.number);
         let selected = chosen == Some(&target);
-        let (glyph, color, _) = state_mark(request);
+        let (glyph, color, _) = state_mark(request.state, request.is_draft);
         let mut name = vec![
             Widget::from(
                 Text::new(format!("#{}", request.number))
@@ -832,15 +846,17 @@ impl PullRequests {
 
     fn panel(&self, chosen: &Chosen, read: Option<&Read>, with: &Parts<'_>) -> Widget {
         let page = self.clone();
-        let mut bar = vec![
-            say(
-                &format!("#{}", chosen.1),
-                14.0,
-                FontWeight::W500,
-                ink_color(),
-            ),
-            Expanded::new(SizedBox::shrink()).into(),
-        ];
+        let mut bar = vec![say(
+            &format!("#{}", chosen.1),
+            14.0,
+            FontWeight::W500,
+            ink_color(),
+        )];
+        bar.extend(
+            with.stack
+                .and_then(|stack| self.stack(chosen, stack, stack.position(chosen.1)?)),
+        );
+        bar.push(Expanded::new(SizedBox::shrink()).into());
         if let Some(Ok(detail)) = read {
             let url = detail.summary.url.clone();
             bar.push(ghost("Open on GitHub", "external-link", move || {
@@ -875,10 +891,98 @@ impl PullRequests {
         .into()
     }
 
+    /// "2/3": the pull requests that this one builds on and those over it.
+    fn stack(&self, chosen: &Chosen, stack: &Rc<Stack>, position: usize) -> Option<Widget> {
+        let size = stack.layers.len();
+        let anchor = Button::with_child(
+            format!("Stack {}, layer {position} of {size}", stack.number),
+            Row::new([
+                icon("layers", 14.0, muted_color()),
+                small(&format!("{position}/{size}")),
+            ])
+            .spacing(4.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .into(),
+        )
+        .style(
+            plain()
+                .height(28.0)
+                .padding(EdgeInsets::symmetric(8.0, 0.0)),
+        )
+        .on_click(crate::popover::toggle(&self.0.stack_menu));
+        #[expect(clippy::cast_precision_loss, reason = "a handful of layers")]
+        let height = (size as f32).mul_add(44.0, 40.0).min(360.0);
+        let (page, stack, chosen) = (self.clone(), stack.clone(), chosen.clone());
+        Some(crate::popover::panel(
+            &self.0.stack_menu,
+            Size::new(320.0, height),
+            anchor.into(),
+            move || {
+                let rows = stack.layers.iter().map(|layer| {
+                    let (glyph, color, state) = state_mark(layer.state, layer.is_draft);
+                    let target = (chosen.0.clone(), layer.number);
+                    let here = target == chosen;
+                    let page = page.clone();
+                    let words = Column::new([
+                        say(
+                            &layer.title,
+                            13.0,
+                            if here {
+                                FontWeight::W500
+                            } else {
+                                FontWeight::W400
+                            },
+                            ink_color(),
+                        ),
+                        small(&format!("#{} · {} · {state}", layer.number, layer.branch)),
+                    ])
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch);
+                    Widget::from(
+                        Button::with_child(
+                            format!("#{} {}", layer.number, layer.title),
+                            Row::new([icon(glyph, 16.0, color), Expanded::new(words).into()])
+                                .spacing(8.0)
+                                .cross_axis_alignment(CrossAxisAlignment::Center)
+                                .into(),
+                        )
+                        .style(
+                            plain()
+                                .height(44.0)
+                                .border_radius(6.0)
+                                .padding(EdgeInsets::symmetric(8.0, 0.0)),
+                        )
+                        .on_click(move || {
+                            page.0.stack_menu.close();
+                            if !here {
+                                page.choose(Some(target.clone()));
+                            }
+                        }),
+                    )
+                });
+                let title = Container::new()
+                    .height(28.0)
+                    .padding(EdgeInsets::symmetric(8.0, 6.0))
+                    .child(small(&format!("Stack #{}", stack.number)));
+                let mut parts = vec![Widget::from(title)];
+                parts.extend(rows);
+                SingleChildScrollView::new(
+                    Container::new().padding(EdgeInsets::all(4.0)).child(
+                        Column::new(parts)
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                    ),
+                )
+                .into()
+            },
+        ))
+    }
+
     fn detail(&self, chosen: &Chosen, detail: &Detail, with: &Parts<'_>) -> Widget {
         let request = &detail.summary;
         *self.0.url.borrow_mut() = Some((chosen.clone(), request.url.clone()));
-        let (glyph, color, state) = state_mark(request);
+        let (glyph, color, state) = state_mark(request.state, request.is_draft);
         let markdown = chat_markdown_view::Page {
             clipboard: with.clipboard,
             files: None,

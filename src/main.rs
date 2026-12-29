@@ -38,6 +38,7 @@ mod git_commit_session;
 mod git_controls;
 mod issues_page;
 mod large_file_pane;
+mod limits_panel;
 mod local_keybindings;
 mod merge_watch;
 mod message_jump;
@@ -592,6 +593,7 @@ fn application_with_services(
                     .map(|turn| unsent_saved_drafts.editor(turn.id));
 
                 composer_menus.commands.poll(cx);
+                composer_menus.limits.poll(cx, chat.programs());
                 let pane = {
                     let view = match &current {
                         Some(turn) => chat.view(turn),
@@ -710,10 +712,19 @@ fn application_with_services(
                                     clear();
                                     return;
                                 }
+                                let choice = chat.options(owner).model;
+                                if text.eq_ignore_ascii_case(limits_panel::COMMAND)
+                                    && limits_panel::offered(choice.provider)
+                                {
+                                    menus.limits.open(owner, &choice);
+                                    clear();
+                                    return;
+                                }
                                 let images = menus.pictures.take(owner);
                                 if text.is_empty() && images.is_empty() {
                                     return;
                                 }
+                                menus.limits.close();
                                 let text = if text.is_empty() {
                                     agent_composer::PICTURES_ONLY
                                 } else {
@@ -12460,6 +12471,8 @@ mod ui_tests {
         assert!((6.0..28.0).contains(&gap), "{painted:?} for {target:?}");
     }
 
+    // The Windows console turns keys into its own events for a program.
+    #[cfg(unix)]
     #[test]
     fn terminal_named_keys_route_application_modes_to_the_real_pty() {
         let tmp = Fixture::new();
@@ -12567,6 +12580,8 @@ mod ui_tests {
         wait_output(&mut app, "NamedApplication:1b4f481b5b313b35521b5b313b3544");
     }
 
+    // The Windows console turns keys into its own events for a program.
+    #[cfg(unix)]
     #[test]
     fn terminal_clipboard_chords_reach_the_real_pty_with_ghostty_encoding() {
         let tmp = Fixture::new();

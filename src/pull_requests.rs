@@ -25,6 +25,84 @@ pub enum State {
     Merged,
 }
 
+/// Pull requests that build on each other, the lowest first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Stack {
+    pub number: u64,
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Layer {
+    pub number: u64,
+    pub title: String,
+    pub branch: String,
+    pub state: State,
+    pub is_draft: bool,
+}
+
+#[derive(Deserialize)]
+struct RawStack {
+    number: u64,
+    #[serde(default)]
+    pull_requests: Vec<RawLayer>,
+}
+
+#[derive(Deserialize)]
+struct RawLayer {
+    number: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    draft: bool,
+    head: Head,
+    state: Option<String>,
+    merged_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    #[serde(rename = "ref")]
+    name: String,
+}
+
+impl From<RawStack> for Stack {
+    fn from(raw: RawStack) -> Self {
+        let layers = raw.pull_requests.into_iter().map(|layer| Layer {
+            number: layer.number,
+            title: if layer.title.is_empty() {
+                layer.head.name.clone()
+            } else {
+                layer.title
+            },
+            branch: layer.head.name,
+            state: if layer.merged_at.is_some() {
+                State::Merged
+            } else if layer
+                .state
+                .is_some_and(|state| state.eq_ignore_ascii_case("closed"))
+            {
+                State::Closed
+            } else {
+                State::Open
+            },
+            is_draft: layer.draft,
+        });
+        Self {
+            number: raw.number,
+            layers: layers.collect(),
+        }
+    }
+}
+
+impl Stack {
+    /// Where a pull request stands in it, from one.
+    pub fn position(&self, number: u64) -> Option<usize> {
+        let place = self.layers.iter().position(|layer| layer.number == number);
+        place.map(|place| place + 1)
+    }
+}
+
 /// Which ones the list shows.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Shown {
@@ -833,6 +911,20 @@ impl Runner {
         Ok(found.into_iter().filter_map(RawThread::read).collect())
     }
 
+    /// The stack that holds a pull request. Many repositories have none, and
+    /// many hosts do not know stacks, so an error means the same.
+    pub fn pull_request_stack(&self, number: u64) -> Option<Stack> {
+        let place = format!("repos/{}/stacks", self.repository()?.slug());
+        let ask = |path: &str| self.github(&["api", path], None).ok();
+        let found = ask(&format!("{place}?pull_request={number}"))?;
+        let found = serde_json::from_str::<Vec<RawStack>>(&found).ok()?;
+        let brief = found.into_iter().next()?;
+        // The list leaves out titles.
+        let full = ask(&format!("{place}/{}", brief.number))
+            .and_then(|said| serde_json::from_str::<RawStack>(&said).ok());
+        Some(full.unwrap_or(brief).into())
+    }
+
     /// The repository's labels and the people who can review.
     pub fn pull_request_choices(&self) -> Result<Choices, ActionError> {
         let repository = self.repository().ok_or(ActionError::NoGitHub)?;
@@ -1186,6 +1278,9 @@ case "$*" in
 "api graphql"*reviewThreads*) cat "$here/threads" ;;
 "api repos/o/r/labels"*) printf 'bug\nneeds, care\n' ;;
 "api repos/o/r/assignees"*) echo ann ;;
+"api repos/o/r/stacks?pull_request=7") echo '[{"number":4,"url":"u","base":"main","pull_requests":[{"number":7,"head":{"ref":"stop"}}]}]' ;;
+"api repos/o/r/stacks/4") echo '{"number":4,"url":"u","base":{"ref":"main"},"pull_requests":[{"number":6,"title":"Ground","head":{"ref":"ground"},"state":"closed","merged_at":"2026-12-01T00:00:00Z"},{"number":7,"title":"","draft":true,"head":{"ref":"stop"},"state":"open"}]}' ;;
+"api repos/o/r/stacks"*) echo '[]' ;;
 *) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
 esac
 "#
@@ -1260,6 +1355,12 @@ esac
         );
         fs::remove_file(bin.join("acts")).unwrap();
 
+        let stack = runner.pull_request_stack(7).unwrap();
+        assert_eq!((stack.number, stack.position(7)), (4, Some(2)));
+        assert_eq!(stack.layers[0].state, State::Merged);
+        assert_eq!(stack.layers[1].title, "stop");
+        assert!(stack.layers[1].is_draft && stack.layers[1].state == State::Open);
+        assert_eq!(runner.pull_request_stack(8), None);
         let threads = runner.pull_request_threads(7).unwrap();
         assert_eq!(threads.len(), 2);
         let spot = Spot {

@@ -287,6 +287,7 @@ impl Usage {
         now: Timestamp,
         zone: &TimeZone,
         prices: &Prices,
+        hidden: &[Provider],
     ) -> Summary {
         let hourly = period == Period::Day;
         let end = now.as_millisecond();
@@ -328,7 +329,7 @@ impl Usage {
         let mut providers: BTreeMap<Provider, Used<'_>> = BTreeMap::new();
         let mut models: BTreeMap<(Provider, &str), Used<'_>> = BTreeMap::new();
         for record in &self.records {
-            if record.at <= since || record.at > end {
+            if record.at <= since || record.at > end || hidden.contains(&record.provider) {
                 continue;
             }
             if hourly && record.at <= end - count * step {
@@ -798,7 +799,7 @@ mod tests {
         )
         .unwrap();
         assert!(usage.outgrew(&prices));
-        let week = usage.summary(Period::Week, now, &TimeZone::UTC, &prices);
+        let week = usage.summary(Period::Week, now, &TimeZone::UTC, &prices, &[]);
         assert_eq!(week.sessions, 2);
         assert_eq!(week.buckets.len(), 7);
         assert_eq!(week.buckets[6].label, "Dec 28");
@@ -819,11 +820,11 @@ mod tests {
             }
         );
         assert_eq!(week.providers.len(), 2);
-        let day = usage.summary(Period::Day, now, &TimeZone::UTC, &prices);
+        let day = usage.summary(Period::Day, now, &TimeZone::UTC, &prices, &[]);
         assert_eq!(day.total.total(), 179);
         assert_eq!(day.buckets[20].label, "9 AM");
         assert_eq!(day.buckets[20].codex, 44);
-        let quarter = usage.summary(Period::Quarter, now, &TimeZone::UTC, &prices);
+        let quarter = usage.summary(Period::Quarter, now, &TimeZone::UTC, &prices, &[]);
         assert_eq!(quarter.total.total(), 179 + 122 + 122);
     }
 }

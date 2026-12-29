@@ -18,13 +18,15 @@ use butler::{
     online::{self, Shelf},
     profile::Provider,
     usage::{Bucket, Metric, Period, Places, Share, Summary, Tokens, Usage, short_count},
-    usage_limits::{self, Limits, LimitsError, Pace, Window},
+    usage_limits::{self, Limits, LimitsError},
     usage_prices::{Cost, OwnPrice, Prices, dollars},
 };
 use incular::widgets::internal::ExplicitSemantics;
 use incular::{gestures::GestureCallbacks, prelude::*, runtime::BuildContext};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
+/// The providers whose use can be counted.
+const COUNTED: [Provider; 2] = [Provider::Codex, Provider::Claude];
 const CHART: f32 = 180.0;
 const WIDTH: f32 = 960.0;
 
@@ -41,7 +43,9 @@ pub struct UsagePage {
     /// The boxes for a price have the keyboard.
     typing: Rc<Cell<bool>>,
     limits: Lookup<((), u64), Asked>,
-    read: Lookup<((), u64), Vec<(Period, Summary)>>,
+    read: Lookup<((), u64), Arc<Read>>,
+    summed: Lookup<(Vec<Provider>, u64), Vec<(Period, Summary)>>,
+    choosing: MenuController,
 }
 
 /// The boxes for a price of the user's own.
@@ -69,10 +73,17 @@ impl Default for OwnPrices {
     }
 }
 
+/// The agents' records, what they cost, and a number for this reading.
+struct Read {
+    usage: Usage,
+    prices: Prices,
+    revision: u64,
+}
+
 /// When the agents were asked, and what each said.
 type Asked = (i64, Vec<(Provider, String, Result<Limits, LimitsError>)>);
 
-fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
+pub fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
     Text::new(text)
         .style(
             typography::interface()
@@ -86,7 +97,7 @@ fn say(text: &str, size: f32, weight: FontWeight, color: Color) -> Widget {
         .into()
 }
 
-fn small(text: &str) -> Widget {
+pub fn small(text: &str) -> Widget {
     say(text, 12.0, FontWeight::W400, muted_color())
 }
 
@@ -94,7 +105,7 @@ fn heading(text: &str) -> Widget {
     say(text, 14.0, FontWeight::W500, ink_color())
 }
 
-fn color(provider: Provider) -> Color {
+pub fn color(provider: Provider) -> Color {
     match provider {
         Provider::Claude => crate::theme::rgba(217, 119, 87, 255),
         Provider::Codex => ink_color(),
@@ -102,7 +113,7 @@ fn color(provider: Provider) -> Color {
     }
 }
 
-fn mark(provider: Provider, size: f32) -> Widget {
+pub fn mark(provider: Provider, size: f32) -> Widget {
     let driver = match provider {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
@@ -111,7 +122,7 @@ fn mark(provider: Provider, size: f32) -> Widget {
     provider_brand(driver, size, ink_color(), crate::theme::is_dark())
 }
 
-fn column(parts: Vec<Widget>, gap: f32) -> Widget {
+pub fn column(parts: Vec<Widget>, gap: f32) -> Widget {
     Column::new(parts)
         .spacing(gap)
         .main_axis_size(MainAxisSize::Min)
@@ -119,7 +130,7 @@ fn column(parts: Vec<Widget>, gap: f32) -> Widget {
         .into()
 }
 
-fn row(parts: Vec<Widget>, gap: f32) -> Widget {
+pub fn row(parts: Vec<Widget>, gap: f32) -> Widget {
     Row::new(parts)
         .spacing(gap)
         .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -162,7 +173,7 @@ fn sessions(count: usize) -> String {
     )
 }
 
-fn block(width: f32, height: f32, color: Color, radius: f32) -> Widget {
+pub fn block(width: f32, height: f32, color: Color, radius: f32) -> Widget {
     Container::new()
         .width(width)
         .height(height)
@@ -192,6 +203,8 @@ impl UsagePage {
             typing: Rc::default(),
             limits: Lookup::default(),
             read: Lookup::default(),
+            summed: Lookup::default(),
+            choosing: MenuController::new(),
         }
     }
 
@@ -267,31 +280,46 @@ impl UsagePage {
         let places = self.places.clone().and(&self.programs.accounts());
         let shelf = self.shelf.clone();
         let own = self.preferences.get().model_prices.clone();
-        self.read
-            .latest(cx, Some(((), self.revision.1.get())), move || {
-                let usage = Usage::read(&places);
-                let table = |text: Option<String>| {
-                    text.and_then(|text| Prices::read(&text).ok())
-                        .filter(|prices| !prices.is_empty())
-                };
-                let mut prices = table(shelf.saved(&online::PRICES));
-                // A model that came out since is worth another look.
-                let eager = prices
-                    .as_ref()
-                    .is_some_and(|prices| usage.outgrew(prices))
-                    .then_some(std::time::Duration::from_secs(3_600));
-                if let Some(Ok(newer)) = shelf.renewed(&online::PRICES, eager) {
-                    prices = table(Some(newer)).or(prices);
-                }
-                let prices = prices.unwrap_or_default().with_own(&own);
-                let now = jiff::Timestamp::now();
-                let zone = jiff::tz::TimeZone::system();
-                Some(
-                    Period::ALL
-                        .map(|period| (period, usage.summary(period, now, &zone, &prices)))
-                        .to_vec(),
-                )
-            })
+        let revision = self.revision.1.get();
+        let read = self.read.latest(cx, Some(((), revision)), move || {
+            let usage = Usage::read(&places);
+            let table = |text: Option<String>| {
+                text.and_then(|text| Prices::read(&text).ok())
+                    .filter(|prices| !prices.is_empty())
+            };
+            let mut prices = table(shelf.saved(&online::PRICES));
+            // A model that came out since is worth another look.
+            let eager = prices
+                .as_ref()
+                .is_some_and(|prices| usage.outgrew(prices))
+                .then_some(std::time::Duration::from_secs(3_600));
+            if let Some(Ok(newer)) = shelf.renewed(&online::PRICES, eager) {
+                prices = table(Some(newer)).or(prices);
+            }
+            let prices = prices.unwrap_or_default().with_own(&own);
+            Some(Arc::new(Read {
+                usage,
+                prices,
+                revision,
+            }))
+        })?;
+        let read = Arc::clone(&read);
+        let hidden = self.preferences.get().usage_hidden.clone();
+        let key = (hidden.clone(), read.revision);
+        self.summed.latest(cx, Some(key), move || {
+            let now = jiff::Timestamp::now();
+            let zone = jiff::tz::TimeZone::system();
+            Some(
+                Period::ALL
+                    .map(|period| {
+                        let summary = read
+                            .usage
+                            .summary(period, now, &zone, &read.prices, &hidden);
+                        (period, summary)
+                    })
+                    .to_vec(),
+            )
+        })
     }
 
     pub fn view(&self, cx: &BuildContext, inset: f32) -> Widget {
@@ -301,6 +329,7 @@ impl UsagePage {
             say("Usage", 14.0, FontWeight::W500, ink_color()),
             Expanded::new(SizedBox::shrink()).into(),
         ];
+        bar.insert(1, self.provider_filter(&settings.usage_hidden));
         // Limits are always the current ones, so they have no period.
         if metric != Metric::Limits {
             bar.push(self.choices(
@@ -338,9 +367,10 @@ impl UsagePage {
         );
         let shown: Rc<dyn Fn(f32) -> Widget> = if metric == Metric::Limits {
             let asked = self.asked(cx);
+            let hidden = settings.usage_hidden.clone();
             Rc::new(move |width| match &asked {
                 None => small("Asking the agents…"),
-                Some(asked) => limits(asked, width),
+                Some(asked) => limits(asked, &hidden, width),
             })
         } else {
             let summary = self.records(cx).and_then(|read| {
@@ -384,6 +414,117 @@ impl UsagePage {
         ])
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
+    }
+
+    /// "All providers", "Claude": opens a list to leave some of them out.
+    fn provider_filter(&self, hidden: &[Provider]) -> Widget {
+        let visible = COUNTED
+            .into_iter()
+            .filter(|provider| !hidden.contains(provider))
+            .collect::<Vec<_>>();
+        let label = match visible.as_slice() {
+            [] => "No providers",
+            [one] => one.label(),
+            _ => "All providers",
+        };
+        let anchor = Button::with_child(
+            format!("Usage providers: {label}"),
+            Row::new([
+                say(label, 14.0, FontWeight::W500, ink_color()),
+                icon("chevron-down", 14.0, muted_color()),
+            ])
+            .spacing(4.0)
+            .main_axis_size(MainAxisSize::Min)
+            .into(),
+        )
+        .style(
+            ButtonStyle::new()
+                .variant(ButtonVariant::Ghost)
+                .background(Color::TRANSPARENT)
+                .height(28.0)
+                .border_radius(8.0)
+                .padding(EdgeInsets::symmetric(8.0, 0.0)),
+        )
+        .on_click(crate::popover::toggle(&self.choosing));
+        let page = self.clone();
+        crate::popover::panel(
+            &self.choosing,
+            Size::new(184.0, 8.0 + 32.0 * 3.0 + 9.0 + 2.0),
+            anchor.into(),
+            move || {
+                let hidden = page.preferences.get().usage_hidden.clone();
+                let entry = |name: &str, picture: Option<Widget>, on: bool, next: Vec<Provider>| {
+                    let preferences = page.preferences.clone();
+                    let mut line = vec![
+                        SizedBox::new()
+                            .width(16.0)
+                            .child(if on {
+                                icon("check", 14.0, ink_color())
+                            } else {
+                                SizedBox::shrink().into()
+                            })
+                            .into(),
+                    ];
+                    let picture_less = picture.is_none();
+                    line.extend(picture);
+                    let shown = if picture_less { "All providers" } else { name };
+                    line.push(say(shown, 13.0, FontWeight::W400, ink_color()));
+                    Widget::from(
+                        Button::with_child(
+                            format!("{} {name}", if on { "Hide" } else { "Show" }),
+                            row(line, 8.0),
+                        )
+                        .style(
+                            ButtonStyle::new()
+                                .variant(ButtonVariant::Ghost)
+                                .background(Color::TRANSPARENT)
+                                .height(32.0)
+                                .border_radius(6.0)
+                                .padding(EdgeInsets::symmetric(8.0, 0.0)),
+                        )
+                        .on_click(move || {
+                            let next = next.clone();
+                            preferences.update(|settings| settings.usage_hidden = next);
+                        }),
+                    )
+                };
+                let everything = hidden.is_empty();
+                let mut entries = vec![
+                    entry(
+                        "all providers",
+                        None,
+                        everything,
+                        if everything {
+                            COUNTED.to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                    ),
+                    Container::new()
+                        .padding(EdgeInsets::symmetric(0.0, 4.0))
+                        .child(line())
+                        .into(),
+                ];
+                entries.extend(COUNTED.map(|provider| {
+                    let on = !hidden.contains(&provider);
+                    let next = COUNTED
+                        .into_iter()
+                        .filter(|other| {
+                            if *other == provider {
+                                on
+                            } else {
+                                hidden.contains(other)
+                            }
+                        })
+                        .collect();
+                    entry(provider.label(), Some(mark(provider, 14.0)), on, next)
+                }));
+                Container::new()
+                    .padding(EdgeInsets::all(4.0))
+                    .child(column(entries, 0.0))
+                    .into()
+            },
+        )
     }
 
     /// Prices for models that the list does not have, or has wrong.
@@ -550,12 +691,13 @@ fn segmented(choices: Vec<Widget>) -> Widget {
         .into()
 }
 
-fn limits((now, asked): &Asked, width: f32) -> Widget {
+fn limits((now, asked): &Asked, hidden: &[Provider], width: f32) -> Widget {
     if asked.is_empty() {
         return small("Install Claude Code or Codex to see what is left of your plan.");
     }
     let several = |provider: Provider| asked.iter().filter(|(of, ..)| *of == provider).count() > 1;
-    let accounts = asked.iter().map(|(provider, name, told)| {
+    let shown = asked.iter().filter(|(of, ..)| !hidden.contains(of));
+    let accounts = shown.map(|(provider, name, told)| {
         let mut title = vec![mark(*provider, 16.0), heading(provider.label())];
         if several(*provider) {
             title.push(heading(name));
@@ -573,116 +715,12 @@ fn limits((now, asked): &Asked, width: f32) -> Widget {
             Ok(told) => parts.extend(
                 told.windows
                     .iter()
-                    .map(|window| limit(window, *provider, *now, width)),
+                    .map(|window| crate::limits_panel::limit(window, *provider, *now, width)),
             ),
         }
         column(parts, 8.0)
     });
     column(accounts.collect(), 28.0)
-}
-
-/// One allowance: its name, a bar of what is left with a line where even
-/// spending would be, and when it refills.
-fn limit(window: &Window, provider: Provider, now: i64, width: f32) -> Widget {
-    let (left, time_left) = (window.left(), window.time_left(now));
-    let resets = window.resets_in(now).unwrap_or_default();
-    let name = (width * 0.34).min(208.0);
-    let refill = (width * 0.3).min(150.0);
-    let bar = (width - name - refill - 32.0).max(1.0);
-    #[expect(clippy::cast_precision_loss, reason = "a percent")]
-    let at = |percent: u32| bar * percent as f32 / 100.0;
-    let mut layers: Vec<Widget> = vec![
-        Positioned::new(block(
-            bar,
-            12.0,
-            crate::theme::rgba(244, 244, 245, 255),
-            6.0,
-        ))
-        .left(0.0)
-        .top(6.0)
-        .into(),
-    ];
-    if left > 0 {
-        layers.push(
-            Positioned::new(block(at(left).max(12.0), 12.0, color(provider), 6.0))
-                .left(0.0)
-                .top(6.0)
-                .into(),
-        );
-    }
-    if let Some(time_left) = time_left {
-        // A gap on each side keeps the line readable over the bar.
-        let place = at(time_left).clamp(3.0, (bar - 3.0).max(3.0));
-        layers.push(
-            Positioned::new(block(6.0, 14.0, white_color(), 0.0))
-                .left(place - 3.0)
-                .top(5.0)
-                .into(),
-        );
-        layers.push(
-            Positioned::new(block(2.0, 16.0, ink_color(), 1.0))
-                .left(place - 1.0)
-                .top(4.0)
-                .into(),
-        );
-    }
-    let mut words = format!("{}: {left}% left", window.label);
-    let mut tip = format!("{left}% left");
-    if let Some(time_left) = time_left {
-        words += &format!(", {time_left}% of the window left");
-        tip += &format!(" · {time_left}% of the window left");
-    }
-    if !resets.is_empty() {
-        words += &format!(", {resets}");
-    }
-    let mut last = Vec::new();
-    if let Some(pace) = window.pace(now) {
-        let (glyph, meaning) = match pace {
-            Pace::Ahead => (
-                "trending-up",
-                "Ahead of pace: spending faster than the window elapses",
-            ),
-            Pace::Even => ("gauge", "On pace with the window"),
-            Pace::Under => (
-                "trending-down",
-                "Under pace: headroom left for the rest of the window",
-            ),
-        };
-        last.push(
-            Widget::from(RawTooltip::new(meaning, icon(glyph, 14.0, muted_color())))
-                .semantics(ExplicitSemantics::new(SemanticRole::Image).label(meaning)),
-        );
-    }
-    last.push(Expanded::new(small(&resets)).into());
-    row(
-        vec![
-            SizedBox::new()
-                .width(name)
-                .child(row(
-                    vec![
-                        Expanded::new(small(&window.label)).into(),
-                        say(
-                            &format!("{left}% left"),
-                            12.0,
-                            FontWeight::W500,
-                            ink_color(),
-                        ),
-                    ],
-                    8.0,
-                ))
-                .into(),
-            Widget::from(RawTooltip::new(
-                &tip,
-                SizedBox::new()
-                    .width(bar)
-                    .height(24.0)
-                    .child(Stack::new(layers)),
-            ))
-            .semantics(ExplicitSemantics::new(SemanticRole::Image).label(words)),
-            SizedBox::new().width(refill).child(row(last, 8.0)).into(),
-        ],
-        16.0,
-    )
 }
 
 fn overview(

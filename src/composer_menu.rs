@@ -81,6 +81,7 @@ enum Action {
     Insert(String),
     PickModel,
     FreshSession,
+    ShowLimits,
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +116,8 @@ pub struct Scope {
     pub changed: Rc<dyn Fn(&str)>,
     pub pick_model: Rc<dyn Fn()>,
     pub fresh_session: Rc<dyn Fn()>,
+    /// `None` where the provider does not say what is left.
+    pub show_limits: Option<Rc<dyn Fn()>>,
 }
 
 #[derive(Clone)]
@@ -198,6 +201,14 @@ impl CommandMenu {
                     action: Action::FreshSession,
                 });
             }
+            if at_start && scope.show_limits.is_some() {
+                list.push(Suggestion {
+                    label: crate::limits_panel::COMMAND.into(),
+                    description: crate::limits_panel::DESCRIPTION.into(),
+                    file: None,
+                    action: Action::ShowLimits,
+                });
+            }
         }
         list.extend(
             sources
@@ -272,7 +283,7 @@ impl CommandMenu {
     fn choose(&self, scope: &Scope, found: &Trigger, item: &Suggestion) {
         let replacement = match &item.action {
             Action::Insert(text) => text.as_str(),
-            Action::PickModel | Action::FreshSession => "",
+            Action::PickModel | Action::FreshSession | Action::ShowLimits => "",
         };
         let text = scope.input.text();
         let next = format!(
@@ -289,6 +300,11 @@ impl CommandMenu {
         match item.action {
             Action::PickModel => (scope.pick_model)(),
             Action::FreshSession => (scope.fresh_session)(),
+            Action::ShowLimits => {
+                if let Some(show) = &scope.show_limits {
+                    show();
+                }
+            }
             Action::Insert(_) => {}
         }
     }

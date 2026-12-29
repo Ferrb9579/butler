@@ -788,6 +788,7 @@ case "$*" in
 "pr view"*) cat "$here/view" ;;
 "api graphql"*reviewThreads*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"path":"src/a.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":[{"databaseId":11,"author":{"login":"ann"},"body":"Why wait here?","createdAt":"2026-12-01T00:00:00Z"}]}}]}}}}}' ;;
 "api repos/o/r/labels"*) echo bug ;;
+"api repos/o/r/stacks"*) echo '[{"number":4,"base":"main","pull_requests":[{"number":6,"title":"Ground","head":{"ref":"ground"},"merged_at":"2026-12-01T00:00:00Z"},{"number":7,"title":"Stop the queue","head":{"ref":"b7"},"state":"open"}]}]' ;;
 "api repos/o/r/assignees"*) echo ann ;;
 "pr diff 7"*) printf 'diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@ fn run()\n-stop();\n+wait();\n' ;;
 *) echo "$@" >> "$here/acts"; cat >> "$here/acts" ;;
@@ -817,6 +818,11 @@ esac
     });
     window.act(|sim| sim.click("Open pull request 7: Stop the queue").unwrap());
     window.wait_for("Waits first.");
+    window.wait_for("Stack 4, layer 2 of 2");
+    window.act(|sim| sim.click("Stack 4, layer 2 of 2").unwrap());
+    window.wait_for("#6 Ground");
+    window.act(|sim| sim.click("#7 Stop the queue").unwrap());
+    window.wait("the stack is closed", |labels| !has(labels, "#6 Ground"));
     window.act(|sim| sim.click("Code (1) · 1 open").unwrap());
     window.act(|sim| sim.click("Expand src/a.rs").unwrap());
     window.wait("the file's lines", |labels| {
@@ -886,6 +892,16 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"l
     window.act(|sim| sim.click("Usage").unwrap());
     window.wait_for("Usage metric: Limits");
     window.wait_for("Session: 80% left");
+    window.act(|sim| sim.click("Usage providers: All providers").unwrap());
+    window.wait_for("Hide Claude");
+    window.act(|sim| sim.click("Hide Claude").unwrap());
+    window.wait_for("Usage providers: Codex");
+    window.wait("Claude's limits are gone", |labels| {
+        !labels.iter().any(|label| label.contains("Session: 80% left"))
+    });
+    window.act(|sim| sim.click("Show all providers").unwrap());
+    window.wait_for("Usage providers: All providers");
+    window.act(|sim| sim.press(Code::Escape).unwrap());
     window.act(|sim| sim.click("Tokens").unwrap());
     window.wait_for("No activity in this window.");
     window.act(|sim| sim.click("Day").unwrap());
@@ -1447,4 +1463,25 @@ fn shortcuts_open_and_steer_the_usage_page_but_not_while_a_price_is_typed() {
     window.act(|sim| sim.press(Code::KeyT).unwrap());
     window.act(|sim| chord(&sim, &[Code::ControlLeft], Code::KeyU));
     window.wait_for("Usage metric: Cost");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_shows_what_is_left_of_the_plan_over_the_message_box() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, r#"read a; read b
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"subscription_type":"pro","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20}}}}}'
+"#);
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Message New thread");
+    window.act(|sim| {
+        sim.focus("Message New thread").unwrap();
+        sim.type_text("/usage").unwrap();
+    });
+    window.wait_for("/usage-limits");
+    window.act(|sim| sim.press(Code::Enter).unwrap());
+    window.wait_for("Session: 80% left");
+    window.act(|sim| sim.click("Dismiss usage limits").unwrap());
+    window.wait("the limits are gone", |labels| {
+        !labels.iter().any(|label| label.contains("Session: 80% left"))
+    });
 }

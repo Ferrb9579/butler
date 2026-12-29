@@ -7,6 +7,7 @@ use crate::{
     agent_chat::{Asked, Chat, ThreadView},
     composer_menu::{CommandMenu, Scope},
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
+    limits_panel::LimitsPanel,
     pictures::Pictures,
     popover,
     preferences::Preferences,
@@ -97,6 +98,7 @@ pub struct Menus {
     pub pictures: Pictures,
     pub commands: CommandMenu,
     stash: StashDrawer,
+    pub limits: LimitsPanel,
     field: Rc<RefCell<Option<Field>>>,
     /// A shortcut used this key press, which the message box sees as well.
     claimed: Rc<Cell<bool>>,
@@ -246,6 +248,7 @@ impl Menus {
             draft: TextEditingController::new(),
             draft_focus: FocusNode::new(),
             stash: StashDrawer::new(profile.as_deref()),
+            limits: LimitsPanel::default(),
             field: Rc::default(),
             claimed: Rc::default(),
             pictures: Pictures::new(profile, error.clone()),
@@ -586,6 +589,10 @@ pub fn controls(
             let menus = menus.clone();
             Rc::new(move || menus.open_models())
         },
+        show_limits: crate::limits_panel::offered(view.options.model.provider).then(|| {
+            let (limits, choice) = (menus.limits.clone(), view.options.model.clone());
+            Rc::new(move || limits.open(thread, &choice)) as Rc<dyn Fn()>
+        }),
         fresh_session: {
             let chat = chat.clone();
             Rc::new(move || {
@@ -614,11 +621,13 @@ pub fn controls(
         } else {
             "Ctrl+S"
         };
+        let (choice, programs) = (view.options.model.clone(), chat.programs().clone());
         Builder::new(move |_| {
             menus.typed.get();
             let suggested = menus.commands.view(&scope);
             suggested
                 .or_else(|| menus.stash.view(&choose, shortcut, &focus))
+                .or_else(|| menus.limits.view(thread, &choice, &programs))
                 .unwrap_or_else(|| SizedBox::shrink().into())
         })
     };
