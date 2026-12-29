@@ -1728,9 +1728,9 @@ impl Panel {
         let cursor_blink = session.cursor_blink.clone();
         let clipboard = self.clipboard.clone();
         let focus = session.focus.clone();
-        let body = LayoutBuilder::new(move |context, constraints| {
+        let body = crate::typography::own_size(LayoutBuilder::new(move |context, constraints| {
             let _ = session.changed.get();
-            let geometry = Geometry::measure(crate::typography::code_size());
+            let geometry = Geometry::measure(crate::typography::terminal_size());
             session.cell_height.set(geometry.cell.height);
             let (rows, cols) = geometry.grid_size(constraints.biggest());
             session.target.set(PtySize {
@@ -1788,7 +1788,7 @@ impl Panel {
             Stack::new(layers)
                 .fit(incular::widgets::StackFit::Expand)
                 .into()
-        });
+        }));
         let owner = self.clone();
         let scope = scope.clone();
         let term = id.to_owned();

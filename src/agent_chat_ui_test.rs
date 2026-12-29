@@ -1063,14 +1063,27 @@ fn a_theme_file_and_fonts_are_chosen_in_settings() {
     });
     window.wait_for("Light theme: Dusk");
     assert_eq!(theme::rgba(252, 252, 252, 255), Color::rgba(255, 240, 224, 255));
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(700.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, 500.0)).unwrap();
+    });
     window.act(|sim| sim.click("Prompt font size: 14 px").unwrap());
     window.act(|sim| sim.click("16 px").unwrap());
     window.wait_for("Prompt font size: 16 px");
     assert_eq!(typography::prompt_size(), 16.0);
+    window.act(|sim| {
+        sim.move_mouse_to(Offset::new(700.0, 600.0)).unwrap();
+        sim.scroll(Offset::new(0.0, -2000.0)).unwrap();
+        sim.click("Contrast: 100%").unwrap();
+    });
+    window.act(|sim| sim.click("150%").unwrap());
+    window.wait_for("Contrast: 150%");
     let settings = Profile::new(&window.state).settings().unwrap();
+    assert_eq!(settings.contrast, 150);
+    theme::set_contrast(100);
     assert_eq!((settings.light_theme.as_str(), settings.prompt_font_size), ("dusk", 16));
     theme::set_colors(None);
-    typography::choose("", "", 13, 14);
+    typography::choose(&butler::settings::Settings::default());
 }
 
 #[cfg(target_os = "linux")]

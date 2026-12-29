@@ -584,7 +584,7 @@ fn mono(color: Color) -> TextStyle {
 
 fn line_count_pair(additions: u64, deletions: u64) -> Widget {
     let span = |text, color| TextSpan::new(text).style(mono(color));
-    RichText::new(TextSpan::empty().children([
+    crate::typography::rich(TextSpan::empty().children([
         span(format!("+{}", format_count(additions)), add_color()),
         span(" / ".to_owned(), muted_color()),
         span(format!("-{}", format_count(deletions)), remove_color()),

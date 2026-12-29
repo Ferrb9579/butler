@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
     static COLORS: RefCell<Option<Colors>> = const { RefCell::new(None) };
+    static CONTRAST: Cell<u8> = const { Cell::new(100) };
     static BLUE_ORANGE: Cell<bool> = const { Cell::new(false) };
     static CLOCK: Cell<butler::places::Clock> =
         const { Cell::new(butler::places::Clock::Hours12) };
@@ -28,6 +29,11 @@ pub fn set_colors(colors: Option<&Colors>) {
     });
 }
 
+/// Set with `set_dark`: percent, from 50 to 200.
+pub fn set_contrast(percent: u8) {
+    CONTRAST.set(percent.clamp(50, 200));
+}
+
 /// The chosen theme's colors, where it has any of its own.
 pub fn themed<T>(read: impl FnOnce(&Colors) -> T) -> Option<T> {
     COLORS.with_borrow(|colors| colors.as_ref().map(read))
@@ -40,7 +46,7 @@ pub fn opaque(Rgb([red, green, blue]): Rgb) -> Color {
 /// Differs whenever `rgba` would answer differently.
 pub fn stamp() -> String {
     let own = themed(|colors| format!("{colors:?}")).unwrap_or_default();
-    format!("{} {own}", is_dark())
+    format!("{} {} {own}", is_dark(), CONTRAST.get())
 }
 
 /// Set with `set_dark`: blue and orange stand in for green and red in diffs.
@@ -93,11 +99,56 @@ pub fn is_dark() -> bool {
 
 pub fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Color {
     let color = Color::rgba(red, green, blue, alpha);
+    contrasted(color, resolved(color))
+}
+
+fn resolved(color: Color) -> Color {
     match themed(|colors| in_theme(color, colors)) {
         Some(Some(own)) => own,
         _ if is_dark() => dark(color),
         _ => color,
     }
+}
+
+/// T3 appearanceContrast.ts: below 100 words fade into the page and lines
+/// away; above it words near black or white, and lines near the words.
+fn contrasted(light: Color, shown: Color) -> Color {
+    let percent = f32::from(CONTRAST.get()) / 100.0;
+    let Some(level) = gray_level(light).filter(|_| percent != 1.0) else {
+        return shown;
+    };
+    let (keep, boost) = (percent.min(1.0), (percent - 1.0).max(0.0));
+    let faint = light.alpha < 128 && level < 128.0;
+    if faint {
+        let alpha = f32::from(shown.alpha) * keep;
+        let alpha = alpha + (255.0 - alpha) * boost / 4.0;
+        return Color::rgba(shown.red, shown.green, shown.blue, alpha.round() as u8);
+    }
+    let page = resolved(Color::rgba(252, 252, 252, 255));
+    if level < 200.0 {
+        let end = if is_dark() { 255 } else { 0 };
+        let target = Color::rgba(end, end, end, 255);
+        mix(mix(page, shown, keep), target, boost)
+    } else if (208.0..=232.0).contains(&level) {
+        let words = resolved(Color::rgba(39, 39, 42, 255));
+        mix(mix(page, shown, keep), words, boost / 4.0)
+    } else {
+        shown
+    }
+}
+
+/// This share of `to`; as see-through as whichever is less so.
+fn mix(from: Color, to: Color, share: f32) -> Color {
+    let part = |from: u8, to: u8| {
+        let (from, to) = (f32::from(from), f32::from(to));
+        (from + (to - from) * share).round() as u8
+    };
+    Color::rgba(
+        part(from.red, to.red),
+        part(from.green, to.green),
+        part(from.blue, to.blue),
+        from.alpha.min(to.alpha),
+    )
 }
 
 /// The theme's color for the role that the light color names. Reds, greens
@@ -234,6 +285,31 @@ fn dark(color: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contrast_moves_words_and_lines_but_not_the_page() {
+        let (words, line, page) = (
+            Color::rgba(113, 113, 122, 255),
+            Color::rgba(228, 228, 231, 255),
+            Color::rgba(252, 252, 252, 255),
+        );
+        let shown = |color: Color| rgba(color.red, color.green, color.blue, color.alpha);
+        for dark in [false, true] {
+            set_dark(dark);
+            set_contrast(100);
+            let usual = [words, line, page].map(shown);
+            let away = |color: Color| (i32::from(color.red) - i32::from(shown(page).red)).abs();
+            set_contrast(200);
+            assert!(away(shown(words)) > away(usual[0]) && away(shown(line)) > away(usual[1]));
+            assert_eq!(shown(page), usual[2]);
+            let end = if dark { 255 } else { 0 };
+            assert_eq!(shown(words), Color::rgba(end, end, end, 255));
+            set_contrast(50);
+            assert!(away(shown(words)) < away(usual[0]) && away(shown(line)) < away(usual[1]));
+        }
+        set_contrast(100);
+        set_dark(false);
+    }
 
     fn gray(level: u8) -> Color {
         Color::rgba(level, level, level, 255)

@@ -32,6 +32,8 @@ const LOCATION: &str = "Worktree location";
 const PREFIX: &str = "Branch prefix";
 const THEME_FILE: &str = "Add a theme";
 const INTERFACE_FONT: &str = "Interface font";
+const PROMPT_FONT: &str = "Prompt font";
+const TERMINAL_FONT: &str = "Terminal font";
 const CODE_FONT: &str = "Monospace font";
 const INSTRUCTIONS: &str = "Custom instructions";
 
@@ -82,6 +84,8 @@ impl Preferences {
             field(THEME_FILE, ""),
             field(INTERFACE_FONT, &current.interface_font),
             field(CODE_FONT, &current.code_font),
+            field(PROMPT_FONT, &current.prompt_font),
+            field(TERMINAL_FONT, &current.terminal_font),
             field(LOCATION, &current.worktree_location),
             field(PREFIX, &current.branch_prefix),
             field(INSTRUCTIONS, &current.writing_instructions),
@@ -186,12 +190,8 @@ impl Preferences {
         };
         crate::theme::set_dark(dark);
         crate::theme::set_colors(self.themes.borrow().colors(theme, dark));
-        typography::choose(
-            &settings.interface_font,
-            &settings.code_font,
-            settings.code_font_size,
-            settings.prompt_font_size,
-        );
+        crate::theme::set_contrast(settings.contrast);
+        typography::choose(&settings);
     }
 
     /// The themes that have colors for this scheme.
@@ -288,11 +288,22 @@ impl Preferences {
                 ),
                 (
                     "Interface",
-                    vec![self.select(
-                        "Chat width",
-                        "Set how wide messages and the composer can grow on large screens.",
-                        |settings| &mut settings.chat_width,
-                    )],
+                    vec![
+                        self.pick(
+                            "Contrast",
+                            "Adjust the contrast of colors and borders across the interface.",
+                            |settings| &mut settings.contrast,
+                            (50..=200)
+                                .step_by(10)
+                                .map(|percent| (percent, format!("{percent}%").into()))
+                                .collect(),
+                        ),
+                        self.select(
+                            "Chat width",
+                            "Set how wide messages and the composer can grow on large screens.",
+                            |settings| &mut settings.chat_width,
+                        ),
+                    ],
                 ),
                 (
                     "Typography",
@@ -304,6 +315,18 @@ impl Preferences {
                             |settings| &mut settings.interface_font,
                         ),
                         self.sizes(
+                            "Interface font size",
+                            "Everything outside code, prompts and the terminal.",
+                            12..=20,
+                            |settings| &mut settings.interface_font_size,
+                        ),
+                        self.text(
+                            PROMPT_FONT,
+                            "Only the box you write prompts in. Mono works well here.",
+                            "Inter",
+                            |settings| &mut settings.prompt_font,
+                        ),
+                        self.sizes(
                             "Prompt font size",
                             "Only the box you write prompts in.",
                             12..=20,
@@ -311,15 +334,27 @@ impl Preferences {
                         ),
                         self.text(
                             CODE_FONT,
-                            "Code blocks, diffs, file previews, and the terminal.",
+                            "Code blocks, diffs, and file previews.",
                             "Liberation Mono",
                             |settings| &mut settings.code_font,
                         ),
                         self.sizes(
                             "Monospace font size",
-                            "Code blocks, diffs, file previews, and the terminal.",
+                            "Code blocks, diffs, and file previews.",
                             10..=18,
                             |settings| &mut settings.code_font_size,
+                        ),
+                        self.text(
+                            TERMINAL_FONT,
+                            "The terminal. Empty uses the monospace font.",
+                            "Same as code",
+                            |settings| &mut settings.terminal_font,
+                        ),
+                        self.sizes(
+                            "Terminal font size",
+                            "Only the terminal.",
+                            8..=20,
+                            |settings| &mut settings.terminal_font_size,
                         ),
                         self.switch(
                             "Word wrap",

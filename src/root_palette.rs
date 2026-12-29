@@ -226,7 +226,7 @@ pub fn message_excerpt(hit: &crate::message_search::MessageHit, query: &str) -> 
         end = range.end;
     }
     parts.push(TextSpan::new(&body[end..]));
-    RichText::new(TextSpan::empty().style(base).children(parts))
+    crate::typography::rich(TextSpan::empty().style(base).children(parts))
         .max_lines(Some(1))
         .overflow(TextOverflow::Ellipsis)
         .into()

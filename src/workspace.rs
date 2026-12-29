@@ -1247,7 +1247,7 @@ fn marked_range(body: &str, base: TextStyle, range: Option<&std::ops::Range<usiz
         .clone()
         .color(Color::rgba(33, 24, 10, 255))
         .background_color(Color::rgba(238, 165, 43, 255));
-    RichText::new(TextSpan::empty().style(base).children([
+    crate::typography::rich(TextSpan::empty().style(base).children([
         TextSpan::new(&body[..range.start]),
         TextSpan::new(matched).style(active),
         TextSpan::new(&body[range.end..]),

@@ -62,7 +62,7 @@ pub fn view(
         .min_lines(Some(2))
         .max_lines(Some(9))
         .style(
-            typography::interface()
+            typography::prompt()
                 .font_size(typography::prompt_size())
                 .line_height_absolute(typography::prompt_size() * 1.625)
                 .font_weight(FontWeight::W400)
@@ -81,7 +81,7 @@ pub fn view(
     let drop = controls
         .as_ref()
         .map(|controls| (controls.pictures.clone(), controls.owner));
-    let mut editor = Widget::from(editor)
+    let mut editor = typography::own_size(editor)
         .accessibility_label(format!("Message {thread_title}"))
         .accessibility_description(if controls.is_some() {
             "Enter sends. Shift and Enter add a line."

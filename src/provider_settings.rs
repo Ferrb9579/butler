@@ -712,32 +712,34 @@ fn nav(text: &str, selected: bool, compact: bool) -> Widget {
         },
     )];
     if !compact {
-        items.push(styled(
-            text,
-            14.0,
-            20.0,
-            FontWeight::W500,
-            if selected {
-                ink_color()
-            } else {
-                sidebar_muted_color()
-            },
-        ));
+        let color = if selected {
+            ink_color()
+        } else {
+            sidebar_muted_color()
+        };
+        let words = Text::new(text)
+            .style(
+                typography::interface()
+                    .font_size(14.0)
+                    .line_height_absolute(20.0)
+                    .font_weight(FontWeight::W500)
+                    .color(color),
+            )
+            .max_lines(Some(1))
+            .overflow(TextOverflow::Ellipsis);
+        items.push(Expanded::new(words).into());
         if search {
-            items.extend([
-                Widget::from(Spacer::new()),
-                Container::new()
-                    .width(20.0)
-                    .height(20.0)
-                    .alignment(Alignment::CENTER)
-                    .decoration(
-                        BoxDecoration::new()
-                            .color(crate::theme::rgba(24, 24, 27, 18))
-                            .border_radius(BorderRadius::all(Radius::circular(4.0))),
-                    )
-                    .child(styled("/", 12.0, 16.0, FontWeight::W400, muted_color()))
-                    .into(),
-            ]);
+            items.extend([Container::new()
+                .width(20.0)
+                .height(20.0)
+                .alignment(Alignment::CENTER)
+                .decoration(
+                    BoxDecoration::new()
+                        .color(crate::theme::rgba(24, 24, 27, 18))
+                        .border_radius(BorderRadius::all(Radius::circular(4.0))),
+                )
+                .child(styled("/", 12.0, 16.0, FontWeight::W400, muted_color()))
+                .into()]);
         }
     }
     Container::new()

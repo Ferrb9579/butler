@@ -1,17 +1,41 @@
 //! T3 Code's bundled Latin Inter variable face, with native platform fallback.
 
-use incular::prelude::*;
+use butler::settings::Settings;
+use incular::{prelude::*, widgets::MediaQuery};
 use std::cell::{Cell, RefCell};
 
 const INTER_LATIN: &[u8] = include_bytes!("../assets/Inter-Latin-Variable.ttf");
 
-/// Fonts that the user chose; empty names stand for the bundled ones.
-#[derive(Clone, Default, PartialEq)]
+/// What the user chose; empty names stand for the usual ones.
+#[derive(Clone, PartialEq)]
 struct Fonts {
     interface: String,
+    interface_size: f32,
+    prompt: String,
+    prompt_size: f32,
     code: String,
-    code_size: Option<f32>,
-    prompt_size: Option<f32>,
+    code_size: f32,
+    terminal_size: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        (&Settings::default()).into()
+    }
+}
+
+impl From<&Settings> for Fonts {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            interface: settings.interface_font.clone(),
+            interface_size: f32::from(settings.interface_font_size.clamp(12, 20)),
+            prompt: settings.prompt_font.clone(),
+            prompt_size: f32::from(settings.prompt_font_size.clamp(12, 20)),
+            code: settings.code_font.clone(),
+            code_size: f32::from(settings.code_font_size.clamp(10, 18)),
+            terminal_size: f32::from(settings.terminal_font_size.clamp(8, 20)),
+        }
+    }
 }
 
 thread_local! {
@@ -29,18 +53,43 @@ pub fn register() {
 }
 
 /// Set while the window's root builds, before any text is styled.
-pub fn choose(interface: &str, code: &str, code_size: u8, prompt_size: u8) {
-    FONTS.with_borrow_mut(|fonts| {
-        if fonts.interface != interface {
-            interface.clone_into(&mut fonts.interface);
-        }
-        if fonts.code != code {
-            code.clone_into(&mut fonts.code);
-        }
-        fonts.prompt_size = Some(f32::from(prompt_size.clamp(12, 20)));
-        fonts.code_size = Some(f32::from(code_size.clamp(10, 18)));
+pub fn choose(settings: &Settings) {
+    FONTS.set(settings.into());
+    let terminal = &settings.terminal_font;
+    butler::terminal_view::choose_font(if terminal.is_empty() {
+        &settings.code_font
+    } else {
+        terminal
     });
-    butler::terminal_view::choose_font(code);
+}
+
+/// The window's words, larger or smaller by the size of the interface font.
+pub fn scaled(window: Widget) -> Widget {
+    let factor = FONTS.with_borrow(|fonts| fonts.interface_size) / 16.0;
+    if factor == 1.0 {
+        return window;
+    }
+    Builder::new(move |context| {
+        let system = MediaQuery::text_scaler_of(context).factor();
+        let factor = system * factor;
+        MediaQuery::with_clamped_text_scaling(factor, factor, window.clone())
+    })
+    .into()
+}
+
+/// Incular applies the window's text size to `Text` alone.
+pub fn rich(span: TextSpan) -> RichText {
+    let factor = FONTS.with_borrow(|fonts| fonts.interface_size) / 16.0;
+    RichText::new(span).text_scale_factor(factor)
+}
+
+/// Code, terminals and prompts have a size of their own.
+pub fn own_size(part: impl Into<Widget>) -> Widget {
+    let part = part.into();
+    if FONTS.with_borrow(|fonts| fonts.interface_size) == 16.0 {
+        return part;
+    }
+    MediaQuery::with_clamped_text_scaling(1.0, 1.0, part)
 }
 
 pub fn code_family() -> String {
@@ -60,14 +109,26 @@ pub fn code_family() -> String {
     })
 }
 
-/// 13 unless the user chose another.
 pub fn code_size() -> f32 {
-    FONTS.with_borrow(|fonts| fonts.code_size).unwrap_or(13.0)
+    FONTS.with_borrow(|fonts| fonts.code_size)
 }
 
-/// 14 unless the user chose another.
 pub fn prompt_size() -> f32 {
-    FONTS.with_borrow(|fonts| fonts.prompt_size).unwrap_or(14.0)
+    FONTS.with_borrow(|fonts| fonts.prompt_size)
+}
+
+pub fn terminal_size() -> f32 {
+    FONTS.with_borrow(|fonts| fonts.terminal_size)
+}
+
+/// The box that prompts are written in; the interface font unless chosen.
+pub fn prompt() -> TextStyle {
+    let own = FONTS.with_borrow(|fonts| fonts.prompt.clone());
+    if own.is_empty() {
+        interface()
+    } else {
+        family(own)
+    }
 }
 
 /// How wide one character of code is.
@@ -106,9 +167,12 @@ pub fn monospace() -> TextStyle {
 
 pub fn interface() -> TextStyle {
     let own = FONTS.with_borrow(|fonts| fonts.interface.clone());
-    let family = if own.is_empty() { "Inter".into() } else { own };
+    family(if own.is_empty() { "Inter".into() } else { own })
+}
+
+fn family(name: String) -> TextStyle {
     TextStyle::new()
-        .font_family(family)
+        .font_family(name)
         .fallback_family(FontFamily::Named("Inter".into()))
         .fallback_family(FontFamily::SystemUi)
         .fallback_family(FontFamily::SansSerif)

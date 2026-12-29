@@ -268,7 +268,7 @@ fn inline(spans: &[Span], base: TextStyle, files: Option<&FileLinks>) -> Widget 
             None => piece,
         }
     });
-    RichText::new(TextSpan::empty().style(base).children(children)).into()
+    crate::typography::rich(TextSpan::empty().style(base).children(children)).into()
 }
 
 /// Only web and mail addresses leave the app. A reply can contain anything,
@@ -482,8 +482,9 @@ fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
                 .children(spans),
         )
         .soft_wrap(wrap);
+        let text = crate::typography::own_size(text);
         let content: Widget = if wrap {
-            text.into()
+            text
         } else {
             SingleChildScrollView::new(text)
                 .scroll_direction(Axis::Horizontal)

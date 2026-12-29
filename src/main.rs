@@ -1441,6 +1441,8 @@ fn application_with_services(
                     ))
                 });
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let file_panel = file_panel.map(typography::own_size);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let right_control = right_control.filter(|_| file_panel.is_some());
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 shell_keys.set_terminal_scope(
@@ -3008,7 +3010,7 @@ fn application_with_services(
                 close.close_drawer_group(scope, key);
             })
         };
-        Directionality::new(TextDirection::Ltr, root).into()
+        typography::scaled(Directionality::new(TextDirection::Ltr, root).into())
     })?;
     app.dispatch(move |runtime| {
         details_clipboard.bind(runtime.dispatcher());

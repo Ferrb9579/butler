@@ -47,12 +47,14 @@ Ranked by how soon someone who knows T3 Code would notice.
 1. **Never tried with a signed-in agent.** Real Claude Code, Codex and Cursor
    turns, and `gh` against real repositories, still need one run each on a
    computer that is signed in.
-2. **Browser panel.** No built-in browser, dev-server preview or ports list, and
-   no browser tools for the agent. Script preview addresses are missing with it.
+2. **Browser panel.** Incular cannot show a web page inside a window on Linux,
+   so there is no built-in browser or preview, and no browser tools for the
+   agent. A thread's web servers are listed and open in the user's browser.
+   Script preview addresses are missing.
 3. **Voice input.** The Voice page is only a label.
-4. **Appearance.** No interface font size, contrast, separate prompt and
-   terminal fonts, theme editor, VS Code theme import or sidebar grouping, and
-   no other interface language.
+4. **Appearance.** No theme editor, VS Code theme import, glass opacity or
+   sidebar grouping, and no other interface language. A larger interface font
+   makes words larger, but not the rows around them.
 5. **Pull requests page.** No stacks, and no answers to a review's suggested
    changes.
 6. **Usage page.** No own prices for models, no reset credits, no filter by
