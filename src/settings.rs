@@ -275,6 +275,7 @@ pub struct Settings {
     pub usage_period: crate::usage::Period,
     /// Providers that the Usage page leaves out.
     pub usage_hidden: Vec<Provider>,
+    pub pull_request_views: Vec<crate::pull_requests::SavedView>,
     pub prompt_font_size: u8,
     pub chat_width: ChatWidth,
     /// Long lines in code blocks wrap instead of scrolling.
@@ -346,6 +347,7 @@ impl Default for Settings {
             usage_metric: crate::usage::Metric::default(),
             usage_period: crate::usage::Period::default(),
             usage_hidden: Vec::new(),
+            pull_request_views: Vec::new(),
             prompt_font_size: 14,
             chat_width: ChatWidth::default(),
             word_wrap: true,

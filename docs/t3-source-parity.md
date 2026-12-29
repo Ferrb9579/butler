@@ -469,6 +469,13 @@ that message. Older records and cross-project indexing are still unported.
 | `src/action_controls.rs`, `src/project_actions.rs` | `projectScripts.ts`, `t3ProjectFile.ts` |
 | `src/pull_requests_page.rs`, `src/issues_page.rs` | `PullRequestsPage.tsx`, `PullRequestDetailPanel.tsx`, `IssuesPage.tsx`, `IssueDetailPanel.tsx` |
 | `src/code_colors.rs`, `assets/code-colors.json` | `readableSyntaxTheme.ts`, `@pierre/theme` 2.0.0, `@pierre/highlights` 0.5.1 |
+| `src/usage.rs`, `src/usage_page.rs`, `src/usage_prices.rs` | `claudeUsage.ts`, `codexUsage.ts`, `usageAggregation.ts`, `UsagePage.tsx`, `UsagePriceOverrides.tsx`; prices from LiteLLM's public list, as in T3 Code |
+| `src/usage_limits.rs`, `src/limits_panel.rs` | `claudeUsageLimits.ts`, `codexUsageLimits.ts`, `UsageLimits.tsx`, `ComposerUsageLimits.tsx` |
+| `src/stash.rs`, `src/stash_drawer.rs` | `promptStashStore.ts`, `ComposerStashMenu.tsx`, `ComposerStashBadge.tsx` |
+| `src/schedules.rs`, `src/schedule_settings.rs` | `scheduledTask.ts`, `ScheduledTasksSettings.tsx` |
+| `src/themes.rs`, `assets/themes.json` | `themePalettes.ts`, `themePalette.ts` |
+| `src/theme_maker.rs` | `createVividThemeColors` in `themePalette.ts`, `vscodeThemeImport.ts` |
+| `src/dev_servers.rs` | `ThreadServersPanel.tsx`; it reads `/proc`, so it finds nothing outside Linux |
 
 T3 Code reads code with other grammars than Butler (bat's, through `two-face`), so
 the colors are the same but a word can now and then get another role.

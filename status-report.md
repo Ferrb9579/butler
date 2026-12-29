@@ -1061,3 +1061,13 @@ Added hover hints to the terminal split, new and close controls. They show the c
 - Fixed line numbers in wrapped diffs, which showed only their first digit from line 10 on.
 - `cargo test --locked`: 305 library and 344 application tests passed. Agent chat runs [52407436174](https://github.com/Ferrb9579/butler/actions/runs/52407436174) and Native startup runs [52406557915](https://github.com/Ferrb9579/butler/actions/runs/52406557915) succeeded on earlier commits of this day.
 - Not checked: any signed-in agent or GitHub account, macOS, Windows. [PARITY.md](PARITY.md) ranks what still differs.
+
+## 2026-12-29 (IST), later: the rest of the list, macOS and Windows
+
+- Moved to Incular `e59b46e2a7caffd94c6a3e52cff8b103b343ebda`. Its single-line fields start at the top, so each of Butler's now asks for the middle.
+- Added themes (T3 Code's six, its files, VS Code's files, and new ones from two colors), fonts and sizes, contrast, accounts and variables for each provider, limits, prices and costs, scheduled tasks, line comments, labels, reviewers, sorting and stacks for pull requests, the prompt stash, the missing shortcuts, dev servers, and waiting for a worktree's script.
+- The colors that follow from two others are the same as `createVividThemeColors` gives for the same input; a test holds them.
+- Files, Git, clones, terminals and editors no longer call Unix directly. `src/folder.rs` opens each part of a path without following links on Linux, macOS and Windows.
+- On Windows a terminal starts PowerShell. The console asks where the cursor is and shows nothing until it is told; Butler answers it.
+@@RESULTS@@
+- Not checked: any signed-in agent or GitHub account, or a Mac or Windows window by eye.

@@ -283,11 +283,15 @@ fn application_with_services(
     .with_panel_layout(right_layout.clone());
     let git_controls = git_controls::GitControls::for_chat(&chat);
     let merge_watch = merge_watch::MergeWatch::new(git_controls.clone(), threads_state.clone());
-    let pull_requests =
-        pull_requests_page::PullRequests::new(git_controls.clone(), projects.clone(), {
+    let pull_requests = pull_requests_page::PullRequests::new(
+        git_controls.clone(),
+        projects.clone(),
+        preferences.clone(),
+        {
             let watch = merge_watch.clone();
             Rc::new(move || watch.look_soon())
-        });
+        },
+    );
     let issues = issues_page::Issues::new(git_controls.clone(), projects.clone());
     let branch_menu = branch_menu::BranchMenu::new(git_controls.clone());
     let worktree_choice = worktree_choice::WorktreeChoice::new(

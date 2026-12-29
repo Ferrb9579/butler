@@ -7,7 +7,7 @@ use crate::{
     pull_request_host::Repository,
     pull_request_query::{Checks as CheckFilter, Draft, Filters, Review as ReviewFilter},
 };
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -104,7 +104,8 @@ impl Stack {
 }
 
 /// Which ones the list shows.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Shown {
     All,
     #[default]
@@ -555,9 +556,19 @@ impl Method {
     }
 }
 
+/// A search of the list that has a name.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SavedView {
+    pub name: String,
+    pub search: String,
+    pub shown: Shown,
+    pub sort: Sort,
+}
+
 /// The order inside each group. Pinned T3 pullRequestListOptions.ts and
 /// sortPullRequestGroups.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Sort {
     #[default]
     Ready,

@@ -817,6 +817,26 @@ esac
     window.wait("the other author's is left out", |labels| {
         !has(labels, "Open pull request 8: Docs")
     });
+    window.act(|sim| sim.click("Saved pull request views: Views").unwrap());
+    window.wait_for("View name");
+    window.act(|sim| {
+        sim.focus("View name").unwrap();
+        sim.type_text("Mine").unwrap();
+        sim.click("Save view").unwrap();
+    });
+    window.wait_for("Saved pull request views: Mine");
+    window.act(|sim| {
+        sim.focus("Search pull requests").unwrap();
+        for _ in 0.."author:me".len() {
+            sim.press(Code::Backspace).unwrap();
+        }
+    });
+    window.wait_for("Open pull request 8: Docs");
+    window.act(|sim| sim.click("Saved pull request views: Views").unwrap());
+    window.act(|sim| sim.click("Show view: Mine").unwrap());
+    window.wait("the saved search is back", |labels| {
+        !has(labels, "Open pull request 8: Docs")
+    });
     window.act(|sim| sim.click("Open pull request 7: Stop the queue").unwrap());
     window.wait_for("Waits first.");
     window.wait_for("Stack 4, layer 2 of 2");

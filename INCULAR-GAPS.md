@@ -1,6 +1,6 @@
 # Incular gaps found in Butler
 
-Butler uses [Incular `60c90ba`](https://github.com/FabortLabs/incular/tree/199d67ba8addec3ffe53344659e05714d56e239a). This is the app-side log of differences from Flutter, not a list of things Butler still needs to copy from T3 Code. Entries below cite the revision where the evidence was collected. They have not all been retested against the new pin; recheck a gap before relying on it as current.
+Butler uses [Incular `e59b46e`](https://github.com/FabortLabs/incular/tree/e59b46e2a7caffd94c6a3e52cff8b103b343ebda). This is the app-side log of differences from Flutter, not a list of things Butler still needs to copy from T3 Code. Entries below cite the revision where the evidence was collected. They have not all been retested against the new pin; recheck a gap before relying on it as current.
 
 When a gap affects Butler, record the Incular revision, platform or renderer if relevant, minimal reproduction, Flutter behavior, Incular behavior, and the proposed upstream fix. If it needs an Incular fix, log it here rather than adding a workaround to Butler. Continue independent Butler work and verify the framework fix before removing the entry from the open list. This includes behavior, functionality, accessibility, layout, typography, and colors. Mark a difference as source-verified, runtime-verified, or still under investigation. Recheck open entries when updating the Incular pin.
 
@@ -104,11 +104,25 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 **Butler effect / acceptance:** Butler's Local folder footer cannot request the documented native dialog through its current root context, so Open in Files remains unimplemented. Keep window identity and shared service state available through a retained rebuild. Test acquiring the service during a rebuild and selecting/cancelling a parented folder dialog via a mock host, then verify the real desktop route. No Butler workaround or Incular change.
 
+**Since `e59b46e`:** still so, and worked around. `src/dialogs.rs` asks for the dialog after the build, through the runtime's window handle, so the folder picker and "Attach pictures" open.
+
 ### IG-013: Folder-dialog callers cannot explicitly permit creating directories
 
 **Status:** Source-verified API gap on Incular `b71eba8`, separate from IG-012. The option is still absent at `dd861ef`. Flutter's [file_selector.getDirectoryPath](https://pub.dev/documentation/file_selector/latest/file_selector/getDirectoryPath.html) accepts `canCreateDirectories` with platform-dependent support. T3 Code's [Electron folder selection](https://github.com/pingdotgg/t3code/blob/59651c1761f6c63e9b6056839067066968e6a406/apps/desktop/src/electron/ElectronDialog.ts#L109-L125) requests directory selection with directory creation enabled. Incular's [FileDialogOptions](https://github.com/FabortLabs/incular/blob/b71eba8f6b60f3107a5aebc1fa62402660dabdf3/crates/incular-platform/src/file_dialog.rs#L367-L425) has no create-directory option. This does not mean every Incular platform's default picker prevents creation.
 
 **Repro / acceptance:** Request one folder picker with directory creation explicitly enabled and another with it disabled. The public API should carry the option to native backends that can honor it and report unsupported combinations without silently assuming the same behavior on all platforms. No Butler workaround.
+
+### IG-026: No web page can be shown inside a window on Linux
+
+**Status:** Source-verified at `e59b46e`: there is no platform view or web view widget for Linux. T3 Code gets one from Electron.
+
+**Butler effect / acceptance:** T3 Code's browser panel, previews and the agent's browser tools cannot be built. Butler opens addresses in the user's own browser. Showing a live page inside a pane, clipped and scrolled with it, would close the gap.
+
+### IG-027: A label merges into a labelled ancestor
+
+**Status:** Observed at `e59b46e` in Butler's accessibility tests. A `Semantics` label under a labelled parent becomes part of the parent's label unless its own subtree is excluded and it is marked as a container.
+
+**Butler effect / acceptance:** Worked around with `Semantics::new(ExcludeSemantics::new(child)).container(true)`. It may be intended.
 
 ## Investigations, not confirmed Incular gaps
 
