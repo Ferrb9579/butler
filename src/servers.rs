@@ -429,7 +429,7 @@ impl Servers {
             .map_or("This computer", |(_, name)| name)
             .to_owned();
         let glyph = |place: Option<Place>| {
-            if place.is_some() { "server" } else { "laptop" }
+            if place.is_some() { "server" } else { "monitor" }
         };
         let menu = self.0.menu.clone();
         let trigger = Button::with_child(

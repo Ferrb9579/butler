@@ -876,6 +876,11 @@ fn application_with_services(
                                     .cross_axis_alignment(CrossAxisAlignment::Center)
                                     .into(),
                             ),
+                            (Some(place), None) if current.is_none() => Some(
+                                Row::new([place, Spacer::new().into()])
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .into(),
+                            ),
                             (place, checkout) => place.or(checkout),
                         }
                     };
