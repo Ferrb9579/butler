@@ -1880,3 +1880,68 @@ done
             .is_ok_and(|ran| ran.lines().count() == 3)
     });
 }
+
+/// Pair through Settings, and stay on that page.
+#[cfg(unix)]
+fn pair_in_settings(window: &mut AgentWindow, server: &TestServer) {
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.act(|sim| sim.click("Environments").unwrap());
+    window.wait_for("Add a server");
+    let (address, code) = (format!("127.0.0.1:{}", server.port), server.code());
+    window.act(move |sim| {
+        sim.focus("Server address").unwrap();
+        sim.type_text(&address).unwrap();
+        sim.focus("Pairing code").unwrap();
+        sim.type_text(&code).unwrap();
+        sim.click("Connect").unwrap();
+    });
+    window.wait_for("Projects: shop");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_app_opens_the_first_ones_thread_and_can_take_its_access_away() {
+    let agent = r##"read open
+while read turn; do
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Swept the floor."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+done
+"##;
+    let mut first = AgentWindow::new(butler::profile::Provider::Claude, "exit 1");
+    let server = TestServer::new(&first._folder.0, agent);
+    pair_in_settings(&mut first, &server);
+    first.act(|sim| sim.press(Code::Escape).unwrap());
+    first.act(|sim| sim.click("Start without a project").unwrap());
+    first.wait_for("Runs on: This computer");
+    first.act(|sim| sim.click("Runs on: This computer").unwrap());
+    first.wait_for("Home server · shop");
+    first.act(|sim| sim.click("Home server · shop").unwrap());
+    first.wait_for("Submit message");
+    first.send("Message New thread", "Sweep the shop");
+    first.wait_for("Swept the floor.");
+
+    let mut second = AgentWindow::new(butler::profile::Provider::Claude, "exit 1");
+    pair_in_settings(&mut second, &server);
+    second.wait_for("Open Sweep the shop here");
+    second.act(|sim| sim.click("Open Sweep the shop here").unwrap());
+    second.wait("the thread to leave the list", |labels| {
+        !has(labels, "Open Sweep the shop here")
+    });
+    second.wait_for("Take away access from Agent device");
+    second.act(|sim| sim.click("Take away access from Agent device").unwrap());
+    second.act(|sim| sim.press(Code::Escape).unwrap());
+    second.act(|sim| sim.click("Start without a project").unwrap());
+    second.wait_for("Open thread: Sweep the shop");
+    second.act(|sim| sim.click("Open thread: Sweep the shop").unwrap());
+    second.wait_for("Swept the floor.");
+    second.send("Message Sweep the shop", "And the stairs?");
+    second.wait("a second answer", |labels| {
+        labels.iter().filter(|label| *label == "Swept the floor.").count() == 2
+    });
+    // The first one is out, and says so.
+    first.wait("no access", |labels| {
+        labels.iter().any(|label| label.starts_with("No access"))
+    });
+    assert_eq!(server.store().devices().unwrap().len(), 1);
+}
