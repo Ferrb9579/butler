@@ -8,7 +8,7 @@ use super::{
     program::Programs,
     protocol::{Answers, Outbox, Protocol},
 };
-use crate::profile::Provider;
+use crate::Provider;
 use std::{
     path::PathBuf,
     process::Stdio,
@@ -78,7 +78,7 @@ impl AgentSession {
             .envs(
                 config
                     .thread
-                    .map(|thread| (crate::dev_servers::THREAD, thread.to_string())),
+                    .map(|thread| (super::THREAD, thread.to_string())),
             )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -155,7 +155,8 @@ impl AgentSession {
     }
 }
 
-fn runtime() -> std::io::Result<&'static Runtime> {
+/// Where agents and connections run, apart from the window.
+pub fn runtime() -> std::io::Result<&'static Runtime> {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);

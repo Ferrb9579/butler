@@ -1,6 +1,6 @@
 use super::*;
-use crate::agent::{ModelChoice, Turn, TurnOptions};
-use crate::profile::Provider;
+use crate::Provider;
+use crate::{ModelChoice, Turn, TurnOptions};
 
 fn options(runtime: RuntimeMode) -> TurnOptions {
     TurnOptions {
@@ -130,9 +130,9 @@ fn a_turn_streams_commands_edits_and_the_answer() {
         turn.apply(event, 1);
     }
     assert_eq!(turn.items.len(), 3, "{:?}", turn.items);
-    assert!(matches!(&turn.items[0], crate::agent::Item::Tool(call)
+    assert!(matches!(&turn.items[0], crate::Item::Tool(call)
         if call.detail == "cargo test" && call.output == "ok\n" && call.status == ToolStatus::Completed));
-    assert!(matches!(&turn.items[1], crate::agent::Item::Tool(call) if call.files == ["a.rs"]));
+    assert!(matches!(&turn.items[1], crate::Item::Tool(call) if call.files == ["a.rs"]));
     assert_eq!(turn.answer(), "Done.");
     assert!(!turn.is_running());
 }

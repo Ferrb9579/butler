@@ -8,8 +8,8 @@ use super::{
     catalog::{self, Effort, ExtraModel},
     protocol::{Answers, Outbox, Protocol, image_type},
 };
-use crate::agent::{InteractionMode, RuntimeMode, SessionConfig};
-use crate::profile::Provider;
+use crate::Provider;
+use crate::{InteractionMode, RuntimeMode, SessionConfig};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

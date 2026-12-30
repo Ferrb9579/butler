@@ -1,0 +1,504 @@
+//! Runs the agents. Every request is saved before it is acted on and every
+//! event before it is told, so apps only ever see what will still be there.
+
+use crate::store::{Saved, Store, StoreError, now};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use butler_agent::{
+    AgentError, AgentEvent, AgentSession, Command, NoticeLevel, RequestId, SessionConfig,
+    TurnOptions, TurnOutcome, TurnRequest, program::Programs,
+};
+use butler_protocol::{
+    Answered, DeviceId, NewTurn, Overview, Picture, ProjectId, Provider, Request, Sequence, Step,
+    ThreadId, TurnId, What,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+use tokio::sync::broadcast;
+
+/// An agent that nobody writes to is ended after this long. The next message
+/// opens its conversation again.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+const LOOK: Duration = Duration::from_secs(2);
+const TITLE: usize = 80;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HubError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("The agent is still working on this thread.")]
+    Working,
+    #[error("The agent is not working on this thread now.")]
+    Idle,
+    #[error("This agent cannot take another message while it works.")]
+    CannotSteer,
+    #[error("Another device already answered that.")]
+    Settled,
+    #[error("Could not keep a picture: {0}")]
+    Picture(#[from] io::Error),
+    #[error("A picture could not be read.")]
+    Unreadable(#[from] base64::DecodeError),
+}
+
+/// Something that connected apps may want to look at.
+#[derive(Clone, Copy, Debug)]
+pub enum Notice {
+    Steps(ThreadId),
+    Overview,
+    Access,
+}
+
+/// Events of a replaced session can still be on their way.
+#[derive(Clone, Copy, Debug)]
+struct Tag {
+    thread: ThreadId,
+    session: u64,
+}
+
+struct Live {
+    number: u64,
+    session: AgentSession,
+    options: TurnOptions,
+    waiting: HashSet<RequestId>,
+    used: Instant,
+}
+
+#[derive(Default)]
+struct Sessions {
+    live: HashMap<ThreadId, Live>,
+    count: u64,
+}
+
+pub struct Hub {
+    store: Store,
+    programs: Programs,
+    pictures: PathBuf,
+    /// Held while a request is handled, so two devices cannot start one
+    /// thread's agent at the same time.
+    sessions: Mutex<Sessions>,
+    events: async_channel::Sender<(Tag, AgentEvent)>,
+    notices: broadcast::Sender<Notice>,
+}
+
+impl Hub {
+    /// Must be called inside a Tokio runtime.
+    pub fn start(
+        store: Store,
+        programs: Programs,
+        folder: &std::path::Path,
+    ) -> Result<Arc<Self>, StoreError> {
+        let (events, incoming) = async_channel::unbounded();
+        let hub = Arc::new(Self {
+            store,
+            programs,
+            pictures: folder.join("pictures"),
+            sessions: Mutex::default(),
+            events,
+            notices: broadcast::channel(1024).0,
+        });
+        hub.close_unfinished()?;
+        tokio::spawn(hub.clone().listen(incoming));
+        tokio::spawn(hub.clone().look_around());
+        Ok(hub)
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn notices(&self) -> broadcast::Receiver<Notice> {
+        self.notices.subscribe()
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tell(&self, notice: Notice) {
+        // Fails only while no app is connected.
+        let _ = self.notices.send(notice);
+    }
+
+    /// Agents end with the server. Say so in the threads they worked on.
+    fn close_unfinished(&self) -> Result<(), StoreError> {
+        for thread in self.store.threads()?.into_iter().filter(|it| it.running) {
+            let steps = [
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    text:
+                        "The server restarted while the agent was working. Send a message to go on."
+                            .into(),
+                },
+                AgentEvent::TurnFinished(TurnOutcome::Interrupted),
+            ]
+            .map(|event| What::Agent { event });
+            self.store.append(thread.id, &steps, now())?;
+        }
+        Ok(())
+    }
+
+    pub fn overview(&self) -> Result<Overview, StoreError> {
+        Ok(Overview {
+            projects: self
+                .store
+                .projects()?
+                .into_iter()
+                .map(|(project, _)| project)
+                .collect(),
+            threads: self.store.threads()?,
+            providers: Provider::ALL
+                .into_iter()
+                .filter(|provider| self.programs.find(*provider, None).is_ok())
+                .collect(),
+        })
+    }
+
+    pub fn steps(&self, thread: ThreadId, after: Sequence) -> Result<Vec<Step>, StoreError> {
+        self.store.steps(thread, after, 500)
+    }
+
+    /// Following is up to each connection; everything else is done here.
+    pub fn handle(&self, request: Request) -> Result<Answered, HubError> {
+        match request {
+            Request::Follow { .. } => {}
+            Request::StartTurn {
+                thread,
+                project,
+                new,
+            } => self.start_turn(thread, project, new)?,
+            Request::Steer { thread, new } => self.steer(thread, new)?,
+            Request::Interrupt { thread, turn } => self.interrupt(thread, turn)?,
+            Request::Decide {
+                thread,
+                request,
+                decision,
+            } => self.settle(thread, &request, Command::Decide(request.clone(), decision))?,
+            Request::Answer {
+                thread,
+                request,
+                answers,
+            } => self.settle(thread, &request, Command::Answer(request.clone(), answers))?,
+            Request::Devices => {
+                return Ok(Answered::Devices {
+                    devices: self.store.devices()?,
+                });
+            }
+            Request::Revoke { device } => self.revoke(device)?,
+        }
+        Ok(Answered::Done)
+    }
+
+    fn start_turn(
+        &self,
+        thread: ThreadId,
+        project: Option<ProjectId>,
+        new: NewTurn,
+    ) -> Result<(), HubError> {
+        let mut sessions = self.sessions();
+        let running = self.store.thread(thread)?.and_then(|saved| saved.running);
+        if running == Some(new.turn) {
+            return Ok(());
+        }
+        if running.is_some() {
+            return Err(HubError::Working);
+        }
+        let images = self.keep(new.turn, &new.pictures)?;
+        let started = What::TurnStarted {
+            turn: new.turn,
+            text: new.text.clone(),
+            options: new.options.clone(),
+            pictures: images.len(),
+        };
+        let title = title(&new.text);
+        if !self
+            .store
+            .begin(thread, project, new.turn, &started, &title, now())?
+        {
+            return Ok(());
+        }
+        if new.fresh {
+            self.store.forget_session(thread)?;
+            sessions.live.remove(&thread);
+        }
+        let saved = self.store.thread(thread)?.ok_or(StoreError::NoThread)?;
+        let request = TurnRequest {
+            text: match new.context {
+                Some(context) => format!("{context}\n\n{}", new.text),
+                None => new.text,
+            },
+            images,
+            options: new.options,
+        };
+        if let Err(problem) = self.run(&mut sessions, thread, saved, request) {
+            let outcome = TurnOutcome::Failed(problem.to_string());
+            let event = AgentEvent::TurnFinished(outcome);
+            self.store.append(thread, &[What::Agent { event }], now())?;
+        }
+        drop(sessions);
+        self.tell(Notice::Steps(thread));
+        self.tell(Notice::Overview);
+        Ok(())
+    }
+
+    fn run(
+        &self,
+        sessions: &mut Sessions,
+        thread: ThreadId,
+        saved: Saved,
+        request: TurnRequest,
+    ) -> Result<(), AgentError> {
+        if let Some(live) = sessions.live.get_mut(&thread)
+            && live.session.is_open()
+            && live.options.can_become(&request.options)
+        {
+            live.options = request.options.clone();
+            live.used = Instant::now();
+            if live.session.send(Command::Send(request.clone())) {
+                return Ok(());
+            }
+        }
+        sessions.live.remove(&thread);
+        sessions.count += 1;
+        let number = sessions.count;
+        let options = request.options.clone();
+        let session = AgentSession::start(
+            &self.programs,
+            SessionConfig {
+                cwd: saved.folder,
+                resume: saved.native_id,
+                options: options.clone(),
+                program: None,
+                thread: Some(thread.0),
+            },
+            Tag {
+                thread,
+                session: number,
+            },
+            self.events.clone(),
+        )?;
+        session.send(Command::Send(request));
+        sessions.live.insert(
+            thread,
+            Live {
+                number,
+                session,
+                options,
+                waiting: HashSet::new(),
+                used: Instant::now(),
+            },
+        );
+        Ok(())
+    }
+
+    fn steer(&self, thread: ThreadId, new: NewTurn) -> Result<(), HubError> {
+        if new.options.model.provider != Provider::Codex {
+            return Err(HubError::CannotSteer);
+        }
+        let sessions = self.sessions();
+        let running = self.store.thread(thread)?.and_then(|saved| saved.running);
+        let (Some(live), Some(_)) = (sessions.live.get(&thread), running) else {
+            return Err(HubError::Idle);
+        };
+        let images = self.keep(new.turn, &new.pictures)?;
+        let steered = What::Steered {
+            turn: new.turn,
+            text: new.text.clone(),
+        };
+        if self.store.steer(thread, new.turn, &steered, now())? {
+            live.session.send(Command::Send(TurnRequest {
+                text: new.text,
+                images,
+                options: new.options,
+            }));
+            self.tell(Notice::Steps(thread));
+        }
+        Ok(())
+    }
+
+    fn interrupt(&self, thread: ThreadId, turn: TurnId) -> Result<(), HubError> {
+        let sessions = self.sessions();
+        let running = self.store.thread(thread)?.and_then(|saved| saved.running);
+        if running == Some(turn)
+            && let Some(live) = sessions.live.get(&thread)
+        {
+            live.session.send(Command::Interrupt);
+        }
+        Ok(())
+    }
+
+    fn settle(
+        &self,
+        thread: ThreadId,
+        request: &RequestId,
+        command: Command,
+    ) -> Result<(), HubError> {
+        let mut sessions = self.sessions();
+        let live = sessions.live.get_mut(&thread).ok_or(HubError::Settled)?;
+        if !live.waiting.remove(request) {
+            return Err(HubError::Settled);
+        }
+        let settled = What::Settled {
+            request: request.clone(),
+        };
+        self.store.append(thread, &[settled], now())?;
+        live.session.send(command);
+        self.tell(Notice::Steps(thread));
+        Ok(())
+    }
+
+    fn revoke(&self, device: DeviceId) -> Result<(), StoreError> {
+        match self.store.revoke(device) {
+            // Asked twice after a lost connection.
+            Ok(()) | Err(StoreError::NoDevice) => {}
+            Err(problem) => return Err(problem),
+        }
+        self.tell(Notice::Access);
+        Ok(())
+    }
+
+    /// Agents read pictures from disk.
+    fn keep(&self, turn: TurnId, pictures: &[Picture]) -> Result<Vec<PathBuf>, HubError> {
+        let folder = self.pictures.join(turn.to_string());
+        let mut kept = Vec::new();
+        for (index, picture) in pictures.iter().enumerate() {
+            // Only the format is taken from the name, never a path.
+            let format = std::path::Path::new(&picture.name)
+                .extension()
+                .and_then(|format| format.to_str())
+                .filter(|format| format.chars().all(|c| c.is_ascii_alphanumeric()))
+                .unwrap_or("bin");
+            let data = STANDARD.decode(&picture.base64)?;
+            fs::create_dir_all(&folder)?;
+            let path = folder.join(format!("{index}.{format}"));
+            fs::write(&path, data)?;
+            kept.push(path);
+        }
+        Ok(kept)
+    }
+
+    async fn listen(self: Arc<Self>, incoming: async_channel::Receiver<(Tag, AgentEvent)>) {
+        while let Ok(first) = incoming.recv().await {
+            let mut batch = vec![first];
+            while batch.len() < 256
+                && let Ok(next) = incoming.try_recv()
+            {
+                batch.push(next);
+            }
+            self.save(batch);
+        }
+    }
+
+    fn save(&self, batch: Vec<(Tag, AgentEvent)>) {
+        let mut threads: Vec<(ThreadId, Vec<What>)> = Vec::new();
+        let mut sessions = self.sessions();
+        for (tag, event) in batch {
+            let Some(live) = sessions
+                .live
+                .get_mut(&tag.thread)
+                .filter(|live| live.number == tag.session)
+            else {
+                continue;
+            };
+            live.used = Instant::now();
+            match &event {
+                AgentEvent::ApprovalRequested(approval) => {
+                    live.waiting.insert(approval.request.clone());
+                }
+                AgentEvent::QuestionsAsked(asked) => {
+                    live.waiting.insert(asked.request.clone());
+                }
+                AgentEvent::RequestWithdrawn(request) => {
+                    live.waiting.remove(request);
+                }
+                AgentEvent::TurnFinished(_) => live.waiting.clear(),
+                _ => {}
+            }
+            let step = What::Agent { event };
+            match threads.iter_mut().find(|(thread, _)| *thread == tag.thread) {
+                Some((_, steps)) => steps.push(step),
+                None => threads.push((tag.thread, vec![step])),
+            }
+        }
+        for (thread, steps) in threads {
+            let ended = steps.iter().any(|step| {
+                matches!(
+                    step,
+                    What::Agent {
+                        event: AgentEvent::TurnFinished(_)
+                    }
+                )
+            });
+            if let Err(problem) = self.store.append(thread, &steps, now()) {
+                // Without its record the work cannot be shown or resumed.
+                tracing::error!(%thread, %problem, "ending an agent whose steps cannot be saved");
+                sessions.live.remove(&thread);
+                continue;
+            }
+            self.tell(Notice::Steps(thread));
+            if ended {
+                self.tell(Notice::Overview);
+            }
+        }
+    }
+
+    /// End idle agents, and notice what the command line changed.
+    async fn look_around(self: Arc<Self>) {
+        let mut version = self.store.outside_changes().ok();
+        let mut clock = tokio::time::interval(LOOK);
+        loop {
+            clock.tick().await;
+            match self.store.outside_changes() {
+                Ok(new) if version != Some(new) => {
+                    version = Some(new);
+                    self.tell(Notice::Access);
+                    self.tell(Notice::Overview);
+                }
+                Ok(_) => {}
+                Err(problem) => tracing::warn!(%problem, "could not look for changes"),
+            }
+            let mut sessions = self.sessions();
+            let idle: Vec<_> = sessions
+                .live
+                .iter()
+                .filter(|(_, live)| live.used.elapsed() > IDLE)
+                .map(|(thread, _)| *thread)
+                .collect();
+            for thread in idle {
+                match self.store.thread(thread) {
+                    Ok(Some(Saved { running: None, .. })) => {
+                        sessions.live.remove(&thread);
+                    }
+                    Ok(_) => {}
+                    Err(problem) => tracing::warn!(%problem, "could not look at a thread"),
+                }
+            }
+        }
+    }
+
+    /// Close every agent's input, which lets it save its conversation.
+    pub async fn stop(&self) {
+        let ended = {
+            let mut sessions = self.sessions();
+            std::mem::take(&mut sessions.live).len()
+        };
+        if ended > 0 {
+            // Longer than an agent gets before it is ended by force.
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+        }
+    }
+}
+
+fn title(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or_default();
+    if line.chars().count() <= TITLE {
+        line.to_owned()
+    } else {
+        let mut short: String = line.chars().take(TITLE - 1).collect();
+        short.push('…');
+        short
+    }
+}

@@ -15,7 +15,7 @@ const FILE: &str = "provider-accounts.json";
 /// The account that needs no folder: the agent's usual sign-in.
 pub const USUAL: &str = "";
 
-pub type Environment = BTreeMap<String, String>;
+pub use butler_agent::Environment;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Account {

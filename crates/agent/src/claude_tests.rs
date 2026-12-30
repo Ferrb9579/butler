@@ -1,6 +1,6 @@
 use super::*;
-use crate::agent::{ModelChoice, Turn, TurnOptions, TurnState};
-use crate::profile::Provider;
+use crate::Provider;
+use crate::{ModelChoice, Turn, TurnOptions, TurnState};
 use serde_json::json;
 
 fn options(runtime: RuntimeMode) -> TurnOptions {
@@ -112,10 +112,8 @@ fn a_streamed_turn_with_a_command_becomes_one_ordered_transcript() {
     }
     assert_eq!(turn.state, TurnState::Completed);
     assert_eq!(turn.items.len(), 3, "{:?}", turn.items);
-    assert!(
-        matches!(&turn.items[0], crate::agent::Item::Assistant { text, .. } if text == "Looking.")
-    );
-    assert!(matches!(&turn.items[1], crate::agent::Item::Tool(call)
+    assert!(matches!(&turn.items[0], crate::Item::Assistant { text, .. } if text == "Looking."));
+    assert!(matches!(&turn.items[1], crate::Item::Tool(call)
         if call.kind == ToolKind::Command && call.detail == "ls" && call.output == "src"));
     assert_eq!(turn.answer(), "One folder.");
 }

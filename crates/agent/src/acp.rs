@@ -9,7 +9,7 @@ use super::{
     catalog::{self, ExtraModel},
     protocol::{Answers, Outbox, Protocol, image_type},
 };
-use crate::profile::Provider;
+use crate::Provider;
 use agent_client_protocol_schema::{ProtocolVersion, v1 as acp};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

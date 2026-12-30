@@ -3,7 +3,7 @@
 //! per-user install folders are searched as well.
 
 use super::AgentError;
-use crate::{accounts::Environment, profile::Provider};
+use crate::{Environment, Provider};
 use std::{
     collections::BTreeMap,
     env,
@@ -82,7 +82,7 @@ impl Programs {
         self
     }
 
-    pub(crate) fn environment(&self, provider: Provider) -> Environment {
+    pub fn environment(&self, provider: Provider) -> Environment {
         self.environments
             .get(&provider)
             .cloned()
@@ -143,7 +143,7 @@ impl Programs {
         version_word(&String::from_utf8_lossy(&output.stdout))
     }
 
-    pub(crate) fn search_path(&self) -> &OsString {
+    pub fn search_path(&self) -> &OsString {
         &self.search
     }
 }

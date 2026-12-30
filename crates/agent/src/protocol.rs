@@ -23,7 +23,7 @@ impl Outbox {
     }
 }
 
-pub(crate) type Answers = BTreeMap<String, Vec<String>>;
+pub type Answers = BTreeMap<String, Vec<String>>;
 
 pub(crate) trait Protocol: Send {
     /// Messages that open the connection, before the first turn.

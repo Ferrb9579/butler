@@ -2,9 +2,9 @@
 //! githubStackActions.ts, githubStackRebase.ts and PullRequestStackMenu.tsx.
 
 use crate::{
+    RealPath as _,
     git_actions::{ActionError, Runner},
     pull_requests::{Method, State},
-    real_path::RealPath as _,
 };
 use serde::Deserialize;
 use std::{

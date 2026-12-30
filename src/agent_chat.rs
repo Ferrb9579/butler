@@ -726,7 +726,7 @@ impl Chat {
                 ..Turn::started(now())
             });
             let reusable = live.session.as_ref().is_some_and(|(_, session, used)| {
-                session.is_open() && continues(used, &request.options)
+                session.is_open() && used.can_become(&request.options)
             });
             if !reusable {
                 live.session = None;
@@ -1184,30 +1184,6 @@ impl Chat {
             eprintln!("Butler: could not save thread activity: {error}");
         }
     }
-}
-
-/// Whether a running process can take a turn with other controls. Claude and
-/// Cursor read theirs at launch; Codex takes them with every turn.
-fn continues(used: &TurnOptions, wanted: &TurnOptions) -> bool {
-    used.model.provider == wanted.model.provider
-        && used.model.account == wanted.model.account
-        && match wanted.model.provider {
-            Provider::Codex => true,
-            Provider::Claude => {
-                let launched = |options: &TurnOptions| {
-                    let mut options = options.clone();
-                    // Ultrathink only changes the prompt.
-                    if options.model.effort == Some(Effort::Ultrathink) {
-                        options.model.effort = None;
-                    }
-                    options
-                };
-                launched(used) == launched(wanted)
-            }
-            Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => {
-                used == wanted
-            }
-        }
 }
 
 fn exchanges(conversation: &Conversation) -> usize {

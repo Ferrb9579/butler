@@ -1,9 +1,7 @@
 //! Web servers that a thread's terminals and agent started on this computer.
 //! Pinned T3 PortScanner.ts, which also marks each process with its thread.
 
-/// Everything a thread starts inherits this, so a server is still known to
-/// belong to it after the shell that started it ended.
-pub const THREAD: &str = "BUTLER_THREAD_ID";
+pub use butler_agent::THREAD;
 /// Set beside `THREAD` for what was started in a terminal.
 pub const TERMINAL: &str = "BUTLER_TERMINAL";
 

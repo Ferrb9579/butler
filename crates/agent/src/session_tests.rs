@@ -1,6 +1,6 @@
 use super::*;
 use crate::RealPath;
-use crate::agent::{InteractionMode, RuntimeMode, catalog};
+use crate::{InteractionMode, RuntimeMode, catalog};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 /// A stand-in for an installed agent: a shell script on a private PATH.

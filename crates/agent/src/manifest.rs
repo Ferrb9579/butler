@@ -2,7 +2,7 @@
 //! was built with. Pinned T3 ModelManifest.ts.
 
 use super::catalog::{Effort, Listed};
-use crate::profile::Provider;
+use crate::Provider;
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::collections::HashMap;

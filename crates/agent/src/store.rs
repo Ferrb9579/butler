@@ -152,10 +152,7 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::RealPath;
-    use crate::{
-        agent::{InteractionMode, RuntimeMode, TurnState, catalog},
-        profile::Provider,
-    };
+    use crate::{InteractionMode, Provider, RuntimeMode, TurnState, catalog};
 
     #[test]
     fn saved_sessions_reopen_with_unfinished_turns_interrupted() {

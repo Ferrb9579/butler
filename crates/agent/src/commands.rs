@@ -1,7 +1,7 @@
 //! The user's own commands and skills, as the agents themselves find them:
 //! Markdown files in fixed folders of the home folder and the project.
 
-use crate::profile::Provider;
+use crate::Provider;
 use std::{
     collections::BTreeMap,
     fs,

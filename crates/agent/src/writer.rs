@@ -6,7 +6,7 @@
 //! ClaudeTextGeneration.ts and CodexTextGeneration.ts.
 
 use super::program::Programs;
-use crate::{accounts::Environment, profile::Provider};
+use crate::{Environment, Provider};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -292,7 +292,7 @@ fn reader(pipe: Option<impl std::io::Read + Send + 'static>) -> thread::JoinHand
     })
 }
 
-pub(crate) fn wait(child: &mut Child, limit: Duration) -> Option<bool> {
+pub fn wait(child: &mut Child, limit: Duration) -> Option<bool> {
     let started = Instant::now();
     loop {
         match child.try_wait() {

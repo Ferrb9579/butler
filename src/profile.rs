@@ -1,4 +1,5 @@
 //! Profile-local, durable first-run completion. Missing data is not completion.
+pub use butler_agent::Provider;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -1014,39 +1015,13 @@ impl Profile {
     }
 }
 
-#[derive(
-    Clone, Copy, Debug, serde::Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Codex,
-    Claude,
-    Cursor,
-    Grok,
-    OpenCode,
-    Kiro,
+/// Where a profile keeps what the user set for a provider.
+trait ProviderFiles {
+    fn enabled_filename(self) -> &'static str;
+    fn filename(self) -> &'static str;
 }
 
-impl Provider {
-    pub const COUNT: usize = 6;
-    pub const ALL: [Self; Self::COUNT] = [
-        Self::Codex,
-        Self::Claude,
-        Self::Cursor,
-        Self::Grok,
-        Self::OpenCode,
-        Self::Kiro,
-    ];
-
-    /// Agents that Butler talks to over the Agent Client Protocol.
-    pub fn speaks_acp(self) -> bool {
-        !matches!(self, Self::Codex | Self::Claude)
-    }
-
-    pub fn enabled_by_default(self) -> bool {
-        !self.speaks_acp()
-    }
-
+impl ProviderFiles for Provider {
     fn enabled_filename(self) -> &'static str {
         match self {
             Self::Codex => "provider-enabled-codex",
@@ -1055,17 +1030,6 @@ impl Provider {
             Self::Grok => "provider-enabled-grok",
             Self::OpenCode => "provider-enabled-opencode",
             Self::Kiro => "provider-enabled-kiro",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Codex => "Codex",
-            Self::Claude => "Claude",
-            Self::Cursor => "Cursor",
-            Self::Grok => "Grok",
-            Self::OpenCode => "OpenCode",
-            Self::Kiro => "Kiro",
         }
     }
 

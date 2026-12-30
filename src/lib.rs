@@ -1,5 +1,4 @@
 pub mod accounts;
-pub mod agent;
 pub mod archive_undo;
 pub mod attachments;
 pub mod awake;
@@ -44,7 +43,6 @@ pub mod pull_request_host;
 pub mod pull_request_list;
 pub mod pull_request_query;
 pub mod pull_requests;
-mod real_path;
 pub mod remote_projects;
 pub mod review_context;
 pub mod review_index;
@@ -73,4 +71,6 @@ pub mod usage_prices;
 pub mod workspace_branch;
 pub mod worktrees;
 
-pub use real_path::RealPath;
+/// Agent sessions, which the server runs too.
+pub use butler_agent as agent;
+pub use butler_agent::RealPath;

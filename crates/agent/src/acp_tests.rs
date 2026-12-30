@@ -1,6 +1,6 @@
 use super::*;
-use crate::agent::{Item, ModelChoice, Turn, TurnOptions, TurnState};
-use crate::profile::Provider;
+use crate::Provider;
+use crate::{Item, ModelChoice, Turn, TurnOptions, TurnState};
 use serde_json::{Value, json};
 
 fn agent(runtime: RuntimeMode, resume: Option<&str>) -> Acp {

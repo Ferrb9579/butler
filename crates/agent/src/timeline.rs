@@ -141,7 +141,8 @@ pub struct Usage {
     pub context_window: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ApprovalKind {
     Command,
     FileChange,
@@ -160,7 +161,8 @@ impl ApprovalKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Decision {
     Approve,
     ApproveForSession,
@@ -168,7 +170,7 @@ pub enum Decision {
     Cancel,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Approval {
     pub request: RequestId,
     pub kind: ApprovalKind,
@@ -176,13 +178,13 @@ pub struct Approval {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct QuestionOption {
     pub label: String,
     pub description: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Question {
     pub id: String,
     pub header: String,
@@ -191,20 +193,22 @@ pub struct Question {
     pub multiple: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UserQuestions {
     pub request: RequestId,
     pub questions: Vec<Question>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum TurnOutcome {
     Completed,
     Interrupted,
     Failed(String),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum AgentEvent {
     /// The provider's own conversation id, needed to resume after a restart.
     SessionStarted {

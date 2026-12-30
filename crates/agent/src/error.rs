@@ -1,4 +1,4 @@
-use crate::profile::Provider;
+use crate::Provider;
 use std::{io, path::PathBuf};
 use thiserror::Error;
 

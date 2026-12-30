@@ -13,6 +13,8 @@ pub mod error;
 pub mod manifest;
 pub mod program;
 mod protocol;
+mod provider;
+mod real_path;
 pub mod session;
 pub mod store;
 pub mod timeline;
@@ -20,6 +22,9 @@ pub mod writer;
 
 pub use catalog::{Effort, Model, ModelChoice};
 pub use error::AgentError;
+pub use protocol::Answers;
+pub use provider::Provider;
+pub use real_path::RealPath;
 pub use session::{AgentSession, Command, SessionConfig};
 pub use timeline::{
     AgentEvent, Approval, ApprovalKind, Decision, Item, ItemId, NoticeLevel, Question,
@@ -28,7 +33,14 @@ pub use timeline::{
 };
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
+
+/// The variables that an agent's program is started with.
+pub type Environment = BTreeMap<String, String>;
+
+/// Everything a thread starts inherits this, so a server is still known to
+/// belong to it after the shell that started it ended.
+pub const THREAD: &str = "BUTLER_THREAD_ID";
 
 /// How much an agent may do without asking (runtimeModeConfig.ts).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -100,4 +112,31 @@ pub struct TurnOptions {
     pub runtime: RuntimeMode,
     #[serde(default)]
     pub interaction: InteractionMode,
+}
+
+impl TurnOptions {
+    /// Whether a process started with these can take a turn with the others.
+    /// Claude and the agents behind ACP read theirs at launch; Codex takes
+    /// them with every turn.
+    pub fn can_become(&self, wanted: &Self) -> bool {
+        self.model.provider == wanted.model.provider
+            && self.model.account == wanted.model.account
+            && match wanted.model.provider {
+                Provider::Codex => true,
+                Provider::Claude => {
+                    let launched = |options: &Self| {
+                        let mut options = options.clone();
+                        // Ultrathink only changes the prompt.
+                        if options.model.effort == Some(Effort::Ultrathink) {
+                            options.model.effort = None;
+                        }
+                        options
+                    };
+                    launched(self) == launched(wanted)
+                }
+                Provider::Cursor | Provider::Grok | Provider::OpenCode | Provider::Kiro => {
+                    self == wanted
+                }
+            }
+    }
 }

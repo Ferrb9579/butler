@@ -1,6 +1,6 @@
 //! Models and their controls, from T3 Code v0.1.11's model-manifest.json.
 
-use crate::profile::Provider;
+use crate::Provider;
 use serde::{Deserialize, Serialize};
 use std::sync::RwLock;
 
