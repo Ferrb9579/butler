@@ -1,0 +1,21 @@
+# Starts Butler's server with the computer, as your own user.
+#
+#   cp docs/butler-server.service ~/.config/systemd/user/
+#   systemctl --user enable --now butler-server
+#   loginctl enable-linger      # keeps it running while you are signed out
+#
+# Put this computer's Tailscale address in place of 127.0.0.1.
+[Unit]
+Description=Butler server
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/butler-server serve --address 127.0.0.1
+# The agents are often in one of these.
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+# The Tailscale address can come up after the server.
+RestartSec=5
+
+[Install]
+WantedBy=default.target

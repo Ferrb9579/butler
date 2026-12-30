@@ -1,0 +1,27 @@
+name: Server
+
+on:
+  push:
+    branches: [master, 'claude/**']
+    paths: ['crates/**', 'Cargo.lock', 'Cargo.toml', .github/workflows/server.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the server, its protocol and the agents
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component clippy
+          cargo +1.100.0 test --locked -p butler-server -p butler-protocol -p butler-agent --features butler-protocol/client
+      - name: Look for mistakes
+        run: cargo +1.100.0 clippy --locked -p butler-server -p butler-protocol --all-targets --no-deps -- -D warnings

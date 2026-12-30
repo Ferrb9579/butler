@@ -12,6 +12,7 @@ use std::{
 use uuid::Uuid;
 
 const VERSION: u8 = 1;
+const UNSENT: &str = "unsent";
 const RECORD_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -136,7 +137,8 @@ impl AgentStore {
         if written.is_err() {
             let _ = fs::remove_file(staged);
         }
-        written
+        written?;
+        self.note_unsent(id, thread)
     }
 
     /// A turn that was running when Butler closed is loaded as interrupted,
@@ -176,7 +178,38 @@ impl AgentStore {
         self.path(id).is_file()
     }
 
+    /// Threads with a message that their server has not confirmed. Each has an
+    /// empty file of its own, so they are found without reading every thread.
+    pub fn unsent(&self) -> io::Result<Vec<Uuid>> {
+        let files = match fs::read_dir(self.folder.join(UNSENT)) {
+            Ok(files) => files,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        files
+            .map(|file| Ok(file?.file_name().to_string_lossy().parse().ok()))
+            .filter_map(Result::transpose)
+            .collect()
+    }
+
+    fn note_unsent(&self, id: Uuid, thread: &AgentThread) -> io::Result<()> {
+        let Some(remote) = &thread.remote else {
+            return Ok(());
+        };
+        let note = self.folder.join(UNSENT).join(id.to_string());
+        if remote.unsent.is_some() {
+            fs::create_dir_all(self.folder.join(UNSENT))?;
+            fs::write(note, "")
+        } else {
+            match fs::remove_file(note) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        }
+    }
+
     pub fn delete(&self, id: Uuid) -> io::Result<()> {
+        let _ = fs::remove_file(self.folder.join(UNSENT).join(id.to_string()));
         match fs::remove_file(self.path(id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -222,7 +255,22 @@ mod tests {
         let project = ProjectId::new();
         thread.remote = Some(Remote::new(ServerId::new(), project));
         store.save(id, &thread).unwrap();
-        assert_eq!(store.load(id).unwrap(), Some(thread));
+        assert_eq!(store.load(id).unwrap().as_ref(), Some(&thread));
+        assert!(store.unsent().unwrap().is_empty());
+        let new = NewTurn {
+            turn: TurnId::new(),
+            text: "Hi".into(),
+            pictures: vec![],
+            options: thread.options.clone(),
+            context: None,
+            fresh: false,
+        };
+        thread.remote.as_mut().unwrap().unsent = Some(new);
+        store.save(id, &thread).unwrap();
+        assert_eq!(store.unsent().unwrap(), [id]);
+        thread.remote.as_mut().unwrap().unsent = None;
+        store.save(id, &thread).unwrap();
+        assert!(store.unsent().unwrap().is_empty());
         store.delete(id).unwrap();
         store.delete(id).unwrap();
         assert_eq!(store.load(id).unwrap(), None);

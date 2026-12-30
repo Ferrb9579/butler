@@ -19,10 +19,10 @@ use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
@@ -63,6 +63,8 @@ struct Known {
     connection: Option<Connection>,
     status: Status,
     overview: Overview,
+    /// Asked for again after pairing anew.
+    followed: HashMap<ThreadId, Sequence>,
     devices: Vec<Device>,
     problem: Option<String>,
 }
@@ -96,7 +98,10 @@ pub struct Servers(Rc<Inner>);
 
 impl Servers {
     pub fn new(folder: Option<PathBuf>) -> Self {
-        let (saved, problem) = match folder.as_ref().map_or(Ok(Vec::new()), read) {
+        let (saved, problem) = match folder
+            .as_ref()
+            .map_or(Ok(Vec::new()), |folder| read(folder))
+        {
             Ok(saved) => (saved, None),
             Err(problem) => (Vec::new(), Some(problem.to_string())),
         };
@@ -138,16 +143,27 @@ impl Servers {
                 None
             }
         };
-        let known = Known {
+        let mut known = Known {
             saved,
             connection,
             status: Status::Connecting,
             overview: Overview::default(),
+            followed: HashMap::new(),
             devices: Vec::new(),
             problem: None,
         };
         let mut all = self.0.all.borrow_mut();
-        all.retain(|other| other.saved.id != known.saved.id);
+        if let Some(at) = all
+            .iter()
+            .position(|other| other.saved.id == known.saved.id)
+        {
+            known.followed = all.remove(at).followed;
+            if let Some(connection) = &known.connection {
+                for (&thread, &after) in &known.followed {
+                    connection.request(Request::Follow { thread, after });
+                }
+            }
+        }
         all.push(known);
     }
 
@@ -273,7 +289,13 @@ impl Servers {
     }
 
     pub fn follow(&self, server: ServerId, thread: ThreadId, after: Sequence) {
-        self.request(server, Request::Follow { thread, after });
+        let mut all = self.0.all.borrow_mut();
+        if let Some(known) = all.iter_mut().find(|known| known.saved.id == server) {
+            known.followed.insert(thread, after);
+            if let Some(connection) = &known.connection {
+                connection.request(Request::Follow { thread, after });
+            }
+        }
     }
 
     /// Whether nothing more will come from this server.
@@ -693,7 +715,7 @@ impl Servers {
     }
 }
 
-fn read(folder: &PathBuf) -> Result<Vec<Saved>, SaveError> {
+fn read(folder: &Path) -> Result<Vec<Saved>, SaveError> {
     match fs::read(folder.join(FILE)) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),

@@ -149,6 +149,7 @@ struct Inner {
     send: async_channel::Sender<(Tag, AgentEvent)>,
     receive: async_channel::Receiver<(Tag, AgentEvent)>,
     listening: Cell<bool>,
+    looked_for_unsent: Cell<bool>,
     titles: (async_channel::Sender<Title>, async_channel::Receiver<Title>),
     awaiting_title: Cell<bool>,
     ticking: Cell<bool>,
@@ -182,6 +183,7 @@ impl Chat {
             send,
             receive,
             listening: Cell::new(false),
+            looked_for_unsent: Cell::new(false),
             titles: async_channel::unbounded(),
             awaiting_title: Cell::new(false),
             ticking: Cell::new(false),
@@ -217,6 +219,9 @@ impl Chat {
             self.refresh_providers();
         }
         self.0.open_thread.set(open);
+        if !self.0.looked_for_unsent.replace(true) {
+            self.load_unsent();
+        }
         if let Some(id) = open
             && let Some(live) = self.0.live.borrow_mut().get_mut(&id)
         {
@@ -381,6 +386,16 @@ impl Chat {
                 self.send_unsent(thread, remote);
             }
             self.0.live.borrow_mut().insert(thread, Live::new(record));
+        }
+    }
+
+    /// Messages written while a server could not be reached, before this app
+    /// was closed. Loading their threads sends them.
+    fn load_unsent(&self) {
+        let Some(state) = &self.0.state else { return };
+        match AgentStore::new(state).unsent() {
+            Ok(threads) => threads.into_iter().for_each(|thread| self.load(thread)),
+            Err(error) => eprintln!("Butler: could not look for unsent messages: {error}"),
         }
     }
 

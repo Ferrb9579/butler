@@ -2,7 +2,11 @@
 //! are always read from the store after the last one sent, never passed on
 //! from memory, so nothing is skipped or sent twice.
 
-use crate::{Hub, StoreError, hub::Notice, store::now};
+use crate::{
+    Hub, StoreError,
+    hub::{HubError, Notice},
+    store::now,
+};
 use axum::{
     Router,
     extract::{
@@ -161,6 +165,7 @@ async fn serve(door: Door, mut socket: WebSocket) -> Result<(), End> {
                 }
                 let answer = match hub.handle(request) {
                     Ok(answer) => ServerMessage::Answered { id, answer },
+                    Err(HubError::Stopping) => return Err(End::Gone),
                     Err(problem) => ServerMessage::Failed { id, problem: problem.to_string() },
                 };
                 send(&mut socket, &answer).await?;
@@ -177,6 +182,7 @@ async fn serve(door: Door, mut socket: WebSocket) -> Result<(), End> {
                         return refuse(&mut socket, Refusal::Access).await;
                     }
                 }
+                Ok(Notice::Stopping) => return Ok(()),
                 // Some notices were missed, so look at everything.
                 Err(RecvError::Lagged(_)) => {
                     if !hub.store().has_access(device)? {

@@ -36,6 +36,9 @@ pub enum HubError {
     Idle,
     #[error("This agent cannot take another message while it works.")]
     CannotSteer,
+    /// Not told to the app, which sends the request again to the next server.
+    #[error("The server is stopping.")]
+    Stopping,
     #[error("Another device already answered that.")]
     Settled,
     #[error("Could not keep a picture: {0}")]
@@ -50,6 +53,7 @@ pub enum Notice {
     Steps(ThreadId),
     Overview,
     Access,
+    Stopping,
 }
 
 /// Events of a replaced session can still be on their way.
@@ -71,6 +75,7 @@ struct Live {
 struct Sessions {
     live: HashMap<ThreadId, Live>,
     count: u64,
+    stopping: bool,
 }
 
 pub struct Hub {
@@ -199,6 +204,9 @@ impl Hub {
         new: NewTurn,
     ) -> Result<(), HubError> {
         let mut sessions = self.sessions();
+        if sessions.stopping {
+            return Err(HubError::Stopping);
+        }
         let running = self.store.thread(thread)?.and_then(|saved| saved.running);
         if running == Some(new.turn) {
             return Ok(());
@@ -479,12 +487,15 @@ impl Hub {
         }
     }
 
-    /// Close every agent's input, which lets it save its conversation.
+    /// Hang up, and close every agent's input, which lets it save its
+    /// conversation.
     pub async fn stop(&self) {
         let ended = {
             let mut sessions = self.sessions();
+            sessions.stopping = true;
             std::mem::take(&mut sessions.live).len()
         };
+        self.tell(Notice::Stopping);
         if ended > 0 {
             // Longer than an agent gets before it is ended by force.
             tokio::time::sleep(Duration::from_millis(2500)).await;

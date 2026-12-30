@@ -60,7 +60,7 @@ pub enum Status {
 pub enum News {
     Status(Status),
     Overview(Overview),
-    /// In order, each step once.
+    /// In order. After a second `Follow`, earlier ones can come again.
     Step(ThreadId, Step),
     Answered(Request, Answered),
     Failed(Request, String),
@@ -220,9 +220,8 @@ impl<T: Clone + Send + Sync> Keeper<T> {
     /// Keep it until it is answered, and say how to send it.
     fn take(&mut self, request: Request) -> Message {
         if let Request::Follow { thread, after } = request {
-            // Never go back over what was delivered.
-            let seen = self.following.entry(thread).or_insert(after);
-            *seen = (*seen).max(after);
+            // The app may ask again for what it did not keep.
+            self.following.insert(thread, after);
         }
         self.next += 1;
         let id = self.next;

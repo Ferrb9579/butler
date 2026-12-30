@@ -7,11 +7,14 @@ closed.
 ## Run it
 
 ```sh
-cargo build --release -p butler-server
+cargo install --locked --path crates/server
 butler-server project add ~/code/web-shop   # a folder that agents may start in
 butler-server serve --address "$(tailscale ip -4)"
 butler-server pair                          # a code for one device
 ```
+
+[`docs/butler-server.service`](docs/butler-server.service) starts it with the
+computer.
 
 In the app, open Settings > Environments and type the address and the code. A new
 thread then has a choice of where it runs, under the message box.
@@ -67,22 +70,19 @@ Ranked by what someone who uses it would miss first.
    needs requests for them and the panels a second source. This finishes the
    first version.
 2. **A run with a signed-in agent.** Only stand-in agents were used.
-3. **Running it as a service**: a systemd unit, a release build and a
-   container image.
+3. **A release build and a container image**, so nobody has to build it.
 4. **Messages waiting for a busy agent** are kept by the app that typed them, and
    lost if it closes. They belong on the server.
 5. **Scheduled tasks** run only in the app. On the server they would run with it
    closed.
-6. **A message written while the server cannot be reached** goes out only once
-   its thread is opened again, if the app was closed in between.
-7. **Titles, worktrees and accounts** for a server's threads: they are named after
+6. **Titles, worktrees and accounts** for a server's threads: they are named after
    their first line, work in the project's own folder, and use the agent's usual
    sign-in.
-8. **An Android app.** The protocol has what it needs: pairing, the list of
+7. **An Android app.** The protocol has what it needs: pairing, the list of
    threads, steps, approvals and questions.
-9. **Alerts on the phone** when an agent asks for something or is done.
-10. **A container for each job**, with the keys kept outside of it.
-11. **Other things that start work**: webhooks and messages, then memory between
+8. **Alerts on the phone** when an agent asks for something or is done.
+9. **A container for each job**, with the keys kept outside of it.
+10. **Other things that start work**: webhooks and messages, then memory between
     threads.
 
 **The rig crate** calls model APIs with a key, while the agents here are programs

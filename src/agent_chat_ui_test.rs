@@ -1752,6 +1752,15 @@ impl TestServer {
         self.running = Some((task, hub));
     }
 
+    fn stop(&mut self) {
+        let (task, hub) = self.running.take().unwrap();
+        butler::agent::session::runtime().unwrap().block_on(async move {
+            task.abort();
+            let _ = task.await;
+            hub.stop().await;
+        });
+    }
+
     fn code(&self) -> String {
         self.store().new_code(butler_server::store::now()).unwrap()
     }
@@ -1763,7 +1772,7 @@ impl TestServer {
 fn a_server_does_the_work_and_carries_on_while_the_app_is_closed() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "exit 1");
     fs::remove_file(window._folder.0.join("fake-agent")).unwrap();
-    let server = TestServer::new(
+    let mut server = TestServer::new(
         &window._folder.0,
         r##"read open
 while read turn; do
@@ -1855,4 +1864,19 @@ done
     });
     let ran = fs::read_to_string(server.folder.join("data/folders")).unwrap();
     assert_eq!(ran.lines().count(), 2);
+
+    // Written while the server is away, and the app is closed before it is back.
+    server.stop();
+    window.send("Message Set up the shop", "And the sign?");
+    window.wait("the lost server", |labels| {
+        labels.iter().any(|label| label.starts_with("Trying to reach it again"))
+    });
+    window.app = AgentWindow::open(&window._folder.0.join("nobody"));
+    server.start();
+    window.reopen();
+    // Nobody opens the thread.
+    window.wait("the message on the server", |_| {
+        fs::read_to_string(server.folder.join("data/folders"))
+            .is_ok_and(|ran| ran.lines().count() == 3)
+    });
 }
