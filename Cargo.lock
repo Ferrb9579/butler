@@ -770,6 +770,7 @@ dependencies = [
  "base64 0.22.1",
  "butler-agent",
  "butler-protocol",
+ "butler-server",
  "csscolorparser",
  "dunce",
  "icu_collator",

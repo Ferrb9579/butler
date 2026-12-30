@@ -261,6 +261,7 @@ pub enum Section {
     Projects,
     Diffs,
     SourceControl,
+    Environments,
     About,
     Archive,
     Keybindings,
@@ -280,6 +281,7 @@ impl Section {
             Self::Projects => "Projects",
             Self::Diffs => "Diffs & pull requests",
             Self::SourceControl => "Source control & issues",
+            Self::Environments => "Environments",
             Self::About => "About",
             Self::Archive => "Archive",
             Self::Keybindings => "Keybindings",
@@ -324,6 +326,7 @@ pub struct Navigation {
     terminal_close: crate::terminal_close_setting::Preference,
     projects: crate::project_settings::Projects,
     schedules: crate::schedule_settings::ScheduledTasks,
+    chat: crate::agent_chat::Chat,
 }
 
 impl Navigation {
@@ -338,8 +341,10 @@ impl Navigation {
         preferences: crate::preferences::Preferences,
         projects: crate::project_settings::Projects,
         schedules: crate::schedule_settings::ScheduledTasks,
+        chat: crate::agent_chat::Chat,
     ) -> Self {
         Self {
+            chat,
             schedules,
             projects,
             preferences,
@@ -519,6 +524,7 @@ pub fn overlay(
             Section::Worktrees => navigation.preferences.worktrees(compact),
             Section::Diffs => navigation.preferences.diffs(compact),
             Section::SourceControl => navigation.preferences.source_control(compact),
+            Section::Environments => navigation.chat.servers().view(&navigation.chat, &device),
             Section::Archive => navigation.archive.view(device.clone(), compact),
             Section::Keybindings => Column::new([
                 navigation
@@ -723,6 +729,7 @@ fn sidebar(compact: bool, active: Section, navigation: Navigation) -> Widget {
                 "Projects" => Some(Section::Projects),
                 "Diffs & pull requests" => Some(Section::Diffs),
                 "Source control & issues" => Some(Section::SourceControl),
+                "Environments" => Some(Section::Environments),
                 "About" => Some(Section::About),
                 "Archive" => Some(Section::Archive),
                 "Keybindings" => Some(Section::Keybindings),

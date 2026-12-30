@@ -63,6 +63,7 @@ mod saved_composer;
 mod saved_view_menu;
 mod schedule_settings;
 mod server_list;
+mod servers;
 mod settings_icons;
 mod settings_search;
 mod shell_keys;
@@ -226,6 +227,7 @@ fn application_with_services(
         preferences.clone(),
         project_pages.clone(),
         schedules.clone(),
+        chat.clone(),
     );
     let saved_project = projects.as_ref().map(LocalProjects::list).transpose();
     let active_project = Signal::new(
@@ -771,6 +773,7 @@ fn application_with_services(
                                     text
                                 };
                                 if current.is_none()
+                                    && chat.servers().place().is_none()
                                     && let Some(root) =
                                         root.as_ref().filter(|root| worktrees.wanted(root))
                                 {
@@ -861,8 +864,20 @@ fn application_with_services(
                                 current.is_none() && project.root.join(".git").exists()
                             })
                             .map(|project| project.root.as_path());
-                        root.and_then(|root| branch_menu.poll(cx, Some(root)))
-                            .map(|branches| branches.strip(&worktree_choice))
+                        let place = chat.place_line(current.as_ref().map(|turn| turn.id));
+                        // A server's agent works in the server's own checkout.
+                        let root = root.filter(|_| chat.servers().place().is_none());
+                        let checkout = root
+                            .and_then(|root| branch_menu.poll(cx, Some(root)))
+                            .map(|branches| branches.strip(&worktree_choice));
+                        match (place, checkout) {
+                            (Some(place), Some(checkout)) => Some(
+                                Row::new([place, Expanded::new(checkout).into()])
+                                    .cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .into(),
+                            ),
+                            (place, checkout) => place.or(checkout),
+                        }
                     };
                     let history = current.as_ref().map(|turn| {
                         let edit = composer_menus.editing.clone();

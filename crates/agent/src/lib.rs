@@ -16,7 +16,6 @@ mod protocol;
 mod provider;
 mod real_path;
 pub mod session;
-pub mod store;
 pub mod timeline;
 pub mod writer;
 

@@ -58,6 +58,8 @@ const ITEMS: &[(&str, Section)] = &[
     ("Start from remote", Section::Worktrees),
     ("Branch prefix", Section::Worktrees),
     ("Delete worktrees with deleted threads", Section::Worktrees),
+    ("Servers", Section::Environments),
+    ("Devices with access", Section::Environments),
     ("Version", Section::About),
     ("Open source licenses", Section::About),
     ("Archived threads", Section::Archive),

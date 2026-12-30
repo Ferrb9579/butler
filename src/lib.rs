@@ -71,6 +71,9 @@ pub mod usage_prices;
 pub mod workspace_branch;
 pub mod worktrees;
 
-/// Agent sessions, which the server runs too.
-pub use butler_agent as agent;
+/// Agent sessions, which the server runs too, and what this app keeps of them.
+pub mod agent {
+    pub use butler_agent::*;
+    pub mod store;
+}
 pub use butler_agent::RealPath;

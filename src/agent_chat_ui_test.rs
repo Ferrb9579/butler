@@ -1707,3 +1707,152 @@ fn a_theme_is_found_online_worn_and_its_colors_edited() {
     assert_eq!(kept["colors"]["accent"], "orange");
     assert_eq!(kept["colors"]["canvas"], "#101418");
 }
+
+/// A server that runs on this computer for one test, with an agent of its own.
+#[cfg(unix)]
+struct TestServer {
+    folder: PathBuf,
+    port: u16,
+    running: Option<(tokio::task::JoinHandle<()>, std::sync::Arc<butler_server::Hub>)>,
+}
+
+#[cfg(unix)]
+impl TestServer {
+    fn new(folder: &Path, agent: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = folder.join("server");
+        fs::create_dir_all(folder.join("programs")).unwrap();
+        fs::create_dir_all(folder.join("shop")).unwrap();
+        let program = folder.join("programs/claude");
+        fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{agent}")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut server = Self { folder, port: 0, running: None };
+        server.start();
+        server
+    }
+
+    fn store(&self) -> butler_server::Store {
+        butler_server::Store::open(&self.folder.join("data")).unwrap()
+    }
+
+    fn start(&mut self) {
+        let store = self.store();
+        store.add_project(&self.folder.join("shop"), None).unwrap();
+        let programs = butler::agent::program::Programs::only_in(&self.folder.join("programs"));
+        let runtime = butler::agent::session::runtime().unwrap();
+        let (data, port) = (self.folder.join("data"), self.port);
+        let (task, hub, port) = runtime.block_on(async move {
+            let hub = butler_server::Hub::start(store, programs, &data).unwrap();
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let app = butler_server::router(hub.clone(), "Home server");
+            (tokio::spawn(async move { butler_server::serve(listener, app).await.unwrap() }), hub, port)
+        });
+        self.port = port;
+        self.running = Some((task, hub));
+    }
+
+    fn code(&self) -> String {
+        self.store().new_code(butler_server::store::now()).unwrap()
+    }
+}
+
+/// The desktop app has no agent of its own here, so all work is the server's.
+#[cfg(unix)]
+#[test]
+fn a_server_does_the_work_and_carries_on_while_the_app_is_closed() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "exit 1");
+    fs::remove_file(window._folder.0.join("fake-agent")).unwrap();
+    let server = TestServer::new(
+        &window._folder.0,
+        r##"read open
+while read turn; do
+pwd >> ../data/folders
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"ls -la"}}}'
+read answer
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Started on it."}]}}'
+while [ ! -e ../go ]; do sleep 0.05; done
+rm ../go
+echo '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"The shop is ready."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+done
+"##,
+    );
+    // A project of this computer stays the thread's place in the list.
+    window.act(|sim| sim.click("Settings").unwrap());
+    window.act(|sim| sim.click("Environments").unwrap());
+    window.wait_for("Add a server");
+    let (address, code) = (format!("127.0.0.1:{}", server.port), server.code());
+    window.act(|sim| {
+        sim.focus("Server address").unwrap();
+        sim.type_text("127.0.0.1:1").unwrap();
+        sim.focus("Pairing code").unwrap();
+        sim.type_text("WRNG-CODE").unwrap();
+        sim.click("Connect").unwrap();
+    });
+    window.wait("why it did not connect", |labels| {
+        labels.iter().any(|label| label.starts_with("Could not reach the server"))
+    });
+    window.act(move |sim| {
+        for (field, text) in [("Server address", address), ("Pairing code", code)] {
+            sim.focus(field).unwrap();
+            for _ in 0..20 {
+                sim.press(Code::Backspace).unwrap();
+            }
+            sim.type_text(&text).unwrap();
+        }
+        sim.click("Connect").unwrap();
+    });
+    window.wait_for("Home server");
+    window.wait_for("Projects: shop");
+    window.wait_for("Agent device");
+    #[expect(clippy::items_after_statements)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(window.state.join("servers.json")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    window.act(|sim| sim.press(Code::Escape).unwrap());
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Runs on: This computer");
+    window.act(|sim| sim.click("Runs on: This computer").unwrap());
+    window.wait_for("Home server · shop");
+    window.act(|sim| sim.click("Home server · shop").unwrap());
+    window.wait_for("Submit message");
+    window.send("Message New thread", "Set up the shop");
+    window.wait_for("ls -la");
+    window.act(|sim| sim.click("Approve").unwrap());
+    window.wait_for("Started on it.");
+
+    // The agent finishes while no app is there to see it.
+    window.app = AgentWindow::open(&window._folder.0.join("nobody"));
+    fs::write(server.folder.join("go"), "").unwrap();
+    let started = std::time::Instant::now();
+    while server.store().threads().unwrap()[0].running {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(20));
+    }
+    window.reopen();
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Open thread: Set up the shop");
+    window.act(|sim| sim.click("Open thread: Set up the shop").unwrap());
+    window.wait_for("The shop is ready.");
+    let ran = fs::read_to_string(server.folder.join("data/folders")).unwrap();
+    assert!(ran.trim_end().ends_with("server/shop"), "{ran}");
+    assert_eq!(
+        window.conversation().reply,
+        "Started on it.\n\nThe shop is ready."
+    );
+
+    // A message goes out twice only in transit: the server ran it once.
+    fs::write(server.folder.join("go"), "").unwrap();
+    window.send("Message Set up the shop", "And the till?");
+    window.wait_for("Approve");
+    window.act(|sim| sim.click("Approve").unwrap());
+    window.wait("the second answer", |labels| {
+        labels.iter().filter(|label| *label == "The shop is ready.").count() == 2
+    });
+    let ran = fs::read_to_string(server.folder.join("data/folders")).unwrap();
+    assert_eq!(ran.lines().count(), 2);
+}

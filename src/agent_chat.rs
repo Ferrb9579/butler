@@ -2,14 +2,18 @@
 //! the UI thread; agents run in the background and post events to a queue
 //! that is drained in small batches.
 
-use crate::{preferences::Preferences, provider_programs::ProviderPrograms};
+use crate::{
+    preferences::Preferences,
+    provider_programs::ProviderPrograms,
+    servers::{Place, Servers},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use butler::{
     agent::{
-        AgentError, AgentEvent, AgentSession, Approval, Command, Decision, Effort, RequestId,
-        RuntimeMode, SessionConfig, Turn, TurnOptions, TurnOutcome, TurnRequest, UserQuestions,
-        catalog,
+        AgentError, AgentEvent, AgentSession, Approval, Command, Decision, RequestId, RuntimeMode,
+        SessionConfig, Turn, TurnOptions, TurnOutcome, TurnRequest, UserQuestions, catalog,
         program::Programs,
-        store::{AgentStore, AgentThread},
+        store::{AgentStore, AgentThread, Remote},
         writer::Writer,
     },
     awake::Awake,
@@ -19,6 +23,9 @@ use butler::{
     scratch::ScratchWorkspaces,
     settings::{FollowUpBehavior, NotificationMode, WritingStyle},
     threads::{Conversation, Exchange, ThreadStore, Workspace},
+};
+use butler_protocol::{
+    NewTurn, Overview, Picture, Request, ServerId, Step, ThreadId, TurnId, What, client::News,
 };
 use incular::{platform::NotificationPresentation, prelude::*};
 use std::{
@@ -133,6 +140,7 @@ struct Inner {
     state: Option<PathBuf>,
     preferences: Preferences,
     programs: ProviderPrograms,
+    servers: Servers,
     available: RefCell<Vec<Provider>>,
     enabled: Cell<Option<[bool; Provider::COUNT]>>,
     live: RefCell<HashMap<Uuid, Live>>,
@@ -164,6 +172,7 @@ impl Chat {
             awake: RefCell::default(),
             state,
             programs: ProviderPrograms::new(installed(), preferences.clone()),
+            servers: Servers::new(preferences.directory()),
             preferences,
             available: RefCell::default(),
             enabled: Cell::new(None),
@@ -236,6 +245,13 @@ impl Chat {
                 },
             );
         }
+        let chat = self.clone();
+        self.0.servers.poll(cx, move |news| {
+            for (server, news) in news {
+                chat.hear(server, news);
+            }
+            chat.changed();
+        });
         if !self.0.awaiting_title.replace(true) {
             let (receive, chat) = (self.0.titles.1.clone(), self.clone());
             cx.spawn_into(async move { receive.recv().await.ok() }, move |title, _| {
@@ -300,9 +316,45 @@ impl Chat {
         &self.0.programs
     }
 
-    /// Enabled providers whose program is installed.
+    pub fn servers(&self) -> &Servers {
+        &self.0.servers
+    }
+
+    /// Where a thread's agent works, or where a new thread's would.
+    fn place(&self, thread: Option<Uuid>) -> Option<Place> {
+        match thread {
+            Some(thread) => {
+                let live = self.0.live.borrow();
+                let remote = live.get(&thread)?.record.remote.as_ref()?;
+                Some(Place {
+                    server: remote.server,
+                    project: remote.project,
+                })
+            }
+            None => self.0.servers.place(),
+        }
+    }
+
+    /// Enabled providers whose program is installed where the agent works.
     pub fn available(&self) -> Vec<Provider> {
+        self.available_for(self.0.open_thread.get())
+    }
+
+    fn available_for(&self, thread: Option<Uuid>) -> Vec<Provider> {
+        match self.place(thread) {
+            Some(place) => self.0.servers.providers(place.server),
+            None => self.available_here(),
+        }
+    }
+
+    /// The same, on this computer.
+    pub fn available_here(&self) -> Vec<Provider> {
         self.0.available.borrow().clone()
+    }
+
+    /// Under the message box: where the agent works.
+    pub fn place_line(&self, thread: Option<Uuid>) -> Option<Widget> {
+        self.0.servers.line(self.place(thread), thread.is_none())
     }
 
     fn load(&self, thread: Uuid) {
@@ -322,8 +374,203 @@ impl Chat {
                 }
             });
         if let Some(record) = loaded {
+            if let Some(remote) = &record.remote {
+                self.0
+                    .servers
+                    .follow(remote.server, ThreadId(thread), remote.seen);
+                self.send_unsent(thread, remote);
+            }
             self.0.live.borrow_mut().insert(thread, Live::new(record));
         }
+    }
+
+    /// Give the server a message that it has not confirmed. It knows one that
+    /// it already has.
+    fn send_unsent(&self, thread: Uuid, remote: &Remote) {
+        if let Some(new) = remote.unsent.clone() {
+            self.0.servers.request(
+                remote.server,
+                Request::StartTurn {
+                    thread: ThreadId(thread),
+                    project: Some(remote.project),
+                    new,
+                },
+            );
+        }
+    }
+
+    fn hear(&self, server: ServerId, news: News) {
+        match news {
+            News::Step(ThreadId(thread), step) => self.take_step(server, thread, step),
+            News::Overview(overview) => self.find_changed(server, &overview),
+            News::Failed(
+                Request::StartTurn {
+                    thread: ThreadId(thread),
+                    new,
+                    ..
+                },
+                problem,
+            ) => {
+                let ours = {
+                    let mut live = self.0.live.borrow_mut();
+                    live.get_mut(&thread)
+                        .and_then(|live| live.record.remote.as_mut())
+                        .and_then(|remote| remote.unsent.take_if(|unsent| unsent.turn == new.turn))
+                        .is_some()
+                };
+                if ours {
+                    self.finish(thread, TurnOutcome::Failed(problem));
+                }
+            }
+            News::Failed(request, problem) => {
+                eprintln!("Butler: the server could not do {request:?}: {problem}");
+            }
+            News::Status(_) | News::Answered(..) => {}
+        }
+    }
+
+    /// Open the threads that went on while this app was closed.
+    fn find_changed(&self, server: ServerId, overview: &Overview) {
+        for thread in &overview.threads {
+            let known = self
+                .0
+                .state
+                .as_ref()
+                .is_some_and(|state| AgentStore::new(state).has(thread.id.0));
+            if known {
+                self.load(thread.id.0);
+            }
+            let ours = self.0.live.borrow().get(&thread.id.0).is_some_and(|live| {
+                live.record
+                    .remote
+                    .as_ref()
+                    .is_some_and(|remote| remote.server == server)
+            });
+            self.0.servers.set_known(thread.id, ours);
+        }
+    }
+
+    /// Bring a thread that another device started to this one.
+    pub fn open_remote(&self, place: Place, id: ThreadId, title: &str) -> io::Result<()> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
+        ScratchWorkspaces::new(state).prepare(id.0, &today, title)?;
+        let conversation = Conversation {
+            id: id.0,
+            workspace: Workspace::Scratch,
+            prompt: title.to_owned(),
+            reply: String::new(),
+            follow_ups: Vec::new(),
+            worktree: None,
+        };
+        ThreadStore::new(state).save(&conversation)?;
+        let mut record = AgentThread::new(self.draft_options(), 0);
+        let remote = Remote::new(place.server, place.project);
+        self.0.servers.follow(place.server, id, remote.seen);
+        record.remote = Some(remote);
+        self.0.live.borrow_mut().insert(id.0, Live::new(record));
+        self.save(id.0);
+        self.0.servers.set_known(id, true);
+        let saved = self.0.saved.borrow().clone();
+        if let Some(saved) = saved {
+            saved(conversation);
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Fold one of the server's steps into the thread.
+    fn take_step(&self, server: ServerId, thread: Uuid, step: Step) {
+        let at = step.at_millis;
+        {
+            let mut live = self.0.live.borrow_mut();
+            let Some(live) = live.get_mut(&thread) else {
+                return;
+            };
+            let Some(remote) = live
+                .record
+                .remote
+                .as_mut()
+                .filter(|remote| remote.server == server && step.sequence > remote.seen)
+            else {
+                return;
+            };
+            remote.seen = step.sequence;
+        }
+        match step.what {
+            What::Agent { event } => self.take(thread, event, at),
+            What::Settled { request } => {
+                self.take(thread, AgentEvent::RequestWithdrawn(request), at);
+            }
+            What::Steered { text, .. } => {
+                if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
+                    && let Some(turn) = live.record.turns.last_mut()
+                {
+                    turn.items.push(butler::agent::Item::Steer { text });
+                }
+            }
+            What::TurnStarted {
+                turn,
+                text,
+                options,
+                ..
+            } => {
+                let ours = {
+                    let mut live = self.0.live.borrow_mut();
+                    let Some(live) = live.get_mut(&thread) else {
+                        return;
+                    };
+                    let record = &mut live.record;
+                    let Some(remote) = record.remote.as_mut() else {
+                        return;
+                    };
+                    let ours = remote
+                        .unsent
+                        .take_if(|unsent| unsent.turn == turn)
+                        .is_some();
+                    remote.turn = Some(turn);
+                    if ours && let Some(turn) = record.turns.last_mut() {
+                        turn.started_at_millis = at;
+                    }
+                    ours
+                };
+                if !ours && let Err(error) = self.add_turn(thread, &text, options, at) {
+                    eprintln!("Butler: could not add a message from another device: {error}");
+                }
+                self.save(thread);
+            }
+        }
+    }
+
+    /// A message that another device sent.
+    fn add_turn(&self, thread: Uuid, text: &str, options: TurnOptions, at: u64) -> io::Result<()> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let store = ThreadStore::new(state);
+        let mut conversation = store.load_active(thread)?.ok_or(io::ErrorKind::NotFound)?;
+        let first = {
+            let live = self.0.live.borrow();
+            live.get(&thread)
+                .is_some_and(|live| live.record.turns.is_empty() && live.record.first_exchange == 0)
+        };
+        if first {
+            conversation.prompt = text.to_owned();
+            store.save(&conversation)?;
+        } else {
+            let exchange = Exchange {
+                prompt: text.to_owned(),
+                reply: String::new(),
+            };
+            conversation = store.append(&conversation, exchange)?;
+        }
+        if let Some(live) = self.0.live.borrow_mut().get_mut(&thread) {
+            live.record.options = options;
+            live.record.turns.push(Turn::started(at));
+        }
+        let saved = self.0.saved.borrow().clone();
+        if let Some(saved) = saved {
+            saved(conversation);
+        }
+        Ok(())
     }
 
     pub fn view(&self, conversation: &Conversation) -> ThreadView {
@@ -418,7 +665,7 @@ impl Chat {
 
     /// The controls for a new thread: the last ones used, as T3 keeps them.
     pub fn draft_options(&self) -> TurnOptions {
-        let available = self.0.available.borrow();
+        let available = self.available_for(None);
         let mut draft = self.0.draft.borrow_mut();
         let options = draft.get_or_insert_with(|| {
             self.0
@@ -483,8 +730,7 @@ impl Chat {
         text: &str,
         images: Vec<PathBuf>,
     ) -> io::Result<Conversation> {
-        let options = self.draft_options();
-        self.begin_with(ended, id, project, worktree, text, images, options)
+        self.begin_with(ended, id, project, worktree, text, images, None)
     }
 
     /// A thread that was not typed in the message box.
@@ -495,7 +741,7 @@ impl Chat {
         text: &str,
         options: TurnOptions,
     ) -> io::Result<Conversation> {
-        self.begin_with(None, id, project, None, text, Vec::new(), options)
+        self.begin_with(None, id, project, None, text, Vec::new(), Some(options))
     }
 
     #[expect(clippy::too_many_arguments, reason = "one new thread")]
@@ -507,7 +753,7 @@ impl Chat {
         worktree: Option<PathBuf>,
         text: &str,
         images: Vec<PathBuf>,
-        options: TurnOptions,
+        options: Option<TurnOptions>,
     ) -> io::Result<Conversation> {
         let state = self.0.state.as_ref().ok_or_else(no_profile)?;
         let workspace = match project {
@@ -518,6 +764,8 @@ impl Chat {
                 Workspace::Scratch
             }
         };
+        // Only a thread from the message box goes to the picked server.
+        let place = options.is_none().then(|| self.0.servers.place()).flatten();
         let conversation = Conversation {
             id,
             workspace,
@@ -527,9 +775,12 @@ impl Chat {
             worktree,
         };
         ThreadStore::new(state).save(&conversation)?;
-        let record = AgentThread::new(options, 0);
+        let mut record = AgentThread::new(options.unwrap_or_else(|| self.draft_options()), 0);
+        record.remote = place.map(|place| Remote::new(place.server, place.project));
         self.0.live.borrow_mut().insert(id, Live::new(record));
-        self.write_title(&conversation, false);
+        if place.is_none() {
+            self.write_title(&conversation, false);
+        }
         self.start_turn_after(ended, &conversation, self.request(id, text, images));
         Ok(conversation)
     }
@@ -538,7 +789,7 @@ impl Chat {
     /// if it cannot, the thread is named after its first message.
     pub fn write_title(&self, conversation: &Conversation, replace: bool) {
         let programs = &self.0.programs;
-        let mut candidates = self.available();
+        let mut candidates = self.available_here();
         let own = self.draft_options().model.provider;
         candidates.sort_by_key(|provider| *provider != own);
         let writer = Writer::choose(
@@ -630,6 +881,20 @@ impl Chat {
             if live.running() {
                 let steers = self.steers(request.options.model.provider) != opposite
                     && request.options.model.provider == Provider::Codex;
+                if let Some(remote) = live.record.remote.as_ref().filter(|_| steers) {
+                    if !live.stopping && remote.unsent.is_none() {
+                        let new = new_turn(request, None, false)?;
+                        let thread = ThreadId(id);
+                        self.0
+                            .servers
+                            .request(remote.server, Request::Steer { thread, new });
+                    } else {
+                        live.queue.push(request);
+                    }
+                    drop(threads);
+                    self.changed();
+                    return Ok(conversation.clone());
+                }
                 match (&live.session, live.record.turns.last_mut()) {
                     (Some((_, session, _)), Some(turn)) if steers && !live.stopping => {
                         turn.items.push(butler::agent::Item::Steer {
@@ -713,6 +978,16 @@ impl Chat {
         request: TurnRequest,
     ) {
         let id = conversation.id;
+        if self
+            .0
+            .live
+            .borrow()
+            .get(&id)
+            .is_some_and(|live| live.record.remote.is_some())
+        {
+            self.start_remote_turn(conversation, request);
+            return;
+        }
         let mut failed = None;
         {
             let mut live = self.0.live.borrow_mut();
@@ -753,6 +1028,58 @@ impl Chat {
         match failed {
             Some(error) => self.finish(id, TurnOutcome::Failed(error.to_string())),
             None => self.save(id),
+        }
+        self.changed();
+    }
+
+    /// The message is saved here first and sent until the server confirms it.
+    fn start_remote_turn(&self, conversation: &Conversation, request: TurnRequest) {
+        let id = conversation.id;
+        let failed = {
+            let mut live = self.0.live.borrow_mut();
+            let Some(live) = live.get_mut(&id) else {
+                return;
+            };
+            live.stopping = false;
+            live.unseen = false;
+            let record = &mut live.record;
+            record.turns.push(Turn {
+                images: request.images.clone(),
+                ..Turn::started(now())
+            });
+            let fresh = record.native_id.is_none();
+            let context = (record.recap && fresh)
+                .then(|| recap(conversation))
+                .flatten();
+            let Some(remote) = record.remote.as_mut() else {
+                return;
+            };
+            match new_turn(request, context, fresh) {
+                Ok(new) => {
+                    remote.turn = Some(new.turn);
+                    remote.unsent = Some(new);
+                    None
+                }
+                Err(error) => Some(error),
+            }
+        };
+        // On disk before it is sent, or a crash would show it as someone else's.
+        self.save(id);
+        if let Some(error) = failed {
+            self.finish(id, TurnOutcome::Failed(error.to_string()));
+        } else {
+            let remote = self
+                .0
+                .live
+                .borrow()
+                .get(&id)
+                .and_then(|live| live.record.remote.clone());
+            if let Some(remote) = remote {
+                self.0
+                    .servers
+                    .follow(remote.server, ThreadId(id), remote.seen);
+                self.send_unsent(id, &remote);
+            }
         }
         self.changed();
     }
@@ -798,22 +1125,29 @@ impl Chat {
 
     fn apply(&self, batch: Vec<(Tag, AgentEvent)>) {
         for (tag, event) in batch {
+            // A replaced session can still have events in the queue.
+            let current = self.0.live.borrow().get(&tag.thread).is_some_and(|live| {
+                live.session
+                    .as_ref()
+                    .is_some_and(|(id, ..)| *id == tag.session)
+            });
+            if current {
+                self.take(tag.thread, event, now());
+            }
+        }
+    }
+
+    /// Show what an agent did.
+    fn take(&self, thread: Uuid, event: AgentEvent, at: u64) {
+        {
             let mut finished = None;
             let mut store = false;
             let mut offered = None;
             {
                 let mut live = self.0.live.borrow_mut();
-                let Some(live) = live.get_mut(&tag.thread) else {
-                    continue;
+                let Some(live) = live.get_mut(&thread) else {
+                    return;
                 };
-                // A replaced session can still have events in the queue.
-                if live
-                    .session
-                    .as_ref()
-                    .is_none_or(|(id, ..)| *id != tag.session)
-                {
-                    continue;
-                }
                 match &event {
                     AgentEvent::Models(models) => offered = Some(models.clone()),
                     AgentEvent::SessionStarted { native_id } => {
@@ -822,17 +1156,14 @@ impl Chat {
                     }
                     AgentEvent::Usage(usage) => live.record.usage = Some(*usage),
                     AgentEvent::ApprovalRequested(approval) => {
-                        self.0
-                            .alerts
-                            .borrow_mut()
-                            .push((tag.thread, "Needs approval"));
+                        self.0.alerts.borrow_mut().push((thread, "Needs approval"));
                         live.approvals.push(approval.clone());
                     }
                     AgentEvent::QuestionsAsked(request) if !request.questions.is_empty() => {
                         self.0
                             .alerts
                             .borrow_mut()
-                            .push((tag.thread, "Needs your input"));
+                            .push((thread, "Needs your input"));
                         live.asked = Some(Asked {
                             request: request.clone(),
                             index: 0,
@@ -840,6 +1171,8 @@ impl Chat {
                         });
                     }
                     AgentEvent::RequestWithdrawn(request) => {
+                        // Nothing to tell the user about any more.
+                        self.0.alerts.borrow_mut().retain(|(of, _)| *of != thread);
                         live.approvals
                             .retain(|approval| &approval.request != request);
                         if live
@@ -855,7 +1188,7 @@ impl Chat {
                         if let Some(turn) = live.record.turns.last_mut()
                             && turn.is_running()
                         {
-                            turn.apply(&event, now());
+                            turn.apply(&event, at);
                         }
                     }
                 }
@@ -864,15 +1197,19 @@ impl Chat {
                 self.0.preferences.report_models(models);
             }
             if let Some(outcome) = finished {
-                self.finish(tag.thread, outcome);
+                self.finish_at(thread, outcome, at);
             } else if store {
-                self.save(tag.thread);
+                self.save(thread);
             }
         }
     }
 
     /// Close the running turn, keep its answer, then send what is queued.
     fn finish(&self, id: Uuid, outcome: TurnOutcome) {
+        self.finish_at(id, outcome, now());
+    }
+
+    fn finish_at(&self, id: Uuid, outcome: TurnOutcome, at: u64) {
         let (exchange, answer, next) = {
             let mut live = self.0.live.borrow_mut();
             let Some(live) = live.get_mut(&id) else {
@@ -886,7 +1223,7 @@ impl Chat {
             else {
                 return;
             };
-            turn.finish(&outcome, now());
+            turn.finish(&outcome, at);
             let answer = turn.answer();
             live.approvals.clear();
             live.asked = None;
@@ -941,12 +1278,31 @@ impl Chat {
             self.changed();
             return;
         }
+        // Nobody is left to say that this turn ended.
+        let place = self.place(Some(thread));
+        if place.is_some_and(|place| self.0.servers.gone(place.server)) {
+            self.finish(thread, TurnOutcome::Interrupted);
+            self.changed();
+            return;
+        }
         if let Some(live) = self.0.live.borrow_mut().get_mut(&thread)
             && live.running()
-            && let Some((_, session, _)) = &live.session
         {
-            live.stopping = true;
-            session.send(Command::Interrupt);
+            if let Some((_, session, _)) = &live.session {
+                live.stopping = true;
+                session.send(Command::Interrupt);
+            } else if let Some(Remote {
+                server,
+                turn: Some(turn),
+                ..
+            }) = live.record.remote
+            {
+                live.stopping = true;
+                let thread = ThreadId(thread);
+                self.0
+                    .servers
+                    .request(server, Request::Interrupt { thread, turn });
+            }
         }
         self.changed();
     }
@@ -1010,6 +1366,10 @@ impl Chat {
             |live| live.record.clone(),
         );
         record.cut(exchange + 1);
+        // The server knows the copy as a thread of its own.
+        record.remote = record
+            .remote
+            .map(|remote| Remote::new(remote.server, remote.project));
         self.0.live.borrow_mut().insert(id, Live::new(record));
         self.save(id);
         self.write_title(&copy, false);
@@ -1028,6 +1388,9 @@ impl Chat {
 
     /// End the agent when its thread is archived or deleted.
     pub fn close(&self, thread: Uuid) {
+        if self.place(Some(thread)).is_some() {
+            self.stop(thread);
+        }
         self.finish(thread, TurnOutcome::Interrupted);
         self.0.live.borrow_mut().remove(&thread);
     }
@@ -1038,6 +1401,13 @@ impl Chat {
                 .retain(|approval| &approval.request != request);
             if let Some((_, session, _)) = &live.session {
                 session.send(Command::Decide(request.clone(), decision));
+            } else if let Some(remote) = &live.record.remote {
+                let request = Request::Decide {
+                    thread: ThreadId(thread),
+                    request: request.clone(),
+                    decision,
+                };
+                self.0.servers.request(remote.server, request);
             }
         }
         self.changed();
@@ -1088,6 +1458,13 @@ impl Chat {
                 live.asked = None;
                 if let Some((_, session, _)) = &live.session {
                     session.send(Command::Answer(request, answers));
+                } else if let Some(remote) = &live.record.remote {
+                    let request = Request::Answer {
+                        thread: ThreadId(thread),
+                        request,
+                        answers,
+                    };
+                    self.0.servers.request(remote.server, request);
                 }
             } else {
                 asked.index += 1;
@@ -1140,6 +1517,23 @@ impl Chat {
                     .is_none_or(|request| request.options.model.provider != Provider::Codex)
             {
                 return false;
+            }
+            if let Some(remote) = live.record.remote.clone() {
+                let request = live.queue.remove(index);
+                let new = match new_turn(request, None, false) {
+                    Ok(new) => new,
+                    Err(error) => {
+                        eprintln!("Butler: could not read a picture: {error}");
+                        return false;
+                    }
+                };
+                let thread = ThreadId(thread);
+                self.0
+                    .servers
+                    .request(remote.server, Request::Steer { thread, new });
+                drop(threads);
+                self.changed();
+                return true;
             }
             let (Some((_, session, _)), Some(turn)) = (&live.session, live.record.turns.last_mut())
             else {
@@ -1195,6 +1589,41 @@ const RECAP_LIMIT: usize = 100_000;
 
 /// The message, after the conversation that the agent has not seen.
 fn with_recap(conversation: &Conversation, message: &str) -> String {
+    match recap(conversation) {
+        Some(recap) => format!("{recap}\n\n{message}"),
+        None => message.to_owned(),
+    }
+}
+
+fn new_turn(request: TurnRequest, context: Option<String>, fresh: bool) -> io::Result<NewTurn> {
+    let mut options = request.options;
+    // Accounts are kept on each computer; the server has its own.
+    options.model.account = None;
+    let pictures = request
+        .images
+        .iter()
+        .map(|path| {
+            Ok(Picture {
+                name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                base64: STANDARD.encode(std::fs::read(path)?),
+            })
+        })
+        .collect::<io::Result<_>>()?;
+    Ok(NewTurn {
+        turn: TurnId::new(),
+        text: request.text,
+        pictures,
+        options,
+        context,
+        fresh,
+    })
+}
+
+/// The earlier messages, for an agent that has not seen them.
+fn recap(conversation: &Conversation) -> Option<String> {
     let mut said = vec![(&conversation.prompt, &conversation.reply)];
     said.extend(
         conversation
@@ -1215,13 +1644,13 @@ fn with_recap(conversation: &Conversation, message: &str) -> String {
         parts.push(part);
     }
     if parts.is_empty() {
-        return message.to_owned();
+        return None;
     }
     parts.reverse();
-    format!(
-        "This continues an earlier conversation, repeated here because you have not seen it:\n\n<conversation>\n{}</conversation>\n\n{message}",
+    Some(format!(
+        "This continues an earlier conversation, repeated here because you have not seen it:\n\n<conversation>\n{}</conversation>",
         parts.join("\n")
-    )
+    ))
 }
 
 fn no_profile() -> io::Error {

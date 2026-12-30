@@ -6,6 +6,7 @@ pub mod hub;
 pub mod listen;
 pub mod store;
 
+pub use axum::serve;
 pub use connection::router;
 pub use hub::Hub;
 pub use store::{Store, StoreError};

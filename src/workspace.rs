@@ -392,6 +392,8 @@ pub fn draft(
                                 if let Some(error) = &pane.error {
                                     parts.push(send_error(error));
                                 }
+                                // Only a server's thread says where it runs.
+                                parts.extend(pane.strip.clone());
                                 parts
                                     .extend([composer, space(crate::saved_composer::BOTTOM_INSET)]);
                                 Column::new(parts)
@@ -659,16 +661,17 @@ fn composer(
             )
             .into(),
         space(10.0),
-        Container::new()
-            .alignment(Alignment::CENTER_RIGHT)
-            .child(icon_label(
-                "shield-off",
-                14.0,
-                "Full access",
-                12.0,
-                muted_color(),
-            ))
-            .into(),
+        // A server can have an agent when this computer has none.
+        Row::new([
+            Widget::from(Expanded::new(
+                pane.strip
+                    .clone()
+                    .unwrap_or_else(|| SizedBox::shrink().into()),
+            )),
+            icon_label("shield-off", 14.0, "Full access", 12.0, muted_color()),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .into(),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
     .into()

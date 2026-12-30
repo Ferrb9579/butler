@@ -13,7 +13,7 @@ serde_json = "1"
 sha2 = "0.11.3"
 tempfile = "3"
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1.29", features = ["v4", "serde"] }
 which = "7.0.3"
 butler-agent = { path = "crates/agent" }
@@ -62,6 +62,9 @@ icu_locale = "2.3"
 dunce = { workspace = true }
 sha2 = { workspace = true }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+butler-server = { path = "crates/server" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }

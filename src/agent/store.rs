@@ -2,6 +2,7 @@
 //! session to resume, the controls it uses, and each turn's activity.
 
 use super::{Turn, TurnOptions, TurnOutcome, Usage};
+use butler_protocol::{NewTurn, ProjectId, Sequence, ServerId, TurnId};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -30,6 +31,37 @@ pub struct AgentThread {
     /// because it was cut back or copied from another thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recap: bool,
+    /// Set for a thread whose agent works on a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
+}
+
+/// Where a thread's agent works, and how much of its work is in the turns.
+/// Saved with them, so what is still missing can be asked for.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Remote {
+    pub server: ServerId,
+    pub project: ProjectId,
+    pub seen: Sequence,
+    /// The newest turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
+    /// A message that the server has not confirmed. It is sent again until
+    /// the server's own steps show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<NewTurn>,
+}
+
+impl Remote {
+    pub fn new(server: ServerId, project: ProjectId) -> Self {
+        Self {
+            server,
+            project,
+            seen: Sequence::default(),
+            turn: None,
+            unsent: None,
+        }
+    }
 }
 
 impl AgentThread {
@@ -41,6 +73,7 @@ impl AgentThread {
             turns: Vec::new(),
             usage: None,
             recap: false,
+            remote: None,
         }
     }
 
@@ -106,7 +139,8 @@ impl AgentStore {
         written
     }
 
-    /// A turn that was running when Butler closed is loaded as interrupted.
+    /// A turn that was running when Butler closed is loaded as interrupted,
+    /// unless a server carried on with it.
     pub fn load(&self, id: Uuid) -> io::Result<Option<AgentThread>> {
         let file = match File::open(self.path(id)) {
             Ok(file) => file,
@@ -129,11 +163,17 @@ impl AgentStore {
                 "Unrecognized thread activity.",
             ));
         }
-        for turn in &mut loaded.thread.turns {
-            let at = turn.started_at_millis;
-            turn.finish(&TurnOutcome::Interrupted, at);
+        if loaded.thread.remote.is_none() {
+            for turn in &mut loaded.thread.turns {
+                let at = turn.started_at_millis;
+                turn.finish(&TurnOutcome::Interrupted, at);
+            }
         }
         Ok(Some(loaded.thread))
+    }
+
+    pub fn has(&self, id: Uuid) -> bool {
+        self.path(id).is_file()
     }
 
     pub fn delete(&self, id: Uuid) -> io::Result<()> {
@@ -152,7 +192,7 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::RealPath;
-    use crate::{InteractionMode, Provider, RuntimeMode, TurnState, catalog};
+    use crate::agent::{InteractionMode, Provider, RuntimeMode, TurnState, catalog};
 
     #[test]
     fn saved_sessions_reopen_with_unfinished_turns_interrupted() {
@@ -178,6 +218,11 @@ mod tests {
         assert_eq!(loaded.native_id.as_deref(), Some("native"));
         assert_eq!(loaded.turn(0), None);
         assert_eq!(loaded.turn(1).unwrap().state, TurnState::Interrupted);
+        // The server may have carried on with this one.
+        let project = ProjectId::new();
+        thread.remote = Some(Remote::new(ServerId::new(), project));
+        store.save(id, &thread).unwrap();
+        assert_eq!(store.load(id).unwrap(), Some(thread));
         store.delete(id).unwrap();
         store.delete(id).unwrap();
         assert_eq!(store.load(id).unwrap(), None);
