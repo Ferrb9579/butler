@@ -253,6 +253,13 @@ fn gray_level(color: Color) -> Option<f32> {
 }
 
 fn dark(color: Color) -> Color {
+    // T3's --success-foreground and --error-foreground: the 700s, and the 600
+    // of its marks, become the 400s.
+    match (color.red, color.green, color.blue) {
+        (4, 120, 87) | (5, 150, 105) => return Color::rgba(0, 212, 146, color.alpha),
+        (185, 28, 28) => return Color::rgba(255, 100, 103, color.alpha),
+        _ => {}
+    }
     let channels = [color.red, color.green, color.blue].map(f32::from);
     let high = channels.iter().copied().fold(0.0, f32::max);
     let low = channels.iter().copied().fold(255.0, f32::min);

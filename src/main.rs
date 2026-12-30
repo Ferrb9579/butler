@@ -962,13 +962,7 @@ fn application_with_services(
                 let presentation = details_visibility
                     .present(details_target.map(|(thread, _)| (thread, details_mode)));
                 let details_open =
-                    presentation.is_some_and(|presentation| match presentation.mode {
-                        thread_details::Mode::Inline => details_target
-                            .is_some_and(|(thread, _)| details_visibility.is_open(thread)),
-                        thread_details::Mode::Popover => {
-                            details_visibility.popover_open(presentation)
-                        }
-                    });
+                    presentation.is_some_and(|presentation| details_visibility.open(presentation));
                 let branch = workspace_branch.poll(
                     cx,
                     branch_lookup::visible_target(
@@ -992,7 +986,7 @@ fn application_with_services(
                         let action: Rc<dyn Fn()> = Rc::new(move || {
                             if open_checkout.shows(thread, &path) {
                                 if let Some(presentation) = presentation
-                                    && presentation.mode == thread_details::Mode::Popover
+                                    && presentation.mode != thread_details::Mode::Inline
                                 {
                                     visibility.close_popover(presentation);
                                 }
@@ -1040,7 +1034,7 @@ fn application_with_services(
                                     return;
                                 }
                                 if let Some(presentation) = presentation
-                                    && presentation.mode == thread_details::Mode::Popover
+                                    && presentation.mode != thread_details::Mode::Inline
                                 {
                                     visibility.close_popover(presentation);
                                 }
@@ -1106,7 +1100,7 @@ fn application_with_services(
                                 machine: device.clone(),
                                 path: path.to_owned(),
                                 presentation,
-                                inline_open: details_visibility.is_open(thread),
+                                inline_open: details_visibility.open(presentation),
                                 popover_open: details_visibility.popover_open(presentation),
                                 visibility: details_visibility.clone(),
                                 clipboard: clipboard_for_rows.clone(),
@@ -1139,7 +1133,7 @@ fn application_with_services(
                             return false;
                         }
                         if let Some(presentation) = presentation
-                            && presentation.mode == thread_details::Mode::Popover
+                            && presentation.mode != thread_details::Mode::Inline
                         {
                             visibility.close_popover(presentation);
                         }

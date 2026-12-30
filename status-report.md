@@ -1089,6 +1089,11 @@ Every page was opened in the real window at twice its size, with sample projects
 - Welcome: the buttons beside the agents were painted on. It now says which agents are installed, and which Butler does not have.
 - Hints were white words without a box over their own button; files of one name in a reply looked the same; the Git menu was see-through; file tabs touched the top of the window; the note after archiving was cut off.
 
-Seen and left: under the Ember theme, brackets and dots in code are hard to read, because code keeps the plain dark colors under every dark theme.
-
 CI on `c6a43f7`: Windows passed 268 of 268 library and 302 of 304 window tests, with the same two terminal tests failing as before. The macOS job was cancelled before it could finish, so macOS has not checked this round. The Agent chat capture passed. The Native startup run took its pictures but failed on one test that read the keybindings file too early; the test waits for the file now.
+
+## 2026-12-30 (IST): the details card and dark colors
+
+- The thread details card no longer lies over the chat between 852 and 1012 points of room. The chat moves aside, as it does in wider windows. There the card opens only when asked for, and closes when a panel opens. T3 Code floats the card over the chat below 1012; this is a difference by choice.
+- Code colors are moved toward white or black until they stand out from the code box and from changed lines. A test holds this for every bundled theme. T3 Code leaves brackets darker; this too is by choice.
+- Added and removed counts, and the marks for passed checks, use T3 Code's brighter green and red in dark mode.
+- Tests on Linux: 347 library and 366 window tests pass.

@@ -323,7 +323,7 @@ pub fn draft(
                         let details_layout = details
                             .as_ref()
                             .filter(|detail| {
-                                detail.presentation.mode == crate::thread_details::Mode::Inline
+                                detail.presentation.mode != crate::thread_details::Mode::Popover
                             })
                             .and_then(|detail| {
                                 crate::thread_details::inline_layout(

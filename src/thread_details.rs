@@ -28,7 +28,11 @@ use uuid::Uuid;
 const WIDTH: f32 = 280.0;
 const EDGE: f32 = 12.0;
 const CLEARANCE: f32 = 32.0;
+/// With this much left for the chat the card is there from the start.
 const MINIMUM_CHAT: f32 = 640.0;
+/// With less, T3 Code's card covers the words once it is asked for. Here the
+/// chat makes room for it as long as this much is left.
+const LEAST_CHAT: f32 = 480.0;
 const MINIMUM_HEIGHT: f32 = 160.0;
 const FIND_INSET: f32 = 48.0;
 const POPOVER_VERT_PADDING: f32 = 8.0;
@@ -129,7 +133,7 @@ pub struct Layout {
 pub fn inline_layout(width: f32, height: f32, padding: f32, find_open: bool) -> Option<Layout> {
     let top = EDGE + if find_open { FIND_INSET } else { 0.0 };
     let lane_right = width - WIDTH - EDGE - CLEARANCE;
-    (lane_right - padding >= MINIMUM_CHAT && height - top - EDGE >= MINIMUM_HEIGHT).then_some(
+    (lane_right - padding >= LEAST_CHAT && height - top - EDGE >= MINIMUM_HEIGHT).then_some(
         Layout {
             width: WIDTH,
             right: EDGE,
@@ -142,6 +146,8 @@ pub fn inline_layout(width: f32, height: f32, padding: f32, find_open: bool) -> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Inline,
+    /// Beside the chat too, but closed until it is asked for.
+    Beside,
     Popover,
 }
 
@@ -154,10 +160,10 @@ pub struct Presentation {
 
 pub fn mode_for_canvas(width: f32, height: f32, find_open: bool) -> Mode {
     let padding = if width >= 720.0 { 48.0 } else { 16.0 };
-    if inline_layout(width, height, padding, find_open).is_some() {
-        Mode::Inline
-    } else {
-        Mode::Popover
+    match inline_layout(width, height, padding, find_open) {
+        Some(layout) if layout.lane_right - padding >= MINIMUM_CHAT => Mode::Inline,
+        Some(_) => Mode::Beside,
+        None => Mode::Popover,
     }
 }
 
@@ -279,9 +285,16 @@ impl Visibility {
     }
 
     pub fn popover_open(&self, presentation: Presentation) -> bool {
-        presentation.mode == Mode::Popover
-            && self.current.get() == Some(presentation)
-            && self.popover.get() == Some(presentation)
+        presentation.mode == Mode::Popover && self.open(presentation)
+    }
+
+    pub fn open(&self, presentation: Presentation) -> bool {
+        match presentation.mode {
+            Mode::Inline => self.is_open(presentation.thread),
+            Mode::Beside | Mode::Popover => {
+                self.current.get() == Some(presentation) && self.popover.get() == Some(presentation)
+            }
+        }
     }
 
     fn toggle_presentation(&self, presentation: Presentation) {
@@ -290,7 +303,7 @@ impl Visibility {
         }
         if presentation.mode == Mode::Inline {
             self.toggle(presentation.thread);
-        } else if self.popover_open(presentation) {
+        } else if self.open(presentation) {
             self.close_popover(presentation);
         } else {
             self.details_focus.request_focus();
@@ -299,7 +312,7 @@ impl Visibility {
     }
 
     pub(crate) fn close_popover(&self, presentation: Presentation) {
-        if !self.popover_open(presentation) {
+        if presentation.mode == Mode::Inline || !self.open(presentation) {
             return;
         }
         if self.details_focus.has_focus() {
@@ -475,7 +488,7 @@ impl LocalDetails {
 
     pub fn toggle_button(&self) -> Widget {
         let open = match self.presentation.mode {
-            Mode::Inline => self.inline_open,
+            Mode::Inline | Mode::Beside => self.inline_open,
             Mode::Popover => self.popover_open,
         };
         let next = self.clone();
@@ -1503,10 +1516,15 @@ mod tests {
         assert_eq!(closed_find.lane_right - 48.0, 652.0);
         let open_find = inline_layout(1024.0, 760.0, 48.0, true).unwrap();
         assert_eq!(open_find.top - closed_find.top, 48.0);
-        assert!(inline_layout(1012.0, 184.0, 48.0, false).is_some());
-        assert!(inline_layout(1011.0, 184.0, 48.0, false).is_none());
-        assert!(inline_layout(1012.0, 183.0, 48.0, false).is_none());
-        assert!(inline_layout(1012.0, 231.0, 48.0, true).is_none());
+        assert!(inline_layout(852.0, 184.0, 48.0, false).is_some());
+        assert!(inline_layout(851.0, 184.0, 48.0, false).is_none());
+        assert!(inline_layout(852.0, 183.0, 48.0, false).is_none());
+        assert!(inline_layout(852.0, 231.0, 48.0, true).is_none());
+        let mode = |width| mode_for_canvas(width, 760.0, false);
+        assert_eq!(mode(1012.0), Mode::Inline);
+        assert_eq!(mode(1011.0), Mode::Beside);
+        assert_eq!(mode(852.0), Mode::Beside);
+        assert_eq!(mode(851.0), Mode::Popover);
     }
 
     #[test]
@@ -1555,6 +1573,13 @@ mod tests {
         assert!(!visibility.popover_open(narrow_again));
         visibility.toggle_presentation(narrow_again);
         assert!(visibility.popover_open(narrow_again));
+
+        let beside = visibility.present(Some((first, Mode::Beside))).unwrap();
+        assert!(!visibility.open(beside));
+        visibility.toggle_presentation(beside);
+        assert!(visibility.open(beside) && !visibility.popover_open(beside));
+        visibility.toggle_presentation(beside);
+        assert!(!visibility.open(beside));
 
         let another = visibility.present(Some((second, Mode::Popover))).unwrap();
         assert!(!visibility.popover_open(another));

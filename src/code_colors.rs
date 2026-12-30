@@ -4,6 +4,8 @@
 use incular::prelude::Color;
 use serde::Deserialize;
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     path::Path,
     str::FromStr,
     sync::{Arc, LazyLock},
@@ -85,8 +87,83 @@ impl Piece {
     /// `None` leaves the color of the text around it.
     pub fn color(&self) -> Option<Color> {
         self.inks
-            .map(|[light, dark]| if crate::theme::is_dark() { dark } else { light })
+            .map(|[light, dark]| readable(if crate::theme::is_dark() { dark } else { light }))
     }
+}
+
+/// The gray of brackets, commas and dots. Comments are the other gray, so
+/// this one is kept further from the page than they are.
+const PUNCTUATION: [Color; 2] = [
+    Color::rgba(0x4b, 0x4b, 0x4b, 255),
+    Color::rgba(0x63, 0x63, 0x63, 255),
+];
+
+/// Pierre's dark colors are made for a black page. Here each is moved toward
+/// white until it reads on what code stands on: its box in a reply, and a
+/// changed word in a diff. A light theme's box can be darker than the usual
+/// one, so there the colors may move toward black.
+fn readable(ink: Color) -> Color {
+    let dark = crate::theme::is_dark();
+    if !dark && crate::theme::themed(|_| ()).is_none() {
+        return ink; // The bundled light colors already allow for all this.
+    }
+    let surface = crate::theme::rgba(244, 244, 245, 255);
+    let page = crate::theme::rgba(252, 252, 252, 255);
+    thread_local! {
+        static KNOWN: RefCell<HashMap<[Color; 3], Color>> = RefCell::default();
+    }
+    let key = [ink, surface, page];
+    if let Some(known) = KNOWN.with_borrow(|known| known.get(&key).copied()) {
+        return known;
+    }
+    let least = if PUNCTUATION.contains(&ink) { 5.5 } else { 4.5 };
+    // The green of an added word is the lightest that a dark diff has.
+    let word = toward(page, Color::rgba(94, 204, 113, 255), 0.34);
+    let reads =
+        |ink| contrast(ink, surface) >= least && (!dark || contrast(ink, word) >= least * 0.75);
+    let end = if dark { 255 } else { 0 };
+    let end = Color::rgba(end, end, end, 255);
+    let shown = (0..=25_u8)
+        .map(|step| toward(ink, end, f32::from(step) / 25.0))
+        .find(|ink| reads(*ink))
+        .unwrap_or(end);
+    KNOWN.with_borrow_mut(|known| {
+        if known.len() > 4096 {
+            known.clear();
+        }
+        known.insert(key, shown);
+    });
+    shown
+}
+
+fn toward(from: Color, to: Color, share: f32) -> Color {
+    let part = |from: u8, to: u8| {
+        let (from, to) = (f32::from(from), f32::from(to));
+        (from + (to - from) * share).round() as u8
+    };
+    Color::rgba(
+        part(from.red, to.red),
+        part(from.green, to.green),
+        part(from.blue, to.blue),
+        255,
+    )
+}
+
+/// The contrast of WCAG 2, from 1 to 21.
+fn contrast(one: Color, other: Color) -> f32 {
+    let luminance = |color: Color| {
+        let [red, green, blue] = [color.red, color.green, color.blue].map(|channel| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    };
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +329,31 @@ impl Living {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_reads_on_every_theme_and_brackets_stand_out_from_comments() {
+        let library = butler::themes::Library::open(None);
+        for theme in library.all() {
+            for dark in [false, true] {
+                crate::theme::set_dark(dark);
+                crate::theme::set_colors(theme.colors(dark));
+                let surface = crate::theme::rgba(244, 244, 245, 255);
+                for [light, night] in &PAINTS.inks {
+                    let shown = readable(if dark { *night } else { *light });
+                    assert!(contrast(shown, surface) >= 4.4, "{} {dark}", theme.name);
+                }
+                let comment = readable(if dark {
+                    Color::rgba(0x73, 0x73, 0x73, 255)
+                } else {
+                    Color::rgba(0x5c, 0x5c, 0x5c, 255)
+                });
+                let bracket = readable(PUNCTUATION[usize::from(dark)]);
+                assert!(contrast(bracket, surface) > contrast(comment, surface));
+            }
+        }
+        crate::theme::set_colors(None);
+        crate::theme::set_dark(false);
+    }
 
     #[test]
     fn the_grammars_bring_their_notices() {
