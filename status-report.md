@@ -1091,4 +1091,4 @@ Every page was opened in the real window at twice its size, with sample projects
 
 Seen and left: under the Ember theme, brackets and dots in code are hard to read, because code keeps the plain dark colors under every dark theme.
 
-CI on `c6a43f7`: Windows passed 268 of 268 library and 302 of 304 window tests, with the same two terminal tests failing as before. macOS was cancelled when Windows failed, so it has not checked this round. The Agent chat capture passed. The Native startup run took its pictures but failed on one test that read the keybindings file too early; the test waits for the file now.
+CI on `c6a43f7`: Windows passed 268 of 268 library and 302 of 304 window tests, with the same two terminal tests failing as before. The macOS job was cancelled before it could finish, so macOS has not checked this round. The Agent chat capture passed. The Native startup run took its pictures but failed on one test that read the keybindings file too early; the test waits for the file now.
