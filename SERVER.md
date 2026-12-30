@@ -43,7 +43,8 @@ A server's thread goes through the same place, with steps in place of events.
   message, and sends it until the server's steps show it.
 - **A restart of the server ends its agents.** A turn that was running is closed
   as interrupted, with a note. The next message resumes the agent's own
-  conversation.
+  conversation. If the server is killed outright, an agent can live on for a
+  moment; systemd ends it too, so run the server as a service.
 - **Apps never name a path.** They pick from the projects added on the server.
 
 ## Who gets in
