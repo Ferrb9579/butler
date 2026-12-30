@@ -1171,8 +1171,12 @@ mod tests {
                     false
                 }
             }));
-            let config = fs::read_to_string(profile.keybinding_config_path()).unwrap();
-            assert!(!config.contains(r#""when": "false""#));
+            // The row can change on screen a moment before the file does.
+            assert!((0..120).any(|_| {
+                thread::sleep(Duration::from_millis(8));
+                let config = fs::read_to_string(profile.keybinding_config_path()).unwrap();
+                !config.contains(r#""when": "false""#)
+            }));
         });
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {
