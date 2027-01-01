@@ -20,7 +20,7 @@ use incular::{
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// Further up than this, the reader is not following the newest words.
-const AWAY: f32 = 120.0;
+const AWAY: f32 = 24.0;
 
 /// How one chat is being read.
 #[derive(Clone)]
@@ -211,8 +211,10 @@ fn transcript(
         }
         false
     });
+    // The list keeps its place in the tree, or it would lose its own place.
+    let list = Widget::from(Positioned::fill(list));
     if !view.away.get() {
-        return list.into();
+        return Stack::new([list]).into();
     }
     let view = view.clone();
     let down = FloatingActionButton::small(look.icon(
@@ -231,11 +233,7 @@ fn transcript(
             .scroll
             .animate_to(0.0, Duration::from_millis(250), Curves::EASE_OUT_CUBIC);
     });
-    Stack::new([
-        Widget::from(Positioned::fill(list)),
-        Positioned::new(down).right(16.0).bottom(16.0).into(),
-    ])
-    .into()
+    Stack::new([list, Positioned::new(down).right(16.0).bottom(16.0).into()]).into()
 }
 
 fn part(look: &Look, phone: &Phone, chat: Chat, part: &Part) -> Widget {
