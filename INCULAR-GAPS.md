@@ -265,3 +265,11 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 **Butler:** `named` in `crates/phone/src/look.rs` gives each one its name by hand. The test `what_can_be_pressed_has_a_name_and_presses` covers it.
 
 **Acceptance:** Without a name given, the semantics tree holds `web-shop` for the `InkWell` above.
+
+### IG-028: A hardware keyboard restarts Android's input method, and letters get lost
+
+**Status:** Reproduced with Incular `e59b46e` on an Android 14 emulator with Gboard. `adb shell input text 'Ask me first'`, which Android treats like a keyboard with a cable, arrived as `Ask me frst`, also with 150 ms and more between the letters. The log shows `onStartInput` after nearly every letter, so the input method is restarted while it composes. Typing on Gboard's own keys is fine, and so is the runtime alone: fed one `TextEditingStateForClient` per letter it sends nothing back. Where the restart comes from is not settled; `composingWasChangedBy` in `FrameworkEditingState.kt` and a repeated `SetClient` are the two that call `restartInput`.
+
+**Butler:** Nothing to change. Only a phone or tablet with a hardware keyboard is affected.
+
+**Acceptance:** `input text` of a sentence arrives whole twenty times in a row, and `onStartInput` appears once.

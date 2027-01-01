@@ -83,7 +83,7 @@ class Node:
         self.area = (edges[2] - edges[0]) * (edges[3] - edges[1])
 
     def says(self, pattern):
-        return any(re.search(pattern, words) for words in self.words if words)
+        return any(re.search(pattern, words, re.IGNORECASE) for words in self.words if words)
 
     def __repr__(self):
         words = " | ".join(words for words in self.words if words)
@@ -144,9 +144,9 @@ def tap(pattern, **options):
     return node
 
 
-def enter(words, field=0):
-    """Taps one of the fields, counted from the top, and types into it. Android
-    14 leaves the names of fields out of what this reads."""
+def focus(field=0):
+    """Taps one of the fields, counted from the top. Android 14 leaves the
+    names of fields out of what this reads."""
     end = time.monotonic() + 30
     while True:
         fields = [node for node in screen() if node.kind == "EditText" and node.enabled]
@@ -157,24 +157,44 @@ def enter(words, field=0):
     tap_at(*fields[field].center)
     for _ in range(20):
         if keyboard_shows():
-            break
-        screen()
-    assert keyboard_shows(), "no keyboard"
-    if not words:
-        return
-    write(words)
-    for slowly in (False, True):
-        until(lambda: screen(), "the screen does not stand still")
-        typed = [node for node in screen() if node.kind == "EditText"][field].words[0]
-        if typed.strip() == words or words.startswith("10."):
+            time.sleep(1)
             return
-        # The keyboard itself loses letters while the emulator is busy.
-        print(f"typed {words!r} and got {typed!r}", flush=True)
-        assert not slowly, "letters are lost even when typed slowly"
-        shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * (len(words) + 5))
-        for letter in words:
-            write(letter)
-            time.sleep(0.15)
+        screen()
+    raise AssertionError("no keyboard")
+
+
+ROWS = (("qwertyuiop", 36, 1150), ("asdfghjkl", 72, 1254), ("zxcvbnm", 144, 1358))
+
+
+def enter(words, field=0):
+    """Types on the keyboard's own keys, as thumbs do. Google's keyboard has
+    them in these places on this screen."""
+    focus(field)
+    places = {" ": (362, 1461)}
+    for letters, x, y in ROWS:
+        places |= {letter: (x + 72 * at, y) for at, letter in enumerate(letters)}
+    taps = [places[letter] for letter in words.lower()]
+    shell("; ".join(f"input tap {x} {y}" for x, y in taps))
+    time.sleep(1)
+    until(screen, "the screen does not stand still")
+    typed = [node for node in screen() if node.kind == "EditText"][field].words[0]
+    assert typed.strip().lower() == words.lower(), f"typed {words!r} and got {typed!r}"
+
+
+def paste(words, field=0):
+    """Digits and signs come as from a keyboard with a cable, which loses a
+    letter now and then: see IG-028 in INCULAR-GAPS.md."""
+    for _ in range(4):
+        focus(field)
+        shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 20)
+        write(words)
+        time.sleep(1)
+        until(screen, "the screen does not stand still")
+        typed = [node for node in screen() if node.kind == "EditText"][field].words[0]
+        if typed.strip() == words:
+            return
+        print(f"typed {words!r} with keys and got {typed!r}", flush=True)
+    raise AssertionError(f"{words!r} does not arrive")
 
 
 def write(words):
@@ -231,24 +251,6 @@ def running():
     return shell(f"pidof {APP}", check=False).strip()
 
 
-def fast_typing(where):
-    words, right = "the quick brown fox jumps over the lazy dog", 0
-    for _ in range(5):
-        fields = [node for node in screen() if node.kind == "EditText"]
-        if not fields:
-            print(f"no field in {where}")
-            return
-        tap_at(*fields[0].center)
-        time.sleep(1)
-        write(words)
-        time.sleep(1.5)
-        typed = [node for node in screen() if node.kind == "EditText"]
-        right += bool(typed) and typed[0].words[0].strip().lower() == words
-        shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 50)
-    print(f"{where} got {right} of 5 fast sentences whole", flush=True)
-    hide_keyboard()
-
-
 # What is tried.
 
 def tour():
@@ -262,9 +264,9 @@ def tour():
     shot("first-start")
 
     step("A wrong code is refused")
-    enter("10.0.2.2:4100")
+    paste("10.0.2.2:4100")
     shot("typing-the-address")
-    enter("ABCD-2345", field=1)
+    paste("ABCD-2345", field=1)
     hide_keyboard()
     tap("^Pair this phone$")
     see("code", seconds=20)
@@ -272,9 +274,7 @@ def tour():
 
     step("Pairs")
     code = server("pair").splitlines()[0]
-    enter("", field=1)
-    shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 12)
-    write(code)
+    paste(code, field=1)
     hide_keyboard()
     tap("^Pair this phone$")
     see("No chats yet")
@@ -375,16 +375,6 @@ def tour():
     shot("dark-answer")
     shell("cmd uimode night no")
     back()
-
-    step("Fast typing, here and in Android's own settings")
-    tap("Fix the queue loop")
-    fast_typing("Butler")
-    back()
-    shell("am start -W -a android.settings.APP_SEARCH_SETTINGS")
-    time.sleep(3)
-    fast_typing("Settings")
-    launch()
-    see("Fix the queue loop")
 
     step("Loses the server and finds it again")
     global serving
