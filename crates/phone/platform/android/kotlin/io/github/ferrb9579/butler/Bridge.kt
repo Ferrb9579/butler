@@ -1,6 +1,7 @@
 package io.github.ferrb9579.butler
 
 import android.content.Context
+import android.util.Log
 
 /**
  * The way to Rust and back: `src/alerts/android.rs` has the other side. Rust decides what is told
@@ -64,6 +65,10 @@ object Bridge {
     @JvmStatic fun say(words: String) = Listening.say(words)
 
     @JvmStatic fun stayAwake(millis: Long) = Listening.stayAwake(millis)
+
+    @JvmStatic fun log(words: String) {
+        Log.i("ButlerAlerts", words)
+    }
 
     @JvmStatic fun askToAlert() = MainActivity.askToAlert()
 

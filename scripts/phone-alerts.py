@@ -325,28 +325,40 @@ def end_app():
 
 
 def ended_by_android():
-    """Android ends the app, which may not go on by itself."""
+    """Android ends the app, which goes on by itself."""
     adb("root")
     adb("wait-for-device")
     time.sleep(3)
     end_app()
-    time.sleep(5)
+    listens()
+    connected()
+    chats["ended"] = other("start", "web-shop", "Work after Android cleaned up")
+    alerted(chats["ended"], "Work after Android cleaned up")
+
+
+def not_let():
+    """Android does not let the app go on, which says so."""
+    shell(f"am stopservice -n {APP}/.Listening")
     listens(False)
+    shell(f"am broadcast -n {APP}/.Starter -a {APP}.LOOK")
+    time.sleep(3)
     open_shade()
+    see("No alerts for now")
     shot("stopped-by-android")
     tap("No alerts for now")
-    see("Alerts|Chats", seconds=60)
+    see("^(Alerts|Chats)$", seconds=60)
     listens()
-    gone("No alerts for now")
     connected()
 
 
-def ended_but_free():
-    """Android ends the app, which goes on because the user let it."""
-    shell(f"am start -n {APP}/dev.incular.IncularActivity")
-    if not any(node.says("Let Butler run") for node in screen()):
-        until(lambda: any(node.says("^Chats$") for node in screen()) or back(), "no first page")
-        tap("^Alerts$")
+def set_free():
+    """The user lets it run in the background."""
+    launch()
+    see("^(Alerts|Chats)$", seconds=60)
+    if not any(node.says("^Chats$") for node in screen()):
+        back()
+    see("^Chats$")
+    tap("^Alerts$")
     tap("Let Butler run in the background")
     see("^Allow$")
     shot("android-asks-about-battery")
@@ -354,11 +366,11 @@ def ended_but_free():
     gone("Let Butler run")
     shot("alerts-set-up")
     home()
-    end_app()
+    shell(f"am stopservice -n {APP}/.Listening")
+    listens(False)
+    shell(f"am broadcast -n {APP}/.Starter -a {APP}.LOOK")
     listens()
     connected()
-    chats["ended"] = other("start", "web-shop", "Work after Android cleaned up")
-    alerted(chats["ended"], "Work after Android cleaned up")
 
 
 def phone_restarts():
@@ -436,7 +448,7 @@ def tour():
     wrong = []
     parts = (
         says_no, allows, in_the_background, a_tap, elsewhere, locked, swiped_away, asleep,
-        without_network, server_restarts, ended_by_android, ended_but_free, phone_restarts, wishes, without_access,
+        without_network, server_restarts, ended_by_android, not_let, set_free, phone_restarts, wishes, without_access,
     )
     for part in parts:
         step(part.__doc__)
@@ -447,7 +459,7 @@ def tour():
             wrong.append(part.__name__)
             print(f"WRONG in {part.__name__}: {problem!r}"[:4000], flush=True)
             shot(f"wrong-{part.__name__}", settle=0)
-            print(shell("logcat -d -v time | grep -E 'ButlerAlerts|Incular|butler.*(died|Foreground|FGS)|FATAL' | tail -40", check=False))
+            print(shell("logcat -d -v time | grep -E 'ButlerAlerts|/Incular|butler.*died|Background started FGS|FATAL' | cut -c1-300 | tail -30", check=False))
             recover()
     assert not wrong, wrong
 

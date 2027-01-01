@@ -23,10 +23,12 @@ fn main() {
         .expect("the first frame holds nothing that can fail");
     let phone = Phone::open(app.tokio_handle(), app.dispatcher());
     root.fill(phone.clone());
-    let (resting, waking) = (phone.clone(), phone);
+    let (resting, waking, resuming) = (phone.clone(), phone.clone(), phone);
     app.on_app_lifecycle(AppLifecycleListenerOptions {
         on_hide: Some(Box::new(move || resting.rest())),
         on_show: Some(Box::new(move || waking.wake())),
+        // A new window of an app that went on without one only resumes.
+        on_resume: Some(Box::new(move || resuming.wake())),
         ..AppLifecycleListenerOptions::default()
     });
     incular::run(app).expect("the phone can show the app");

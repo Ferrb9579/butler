@@ -221,6 +221,11 @@ pub fn stay_awake(time: Duration) {
     );
 }
 
+/// Into Android's log. Names of chats and servers do not belong there.
+pub fn log(words: &str) {
+    call("log", &[Text(words)]);
+}
+
 pub fn ask_to_alert() {
     call("askToAlert", &[]);
 }

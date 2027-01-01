@@ -242,7 +242,7 @@ impl Watch {
             && bytes != self.saved
         {
             if let Err(problem) = saved::write(&saved::folder().join(FILE), &bytes) {
-                eprintln!("could not remember which alerts came: {problem}");
+                system::log(&format!("could not remember which alerts came: {problem}"));
             }
             self.saved = bytes;
         }
@@ -268,7 +268,7 @@ impl Watch {
         let saved = match Saved::read() {
             Ok(saved) => saved.servers,
             Err(problem) => {
-                eprintln!("could not read the servers: {problem}");
+                system::log(&format!("could not read the servers: {problem}"));
                 return;
             }
         };
@@ -279,7 +279,7 @@ impl Watch {
             return;
         }
         if let Err(problem) = vault::open() {
-            eprintln!("{problem}");
+            system::log(&problem.to_string());
             return;
         }
         for server in saved {
@@ -293,7 +293,7 @@ impl Watch {
                     continue;
                 }
                 Err(problem) => {
-                    eprintln!("{problem}");
+                    system::log(&problem.to_string());
                     continue;
                 }
             };
@@ -317,7 +317,7 @@ impl Watch {
                 .enable_all()
                 .build();
             threads
-                .inspect_err(|problem| eprintln!("no thread for alerts: {problem}"))
+                .inspect_err(|problem| system::log(&format!("no thread for alerts: {problem}")))
                 .ok()
         });
         let Some(runtime) = runtime else { return };
@@ -374,6 +374,7 @@ fn note(server: ServerId, number: u64, link: Link) {
         return;
     };
     keeper.link = link;
+    system::log(&format!("connection {number}: {link:?}"));
     watch.say();
     watch.tell();
 }
@@ -431,8 +432,11 @@ async fn listen(
                 note(server, number, Link::TooOld);
                 pause = LONGEST_PAUSE;
             }
-            _ => {
+            problem => {
                 tries += 1;
+                system::log(&format!(
+                    "connection {number} is lost, try {tries}: {problem}"
+                ));
                 let gone = tries >= TRIES;
                 let link = if gone {
                     Link::OutOfReach

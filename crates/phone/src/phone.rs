@@ -622,7 +622,9 @@ impl Phone {
     }
 
     pub fn wake(&self) {
-        self.0.visible.set(true);
+        if self.0.visible.replace(true) {
+            return;
+        }
         self.say_what_shows();
         for known in self.0.servers.borrow().iter() {
             if let Some(connection) = &known.connection {
