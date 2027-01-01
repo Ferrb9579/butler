@@ -144,7 +144,8 @@ impl Look {
 
     pub fn mono(&self, size: f32) -> TextStyle {
         self.style(size, FontWeight::W400, self.colors.on_surface)
-            .family(FontFamily::Monospace)
+            .family(code_font())
+            .fallback_family(FontFamily::Monospace)
     }
 
     pub fn text(&self, words: impl Into<String>) -> Text {
@@ -192,4 +193,9 @@ pub fn wide(words: &str) -> Widget {
     Row::new([Widget::from(Text::new(words))])
         .main_axis_alignment(MainAxisAlignment::Center)
         .into()
+}
+
+/// Android's own. Its name has to be said, see IG-026 in INCULAR-GAPS.md.
+pub fn code_font() -> FontFamily {
+    FontFamily::named("Droid Sans Mono")
 }

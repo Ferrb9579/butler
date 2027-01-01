@@ -23,7 +23,12 @@ pub fn view(look: &Look, phone: &Phone) -> Widget {
 /// Also what the first page shows while there is no server.
 pub fn form(look: &Look, phone: &Phone) -> Widget {
     let pairing = phone.pairing();
-    let named = |name: &str, field: TextField| stack([look.strong(name).into(), field.into()], 6.0);
+    let named = |name: &'static str, field: TextField| {
+        stack(
+            [look.strong(name).into(), field.semantic_label(name).into()],
+            6.0,
+        )
+    };
     let (typed, sent) = (phone.clone(), phone.clone());
     let mut parts: Vec<Widget> = vec![
         look.text("On the computer that runs Butler's server, make a code for this phone:")

@@ -95,7 +95,8 @@ fn prose(look: &Look, spans: &[Span], size: f32, weight: FontWeight) -> Widget {
             }
             if span.style.code {
                 style = style
-                    .family(FontFamily::Monospace)
+                    .family(crate::look::code_font())
+                    .fallback_family(FontFamily::Monospace)
                     .font_size(size * 0.9)
                     .background_color(look.colors.surface_container_high);
             }

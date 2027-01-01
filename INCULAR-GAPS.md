@@ -249,3 +249,11 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 ### IG-025: A text span's tap handler has to be `Send + Sync`
 
 **Status:** Confirmed by the compiler against Incular `d7b2b74`. `TextSpanGesture::new` takes a `Send + Sync` closure, while the rest of a window's state (signals, controllers, `Rc` callbacks) belongs to the UI thread. Flutter's `TapGestureRecognizer.onTap` has no such limit. Butler gives a file in a reply a small widget of its own inside the text instead (`src/chat_markdown_view.rs`), as T3 Code does.
+
+### IG-026: `FontFamily::Monospace` finds no font on Android
+
+**Status:** Reproduced on an Android 14 emulator with Incular `e59b46e`: code drew in Roboto. Fontique's Android backend looks for a font whose own name is `monospace`, while the system's file is named Droid Sans Mono and `monospace` is only an alias for it in `fonts.xml`. Flutter resolves that alias.
+
+**Butler:** `crates/phone/src/look.rs` names Droid Sans Mono and keeps `FontFamily::Monospace` as the fallback.
+
+**Acceptance:** On Android, `Text` styled with `FontFamily::Monospace` draws `iiii` and `WWWW` equally wide.

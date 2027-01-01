@@ -130,6 +130,22 @@ def tap(pattern, **options):
     return node
 
 
+def enter(words, field=0):
+    """Taps one of the fields, counted from the top, and types into it. Android
+    14 leaves the names of fields out of what this reads."""
+    end = time.monotonic() + 30
+    while True:
+        fields = [node for node in screen() if node.kind == "EditText" and node.enabled]
+        if len(fields) > field:
+            break
+        assert time.monotonic() < end, "no field to type in"
+        time.sleep(0.5)
+    tap_at(*fields[field].center)
+    until(keyboard_shows, "no keyboard")
+    if words:
+        write(words)
+
+
 def write(words):
     shell("input text '" + words.replace(" ", "%s") + "'")
 
@@ -194,12 +210,9 @@ def tour():
     shot("first-start")
 
     step("A wrong code is refused")
-    tap("my-server:4100|Address", kind="EditText")
-    write("10.0.2.2:4100")
-    until(keyboard_shows, "no keyboard")
+    enter("10.0.2.2:4100")
     shot("typing-the-address")
-    shell("input keyevent KEYCODE_ENTER")
-    write("ABCD-2345")
+    enter("ABCD-2345", field=1)
     hide_keyboard()
     tap("^Pair this phone$")
     see("code", seconds=20)
@@ -207,9 +220,8 @@ def tour():
 
     step("Pairs")
     code = server("pair").splitlines()[0]
-    tap("ABCD-2345", kind="EditText")
-    for _ in range(12):
-        shell("input keyevent KEYCODE_DEL")
+    enter("", field=1)
+    shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 12)
     write(code)
     hide_keyboard()
     tap("^Pair this phone$")
@@ -231,9 +243,7 @@ def tour():
     shot("choosing-the-model")
     back()
     gone("What it may do")
-    tap("What should the agent do|Message", kind="EditText")
-    until(keyboard_shows, "no keyboard")
-    write("Fix the queue loop")
+    enter("Fix the queue loop")
     shot("typing-a-message")
     send = tap("^Send$").center
 
@@ -250,8 +260,7 @@ def tour():
     tap("Worked for")
 
     step("Answers questions")
-    tap("Reply|Message", kind="EditText")
-    write("Ask me first")
+    enter("Ask me first")
     tap("^Send$")
     see("Where should the queue keep its jobs")
     hide_keyboard()
@@ -266,8 +275,7 @@ def tour():
     see("SQLite file, Disk space, Duplicates")
 
     step("Follows a run and stops it")
-    tap("Reply|Message", kind="EditText")
-    write("Keep going")
+    enter("Keep going")
     hide_keyboard()
     send = see("^Send$").center
     tap_at(*send)
@@ -282,8 +290,7 @@ def tour():
     shot("stopped")
 
     step("Carries on while the app is in the background")
-    tap("Reply|Message", kind="EditText")
-    write("Keep going")
+    enter("Keep going")
     hide_keyboard()
     tap_at(*see("^Send$").center)
     time.sleep(3)
@@ -301,8 +308,7 @@ def tour():
     step("Declines, with the dark theme")
     shell("cmd uimode night yes")
     time.sleep(2)
-    tap("Reply|Message", kind="EditText")
-    write("Clean up")
+    enter("Clean up")
     tap("^Send$")
     see("Run this command")
     hide_keyboard()
@@ -324,8 +330,7 @@ def tour():
     see("Can't reach", seconds=60)
     shot("server-gone")
     tap("Fix the queue loop")
-    tap("Reply|Message", kind="EditText")
-    write("Ask me first again")
+    enter("Ask me first again")
     tap("^Send$")
     hide_keyboard()
     time.sleep(2)
