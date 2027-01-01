@@ -90,6 +90,9 @@ class Node:
         return f"{self.kind} {self.center} {'' if self.enabled else 'off '}{words!r}"
 
 
+stalls = 0
+
+
 def screen():
     """What is on the screen, or nothing while it will not stand still."""
     shell("rm -f /sdcard/screen.xml", check=False)
@@ -97,7 +100,18 @@ def screen():
     found = shell("cat /sdcard/screen.xml", check=False)
     if "<hierarchy" not in found:
         return []
-    return [Node(element) for element in ElementTree.fromstring(found).iter("node")]
+    nodes = [Node(element) for element in ElementTree.fromstring(found).iter("node")]
+    # The whole emulator can stall for seconds while it starts something, and
+    # then Android asks whether to close the app.
+    wait = [node for node in nodes if node.says("^Wait$")]
+    if wait and any(node.says("isn.t responding") for node in nodes):
+        global stalls
+        stalls += 1
+        print(f"Android found the app slow to answer, load {shell('cat /proc/loadavg')}", flush=True)
+        tap_at(*wait[0].center)
+        time.sleep(3)
+        return []
+    return nodes
 
 
 def see(pattern, seconds=30, kind=None):
@@ -141,7 +155,11 @@ def enter(words, field=0):
         assert time.monotonic() < end, "no field to type in"
         time.sleep(0.5)
     tap_at(*fields[field].center)
-    until(keyboard_shows, "no keyboard")
+    for _ in range(20):
+        if keyboard_shows():
+            break
+        screen()
+    assert keyboard_shows(), "no keyboard"
     if words:
         write(words)
 
@@ -205,8 +223,10 @@ def running():
 def tour():
     step("Opens for the first time")
     adb("install", "-r", str(apk))
+    calm()
     launch()
     see("Connect to your server", seconds=60)
+    calm()
     shot("first-start")
 
     step("A wrong code is refused")
@@ -395,15 +415,20 @@ def demo_bar():
         shell(f"am broadcast -a com.android.systemui.demo -e command {command}", check=False)
 
 
-def settle():
-    """A phone that just started is busy for minutes, and this one has four
-    small processors."""
-    shell("settings put global heads_up_notifications_enabled 0")
+def calm():
     for _ in range(40):
         load = float(shell("cat /proc/loadavg").split()[0])
         if load < 2.5:
             break
         time.sleep(5)
+    return load
+
+
+def settle():
+    """A phone that just started is busy for minutes, and this one has four
+    small processors."""
+    shell("settings put global heads_up_notifications_enabled 0")
+    load = calm()
     step(f"The emulator is ready, its load is {load}")
 
 
@@ -428,4 +453,4 @@ finally:
     if failed:
         what_happened()
     (folder / "logcat.txt").write_text(shell("logcat -d", check=False))
-print(f"{count} pictures, and everything was where it should be")
+print(f"{count} pictures, and everything was where it should be. Stalls: {stalls}")
