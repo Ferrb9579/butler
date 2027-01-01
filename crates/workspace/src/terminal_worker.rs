@@ -4,12 +4,13 @@ use crate::{
     local_pty::{CancelOutput, LocalPty},
     terminal_grid::TerminalGrid,
 };
-use portable_pty::{CommandBuilder, PtySize};
+use portable_pty::CommandBuilder;
+pub use portable_pty::PtySize;
 use std::{
     io::{self, Read},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -56,8 +57,75 @@ struct Shared {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// What an app wants of a terminal that runs on a server.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LineInput {
+    Data(Vec<u8>),
+    Resize(PtySize),
+    /// So many more bytes were drawn, so as many more can come.
+    Drawn(usize),
+    Close,
+    /// The app is done looking. The terminal goes on.
+    Leave,
+}
+
+/// The way to a terminal on a server. It never waits.
+pub trait Line: Send {
+    fn send(&self, input: LineInput) -> Result<(), RejectedInput>;
+}
+
+/// How much is drawn before the server hears of it.
+const DRAWN: usize = 64 * 1024;
+
+enum End {
+    Here(mpsc::SyncSender<Input>),
+    There {
+        line: Box<dyn Line>,
+        drawn: AtomicUsize,
+    },
+}
+
+/// What a connection passes on from a terminal on a server.
+pub struct Feed {
+    output: async_channel::Sender<Vec<u8>>,
+    shared: Arc<Shared>,
+}
+
+impl Feed {
+    /// False once nobody looks any more.
+    pub fn output(&self, bytes: Vec<u8>) -> bool {
+        let taken = self.output.try_send(bytes).is_ok();
+        self.shared.changed();
+        taken
+    }
+
+    /// Something was missed, so what is on the screen no longer holds.
+    pub fn reset(&self) {
+        self.output(b"\x1bc".to_vec());
+    }
+
+    pub fn resized(&self, size: PtySize) {
+        if validate(size).is_ok() {
+            *self.shared.applied_size.lock().expect("terminal size lock") = size;
+            self.shared.changed();
+        }
+    }
+
+    pub fn status(&self, status: SessionStatus) {
+        let ended = matches!(
+            status,
+            SessionStatus::Exited(_) | SessionStatus::Failed(_) | SessionStatus::Closed
+        );
+        if ended {
+            self.output.close();
+            self.shared.reader_done.store(true, Ordering::Release);
+        }
+        self.shared.set(status);
+    }
+}
+
 pub struct TerminalWorker {
-    input: mpsc::SyncSender<Input>,
+    end: End,
     output: async_channel::Receiver<Vec<u8>>,
     shared: Arc<Shared>,
 }
@@ -138,10 +206,42 @@ impl TerminalWorker {
                 }
             })?;
         Ok(Self {
-            input,
+            end: End::Here(input),
             output,
             shared,
         })
+    }
+
+    /// A terminal on a server, whose output comes through the `Feed`.
+    pub fn elsewhere(size: PtySize, line: Box<dyn Line>) -> (Self, Feed) {
+        let (send, output) = async_channel::unbounded();
+        let shared = Arc::new(Shared {
+            closing: AtomicBool::new(false),
+            reader_done: AtomicBool::new(false),
+            status: Mutex::new(SessionStatus::Starting),
+            applied_size: Mutex::new(size),
+            cancel: Mutex::new(None),
+            wake: Mutex::new(None),
+        });
+        let feed = Feed {
+            output: send,
+            shared: shared.clone(),
+        };
+        let worker = Self {
+            end: End::There {
+                line,
+                drawn: AtomicUsize::new(0),
+            },
+            output,
+            shared,
+        };
+        (worker, feed)
+    }
+
+    /// For a server, which keeps the bytes instead of drawing them. The shell
+    /// waits while they are not taken.
+    pub fn output(&self) -> async_channel::Receiver<Vec<u8>> {
+        self.output.clone()
     }
 
     /// Calls `wake` from another thread whenever there is something new to
@@ -189,10 +289,16 @@ impl TerminalWorker {
         if ended || self.shared.closing.load(Ordering::Acquire) {
             return Err(RejectedInput::Closed);
         }
-        self.input.try_send(input).map_err(|error| match error {
-            mpsc::TrySendError::Disconnected(_) => RejectedInput::Closed,
-            mpsc::TrySendError::Full(_) => RejectedInput::Full,
-        })
+        match &self.end {
+            End::Here(queue) => queue.try_send(input).map_err(|error| match error {
+                mpsc::TrySendError::Disconnected(_) => RejectedInput::Closed,
+                mpsc::TrySendError::Full(_) => RejectedInput::Full,
+            }),
+            End::There { line, .. } => line.send(match input {
+                Input::Data(data) => LineInput::Data(data),
+                Input::Resize(size) => LineInput::Resize(size),
+            }),
+        }
     }
 
     /// Feed ordered bytes into a persistent parser. Bound each call so
@@ -206,6 +312,13 @@ impl TerminalWorker {
             received += bytes.len();
             grid.push(&bytes);
         }
+        if let End::There { line, drawn } = &self.end {
+            let whole = drawn.load(Ordering::Relaxed) + received;
+            drawn.store(if whole < DRAWN { whole } else { 0 }, Ordering::Relaxed);
+            if whole >= DRAWN {
+                let _ = line.send(LineInput::Drawn(whole));
+            }
+        }
         received
     }
 
@@ -214,7 +327,12 @@ impl TerminalWorker {
     }
 
     pub fn close(&self) {
-        self.shared.closing.store(true, Ordering::Release);
+        let first = !self.shared.closing.swap(true, Ordering::AcqRel);
+        if let End::There { line, .. } = &self.end
+            && first
+        {
+            let _ = line.send(LineInput::Close);
+        }
         // Unblock a reader parked on a full queue before waking poll.
         self.output.close();
         self.shared.stop_reader();
@@ -223,6 +341,11 @@ impl TerminalWorker {
 
 impl Drop for TerminalWorker {
     fn drop(&mut self) {
+        if let End::There { line, .. } = &self.end
+            && !self.shared.closing.swap(true, Ordering::AcqRel)
+        {
+            let _ = line.send(LineInput::Leave);
+        }
         self.close();
     }
 }

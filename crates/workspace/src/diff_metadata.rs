@@ -1,9 +1,11 @@
 //! Metadata from Git's NUL-delimited raw/numstat review output. Path bytes
 //! stay separate from presentation so tabs, newlines and non-UTF-8 paths
 //! never turn into a different filename when a row is opened.
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ChangeType {
     Change,
     New,

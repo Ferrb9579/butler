@@ -1,9 +1,13 @@
 //! Safe bounded writes for an existing local workspace file.
 //! Revisions and saves for the local file editor.
 use crate::{
+    calls,
     folder::{self, Identity},
     project_file_views::{TEXT_PREVIEW_BYTES, anchored_target, invalid_path},
+    remote::{self, Fault, wire},
 };
+use serde::{Deserialize, Serialize};
+use serde_with::{base64::Base64, serde_as};
 use std::{
     borrow::Cow,
     io,
@@ -19,6 +23,43 @@ pub struct EditSnapshot {
     relative: PathBuf,
     original: Vec<u8>,
     identity: Identity,
+}
+
+/// What tells a server which file an app has open.
+#[serde_as]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Saved {
+    #[serde_as(as = "Base64")]
+    original: Vec<u8>,
+    identity: Identity,
+}
+
+impl Saved {
+    pub fn snapshot(self, root: &Path, relative: &Path) -> io::Result<EditSnapshot> {
+        let Self { original, identity } = self;
+        let text = original
+            .strip_prefix(&[0xef, 0xbb, 0xbf])
+            .unwrap_or(&original);
+        let text = std::str::from_utf8(text)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            .to_owned();
+        Ok(EditSnapshot {
+            text,
+            root: root.to_owned(),
+            relative: relative.to_owned(),
+            original,
+            identity,
+        })
+    }
+}
+
+impl EditSnapshot {
+    pub fn saved(self) -> Saved {
+        Saved {
+            original: self.original,
+            identity: self.identity,
+        }
+    }
 }
 
 fn stale_file() -> io::Error {
@@ -54,6 +95,14 @@ fn editable_bytes(file: &mut std::fs::File) -> io::Result<Vec<u8>> {
 }
 
 pub fn open_edit(root: &Path, relative: &Path) -> io::Result<EditSnapshot> {
+    let call = || {
+        Ok(calls::OpenFile {
+            path: wire(relative)?,
+        })
+    };
+    if let Some(answer) = remote::ask(root, call) {
+        return answer?.snapshot(root, relative);
+    }
     let (directory, leaf) = anchored_target(root, relative)?;
     let mut file = directory.edit(leaf)?;
     let before = file.metadata()?;
@@ -187,6 +236,16 @@ pub fn save_edit(expected: &EditSnapshot, text: &str) -> io::Result<EditSnapshot
             io::ErrorKind::InvalidInput,
             "Only UTF-8 text up to 1 MiB can be saved.",
         ));
+    }
+    let call = || {
+        Ok::<_, Fault>(calls::SaveFile {
+            path: wire(&expected.relative)?,
+            opened: expected.clone().saved(),
+            text: text.to_owned(),
+        })
+    };
+    if let Some(answer) = remote::ask(&expected.root, call) {
+        return answer?.snapshot(&expected.root, &expected.relative);
     }
     let (directory, leaf) = anchored_target(&expected.root, &expected.relative)?;
     let mut old = directory.edit(leaf)?;

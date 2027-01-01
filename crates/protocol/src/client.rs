@@ -1,13 +1,26 @@
 //! A connection that an app keeps to its server. It comes back by itself, and
-//! then asks for the steps it missed and repeats what was not answered.
+//! then asks for what it missed and repeats what was not answered, except for
+//! work in a project: whoever waits for that is told that it got lost.
 
 use crate::{
-    Access, Address, Answered, ClientMessage, MESSAGE_LIMIT, Overview, Refusal, Request, Sequence,
-    ServerMessage, Step, ThreadId, VERSION, Welcome,
+    Access, Address, Answered, Bytes, Call, ClientMessage, FaultKind, MESSAGE_LIMIT, NewTerminal,
+    Overview, ProjectId, Refusal, Request, Sequence, ServerMessage, Step, TerminalId, TerminalNews,
+    TerminalSize, ThreadId, VERSION, Welcome,
+};
+use butler_workspace::{
+    remote::{Fault, Host},
+    terminal_worker::{
+        Feed, Line, LineInput, PtySize, RejectedInput, SessionStatus, TerminalWorker,
+    },
 };
 use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -24,6 +37,7 @@ const PATIENCE: Duration = Duration::from_secs(15);
 const PING: Duration = Duration::from_secs(20);
 /// Without a word for this long, the connection is taken as lost.
 const SILENCE: Duration = Duration::from_secs(50);
+const SHORTEST_PAUSE: Duration = Duration::from_millis(500);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
 #[derive(Debug, thiserror::Error)]
@@ -56,7 +70,7 @@ pub enum Status {
     Refused(Refusal),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum News {
     Status(Status),
     Overview(Overview),
@@ -127,10 +141,32 @@ fn read(
     }
 }
 
+/// What the keeper is asked for.
+enum Wish {
+    /// Repeated until it is answered.
+    Request(Request),
+    Work {
+        project: ProjectId,
+        call: Call,
+        reply: async_channel::Sender<Reply>,
+    },
+    Show {
+        terminal: TerminalId,
+        feed: Feed,
+    },
+    Terminal(TerminalId, LineInput),
+}
+
+enum Reply {
+    Progress(String),
+    Done(Result<serde_json::Value, Fault>),
+}
+
 /// Dropping it ends the connection. The server carries on with its work.
 #[derive(Debug)]
 pub struct Connection {
-    requests: mpsc::UnboundedSender<Request>,
+    wishes: mpsc::UnboundedSender<Wish>,
+    connected: Arc<AtomicBool>,
 }
 
 impl Connection {
@@ -141,27 +177,149 @@ impl Connection {
         tag: T,
         news: async_channel::Sender<(T, News)>,
     ) -> Self {
-        let (requests, inbox) = mpsc::unbounded_channel();
+        let (wishes, inbox) = mpsc::unbounded_channel();
+        let connected = Arc::new(AtomicBool::new(false));
         tokio::spawn(
             Keeper {
                 address,
                 token,
                 tag,
                 news,
+                connected: connected.clone(),
                 following: HashMap::new(),
                 unanswered: BTreeMap::new(),
+                working: BTreeMap::new(),
+                terminals: HashMap::new(),
                 next: 0,
             }
             .run(inbox),
         );
-        Self { requests }
+        Self { wishes, connected }
     }
 
     /// Sent now, or once the server can be reached.
     pub fn request(&self, request: Request) {
         // The keeper ends only when this is dropped or access is refused.
-        let _ = self.requests.send(request);
+        let _ = self.wishes.send(Wish::Request(request));
     }
+
+    /// The way to one of the server's projects, as long as this lives.
+    pub fn project(&self, project: ProjectId) -> RemoteProject {
+        RemoteProject {
+            wishes: self.wishes.downgrade(),
+            project,
+        }
+    }
+
+    pub fn open_terminal(&self, new: NewTerminal) -> TerminalWorker {
+        let (terminal, size) = (new.terminal, new.size);
+        self.request(Request::OpenTerminal(new));
+        self.show_terminal(terminal, size)
+    }
+
+    /// One that is already open, with what the server still has of it.
+    pub fn show_terminal(&self, terminal: TerminalId, size: TerminalSize) -> TerminalWorker {
+        let line = RemoteLine {
+            wishes: self.wishes.downgrade(),
+            connected: self.connected.clone(),
+            terminal,
+        };
+        let (worker, feed) = TerminalWorker::elsewhere(size.into(), Box::new(line));
+        let _ = self.wishes.send(Wish::Show { terminal, feed });
+        worker
+    }
+}
+
+impl From<TerminalSize> for PtySize {
+    fn from(size: TerminalSize) -> Self {
+        Self {
+            rows: size.rows,
+            cols: size.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+
+impl From<PtySize> for TerminalSize {
+    fn from(size: PtySize) -> Self {
+        Self {
+            rows: size.rows,
+            cols: size.cols,
+        }
+    }
+}
+
+pub struct RemoteProject {
+    wishes: mpsc::WeakUnboundedSender<Wish>,
+    project: ProjectId,
+}
+
+impl fmt::Debug for RemoteProject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RemoteProject").field(&self.project).finish()
+    }
+}
+
+fn unreachable(message: impl Into<String>) -> Fault {
+    Fault::new(FaultKind::Unreachable, message)
+}
+
+impl Host for RemoteProject {
+    fn ask(&self, call: Call, progress: &dyn Fn(&str)) -> Result<serde_json::Value, Fault> {
+        let (reply, answers) = async_channel::unbounded();
+        let wish = Wish::Work {
+            project: self.project,
+            call,
+            reply,
+        };
+        let gone = || unreachable("This computer is not connected to that server any more.");
+        let wishes = self.wishes.upgrade().ok_or_else(gone)?;
+        wishes.send(wish).map_err(|_| gone())?;
+        // Waiting must not keep the connection alive.
+        drop(wishes);
+        loop {
+            match answers.recv_blocking() {
+                Ok(Reply::Progress(line)) => progress(&line),
+                Ok(Reply::Done(result)) => return result,
+                Err(_) => return Err(gone()),
+            }
+        }
+    }
+}
+
+struct RemoteLine {
+    wishes: mpsc::WeakUnboundedSender<Wish>,
+    connected: Arc<AtomicBool>,
+    terminal: TerminalId,
+}
+
+impl Line for RemoteLine {
+    fn send(&self, input: LineInput) -> Result<(), RejectedInput> {
+        // What is typed is not kept for later, when it may no longer fit.
+        if matches!(input, LineInput::Data(_)) && !self.connected.load(Ordering::Acquire) {
+            return Err(RejectedInput::Full);
+        }
+        self.wishes
+            .upgrade()
+            .and_then(|wishes| wishes.send(Wish::Terminal(self.terminal, input)).ok())
+            .ok_or(RejectedInput::Closed)
+    }
+}
+
+/// A terminal that this app shows.
+struct Shown {
+    feed: Feed,
+    /// How many bytes came so far.
+    seen: u64,
+    /// How many of them still wait to be drawn.
+    waiting: u64,
+}
+
+/// Work that somebody waits for.
+struct Waiting {
+    writes: bool,
+    reply: async_channel::Sender<Reply>,
 }
 
 struct Keeper<T> {
@@ -170,13 +328,17 @@ struct Keeper<T> {
     tag: T,
     news: async_channel::Sender<(T, News)>,
     following: HashMap<ThreadId, Sequence>,
+    connected: Arc<AtomicBool>,
     unanswered: BTreeMap<u64, Request>,
+    /// What was sent, or waits for the first connection, and is not repeated.
+    working: BTreeMap<u64, (Waiting, Option<Request>)>,
+    terminals: HashMap<TerminalId, Shown>,
     next: u64,
 }
 
 impl<T: Clone + Send + Sync> Keeper<T> {
-    async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Request>) {
-        let mut pause = Duration::from_millis(500);
+    async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Wish>) {
+        let mut pause = SHORTEST_PAUSE;
         loop {
             self.tell(News::Status(Status::Connecting)).await;
             let access = Access::Token {
@@ -184,28 +346,42 @@ impl<T: Clone + Send + Sync> Keeper<T> {
             };
             let problem = match greet(&self.address, access).await {
                 Ok((socket, _)) => {
+                    self.connected.store(true, Ordering::Release);
                     self.tell(News::Status(Status::Connected)).await;
-                    pause = Duration::from_millis(500);
-                    match self.talk(socket, &mut inbox).await {
+                    pause = SHORTEST_PAUSE;
+                    let ended = self.talk(socket, &mut inbox).await;
+                    self.connected.store(false, Ordering::Release);
+                    match ended {
                         Ok(()) => return,
                         Err(problem) => problem,
                     }
                 }
                 Err(problem) => problem,
             };
+            self.give_up(&problem);
             if let ConnectError::Refused(refusal) = problem {
+                for shown in self.terminals.values() {
+                    let status = SessionStatus::Failed(refusal.to_string());
+                    shown.feed.status(status);
+                }
                 self.tell(News::Status(Status::Refused(refusal))).await;
                 return;
             }
             let problem = problem.to_string();
             self.tell(News::Status(Status::Lost { problem })).await;
-            let again = Instant::now() + pause;
+            let mut again = Instant::now() + pause;
             pause = (pause * 2).min(LONGEST_PAUSE);
             loop {
                 tokio::select! {
                     () = sleep_until(again) => break,
-                    request = inbox.recv() => match request {
-                        Some(request) => { self.take(request); }
+                    wish = inbox.recv() => match wish {
+                        Some(wish) => {
+                            if matches!(wish, Wish::Work { .. }) {
+                                // Somebody waits for this.
+                                again = again.min(Instant::now() + SHORTEST_PAUSE);
+                            }
+                            self.take(wish);
+                        }
                         None => return,
                     }
                 }
@@ -217,37 +393,124 @@ impl<T: Clone + Send + Sync> Keeper<T> {
         let _ = self.news.send((self.tag.clone(), news)).await;
     }
 
-    /// Keep it until it is answered, and say how to send it.
-    fn take(&mut self, request: Request) -> Message {
+    /// Tell those who wait that their work got lost.
+    fn give_up(&mut self, problem: &ConnectError) {
+        for (waiting, unsent) in std::mem::take(&mut self.working).into_values() {
+            let message = if unsent.is_some() {
+                problem.to_string()
+            } else if waiting.writes {
+                "The connection to the server was lost. It may still have done this.".into()
+            } else {
+                "The connection to the server was lost.".into()
+            };
+            let _ = waiting
+                .reply
+                .try_send(Reply::Done(Err(unreachable(message))));
+        }
+    }
+
+    /// Notes what has to happen with it. While connected, the returned
+    /// messages go out at once; otherwise the next connection starts with
+    /// what was noted.
+    fn take(&mut self, wish: Wish) -> Option<Message> {
+        let request = match wish {
+            Wish::Request(request) => request,
+            Wish::Work {
+                project,
+                call,
+                reply,
+            } => {
+                let waiting = Waiting {
+                    writes: call.writes(),
+                    reply,
+                };
+                let request = Request::Work { project, call };
+                let id = self.number();
+                if self.connected.load(Ordering::Acquire) {
+                    self.working.insert(id, (waiting, None));
+                    return Some(message(&ClientMessage::Request { id, request }));
+                }
+                self.working.insert(id, (waiting, Some(request)));
+                return None;
+            }
+            Wish::Show { terminal, feed } => {
+                self.terminals.insert(
+                    terminal,
+                    Shown {
+                        feed,
+                        seen: 0,
+                        waiting: 0,
+                    },
+                );
+                return Some(self.once(Request::FollowTerminal { terminal, after: 0 }));
+            }
+            Wish::Terminal(terminal, LineInput::Data(data)) => {
+                let input = Bytes(data);
+                return Some(self.once(Request::TypeInTerminal { terminal, input }));
+            }
+            Wish::Terminal(terminal, LineInput::Resize(size)) => Request::ResizeTerminal {
+                terminal,
+                size: size.into(),
+            },
+            Wish::Terminal(terminal, LineInput::Drawn(drawn)) => {
+                let shown = self.terminals.get_mut(&terminal)?;
+                shown.waiting = shown.waiting.saturating_sub(drawn as u64);
+                let bytes = shown.seen - shown.waiting.min(shown.seen);
+                return Some(self.once(Request::DrewTerminal { terminal, bytes }));
+            }
+            Wish::Terminal(terminal, LineInput::Close) => {
+                self.terminals.remove(&terminal);
+                Request::CloseTerminal { terminal }
+            }
+            Wish::Terminal(terminal, LineInput::Leave) => {
+                self.terminals.remove(&terminal);
+                return Some(self.once(Request::LeaveTerminal { terminal }));
+            }
+        };
         if let Request::Follow { thread, after } = request {
             // The app may ask again for what it did not keep.
             self.following.insert(thread, after);
+            return Some(self.once(Request::Follow { thread, after }));
         }
+        let id = self.number();
+        self.unanswered.insert(id, request.clone());
+        Some(message(&ClientMessage::Request { id, request }))
+    }
+
+    fn number(&mut self) -> u64 {
         self.next += 1;
-        let id = self.next;
-        let sent = message(&ClientMessage::Request {
-            id,
-            request: request.clone(),
-        });
-        if !matches!(request, Request::Follow { .. }) {
-            self.unanswered.insert(id, request);
-        }
-        sent
+        self.next
+    }
+
+    fn once(&mut self, request: Request) -> Message {
+        let id = self.number();
+        message(&ClientMessage::Request { id, request })
     }
 
     /// Ends well when the app no longer wants the connection.
     async fn talk(
         &mut self,
         mut socket: Socket,
-        inbox: &mut mpsc::UnboundedReceiver<Request>,
+        inbox: &mut mpsc::UnboundedReceiver<Wish>,
     ) -> Result<(), ConnectError> {
         for (id, request) in &self.unanswered {
             let request = request.clone();
             let again = ClientMessage::Request { id: *id, request };
             socket.send(message(&again)).await?;
         }
+        for (id, (_, unsent)) in &mut self.working {
+            if let Some(request) = unsent.take() {
+                let first = ClientMessage::Request { id: *id, request };
+                socket.send(message(&first)).await?;
+            }
+        }
         for (thread, after) in self.following.clone() {
-            let follow = self.take(Request::Follow { thread, after });
+            let follow = self.once(Request::Follow { thread, after });
+            socket.send(follow).await?;
+        }
+        let shown = self.terminals.iter().map(|(id, shown)| (*id, shown.seen));
+        for (terminal, after) in shown.collect::<Vec<_>>() {
+            let follow = self.once(Request::FollowTerminal { terminal, after });
             socket.send(follow).await?;
         }
         let mut heard = Instant::now();
@@ -259,10 +522,11 @@ impl<T: Clone + Send + Sync> Keeper<T> {
                         self.hear(message).await?;
                     }
                 }
-                request = inbox.recv() => match request {
-                    Some(request) => {
-                        let sent = self.take(request);
-                        socket.send(sent).await?;
+                wish = inbox.recv() => match wish {
+                    Some(wish) => {
+                        if let Some(sent) = self.take(wish) {
+                            socket.send(sent).await?;
+                        }
                     }
                     None => {
                         let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
@@ -288,18 +552,86 @@ impl<T: Clone + Send + Sync> Keeper<T> {
                 *seen = step.sequence;
                 News::Step(thread, step)
             }
+            ServerMessage::Progress { id, line } => {
+                if let Some((waiting, _)) = self.working.get(&id) {
+                    let _ = waiting.reply.try_send(Reply::Progress(line));
+                }
+                return Ok(());
+            }
+            ServerMessage::Terminal { terminal, news } => {
+                self.show(terminal, news);
+                return Ok(());
+            }
+            ServerMessage::Answered {
+                id,
+                answer: Answered::Work { answer },
+            } => {
+                self.finish(id, Ok(answer));
+                return Ok(());
+            }
             ServerMessage::Answered { id, answer } => match self.unanswered.remove(&id) {
                 Some(request) => News::Answered(request, answer),
                 None => return Ok(()),
             },
-            ServerMessage::Failed { id, problem } => match self.unanswered.remove(&id) {
+            ServerMessage::Failed { id, kind, problem } => match self.unanswered.remove(&id) {
+                Some(Request::OpenTerminal(new)) => {
+                    if let Some(shown) = self.terminals.remove(&new.terminal) {
+                        shown.feed.status(SessionStatus::Failed(problem));
+                    }
+                    return Ok(());
+                }
                 Some(request) => News::Failed(request, problem),
-                None => return Ok(()),
+                None => {
+                    let kind = kind.unwrap_or(FaultKind::Other);
+                    self.finish(id, Err(Fault::new(kind, problem)));
+                    return Ok(());
+                }
             },
             ServerMessage::Refused { reason } => return Err(reason.into()),
             ServerMessage::Welcome(_) => return Err(ConnectError::Stranger),
         };
         self.tell(news).await;
         Ok(())
+    }
+
+    fn finish(&mut self, id: u64, result: Result<serde_json::Value, Fault>) {
+        if let Some((waiting, _)) = self.working.remove(&id) {
+            let _ = waiting.reply.try_send(Reply::Done(result));
+        }
+    }
+
+    fn show(&mut self, terminal: TerminalId, news: TerminalNews) {
+        let Some(shown) = self.terminals.get_mut(&terminal) else {
+            return;
+        };
+        match news {
+            TerminalNews::Output {
+                from,
+                bytes: Bytes(bytes),
+            } => {
+                let end = from + bytes.len() as u64;
+                if end <= shown.seen {
+                    return;
+                }
+                if from > shown.seen {
+                    shown.feed.reset();
+                }
+                let known = usize::try_from(shown.seen.saturating_sub(from)).unwrap_or(0);
+                shown.feed.status(SessionStatus::Running);
+                shown.waiting += (bytes.len() - known) as u64;
+                shown.feed.output(bytes[known..].to_vec());
+                shown.seen = end;
+            }
+            TerminalNews::Resized { size } => shown.feed.resized(size.into()),
+            TerminalNews::Ended { code, problem } => {
+                shown.feed.status(match code {
+                    Some(code) => SessionStatus::Exited(code),
+                    None => SessionStatus::Failed(problem.unwrap_or_else(|| {
+                        "This terminal is no longer open on the server.".into()
+                    })),
+                });
+                self.terminals.remove(&terminal);
+            }
+        }
     }
 }

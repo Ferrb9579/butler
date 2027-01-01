@@ -2,6 +2,7 @@
 //! own computer, and the server for its own.
 
 pub mod branches;
+pub mod calls;
 pub mod changed_file_kind;
 pub mod clone_runner;
 pub mod clone_stage;
@@ -20,7 +21,9 @@ pub mod pull_request_host;
 pub mod pull_request_list;
 pub mod pull_request_query;
 pub mod pull_requests;
+pub mod remote;
 pub mod remote_projects;
+pub mod repository;
 pub mod review_context;
 pub mod review_index;
 pub mod review_patch;

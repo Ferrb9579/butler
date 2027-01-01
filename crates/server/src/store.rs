@@ -162,10 +162,7 @@ impl Store {
             params![ProjectId::new().0, name, text],
             |row| row.get(0),
         )?;
-        Ok(Project {
-            id: ProjectId(id),
-            name,
-        })
+        Ok(about(ProjectId(id), name, &path))
     }
 
     /// The folder and its threads stay; no new thread starts there.
@@ -185,15 +182,21 @@ impl Store {
             "SELECT id, name, path FROM projects WHERE removed = 0 ORDER BY name",
         )?;
         let rows = query.query_map([], |row| {
-            Ok((
-                Project {
-                    id: ProjectId(row.get(0)?),
-                    name: row.get(1)?,
-                },
-                PathBuf::from(row.get::<_, String>(2)?),
-            ))
+            let folder = PathBuf::from(row.get::<_, String>(2)?);
+            let project = about(ProjectId(row.get(0)?), row.get(1)?, &folder);
+            Ok((project, folder))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Where a project is that was not removed.
+    pub fn folder(&self, id: ProjectId) -> Result<PathBuf> {
+        self.lock()
+            .prepare_cached("SELECT path FROM projects WHERE id = ?1 AND removed = 0")?
+            .query_row([id.0], |row| row.get::<_, String>(0))
+            .optional()?
+            .map(PathBuf::from)
+            .ok_or(StoreError::NoProject)
     }
 
     /// A code that pairs one device within ten minutes.
@@ -497,6 +500,15 @@ fn signed(value: u64) -> i64 {
 
 fn unsigned(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
+}
+
+fn about(id: ProjectId, name: String, folder: &Path) -> Project {
+    Project {
+        id,
+        name,
+        folder: folder.display().to_string(),
+        repository: folder.join(".git").exists(),
+    }
 }
 
 pub fn now() -> u64 {

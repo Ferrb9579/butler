@@ -4,8 +4,9 @@
 //!
 //! The server keeps every step of a thread, numbered from 1. An app says which
 //! step it saw last and gets everything after it, so a lost connection never
-//! loses work. Every request can be sent twice without harm, so an app repeats
-//! what was not answered when it is connected again.
+//! loses work. Requests can be sent twice without harm, so an app repeats what
+//! was not answered when it is connected again. Two kinds are never repeated:
+//! work in a project, which may have been done, and what is typed in a terminal.
 
 mod address;
 #[cfg(feature = "client")]
@@ -16,12 +17,17 @@ pub use butler_agent::{
     AgentEvent, Answers, Approval, Decision, Provider, RequestId, TurnOptions, TurnOutcome,
 };
 
+pub use butler_workspace::{
+    calls::{Bytes, Call},
+    remote::FaultKind,
+};
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
 /// Raised when an older app or server could no longer understand a message.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const PATH: &str = "/v1/connect";
 /// Pictures travel inside messages.
 pub const MESSAGE_LIMIT: usize = 48 * 1024 * 1024;
@@ -66,6 +72,11 @@ id!(
     TurnId
 );
 
+id!(
+    /// Chosen by the app that opens the terminal.
+    TerminalId
+);
+
 /// A place in a thread's steps. Zero is before the first one.
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
@@ -100,7 +111,7 @@ impl fmt::Debug for Access {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ClientMessage {
     /// Always first.
@@ -136,7 +147,31 @@ pub struct NewTurn {
     pub fresh: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TerminalSize {
+    pub rows: u16,
+    pub cols: u16,
+}
+
+/// Where the app that opened a terminal showed it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalPlace {
+    Drawer,
+    Panel,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NewTerminal {
+    pub terminal: TerminalId,
+    pub project: ProjectId,
+    /// The thread it is shown with.
+    pub thread: ThreadId,
+    pub place: TerminalPlace,
+    pub size: TerminalSize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Request {
     /// Get this thread's steps after the given one, now and as they come.
@@ -171,6 +206,41 @@ pub enum Request {
         request: RequestId,
         answers: Answers,
     },
+    /// Something to do in a project's folder. Never sent again by itself: the
+    /// app cannot know whether it was done.
+    Work {
+        project: ProjectId,
+        call: Call,
+    },
+    /// Starts the server's own shell in the project's folder.
+    OpenTerminal(NewTerminal),
+    /// Get a terminal's output after this many bytes, now and as it comes.
+    FollowTerminal {
+        terminal: TerminalId,
+        after: u64,
+    },
+    LeaveTerminal {
+        terminal: TerminalId,
+    },
+    /// So much of its output was drawn. The server stays at most 256 KiB
+    /// ahead of this, and the shell waits with it.
+    DrewTerminal {
+        terminal: TerminalId,
+        bytes: u64,
+    },
+    /// Never sent again either.
+    TypeInTerminal {
+        terminal: TerminalId,
+        input: Bytes,
+    },
+    ResizeTerminal {
+        terminal: TerminalId,
+        size: TerminalSize,
+    },
+    /// Ends what runs in it. Apps that only leave do not send this.
+    CloseTerminal {
+        terminal: TerminalId,
+    },
     Devices,
     /// Takes a device's access away and disconnects it.
     Revoke {
@@ -192,13 +262,46 @@ pub enum ServerMessage {
         thread: ThreadId,
         step: Step,
     },
+    /// A line to show while work in a project goes on.
+    Progress {
+        id: u64,
+        line: String,
+    },
+    Terminal {
+        terminal: TerminalId,
+        news: TerminalNews,
+    },
     Answered {
         id: u64,
         answer: Answered,
     },
     Failed {
         id: u64,
+        /// Only for work in a project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<FaultKind>,
         problem: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum TerminalNews {
+    Output {
+        /// How many bytes came before these. More than the app has seen when
+        /// the server no longer keeps what is in between.
+        from: u64,
+        bytes: Bytes,
+    },
+    Resized {
+        size: TerminalSize,
+    },
+    /// Nothing more comes.
+    Ended {
+        /// What the shell answered, if it ended by itself.
+        code: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
     },
 }
 
@@ -239,7 +342,13 @@ pub enum Refusal {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Answered {
     Done,
-    Devices { devices: Vec<Device> },
+    Devices {
+        devices: Vec<Device>,
+    },
+    /// What the call names as its answer.
+    Work {
+        answer: serde_json::Value,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -257,12 +366,27 @@ pub struct Overview {
     pub threads: Vec<ThreadSummary>,
     /// The agents installed on the server.
     pub providers: Vec<Provider>,
+    /// The oldest first.
+    #[serde(default)]
+    pub terminals: Vec<Terminal>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Terminal {
+    pub id: TerminalId,
+    pub project: ProjectId,
+    pub thread: ThreadId,
+    pub place: TerminalPlace,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
+    /// Where it is on the server, to show.
+    pub folder: String,
+    /// Whether it is a Git repository.
+    pub repository: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

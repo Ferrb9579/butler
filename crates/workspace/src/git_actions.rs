@@ -10,7 +10,8 @@ use crate::{
     },
     git_action_state::Action,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_with::{base64::Base64, serde_as};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -38,6 +39,8 @@ pub enum ActionError {
     NoRemote,
     #[error("Choose another branch before opening a pull request: \"{0}\" is the base branch.")]
     HeadIsBase(String),
+    #[error("This works only for projects on this computer.")]
+    Elsewhere,
     #[error("{0}")]
     Command(String),
     #[error(transparent)]
@@ -47,7 +50,8 @@ pub enum ActionError {
 }
 
 /// Who can see a repository that is published.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Visibility {
     #[default]
     Private,
@@ -70,12 +74,14 @@ pub fn valid_repository_name(name: &str) -> bool {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[serde_as]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Request {
     pub action: Action,
     /// Empty means "write one for me".
     pub message: Option<String>,
     /// `None` commits every change.
+    #[serde_as(as = "Option<Vec<Base64>>")]
     pub files: Option<Vec<Vec<u8>>>,
     pub on_new_branch: bool,
 }
@@ -92,7 +98,7 @@ impl Request {
 }
 
 /// What happened, in the words shown afterwards.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Outcome {
     pub title: String,
     pub detail: Option<String>,
@@ -100,7 +106,7 @@ pub struct Outcome {
     pub url: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PullRequest {
     pub number: u64,
     pub title: String,
@@ -119,7 +125,8 @@ pub struct Runner {
 }
 
 /// How commit messages and pull requests are written.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Style {
     /// Like the repository's own recent commits and its notes for agents.
     #[default]

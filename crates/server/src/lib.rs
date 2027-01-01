@@ -5,6 +5,7 @@ mod connection;
 pub mod hub;
 pub mod listen;
 pub mod store;
+pub mod terminals;
 
 pub use axum::serve;
 pub use connection::router;

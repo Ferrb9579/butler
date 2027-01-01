@@ -4,6 +4,7 @@
 //! and never through a link, so that a folder that is swapped for a link
 //! while Butler works cannot lead it out of a project.
 
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
@@ -20,7 +21,7 @@ pub enum Kind {
 }
 
 /// Which file on the computer this is, whatever it is called now.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Identity {
     volume: u64,
     file: u64,

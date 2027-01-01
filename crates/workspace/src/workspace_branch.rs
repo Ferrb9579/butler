@@ -1,9 +1,16 @@
 //! Read branch and commit metadata for a registered worktree without changing it.
 use crate::RealPath;
+use crate::{
+    calls::{self, Bytes},
+    remote,
+};
+use serde::{Deserialize, Serialize};
+use serde_with::{base64::Base64, serde_as};
 use std::path::Path;
 
 /// A bounded worktree scan does not infer a clean tree from omitted paths.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WorkingTreeState {
     Clean,
     Dirty,
@@ -12,7 +19,7 @@ pub enum WorkingTreeState {
 
 /// Local facts used to derive Git action presentation. The upstream and
 /// default branch are cached refs only. Change-request state is separate.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GitActionFacts {
     pub head: String,
     pub branch: Option<String>,
@@ -26,6 +33,9 @@ pub struct GitActionFacts {
 }
 
 pub fn git_action_facts(root: &Path) -> Option<GitActionFacts> {
+    if let Some(answer) = remote::ask(root, || Ok(calls::GitFacts {})) {
+        return answer.ok().flatten();
+    }
     {
         local::action_facts(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -47,6 +57,9 @@ pub fn staging_snapshot(root: &Path) -> Option<crate::git_partial_commit::Stagin
 
 /// A missing, detached, unsupported or non-UTF-8 branch has no read-only label.
 pub fn named(root: &Path) -> Option<String> {
+    if let Some(answer) = remote::ask(root, || Ok(calls::BranchName {})) {
+        return answer.ok().flatten();
+    }
     {
         local::probe(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -56,11 +69,13 @@ pub fn named(root: &Path) -> Option<String> {
 }
 
 /// Full object IDs, never revisions supplied by a command or project setting.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[serde_as]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CommitDiff {
     head: String,
     first_parent: Option<String>,
     pub subject: String,
+    #[serde_as(as = "Base64")]
     metadata: std::sync::Arc<[u8]>,
     ignore_whitespace: bool,
 }
@@ -90,6 +105,14 @@ impl CommitDiff {
 /// Read a committed tree versus its first parent. No working files, checkout,
 /// hooks, text conversion, index update or external diff process are involved.
 pub fn commit_diff(root: &Path, oid: &str, ignore_whitespace: bool) -> Option<CommitDiff> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::Commit {
+            id: oid.into(),
+            ignore_whitespace,
+        })
+    }) {
+        return answer.ok().flatten();
+    }
     {
         local::probe_commit(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -119,6 +142,16 @@ pub fn commit_file_patch_with_context(
     ignore_whitespace: bool,
     expanded_context: bool,
 ) -> Option<Vec<u8>> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::CommitFile {
+            id: diff.head.clone(),
+            path: path.into(),
+            ignore_whitespace,
+            whole: expanded_context,
+        })
+    }) {
+        return answer.ok().flatten().map(|Bytes(patch)| patch);
+    }
     {
         local::file_patch_with_context(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -131,7 +164,7 @@ pub fn commit_file_patch_with_context(
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ReviewCommit {
     pub sha: String,
     pub subject: String,
@@ -139,7 +172,7 @@ pub struct ReviewCommit {
     pub committed_unix_seconds: i64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ReviewCommitList {
     pub commits: Vec<ReviewCommit>,
     pub truncated: bool,
@@ -149,6 +182,14 @@ pub struct ReviewCommitList {
 /// base. The caller resolves the comparison branch separately; this command
 /// accepts only immutable object IDs, never shell input or an implicit ref.
 pub fn review_commits(root: &Path, merge_base: &str, head: &str) -> Option<ReviewCommitList> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::Commits {
+            merge_base: merge_base.into(),
+            head: head.into(),
+        })
+    }) {
+        return answer.ok().flatten();
+    }
     {
         local::review_commits(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -159,7 +200,7 @@ pub fn review_commits(root: &Path, merge_base: &str, head: &str) -> Option<Revie
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ReviewRange {
     pub base_label: Option<String>,
     pub merge_base: String,
@@ -169,6 +210,13 @@ pub struct ReviewRange {
 /// Resolve a named review base using already-available local branches and
 /// remote-tracking refs; this never contacts a remote or updates Git config.
 pub fn review_range(root: &Path, explicit_base: Option<&str>) -> Option<ReviewRange> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::Range {
+            base: explicit_base.map(str::to_owned),
+        })
+    }) {
+        return answer.ok().flatten();
+    }
     {
         local::review_range(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -178,14 +226,14 @@ pub fn review_range(root: &Path, explicit_base: Option<&str>) -> Option<ReviewRa
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ComparisonRef {
     pub name: String,
     pub full: String,
     pub remote: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ComparisonRefs {
     pub head: String,
     pub automatic: Option<String>,
@@ -196,6 +244,9 @@ pub struct ComparisonRefs {
 /// Names from this checkout only. Remote rows are cached tracking refs;
 /// this function never fetches from the associated remote.
 pub fn comparison_refs(root: &Path) -> Option<ComparisonRefs> {
+    if let Some(answer) = remote::ask(root, || Ok(calls::Bases {})) {
+        return answer.ok().flatten();
+    }
     {
         local::comparison_refs(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -232,7 +283,8 @@ pub fn review_worktree_file(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WorkingScope {
     Changes,
     Uncommitted,
@@ -263,17 +315,20 @@ pub fn review_worktree_plan(
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[serde_as]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkingFileRow {
     /// New file without an index entry or immutable baseline path.
     pub untracked: bool,
+    #[serde_as(as = "Base64")]
     pub path: Vec<u8>,
+    #[serde_as(as = "Option<Base64>")]
     pub previous_path: Option<Vec<u8>>,
     pub summary: crate::review_index::WorktreeSummary,
     pub change: crate::diff_metadata::ChangeType,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkingReview {
     pub head: String,
     pub baseline: String,
@@ -297,6 +352,15 @@ pub fn review_worktree_changes_with_whitespace(
     base: Option<&str>,
     ignore_whitespace: bool,
 ) -> Option<WorkingReview> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::Changes {
+            scope,
+            base: base.map(str::to_owned),
+            ignore_whitespace,
+        })
+    }) {
+        return answer.ok().flatten();
+    }
     {
         local::review_worktree_changes_with_whitespace(
             &crate::clone_runner::local::system_git_for_local_builtins()?,
@@ -346,6 +410,18 @@ pub fn working_review_patch_with_context(
     ignore_whitespace: bool,
     expanded_context: bool,
 ) -> Option<Vec<u8>> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::ChangedFile {
+            head: head.into(),
+            baseline: baseline.into(),
+            path: path.into(),
+            previous: previous.map(Into::into),
+            ignore_whitespace,
+            whole: expanded_context,
+        })
+    }) {
+        return answer.ok().flatten().map(|Bytes(patch)| patch);
+    }
     {
         local::working_review_patch_with_context(
             &crate::clone_runner::local::system_git_for_local_builtins()?,

@@ -168,13 +168,12 @@ impl BranchMenu {
             let revision = self.opened.get().wrapping_add(self.controls.revision());
             (root.to_owned(), revision)
         });
-        let runner = key
+        let repository = key
             .as_ref()
-            .and_then(|(root, _)| self.controls.runner(root).ok());
-        let place = root.map(Path::to_owned);
+            .and_then(|(root, _)| self.controls.repository(root).ok());
         let list = self
             .branches
-            .latest(cx, key, move || runner?.list_branches(&place?).ok())?;
+            .latest(cx, key, move || repository?.list_branches().ok())?;
         Some(Branches {
             owner: self.clone(),
             root: root?.to_owned(),

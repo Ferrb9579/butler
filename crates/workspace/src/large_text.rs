@@ -1,19 +1,27 @@
 //! Read-only sparse paging for the pinned T3 large source preview.
 //! Full file bytes are never retained just to scroll to another page.
+use crate::{
+    calls::{self, Bytes},
+    remote::{self, Host, Reach, wire},
+};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, Metadata},
     io::{self, Read},
     path::Path,
+    sync::Arc,
 };
 
 pub const PAGE_ROWS: usize = 32;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ROWS: usize = 5_000_000;
 const MAX_LINE_BYTES: u64 = 1024 * 1024;
+/// As much as one answer of a server brings.
+const PIECE: u32 = 4 * 1024 * 1024;
 pub const FIRST_SCREEN_BYTES: usize = 16 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Stamp {
     bytes: u64,
     /// When it was written, and when anything about it changed.
     times: [i64; 4],
@@ -71,6 +79,14 @@ fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> 
 /// Read exactly the same initial raw byte window as the reference range
 /// request. A cut inside a UTF-8 scalar contributes no provisional glyph.
 pub fn prefix_text(root: &Path, relative: &Path) -> io::Result<String> {
+    let call = || {
+        Ok(calls::ReadStart {
+            path: wire(relative)?,
+        })
+    };
+    if let Some(answer) = remote::ask(root, call) {
+        return Ok(answer?);
+    }
     let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
     let stamp = Stamp::from(&file.metadata()?);
     let mut bytes = Vec::with_capacity(FIRST_SCREEN_BYTES);
@@ -95,24 +111,67 @@ pub fn prefix_text(root: &Path, relative: &Path) -> io::Result<String> {
     }
 }
 
-#[derive(Debug)]
-pub struct PageIndex {
-    file: File,
+/// Where each page of a file begins, and where the last one ends.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Lines {
     stamp: Stamp,
     offsets: Vec<u64>,
     rows: usize,
 }
 
-impl PageIndex {
-    pub fn open(root: &Path, relative: &Path) -> io::Result<Self> {
-        let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
+#[derive(Debug)]
+enum Source {
+    Here(File),
+    There(Arc<dyn Host>, String),
+}
+
+#[derive(Debug)]
+pub struct PageIndex {
+    source: Source,
+    lines: Lines,
+}
+
+/// For an app on another computer, which then reads one page at a time.
+pub fn index_lines(root: &Path, relative: &Path) -> io::Result<Lines> {
+    let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
+    Lines::of(&file)
+}
+
+pub fn read_range(
+    root: &Path,
+    relative: &Path,
+    stamp: Stamp,
+    start: u64,
+    length: u32,
+) -> io::Result<Vec<u8>> {
+    if length > PIECE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
+    read_unchanged(&file, stamp, start, length as usize)
+}
+
+fn read_unchanged(file: &File, stamp: Stamp, start: u64, length: usize) -> io::Result<Vec<u8>> {
+    if stamp != Stamp::from(&file.metadata()?) {
+        return Err(changed());
+    }
+    let mut bytes = vec![0; length];
+    read_exact_at(file, &mut bytes, start)?;
+    if stamp != Stamp::from(&file.metadata()?) {
+        return Err(changed());
+    }
+    Ok(bytes)
+}
+
+impl Lines {
+    fn of(file: &File) -> io::Result<Self> {
         let stamp = Stamp::from(&file.metadata()?);
         if stamp.bytes > MAX_BYTES {
             return Err(io::Error::other(
                 "File exceeds the 256 MiB full preview limit.",
             ));
         }
-        let mut read = (&file).take(stamp.bytes + 1);
+        let mut read = file.take(stamp.bytes + 1);
         let mut data = [0; 32 * 1024];
         let mut prefix = [0; 4];
         let mut held = 0;
@@ -175,32 +234,68 @@ impl PageIndex {
             offsets.push(byte_position);
         }
         Ok(Self {
-            file,
             stamp,
             offsets,
             rows,
         })
     }
+}
+
+impl PageIndex {
+    pub fn open(root: &Path, relative: &Path) -> io::Result<Self> {
+        if let Reach::There(host) = remote::reach(root) {
+            let path = wire(relative)?;
+            let call = calls::IndexLines { path: path.clone() };
+            let lines = remote::ask_host(&*host, call, &|_| ())?;
+            return Ok(Self {
+                source: Source::There(host, path),
+                lines,
+            });
+        }
+        let (file, _) = crate::project_file_views::open_regular_file(root, relative)?;
+        Ok(Self {
+            lines: Lines::of(&file)?,
+            source: Source::Here(file),
+        })
+    }
+
+    fn read(&self, start: u64, length: usize) -> io::Result<Vec<u8>> {
+        let stamp = self.lines.stamp;
+        match &self.source {
+            Source::Here(file) => read_unchanged(file, stamp, start, length),
+            Source::There(host, path) => {
+                let mut whole = Vec::with_capacity(length);
+                while whole.len() < length {
+                    let left = length - whole.len();
+                    let call = calls::ReadRange {
+                        path: path.clone(),
+                        stamp,
+                        start: start + whole.len() as u64,
+                        length: u32::try_from(left).unwrap_or(PIECE).min(PIECE),
+                    };
+                    let Bytes(piece) = remote::ask_host(&**host, call, &|_| ())?;
+                    if piece.is_empty() {
+                        return Err(changed());
+                    }
+                    whole.extend(piece);
+                }
+                Ok(whole)
+            }
+        }
+    }
 
     pub fn rows(&self) -> usize {
-        self.rows
+        self.lines.rows
     }
 
     pub fn len_bytes(&self) -> u64 {
-        self.stamp.bytes
+        self.lines.stamp.bytes
     }
 
     /// Exact decoded source for a later explicit Copy contents action.
     /// No clipboard or write operation is performed by this index.
     pub fn decoded_source(&self) -> io::Result<String> {
-        if self.stamp != Stamp::from(&self.file.metadata()?) {
-            return Err(changed());
-        }
-        let mut bytes = vec![0; self.stamp.bytes as usize];
-        read_exact_at(&self.file, &mut bytes, 0)?;
-        if self.stamp != Stamp::from(&self.file.metadata()?) {
-            return Err(changed());
-        }
+        let mut bytes = self.read(0, self.lines.stamp.bytes as usize)?;
         if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
             bytes.drain(..3);
         }
@@ -208,18 +303,14 @@ impl PageIndex {
     }
 
     pub fn page(&self, index: usize) -> io::Result<Vec<String>> {
-        let Some(end) = index.checked_add(1).filter(|&at| at < self.offsets.len()) else {
+        let Some(end) = index
+            .checked_add(1)
+            .filter(|&at| at < self.lines.offsets.len())
+        else {
             return Ok(Vec::new());
         };
-        if self.stamp != Stamp::from(&self.file.metadata()?) {
-            return Err(changed());
-        }
-        let start = self.offsets[index];
-        let mut bytes = vec![0; (self.offsets[end] - start) as usize];
-        read_exact_at(&self.file, &mut bytes, start)?;
-        if self.stamp != Stamp::from(&self.file.metadata()?) {
-            return Err(changed());
-        }
+        let start = self.lines.offsets[index];
+        let bytes = self.read(start, (self.lines.offsets[end] - start) as usize)?;
         let bytes = if index == 0 {
             bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)
         } else {
@@ -238,7 +329,7 @@ impl PageIndex {
         }
         if cursor < text.len() {
             lines.push(text[cursor..].to_owned());
-        } else if lines.is_empty() && index == 0 && self.rows == 1 {
+        } else if lines.is_empty() && index == 0 && self.lines.rows == 1 {
             // A data file consisting only of a UTF-8 BOM is one empty row.
             lines.push(String::new());
         }

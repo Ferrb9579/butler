@@ -1,6 +1,8 @@
 //! Read-only metadata for a checked Git index. Paths are stored as bytes;
 //! inspecting a conflict never picks one of the merge stages implicitly.
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IndexEntry {
     pub mode: u32,
@@ -197,7 +199,8 @@ impl FileComparison {
         Ok(self.committed.as_ref().map(|old| old.bytes.as_slice()) != working.as_deref())
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum WorktreeSummary {
     Unchanged,
     ModeOnly,

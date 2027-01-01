@@ -1,6 +1,8 @@
 //! Presentation state from the pinned T3 GitActionsControl.logic.ts.
 //! These decisions describe UI actions; evaluating them never runs Git.
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ChangeRequest {
     #[default]
@@ -41,7 +43,8 @@ pub struct Status {
     pub ahead_of_default: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Action {
     Commit,
     CommitPush,

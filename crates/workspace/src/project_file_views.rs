@@ -1,6 +1,11 @@
 //! Local text preview foundation, following the pinned T3 WorkspaceFileSystem.
 //! A file is opened relative to the registered workspace, never the process cwd.
-use crate::folder::{Folder, Kind, below};
+use crate::{
+    calls::{self, Bytes},
+    folder::{Folder, Kind, below},
+    remote::{self, wire},
+};
+use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::{Component, Path},
@@ -8,7 +13,7 @@ use std::{
 
 pub const TEXT_PREVIEW_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Preview {
     pub text: String,
     pub byte_length: u64,
@@ -37,7 +42,7 @@ fn normal_parts(path: &Path) -> io::Result<Vec<&std::ffi::OsStr>> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Index {
     pub paths: Vec<std::path::PathBuf>,
     pub truncated: bool,
@@ -103,6 +108,9 @@ fn subsequence_score(value: &[u16], query: &[u16]) -> Option<usize> {
 }
 
 pub fn index_local(root: &Path) -> io::Result<Index> {
+    if let Some(answer) = remote::ask(root, || Ok(calls::IndexFiles {})) {
+        return Ok(answer?);
+    }
     use std::path::PathBuf;
     let dir = Folder::open(root)?;
     if matches!(dir.kind(".git".as_ref()), Ok(Kind::Folder | Kind::File)) {
@@ -267,6 +275,14 @@ fn git_paths(directory: &Folder, git: &Path) -> io::Result<Index> {
 /// Check a saved view against the registered project without reading its
 /// contents or following a symlink. Actual preview reads recheck the path.
 pub fn saved_view_exists(root: &Path, relative: &Path, folder: bool) -> bool {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::Exists {
+            path: wire(relative)?,
+            folder,
+        })
+    }) {
+        return answer.unwrap_or(false);
+    }
     if folder && relative.as_os_str().is_empty() {
         return Folder::open(root).is_ok();
     }
@@ -287,6 +303,13 @@ pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std
 }
 
 pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::ReadText {
+            path: wire(relative)?,
+        })
+    }) {
+        return Ok(answer?);
+    }
     use std::io::Read;
     let (file, byte_length) = open_regular_file(root, relative)?;
     let mut bytes = Vec::new();
@@ -323,6 +346,13 @@ pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
 
 /// Reads a selected static image through the same workspace descriptor chain.
 pub fn read_image_bytes(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::ReadImage {
+            path: wire(relative)?,
+        })
+    }) {
+        return Ok(answer.map(|Bytes(bytes)| bytes)?);
+    }
     use std::io::Read;
     const MAX: usize = 16 * 1024 * 1024;
     let (file, length) = open_regular_file(root, relative)?;
@@ -349,13 +379,13 @@ pub(crate) fn anchored_target<'a>(
 
 /// One direct child of a known workspace directory. Paths are relative to
 /// the registered root so explorer actions can reuse the safe file opener.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ExplorerEntry {
     pub path: std::path::PathBuf,
     pub directory: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ExplorerChildren {
     pub entries: Vec<ExplorerEntry>,
     pub truncated: bool,
@@ -364,6 +394,13 @@ pub struct ExplorerChildren {
 /// Lists one level on demand. The File Explorer may show ignored entries
 /// even though the command palette excludes them from project search.
 pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<ExplorerChildren> {
+    if let Some(answer) = remote::ask(root, || {
+        Ok(calls::ListFolder {
+            folder: folder.map(wire).transpose()?,
+        })
+    }) {
+        return Ok(answer?);
+    }
     let mut opened = Folder::open(root)?;
     if let Some(folder) = folder {
         opened = opened.descend(normal_parts(folder)?)?;
@@ -404,6 +441,7 @@ pub fn explorer_children(root: &Path, folder: Option<&Path>) -> io::Result<Explo
     Ok(ExplorerChildren { entries, truncated })
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct OpenExplorerTree {
     pub folders: Vec<(std::path::PathBuf, ExplorerChildren)>,
     pub truncated: bool,
@@ -413,6 +451,9 @@ pub struct OpenExplorerTree {
 /// Git-ignored trees remain available through manual folder opens; they
 /// are not recursively traversed merely because the user expanded all.
 pub fn expand_explorer_tree(root: &Path) -> io::Result<OpenExplorerTree> {
+    if let Some(answer) = remote::ask(root, || Ok(calls::ExpandFolders {})) {
+        return Ok(answer?);
+    }
     let index = index_local(root)?;
     Ok(expand_indexed_explorer_tree(root, &index))
 }
@@ -450,14 +491,14 @@ fn expand_indexed_explorer_tree(root: &Path, index: &Index) -> OpenExplorerTree 
     OpenExplorerTree { folders, truncated }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ContentOptions {
     pub match_case: bool,
     pub whole_word: bool,
     pub regular_expression: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LineMatch {
     pub path: std::path::PathBuf,
     pub line: usize,
@@ -466,7 +507,7 @@ pub struct LineMatch {
     pub end: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ContentResults {
     pub rows: Vec<LineMatch>,
     pub incomplete: bool,
@@ -497,9 +538,39 @@ impl ContentOptions {
     }
 }
 
+/// Looks for what a person typed. A server looks through its own list of files.
+pub fn search_text(
+    root: &Path,
+    index: &Index,
+    query: &str,
+    options: ContentOptions,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<ContentResults, String> {
+    let pattern = options
+        .compile(query)
+        .map_err(|error| {
+            if error.starts_with("Invalid search pattern:") {
+                "Invalid regular expression.".to_owned()
+            } else {
+                error
+            }
+        })?
+        .ok_or_else(|| "Enter a search query.".to_owned())?;
+    let call = || {
+        Ok(calls::SearchText {
+            query: query.to_owned(),
+            options,
+        })
+    };
+    match remote::ask(root, call) {
+        Some(answer) => answer.map_err(|fault| fault.message),
+        None => Ok(search_contents(root, index, &pattern, cancel)),
+    }
+}
+
 /// Search the file itself, not the 1 MiB preview response. T3's workspace
 /// search is independent of its editable preview limit too.
-pub fn search_contents(
+fn search_contents(
     root: &Path,
     index: &Index,
     pattern: &regex::Regex,

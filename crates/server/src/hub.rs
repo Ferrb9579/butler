@@ -1,16 +1,20 @@
 //! Runs the agents. Every request is saved before it is acted on and every
 //! event before it is told, so apps only ever see what will still be there.
 
-use crate::store::{Saved, Store, StoreError, now};
+use crate::{
+    store::{Saved, Store, StoreError, now},
+    terminals::{TerminalError, Terminals},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use butler_agent::{
     AgentError, AgentEvent, AgentSession, Command, NoticeLevel, RequestId, SessionConfig,
     TurnOptions, TurnOutcome, TurnRequest, program::Programs,
 };
 use butler_protocol::{
-    Answered, DeviceId, NewTurn, Overview, Picture, ProjectId, Provider, Request, Sequence, Step,
-    ThreadId, TurnId, What,
+    Answered, Call, DeviceId, NewTurn, Overview, Picture, ProjectId, Provider, Request, Sequence,
+    Step, TerminalId, ThreadId, TurnId, What,
 };
+use butler_workspace::remote::{Fault, FaultKind, Work};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -39,6 +43,11 @@ pub enum HubError {
     /// Not told to the app, which sends the request again to the next server.
     #[error("The server is stopping.")]
     Stopping,
+    #[error(transparent)]
+    Terminal(#[from] TerminalError),
+    /// These belong to one connection, which sees to them itself.
+    #[error("This cannot be asked here.")]
+    Elsewhere,
     #[error("Another device already answered that.")]
     Settled,
     #[error("Could not keep a picture: {0}")]
@@ -51,6 +60,7 @@ pub enum HubError {
 #[derive(Clone, Copy, Debug)]
 pub enum Notice {
     Steps(ThreadId),
+    Terminal(TerminalId),
     Overview,
     Access,
     Stopping,
@@ -87,6 +97,7 @@ pub struct Hub {
     sessions: Mutex<Sessions>,
     events: async_channel::Sender<(Tag, AgentEvent)>,
     notices: broadcast::Sender<Notice>,
+    terminals: Terminals,
 }
 
 impl Hub {
@@ -97,13 +108,21 @@ impl Hub {
         folder: &std::path::Path,
     ) -> Result<Arc<Self>, StoreError> {
         let (events, incoming) = async_channel::unbounded();
+        let notices = broadcast::channel(1024).0;
+        let terminals = {
+            let notices = notices.clone();
+            Terminals::new(move |id| {
+                let _ = notices.send(Notice::Terminal(id));
+            })
+        };
         let hub = Arc::new(Self {
             store,
             programs,
             pictures: folder.join("pictures"),
             sessions: Mutex::default(),
             events,
-            notices: broadcast::channel(1024).0,
+            notices,
+            terminals,
         });
         hub.close_unfinished()?;
         tokio::spawn(hub.clone().listen(incoming));
@@ -113,6 +132,36 @@ impl Hub {
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    pub fn terminals(&self) -> &Terminals {
+        &self.terminals
+    }
+
+    /// Takes as long as it takes, so never on a thread that serves others.
+    pub fn work(
+        &self,
+        project: ProjectId,
+        call: Call,
+        progress: &dyn Fn(&str),
+    ) -> Result<serde_json::Value, Fault> {
+        let root = self.store.folder(project).map_err(|problem| {
+            let kind = match problem {
+                StoreError::NoProject => FaultKind::NotFound,
+                _ => FaultKind::Other,
+            };
+            Fault::new(kind, problem.to_string())
+        })?;
+        let initializes = matches!(call, Call::Initialize(_));
+        let answer = call.run(&Work {
+            root: &root,
+            programs: &self.programs,
+            progress,
+        });
+        if initializes {
+            self.tell(Notice::Overview);
+        }
+        answer
     }
 
     pub fn notices(&self) -> broadcast::Receiver<Notice> {
@@ -159,6 +208,7 @@ impl Hub {
                 .into_iter()
                 .filter(|provider| self.programs.find(*provider, None).is_ok())
                 .collect(),
+            terminals: self.terminals.list(),
         })
     }
 
@@ -167,9 +217,28 @@ impl Hub {
     }
 
     /// Following is up to each connection; everything else is done here.
-    pub fn handle(&self, request: Request) -> Result<Answered, HubError> {
+    pub fn handle(&self, request: Request, device: DeviceId) -> Result<Answered, HubError> {
         match request {
-            Request::Follow { .. } => {}
+            Request::Follow { .. }
+            | Request::FollowTerminal { .. }
+            | Request::DrewTerminal { .. }
+            | Request::LeaveTerminal { .. } => {}
+            Request::Work { .. } => return Err(HubError::Elsewhere),
+            Request::OpenTerminal(new) => {
+                let folder = self.store.folder(new.project)?;
+                self.terminals.open(new, &folder, device)?;
+                self.tell(Notice::Overview);
+            }
+            Request::TypeInTerminal { terminal, input } => {
+                self.terminals.write(terminal, input)?;
+            }
+            Request::ResizeTerminal { terminal, size } => {
+                self.terminals.resize(terminal, size)?;
+            }
+            Request::CloseTerminal { terminal } => {
+                self.terminals.close(terminal);
+                self.tell(Notice::Overview);
+            }
             Request::StartTurn {
                 thread,
                 project,
@@ -364,8 +433,26 @@ impl Hub {
             Ok(()) | Err(StoreError::NoDevice) => {}
             Err(problem) => return Err(problem),
         }
+        self.close_terminals();
         self.tell(Notice::Access);
         Ok(())
+    }
+
+    /// A terminal ends with the access of the device that opened it, and with
+    /// its project.
+    fn close_terminals(&self) {
+        let (Ok(devices), Ok(projects)) = (self.store.devices(), self.store.projects()) else {
+            return;
+        };
+        let closed = self.terminals.close_if(|terminal, owner| {
+            devices.iter().all(|device| device.id != owner)
+                || projects
+                    .iter()
+                    .all(|(known, _)| known.id != terminal.project)
+        });
+        if closed > 0 {
+            self.tell(Notice::Overview);
+        }
     }
 
     /// Agents read pictures from disk.
@@ -462,6 +549,7 @@ impl Hub {
             match self.store.outside_changes() {
                 Ok(new) if version != Some(new) => {
                     version = Some(new);
+                    self.close_terminals();
                     self.tell(Notice::Access);
                     self.tell(Notice::Overview);
                 }
@@ -495,6 +583,7 @@ impl Hub {
             sessions.stopping = true;
             std::mem::take(&mut sessions.live).len()
         };
+        let ended = ended + self.terminals.stop();
         self.tell(Notice::Stopping);
         if ended > 0 {
             // Longer than an agent gets before it is ended by force.

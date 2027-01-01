@@ -3,9 +3,10 @@
 //! BranchToolbarBranchSelector.tsx.
 
 use crate::git_actions::{ActionError, Runner};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Branch {
     /// `main`, or `origin/main` for one that only a remote has.
     pub name: String,

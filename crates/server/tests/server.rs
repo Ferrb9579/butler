@@ -297,7 +297,7 @@ async fn a_code_lets_one_device_in_until_its_access_is_taken() {
 
     let laptop = App::connect(&server.address, &first.token.unwrap());
     laptop
-        .until(|news| (news == News::Status(Status::Connected)).then_some(()))
+        .until(|news| matches!(news, News::Status(Status::Connected)).then_some(()))
         .await;
     let phone = server.device("Phone").await;
     phone.connection.request(Request::Devices);
@@ -315,7 +315,7 @@ async fn a_code_lets_one_device_in_until_its_access_is_taken() {
         device: first.device,
     });
     laptop
-        .until(|news| (news == News::Status(Status::Refused(Refusal::Access))).then_some(()))
+        .until(|news| matches!(news, News::Status(Status::Refused(Refusal::Access))).then_some(()))
         .await;
 
     // Taken away by the command line, which is another program.
@@ -323,7 +323,7 @@ async fn a_code_lets_one_device_in_until_its_access_is_taken() {
     let phone_id = other.devices().unwrap()[0].id;
     other.revoke(phone_id).unwrap();
     phone
-        .until(|news| (news == News::Status(Status::Refused(Refusal::Access))).then_some(()))
+        .until(|news| matches!(news, News::Status(Status::Refused(Refusal::Access))).then_some(()))
         .await;
 }
 

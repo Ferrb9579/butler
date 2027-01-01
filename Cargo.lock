@@ -833,6 +833,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "butler-agent",
+ "butler-workspace",
  "futures-util",
  "rustls",
  "serde",
@@ -853,6 +854,7 @@ dependencies = [
  "base64 0.22.1",
  "butler-agent",
  "butler-protocol",
+ "butler-workspace",
  "clap",
  "dunce",
  "jiff 0.2.46",
@@ -866,6 +868,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "which",
 ]
 
 [[package]]
@@ -881,6 +884,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "serde_with",
  "tempfile",
  "thiserror 2.0.21",
  "url",

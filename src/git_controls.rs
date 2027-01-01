@@ -29,8 +29,8 @@ use std::{
 const SUCCESS_VISIBLE: Duration = Duration::from_secs(10);
 
 /// Where a run gets its programs. Tests replace the whole thing.
-type Job = Box<dyn FnOnce(&Runner, &dyn Fn(&str)) -> Result<Outcome, ActionError> + Send>;
-type Prepare = Rc<dyn Fn(&Path) -> Result<Runner, ActionError>>;
+type Job = Box<dyn FnOnce(&Repository, &dyn Fn(&str)) -> Result<Outcome, ActionError> + Send>;
+type Prepare = Rc<dyn Fn(&Path) -> Result<Repository, ActionError>>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Note {
@@ -123,7 +123,12 @@ pub fn status(facts: &GitActionFacts, open_request: bool) -> Option<Status> {
 }
 
 impl GitControls {
+    #[cfg(test)]
     pub fn new(prepare: impl Fn(&Path) -> Result<Runner, ActionError> + 'static) -> Self {
+        Self::with(move |root| prepare(root).map(Repository::from))
+    }
+
+    fn with(prepare: impl Fn(&Path) -> Result<Repository, ActionError> + 'static) -> Self {
         Self(Rc::new(Inner {
             prepare: Rc::new(prepare),
             notes: RefCell::default(),
@@ -140,7 +145,14 @@ impl GitControls {
     /// Butler's own programs and the first agent that can write short texts.
     pub fn for_chat(chat: &crate::agent_chat::Chat) -> Self {
         let chat = chat.clone();
-        Self::new(move |root| {
+        Self::with(move |root| {
+            if remote::is_remote(root) {
+                return Ok(Repository::There {
+                    root: root.to_owned(),
+                    style: chat.style(),
+                    writer: chat.available().into_iter().find(|one| !one.speaks_acp()),
+                });
+            }
             let programs = chat.programs();
             let writer = Writer::choose(
                 &programs.programs(),
@@ -148,7 +160,8 @@ impl GitControls {
                     .into_iter()
                     .map(|provider| (provider, programs.chosen(provider))),
             );
-            Runner::new(&programs.tools(), root, writer).map(|runner| runner.styled(chat.style()))
+            Runner::new(&programs.tools(), root, writer)
+                .map(|runner| runner.styled(chat.style()).into())
         })
     }
 
@@ -164,12 +177,33 @@ impl GitControls {
         self.0.finished.get()
     }
 
-    pub fn runner(&self, root: &Path) -> Result<Runner, ActionError> {
+    pub fn repository(&self, root: &Path) -> Result<Repository, ActionError> {
         (self.0.prepare)(root)
     }
 
-    /// Turns the project's folder into a repository. Quick enough to wait for.
+    /// For what works only on this computer's projects so far.
+    pub fn runner(&self, root: &Path) -> Result<Runner, ActionError> {
+        match self.repository(root)? {
+            Repository::Here(runner) => Ok(runner),
+            Repository::There { .. } => Err(ActionError::Elsewhere),
+        }
+    }
+
+    /// Turns the project's folder into a repository. Quick enough to wait for
+    /// on this computer.
     pub fn initialize(&self, root: &Path) {
+        if remote::is_remote(root) {
+            let job: Job = Box::new(|repository, progress| {
+                progress("Initializing Git...");
+                repository.initialize()?;
+                Ok(Outcome {
+                    title: "Initialized Git".into(),
+                    ..Outcome::default()
+                })
+            });
+            self.start_job(root.to_owned(), "Could not initialize Git", job);
+            return;
+        }
         if let Err(error) = self.runner(root).and_then(|runner| runner.initialize()) {
             eprintln!("Butler: could not initialize Git: {error}");
         }
