@@ -13,6 +13,8 @@ from phone_emulator import *
 
 PIN = "1234"
 token = None
+# Those that more than one part is about.
+chats = {}
 
 
 def other(*args):
@@ -101,9 +103,15 @@ def close_shade():
     time.sleep(1)
 
 
+def is_locked():
+    return "showing=true" in shell("dumpsys window policy")
+
+
 def lock():
     shell("input keyevent KEYCODE_SLEEP")
-    time.sleep(2)
+    # Android waits some seconds before it locks.
+    until(is_locked, "the phone does not lock", 20)
+    time.sleep(1)
 
 
 def light_up():
@@ -113,11 +121,15 @@ def light_up():
 
 def unlock():
     light_up()
+    if not is_locked():
+        return
     shell("wm dismiss-keyguard")
     time.sleep(2)
-    shell(f"input text {PIN}")
-    shell("input keyevent KEYCODE_ENTER")
-    time.sleep(3)
+    if is_locked():
+        shell(f"input text {PIN}")
+        shell("input keyevent KEYCODE_ENTER")
+    until(lambda: not is_locked(), "the phone stays locked")
+    time.sleep(1)
 
 
 def first_time():
@@ -154,12 +166,8 @@ def first_time():
     see("You stopped this")
 
 
-def tour():
-    global token
-    first_time()
-    token = other("pair", server("pair").splitlines()[0])
-
-    step("Turns alerts on, and says no to Android")
+def says_no():
+    """Turns alerts on, and says no to Android."""
     back()
     tap("^Alerts$")
     see("Alerts on this phone")
@@ -174,7 +182,9 @@ def tour():
     back()
     see("New chat")
 
-    step("Android allows it after all")
+
+def allows():
+    """Android allows it after all."""
     tap("^Alerts$")
     shell(f"pm grant {APP} android.permission.POST_NOTIFICATIONS")
     tap("Open Android.s settings")
@@ -186,20 +196,18 @@ def tour():
     shell("input swipe 360 1300 360 300 400")
     shot("alerts-on-below")
 
-    step("An agent needs an approval while the app is put away")
+
+def in_the_background():
+    """An agent needs an approval while the app is put away."""
     home()
     shell("settings put global heads_up_notifications_enabled 1")
-    queue = other("start", "web-shop", "Take 3 seconds and fix the queue loop")
-    started = time.monotonic()
-    time.sleep(3)
-    while queue not in alerts() and time.monotonic() - started < 30:
-        time.sleep(0.2)
-    shot("needs-an-approval", settle=0.5)
-    title, words = alerted(queue, "fix the queue loop")
+    chats["queue"] = other("start", "web-shop", "Fix the queue loop")
+    title, words = alerted(chats["queue"], "Fix the queue loop")
+    shot("needs-an-approval")
     assert words == "Needs your approval · web-shop", words
-    docs = other("start", "docs-site", "Ask me first about the guide")
-    alerted(docs, "Ask me first")
-    done = other("start", "docs-site", "Just finish the index")
+    chats["docs"] = other("start", "docs-site", "Ask me first how the guide should look")
+    alerted(chats["docs"], "Ask me first")
+    done = other("start", "docs-site", "Just finish the search index")
     assert "Is done" in alerted(done, "Just finish")[1]
     broken = other("start", "web-shop", "Break down the old cache")
     assert "Ended with a problem" in alerted(broken, "Break down")[1]
@@ -207,17 +215,21 @@ def tour():
     open_shade()
     shot("all-alerts")
 
-    step("A tap opens the right chat, which is then quiet")
-    tap("fix the queue loop")
+
+def a_tap():
+    """A tap opens the right chat, which is then quiet."""
+    tap("Fix the queue loop")
     see("Run this command")
-    taken_down(queue)
+    taken_down(chats["queue"])
     shot("opened-from-an-alert")
-    assert docs in alerts(), "another chat's alert went away"
+    assert chats["docs"] in alerts(), "another chat's alert went away"
     tap("^Approve$")
     see("What changed")
-    quiet(queue)
+    quiet(chats["queue"])
 
-    step("Answered on another device, the alert goes")
+
+def elsewhere():
+    """Answered on another device, the alert goes."""
     home()
     old = other("start", "web-shop", "Clean up the notes")
     alerted(old, "Clean up")
@@ -226,11 +238,13 @@ def tour():
     other("say", old, "Take 30 seconds")
     taken_down(old)
 
-    step("The phone is locked")
+
+def locked():
+    """The phone is locked."""
     shell(f"locksettings set-pin {PIN}")
-    words_become(docs, "Has a question")
+    words_become(chats["docs"], "Has a question")
     lock()
-    words_become(docs, "An agent has a question for you")
+    words_become(chats["docs"], "An agent has a question for you")
     secret = other("start", "web-shop", "Rename the secret project")
     title, words = alerted(secret, "An agent needs your approval")
     assert words == "", words
@@ -240,7 +254,9 @@ def tour():
     words_become(secret, "Rename the secret project")
     home()
 
-    step("The app is swiped away")
+
+def swiped_away():
+    """The app is swiped away."""
     before = running()
     shell("input keyevent KEYCODE_APP_SWITCH")
     time.sleep(3)
@@ -259,7 +275,9 @@ def tour():
     shot("opened-after-swiping-away")
     home()
 
-    step("The phone lies still: Doze")
+
+def asleep():
+    """The phone lies still: Doze."""
     shell("dumpsys battery unplug")
     lock()
     shell("dumpsys deviceidle force-idle deep")
@@ -274,15 +292,19 @@ def tour():
     unlock()
     home()
 
-    step("The network goes and comes back")
+
+def without_network():
+    """The network goes and comes back."""
     shell("cmd connectivity airplane-mode enable")
     time.sleep(5)
-    offline = other("start", "web-shop", "Work without the phone")
-    quiet(offline)
+    chats["offline"] = other("start", "web-shop", "Work without the phone")
+    quiet(chats["offline"])
     shell("cmd connectivity airplane-mode disable")
-    alerted(offline, "Work without the phone", seconds=90)
+    alerted(chats["offline"], "Work without the phone", seconds=90)
 
-    step("The server restarts")
+
+def server_restarts():
+    """The server restarts."""
     lost = other("start", "docs-site", "Take 200 seconds for the guide")
     connected()
     server_process.stop()
@@ -294,9 +316,11 @@ def tour():
     alerted(lost, "Take 200 seconds", seconds=60)
     words_become(lost, "Stopped when the server restarted")
     # Their agents ended, so nothing waits in them any more.
-    words_become(offline, "Stopped when the server restarted")
+    words_become(chats["offline"], "Stopped when the server restarted")
 
-    step("Android ends the app")
+
+def ended_by_android():
+    """Android ends the app."""
     adb("root")
     adb("wait-for-device")
     time.sleep(3)
@@ -304,23 +328,27 @@ def tour():
     shell(f"kill -9 {before}")
     until(lambda: running() not in ("", before), "Android does not start the app again", 120)
     connected()
-    ended = other("start", "web-shop", "Work after Android cleaned up")
-    alerted(ended, "Work after Android cleaned up")
+    chats["ended"] = other("start", "web-shop", "Work after Android cleaned up")
+    alerted(chats["ended"], "Work after Android cleaned up")
 
-    step("The phone restarts")
+
+def phone_restarts():
+    """The phone restarts."""
     shell("locksettings clear --old " + PIN)
     adb("reboot")
     adb("wait-for-device")
     until(lambda: shell("getprop sys.boot_completed", check=False).strip() == "1", "the phone does not start", 240)
     listens(seconds=120)
     connected(seconds=120)
-    alerted(ended, "needs your approval|Work after Android", seconds=60)
+    alerted(chats["ended"], "needs your approval|Work after Android", seconds=60)
     calm()
     light_up()
     shell("wm dismiss-keyguard")
     demo_bar()
 
-    step("Only what the user wants")
+
+def wishes():
+    """Only what the user wants."""
     launch()
     see("Needs you", seconds=90)
     tap("^Alerts$")
@@ -337,13 +365,15 @@ def tour():
     shot("alerts-on-dark")
     shell("cmd uimode night no")
 
-    step("The phone loses its access")
+
+def without_access():
+    """The phone loses its access."""
     home()
-    assert ended in alerts(), alerts()
+    assert chats["ended"] in alerts(), alerts()
     phone = next(line for line in server("devices").splitlines() if "Other device" not in line and "-" in line)
     device = re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", phone)[0]
     server("revoke", device)
-    taken_down(ended)
+    taken_down(chats["ended"])
     launch()
     see("no access|no longer has access")
     shot("no-access")
@@ -357,7 +387,39 @@ def tour():
     listens(False)
     assert not alerts(), alerts()
 
-    print(shell("dumpsys batterystats io.github.ferrb9579.butler | grep -iE 'wake lock|butler:alerts|Foreground serv' | head -20", check=False))
+
+def recover():
+    """Whatever went wrong, the next part starts from the home screen."""
+    shell("dumpsys deviceidle unforce; dumpsys battery reset; cmd connectivity airplane-mode disable", check=False)
+    shell("cmd uimode night no", check=False)
+    if not server_process.process:
+        server_process.start()
+    close_shade()
+    unlock()
+    home()
+
+
+def tour():
+    global token
+    first_time()
+    token = other("pair", server("pair").splitlines()[0])
+    wrong = []
+    parts = (
+        says_no, allows, in_the_background, a_tap, elsewhere, locked, swiped_away, asleep,
+        without_network, server_restarts, ended_by_android, phone_restarts, wishes, without_access,
+    )
+    for part in parts:
+        step(part.__doc__)
+        try:
+            part()
+        except (AssertionError, KeyError, RuntimeError) as problem:
+            # The others are worth knowing too.
+            wrong.append(part.__name__)
+            print(f"WRONG in {part.__name__}: {problem!r}"[:4000], flush=True)
+            shot(f"wrong-{part.__name__}", settle=0)
+            recover()
+    print(shell(f"dumpsys batterystats {APP} | grep -iE 'butler:alerts|wake lock|foreground' | head -20", check=False))
+    assert not wrong, wrong
 
 
 use_phone(tour)

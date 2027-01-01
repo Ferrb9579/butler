@@ -76,10 +76,15 @@ type Tell = Box<dyn Fn() + Send>;
 
 struct Watch {
     desk: Desk,
+    /// The desk as it is in its file.
+    saved: Vec<u8>,
     allowed: Allowed,
     /// Whether Android runs the service.
     runs: bool,
     keepers: HashMap<ServerId, Keeper>,
+    /// Those that this phone has no access to any more, until the app's
+    /// servers change.
+    refused: Vec<ServerId>,
     count: u64,
     runtime: Option<Runtime>,
     /// Tells the window, if there is one.
@@ -87,18 +92,17 @@ struct Watch {
 }
 
 static WATCH: LazyLock<Mutex<Watch>> = LazyLock::new(|| {
-    let desk = fs::read(saved::folder().join(FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let saved = fs::read(saved::folder().join(FILE)).unwrap_or_default();
     Mutex::new(Watch {
-        desk,
+        desk: serde_json::from_slice(&saved).unwrap_or_default(),
+        saved,
         allowed: Allowed {
             alerts: cfg!(not(target_os = "android")),
             runs_freely: cfg!(not(target_os = "android")),
         },
         runs: false,
         keepers: HashMap::new(),
+        refused: Vec::new(),
         count: 0,
         runtime: None,
         tell: None,
@@ -123,7 +127,8 @@ pub fn allowed() -> Allowed {
 pub fn links() -> Vec<(ServerId, Link)> {
     let watch = watch();
     let links = watch.keepers.iter().map(|(id, keeper)| (*id, keeper.link));
-    links.collect()
+    let refused = watch.refused.iter().map(|id| (*id, Link::Refused));
+    links.chain(refused).collect()
 }
 
 /// Called from any thread whenever one of the above changed.
@@ -148,6 +153,7 @@ pub fn about(place: Place) -> Option<Alert> {
 /// Call after the app's servers were saved.
 pub fn servers_changed() {
     let mut watch = watch();
+    watch.refused.clear();
     watch.read_servers();
     watch.see_to_service();
 }
@@ -222,27 +228,33 @@ impl Watch {
 
     /// Does what the desk says, and keeps what it has to remember.
     fn change(&mut self, change: impl FnOnce(&mut Desk) -> Vec<Order>) {
-        let before = self.desk.clone();
         let orders = change(&mut self.desk);
-        if self.desk != before
-            && let Ok(bytes) = serde_json::to_vec(&self.desk)
-            && let Err(problem) = saved::write(&saved::folder().join(FILE), &bytes)
-        {
-            // The alert itself still comes, at worst twice.
-            eprintln!("could not remember which alerts came: {problem}");
-        }
+        // First of all. If Android ends the app before the rest, an alert comes
+        // twice, which is better than never.
         for order in orders {
             match order {
                 Order::Show(card) => system::show(&card),
                 Order::Clear(place) => system::clear(place),
             }
         }
+        // Which chat is on the screen changes often and is not in the file.
+        if let Ok(bytes) = serde_json::to_vec(&self.desk)
+            && bytes != self.saved
+        {
+            if let Err(problem) = saved::write(&saved::folder().join(FILE), &bytes) {
+                eprintln!("could not remember which alerts came: {problem}");
+            }
+            self.saved = bytes;
+        }
     }
 
     fn is_wanted(&self) -> bool {
         self.desk.wishes.on == Some(true)
             && self.allowed.alerts
-            && Saved::read().is_ok_and(|saved| !saved.servers.is_empty())
+            && Saved::read().is_ok_and(|saved| {
+                let mut servers = saved.servers.iter();
+                servers.any(|server| !self.refused.contains(&server.id))
+            })
     }
 
     fn see_to_service(&self) {
@@ -271,6 +283,9 @@ impl Watch {
             return;
         }
         for server in saved {
+            if self.refused.contains(&server.id) {
+                continue;
+            }
             let token = match vault::token(server.id) {
                 Ok(Some(token)) => token,
                 Ok(None) => {
@@ -371,6 +386,19 @@ fn hear(server: ServerId, number: u64, alerts: Vec<Alert>) {
     }
 }
 
+fn give_up(server: ServerId, number: u64) {
+    let mut watch = watch();
+    let keeper = watch.keepers.get(&server);
+    if keeper.is_some_and(|keeper| keeper.number == number) {
+        // The task is this one, which ends by itself.
+        watch.keepers.remove(&server);
+        watch.refused.push(server);
+        watch.say();
+        watch.see_to_service();
+        watch.tell();
+    }
+}
+
 /// Comes back after every loss. A sleeping phone stops this thread's clock, so
 /// Android's nudges are what brings it back in time then.
 async fn listen(
@@ -396,7 +424,7 @@ async fn listen(
             ConnectError::Refused(Refusal::Access | Refusal::Code) => {
                 // Whoever has no access has no alerts either.
                 hear(server, number, Vec::new());
-                note(server, number, Link::Refused);
+                give_up(server, number);
                 return;
             }
             ConnectError::NoAlerts | ConnectError::Refused(Refusal::Version) => {

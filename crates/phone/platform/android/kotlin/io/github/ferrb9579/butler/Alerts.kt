@@ -58,6 +58,9 @@ internal object Alerts {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val builder = base(context, if (waits) WAITS else NEWS)
+            // Each in a group of its own. Else Android folds four of them into one, and a tap on
+            // that leads to no chat.
+            .setGroup(tag)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, flags))
             .setAutoCancel(true)
             .setOnlyAlertOnce(!loud)
@@ -78,6 +81,7 @@ internal object Alerts {
         makeChannels(context)
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return base(context, SERVICE)
+            .setGroup(SERVICE)
             .setContentTitle(words)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)

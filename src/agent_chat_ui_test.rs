@@ -1753,7 +1753,16 @@ impl TestServer {
         let (data, port) = (self.folder.join("data"), self.port);
         let (task, hub, port) = runtime.block_on(async move {
             let hub = butler_server::Hub::start(store, programs, &data).unwrap();
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            // After a restart another test can have the port for a moment.
+            let mut tries = 0;
+            let listener = loop {
+                match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    Ok(listener) => break listener,
+                    Err(problem) if tries == 50 => panic!("{problem}"),
+                    Err(_) => tries += 1,
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            };
             let port = listener.local_addr().unwrap().port();
             let app = butler_server::router(hub.clone(), "Home server");
             (tokio::spawn(async move { butler_server::serve(listener, app).await.unwrap() }), hub, port)
