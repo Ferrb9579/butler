@@ -197,8 +197,6 @@ def allows():
     see("Listening to home-server", seconds=60)
     listens()
     shot("alerts-on")
-    shell("input swipe 360 1300 360 300 400")
-    shot("alerts-on-below")
 
 
 def in_the_background():
@@ -338,6 +336,14 @@ def ended_by_android():
     connected()
     chats["ended"] = other("start", "web-shop", "Work after Android cleaned up")
     alerted(chats["ended"], "Work after Android cleaned up")
+    # By now so many are up that Android would drop some of the changes if they came all at once.
+    assert len(alerts()) > 7, alerts()
+    shell("input keyevent KEYCODE_SLEEP")
+    until(lambda: all(title.startswith("An agent ") for title, _ in alerts().values()),
+          "names stay on the locked phone", 20)
+    unlock()
+    until(lambda: not any(title.startswith("An agent ") for title, _ in alerts().values()),
+          "the names do not come back", 20)
 
 
 def not_let():
@@ -463,7 +469,7 @@ def tour():
             wrong.append(part.__name__)
             print(f"WRONG in {part.__name__}: {problem!r}"[:4000], flush=True)
             shot(f"wrong-{part.__name__}", settle=0)
-            print(shell("logcat -d -v time | grep -E 'ButlerAlerts|/Incular|butler.*died|Background started FGS|FATAL' | cut -c1-300 | tail -30", check=False))
+            print(shell("logcat -d -v time | grep -E 'ButlerAlerts|[Ee]nqueue rate|/Incular|butler.*died|Background started FGS|FATAL' | cut -c1-300 | tail -30", check=False))
             recover()
     assert not wrong, wrong
 

@@ -38,7 +38,11 @@ class Listening : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 // The lock itself can come seconds later, and nothing would say so.
-                Intent.ACTION_SCREEN_OFF -> Bridge.locked(true)
+                Intent.ACTION_SCREEN_OFF -> {
+                    // For as long as it takes to change the words of all that is up.
+                    stayAwake(5_000)
+                    Bridge.locked(true)
+                }
                 Intent.ACTION_USER_PRESENT -> Bridge.locked(false)
                 Intent.ACTION_SCREEN_ON -> {
                     if (!isLocked()) Bridge.locked(false)
@@ -140,12 +144,9 @@ class Listening : Service() {
             }
         }
 
-        fun say(words: String) {
-            val service = here ?: return
+        fun say(words: String) = Alerts.soon("listening") {
             try {
-                // Not as a plain notification: right after a start, Android can still put the
-                // first one over that.
-                service.stand(words)
+                here?.stand(words)
             } catch (refused: IllegalStateException) {
                 Log.w(TAG, "may not change the line", refused)
             }

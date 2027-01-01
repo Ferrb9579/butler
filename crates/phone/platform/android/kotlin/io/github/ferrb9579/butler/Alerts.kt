@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
 
 /** What is up in Android's list of notifications. */
 internal object Alerts {
@@ -19,6 +22,32 @@ internal object Alerts {
     private const val ALERT = 1
     const val LISTENING = 2
     private const val STOPPED = 3
+
+    /**
+     * Android drops changes that come faster than five in a second, and says so only in its log.
+     * With many alerts up, locking the phone would then leave some of the names there.
+     */
+    private const val BETWEEN = 300L
+    private val thread by lazy { Handler(HandlerThread("notify").apply { start() }.looper) }
+    private val queue = LinkedHashMap<String, Queued>()
+    private var nextAt = 0L
+
+    private class Queued(val loud: Boolean, val put: (loud: Boolean) -> Unit)
+
+    /** Only the newest for each key, which stays loud if the one before it was not heard yet. */
+    fun soon(key: String, loud: Boolean = false, put: (loud: Boolean) -> Unit) = synchronized(queue) {
+        val wasIdle = queue.isEmpty()
+        queue[key] = Queued(loud || queue[key]?.loud == true, put)
+        if (wasIdle) thread.postAtTime(::putNext, maxOf(nextAt, SystemClock.uptimeMillis()))
+    }
+
+    private fun putNext() = synchronized(queue) {
+        val (key, next) = queue.entries.firstOrNull() ?: return
+        queue.remove(key)
+        next.put(next.loud)
+        nextAt = SystemClock.uptimeMillis() + BETWEEN
+        if (queue.isNotEmpty()) thread.postAtTime(::putNext, nextAt)
+    }
 
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
@@ -36,6 +65,20 @@ internal object Alerts {
     }
 
     fun show(
+        context: Context,
+        server: String,
+        thread: String,
+        waits: Boolean,
+        title: String,
+        words: String,
+        discreet: String,
+        since: Long,
+        loud: Boolean,
+    ) = soon("$server/$thread", loud) { isLoud ->
+        put(context, server, thread, waits, title, words, discreet, since, isLoud)
+    }
+
+    private fun put(
         context: Context,
         server: String,
         thread: String,
@@ -75,8 +118,10 @@ internal object Alerts {
         manager.notify(tag, ALERT, builder.build())
     }
 
-    fun clear(context: Context, server: String, thread: String) =
+    fun clear(context: Context, server: String, thread: String) = synchronized(queue) {
+        queue.remove("$server/$thread")
         manager(context).cancel("$server/$thread", ALERT)
+    }
 
     /** Nobody would notice that no alerts come any more. A tap opens the app, which then may listen. */
     fun sayStopped(context: Context) {
