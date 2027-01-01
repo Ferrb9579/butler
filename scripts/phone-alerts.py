@@ -258,13 +258,12 @@ def locked():
 def swiped_away():
     """The app is swiped away."""
     before = running()
-    shell("input keyevent KEYCODE_APP_SWITCH")
+    # What the list of recent apps does when the app is swiped out of it.
+    for task in re.findall(rf"Task\{{\w+ #(\d+) type=standard [^\n]*{APP}", shell("dumpsys activity activities")):
+        shell(f"am stack remove {task}")
     time.sleep(3)
-    shell("input swipe 360 800 360 100 200")
-    time.sleep(3)
-    home()
-    tasks = shell("dumpsys activity activities")
-    assert f"{APP}/.MainActivity" not in tasks and f"{APP}/{APP}.MainActivity" not in tasks, "the app is still open"
+    activities = shell("dumpsys activity activities")
+    assert not re.search(rf"ActivityRecord\{{[^\n]*{APP}/", activities), "the app is still open"
     listens()
     print(f"process {before} before, {running()} after", flush=True)
     swiped = other("start", "web-shop", "Sort the imports")
@@ -319,14 +318,44 @@ def server_restarts():
     words_become(chats["offline"], "Stopped when the server restarted")
 
 
-def ended_by_android():
-    """Android ends the app."""
-    adb("root")
-    adb("wait-for-device")
-    time.sleep(3)
+def end_app():
     before = running()
     shell(f"kill -9 {before}")
     until(lambda: running() not in ("", before), "Android does not start the app again", 120)
+
+
+def ended_by_android():
+    """Android ends the app, which may not go on by itself."""
+    adb("root")
+    adb("wait-for-device")
+    time.sleep(3)
+    end_app()
+    time.sleep(5)
+    listens(False)
+    open_shade()
+    shot("stopped-by-android")
+    tap("No alerts for now")
+    see("Alerts|Chats", seconds=60)
+    listens()
+    gone("No alerts for now")
+    connected()
+
+
+def ended_but_free():
+    """Android ends the app, which goes on because the user let it."""
+    shell(f"am start -n {APP}/dev.incular.IncularActivity")
+    if not any(node.says("Let Butler run") for node in screen()):
+        until(lambda: any(node.says("^Chats$") for node in screen()) or back(), "no first page")
+        tap("^Alerts$")
+    tap("Let Butler run in the background")
+    see("^Allow$")
+    shot("android-asks-about-battery")
+    tap("^Allow$")
+    gone("Let Butler run")
+    shot("alerts-set-up")
+    home()
+    end_app()
+    listens()
     connected()
     chats["ended"] = other("start", "web-shop", "Work after Android cleaned up")
     alerted(chats["ended"], "Work after Android cleaned up")
@@ -334,6 +363,7 @@ def ended_by_android():
 
 def phone_restarts():
     """The phone restarts."""
+    print(shell(f"dumpsys batterystats {APP} | grep -iE 'butler:alerts|time on battery' | head", check=False))
     shell("locksettings clear --old " + PIN)
     adb("reboot")
     adb("wait-for-device")
@@ -406,7 +436,7 @@ def tour():
     wrong = []
     parts = (
         says_no, allows, in_the_background, a_tap, elsewhere, locked, swiped_away, asleep,
-        without_network, server_restarts, ended_by_android, phone_restarts, wishes, without_access,
+        without_network, server_restarts, ended_by_android, ended_but_free, phone_restarts, wishes, without_access,
     )
     for part in parts:
         step(part.__doc__)
@@ -417,8 +447,8 @@ def tour():
             wrong.append(part.__name__)
             print(f"WRONG in {part.__name__}: {problem!r}"[:4000], flush=True)
             shot(f"wrong-{part.__name__}", settle=0)
+            print(shell("logcat -d -v time | grep -E 'ButlerAlerts|Incular|butler.*(died|Foreground|FGS)|FATAL' | tail -40", check=False))
             recover()
-    print(shell(f"dumpsys batterystats {APP} | grep -iE 'butler:alerts|wake lock|foreground' | head -20", check=False))
     assert not wrong, wrong
 
 

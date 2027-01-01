@@ -17,6 +17,7 @@ internal object Alerts {
     /** Each chat's alert is this one, under the chat's own tag. */
     private const val ALERT = 1
     const val LISTENING = 2
+    private const val STOPPED = 3
 
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
@@ -75,6 +76,23 @@ internal object Alerts {
 
     fun clear(context: Context, server: String, thread: String) =
         manager(context).cancel("$server/$thread", ALERT)
+
+    /** Nobody would notice that no alerts come any more. A tap opens the app, which then may listen. */
+    fun sayStopped(context: Context) {
+        makeChannels(context)
+        val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val notification = base(context, NEWS)
+            .setGroup(SERVICE)
+            .setContentTitle("No alerts for now")
+            .setContentText("Android stopped Butler in the background. Tap to go on.")
+            .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        manager(context).notify(STOPPED, notification)
+    }
+
+    fun clearStopped(context: Context) = manager(context).cancel(STOPPED)
 
     /** What Android wants to be there as long as the service runs. */
     fun listening(context: Context, words: String): Notification {

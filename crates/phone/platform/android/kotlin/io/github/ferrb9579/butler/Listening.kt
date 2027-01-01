@@ -63,11 +63,13 @@ class Listening : Service() {
             // Android brought the service back at a moment when it lets no app do this. The next
             // look at it, or opening the app, tries again.
             Log.w(TAG, "may not listen now", refused)
+            Alerts.sayStopped(this)
             lookLater(this)
             stopSelf()
             return
         }
         here = this
+        Alerts.clearStopped(this)
         Bridge.connect(this)
         network.registerDefaultNetworkCallback(networkChanges)
         registerReceiver(
@@ -120,6 +122,7 @@ class Listening : Service() {
             val service = Intent(context, Listening::class.java).setAction(reason)
             if (!on) {
                 context.getSystemService(AlarmManager::class.java).cancel(look(context))
+                Alerts.clearStopped(context)
                 context.stopService(service)
                 return
             }
@@ -127,6 +130,7 @@ class Listening : Service() {
                 context.startForegroundService(service)
             } catch (refused: IllegalStateException) {
                 Log.w(TAG, "may not start now", refused)
+                Alerts.sayStopped(context)
                 lookLater(context)
             }
         }
