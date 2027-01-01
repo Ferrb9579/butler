@@ -30,6 +30,8 @@ pub enum SessionStatus {
     Running,
     Exited(u32),
     Failed(String),
+    /// It was on a server, which no longer has it.
+    Lost,
     Closed,
 }
 
@@ -85,16 +87,22 @@ enum End {
     },
 }
 
+/// What a terminal writes, and where its size changed in between.
+pub enum Piece {
+    Bytes(Vec<u8>),
+    Size(PtySize),
+}
+
 /// What a connection passes on from a terminal on a server.
 pub struct Feed {
-    output: async_channel::Sender<Vec<u8>>,
+    output: async_channel::Sender<Piece>,
     shared: Arc<Shared>,
 }
 
 impl Feed {
     /// False once nobody looks any more.
     pub fn output(&self, bytes: Vec<u8>) -> bool {
-        let taken = self.output.try_send(bytes).is_ok();
+        let taken = self.output.try_send(Piece::Bytes(bytes)).is_ok();
         self.shared.changed();
         taken
     }
@@ -106,7 +114,7 @@ impl Feed {
 
     pub fn resized(&self, size: PtySize) {
         if validate(size).is_ok() {
-            *self.shared.applied_size.lock().expect("terminal size lock") = size;
+            let _ = self.output.try_send(Piece::Size(size));
             self.shared.changed();
         }
     }
@@ -114,7 +122,10 @@ impl Feed {
     pub fn status(&self, status: SessionStatus) {
         let ended = matches!(
             status,
-            SessionStatus::Exited(_) | SessionStatus::Failed(_) | SessionStatus::Closed
+            SessionStatus::Exited(_)
+                | SessionStatus::Failed(_)
+                | SessionStatus::Lost
+                | SessionStatus::Closed
         );
         if ended {
             self.output.close();
@@ -126,7 +137,7 @@ impl Feed {
 
 pub struct TerminalWorker {
     end: End,
-    output: async_channel::Receiver<Vec<u8>>,
+    output: async_channel::Receiver<Piece>,
     shared: Arc<Shared>,
 }
 
@@ -240,7 +251,7 @@ impl TerminalWorker {
 
     /// For a server, which keeps the bytes instead of drawing them. The shell
     /// waits while they are not taken.
-    pub fn output(&self) -> async_channel::Receiver<Vec<u8>> {
+    pub fn output(&self) -> async_channel::Receiver<Piece> {
         self.output.clone()
     }
 
@@ -306,8 +317,17 @@ impl TerminalWorker {
     pub fn drain(&self, grid: &mut TerminalGrid, chunks: usize) -> usize {
         let mut received = 0;
         for _ in 0..chunks.min(OUTPUT_QUEUE) {
-            let Ok(bytes) = self.output.try_recv() else {
+            let Ok(piece) = self.output.try_recv() else {
                 break;
+            };
+            let bytes = match piece {
+                Piece::Bytes(bytes) => bytes,
+                Piece::Size(size) => {
+                    if grid.resize(size.rows, size.cols).is_ok() {
+                        *self.shared.applied_size.lock().expect("terminal size lock") = size;
+                    }
+                    continue;
+                }
             };
             received += bytes.len();
             grid.push(&bytes);
@@ -383,7 +403,7 @@ fn work(
     command: CommandBuilder,
     size: PtySize,
     input: mpsc::Receiver<Input>,
-    output: &async_channel::Sender<Vec<u8>>,
+    output: &async_channel::Sender<Piece>,
     shared: &Arc<Shared>,
 ) -> io::Result<()> {
     if shared.closing.load(Ordering::Acquire) {
@@ -402,7 +422,11 @@ fn work(
         .spawn(move || {
             let mut buffer = [0; CHUNK_BYTES];
             while let Ok(count) = reader.read(&mut buffer) {
-                if count == 0 || bytes.send_blocking(buffer[..count].to_vec()).is_err() {
+                if count == 0
+                    || bytes
+                        .send_blocking(Piece::Bytes(buffer[..count].to_vec()))
+                        .is_err()
+                {
                     break;
                 }
                 read_state.changed();

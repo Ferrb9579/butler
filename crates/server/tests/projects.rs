@@ -408,7 +408,7 @@ fn a_terminal_ends_with_its_devices_access_or_when_it_is_closed() {
         first.unwrap().id
     };
     second.connection.request(Request::Revoke { device: owner });
-    theirs.until(|screen| matches!(screen.worker.status(), SessionStatus::Failed(_)));
+    theirs.until(|screen| screen.worker.status() == SessionStatus::Lost);
     let left = second.overview(|overview| overview.terminals.len() == 1);
     assert_eq!(left.terminals[0].id, id);
     while !matches!(

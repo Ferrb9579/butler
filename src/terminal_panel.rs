@@ -1903,6 +1903,7 @@ impl Panel {
             let notice = match &*status {
                 SessionStatus::Failed(_) => Some("Could not start terminal."),
                 SessionStatus::Exited(_) => Some("Terminal exited."),
+                SessionStatus::Lost => Some("This terminal is no longer open on the server."),
                 _ if session.paste_too_large.get() => Some("Clipboard text is too large to paste."),
                 _ if session.input_backpressure.get() => {
                     Some("Terminal is busy. Type again when ready.")

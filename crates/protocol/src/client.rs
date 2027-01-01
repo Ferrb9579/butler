@@ -653,9 +653,7 @@ impl<T: Clone + Send + Sync> Keeper<T> {
             TerminalNews::Ended { code, problem } => {
                 shown.feed.status(match code {
                     Some(code) => SessionStatus::Exited(code),
-                    None => SessionStatus::Failed(problem.unwrap_or_else(|| {
-                        "This terminal is no longer open on the server.".into()
-                    })),
+                    None => problem.map_or(SessionStatus::Lost, SessionStatus::Failed),
                 });
                 self.terminals.remove(&terminal);
             }

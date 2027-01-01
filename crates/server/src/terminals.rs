@@ -7,7 +7,8 @@ use butler_protocol::{
 use butler_workspace::{
     terminal_grid::{MAX_COLS, MAX_ROWS},
     terminal_worker::{
-        MAX_PASTE_BYTES, RejectedInput, SessionStatus, TerminalWorker, interactive_shell_command,
+        MAX_PASTE_BYTES, Piece, RejectedInput, SessionStatus, TerminalWorker,
+        interactive_shell_command,
     },
 };
 use std::{
@@ -60,6 +61,9 @@ impl Viewer {
 struct Kept {
     from: u64,
     bytes: VecDeque<u8>,
+    /// From where on the terminal had which size. Output only makes sense at
+    /// the size that it was written for.
+    sizes: VecDeque<(u64, TerminalSize)>,
 }
 
 impl Kept {
@@ -72,16 +76,37 @@ impl Kept {
         let over = self.bytes.len().saturating_sub(KEPT);
         self.bytes.drain(..over);
         self.from += over as u64;
+        while self.sizes.get(1).is_some_and(|(at, _)| *at <= self.from) {
+            self.sizes.pop_front();
+        }
+    }
+
+    fn sized(&mut self, size: TerminalSize) {
+        let end = self.end();
+        match self.sizes.back_mut() {
+            Some((_, last)) if *last == size => {}
+            Some((at, last)) if *at == end => *last = size,
+            _ => self.sizes.push_back((end, size)),
+        }
+    }
+
+    fn size_at(&self, place: u64) -> Option<TerminalSize> {
+        let before = self.sizes.iter().rev().find(|(at, _)| *at <= place);
+        before.or(self.sizes.front()).map(|(_, size)| *size)
     }
 
     fn after(&self, seen: u64) -> Option<(u64, Vec<u8>)> {
         let from = seen.max(self.from);
         let skipped = usize::try_from(from - self.from).ok()?;
+        let next_size = self.sizes.iter().find(|(at, _)| *at > from);
+        let most = next_size.map_or(PIECE, |(at, _)| {
+            usize::try_from(at - from).map_or(PIECE, |left| left.min(PIECE))
+        });
         let bytes: Vec<u8> = self
             .bytes
             .iter()
             .skip(skipped)
-            .take(PIECE)
+            .take(most)
             .copied()
             .collect();
         (!bytes.is_empty()).then_some((from, bytes))
@@ -217,7 +242,7 @@ impl Terminals {
         &self,
         key: u64,
         id: TerminalId,
-        output: async_channel::Receiver<Vec<u8>>,
+        output: async_channel::Receiver<Piece>,
         room: Arc<Notify>,
     ) {
         loop {
@@ -234,7 +259,11 @@ impl Terminals {
                 return;
             };
             match received {
-                Ok(bytes) => open.kept.add(&bytes),
+                Ok(Piece::Bytes(bytes)) => {
+                    open.kept.sized(open.worker.applied_size().into());
+                    open.kept.add(&bytes);
+                }
+                Ok(Piece::Size(_)) => {}
                 Err(_) => {
                     open.ended = true;
                     drop(all);
@@ -306,13 +335,15 @@ impl Terminals {
                 problem: None,
             });
         };
-        let size = open.worker.applied_size().into();
-        if sent.size != Some(size) {
+        open.kept.sized(open.worker.applied_size().into());
+        // Another terminal by this name had more.
+        sent.bytes = sent.bytes.min(open.kept.end());
+        if let Some(size) = open.kept.size_at(sent.bytes)
+            && sent.size != Some(size)
+        {
             sent.size = Some(size);
             return Some(TerminalNews::Resized { size });
         }
-        // Another terminal by this name had more.
-        sent.bytes = sent.bytes.min(open.kept.end());
         let drawn = *open.viewers.entry(viewer).or_insert(sent.bytes);
         if sent.bytes.saturating_sub(drawn) > AHEAD {
             return None;
@@ -335,7 +366,7 @@ impl Terminals {
             SessionStatus::Starting | SessionStatus::Running => return None,
             SessionStatus::Exited(code) => (Some(code), None),
             SessionStatus::Failed(problem) => (None, Some(problem)),
-            SessionStatus::Closed => (None, None),
+            SessionStatus::Lost | SessionStatus::Closed => (None, None),
         };
         Some(TerminalNews::Ended { code, problem })
     }
@@ -377,5 +408,23 @@ mod tests {
         let (from, bytes) = kept.after(0).unwrap();
         assert_eq!((from, bytes.len()), (5, PIECE));
         assert_eq!(kept.after(kept.end()), None);
+    }
+
+    #[test]
+    fn output_is_sent_with_the_size_it_was_written_for() {
+        let size = |cols| TerminalSize { rows: 24, cols };
+        let mut kept = Kept::default();
+        kept.sized(size(80));
+        kept.add(b"wide");
+        kept.sized(size(40));
+        kept.sized(size(50));
+        kept.add(b"narrow");
+        assert_eq!(kept.size_at(0), Some(size(80)));
+        assert_eq!(kept.after(0), Some((0, b"wide".to_vec())));
+        assert_eq!(kept.size_at(4), Some(size(50)));
+        assert_eq!(kept.after(4), Some((4, b"narrow".to_vec())));
+        kept.add(&vec![b'x'; KEPT]);
+        assert_eq!(kept.sizes.len(), 1);
+        assert_eq!(kept.size_at(0), Some(size(50)));
     }
 }

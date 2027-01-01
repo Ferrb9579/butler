@@ -1732,6 +1732,8 @@ impl TestServer {
         let program = folder.join("programs/claude");
         fs::write(&program, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{agent}")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let git = which::which("git").unwrap();
+        std::os::unix::fs::symlink(git, folder.join("programs/git")).unwrap();
         let mut server = Self { folder, port: 0, running: None };
         server.start();
         server
@@ -1959,7 +1961,11 @@ fn a_servers_project_is_worked_on_in_the_panels() {
     let mut window = AgentWindow::new(butler::profile::Provider::Claude, "exit 1");
     let mut server = TestServer::new(
         &window._folder.0,
-        r##"read open
+        r##"case "$*" in *--json-schema*)
+cat > /dev/null
+echo '{"type":"result","is_error":false,"result":"","structured_output":{"subject":"Say when it opens","body":"","branch":"hours"}}'
+exit;; esac
+read open
 while read turn; do
 echo '{"type":"system","subtype":"init","session_id":"native-1"}'
 printf 'Opens at nine.\n' > hours.txt
@@ -1999,6 +2005,91 @@ done
     window.wait("the answer", |labels| {
         labels.iter().any(|label| label.contains("hours.txt"))
     });
-    println!("{:#?}", window.labels());
-    panic!();
+    // What the agent wrote can be committed, and the server's Git has it.
+    window.wait_for("Commit");
+    window.act(|sim| sim.click("Changes").unwrap());
+    window.wait("the changed file", |labels| {
+        labels.iter().any(|label| label.contains("hours.txt") && !label.starts_with("Wrote"))
+    });
+    window.act(|sim| sim.click("Expand hours.txt").unwrap());
+    window.wait("the added line", |labels| {
+        labels.iter().any(|label| label.contains("Opens at nine."))
+    });
+    window.act(|sim| sim.click("Open hours.txt").unwrap());
+    window.wait_for("Edit file: hours.txt");
+    window.act(|sim| {
+        sim.focus("Edit file: hours.txt").unwrap();
+        sim.type_text("Daily. ").unwrap();
+    });
+    let hours = shop.join("hours.txt");
+    window.wait("the edit on the server", |_| {
+        fs::read_to_string(&hours).unwrap().contains("Daily. ")
+    });
+    window.act(|sim| sim.click("Toggle right panel").unwrap());
+
+    // The terminal is the server's, in its own folder.
+    window.act(|sim| sim.click("Toggle terminal drawer").unwrap());
+    window.wait_for("Terminal drawer input");
+    let type_line = |line: &'static str| {
+        move |sim: Simulation| {
+            sim.focus("Terminal drawer input").unwrap();
+            for letter in line.chars() {
+                let key = KeyboardKey::Character(letter.to_string().into());
+                sim.press_key(key, Code::KeyA).unwrap();
+            }
+            sim.press(Code::Enter).unwrap();
+        }
+    };
+    window.act(type_line("echo in-$(basename \"$PWD\")"));
+    window.wait("the server's folder", |labels| {
+        labels.iter().any(|label| label.starts_with("in-shop"))
+    });
+
+    // It goes on while the app is closed, and is there again.
+    window.act(type_line("read word; echo got-$word"));
+    window.reopen();
+    window.wait_for("Open thread: When does it open?");
+    window.act(|sim| sim.click("Open thread: When does it open?").unwrap());
+    window.wait_for("Connected");
+    window.wait_for("Commit");
+    window.act(|sim| sim.click("Toggle terminal drawer").unwrap());
+    window.wait("the earlier output", |labels| {
+        labels.iter().any(|label| label.starts_with("in-shop"))
+    });
+    window.act(type_line("milk"));
+    window.wait("the answer of the same shell", |labels| {
+        labels.iter().any(|label| label.starts_with("got-milk"))
+    });
+
+    // The server's own agent writes the message.
+    window.act(|sim| sim.click("Commit").unwrap());
+    window.wait("the commit", |labels| {
+        labels.iter().any(|label| label.starts_with("Committed "))
+    });
+    assert_eq!(git(&["log", "-1", "--format=%s"]), "Say when it opens\n");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+
+    // A branch that is made here is the server's too.
+    window.act(|sim| sim.click("Branch: main").unwrap());
+    window.wait_for("main");
+    window.act(|sim| {
+        sim.type_text("winter hours").unwrap();
+        sim.press(Code::Enter).unwrap();
+    });
+    window.wait_for("Branch: winter-hours");
+    assert_eq!(git(&["branch", "--show-current"]), "winter-hours\n");
+
+    // What changed while the server was away is read again.
+    server.stop();
+    window.wait("the lost server", |labels| {
+        labels.iter().any(|label| label.starts_with("Trying to reach it again"))
+    });
+    fs::write(shop.join("closed.md"), "On Sundays.\n").unwrap();
+    server.start();
+    window.wait("the new change", |labels| {
+        labels.iter().any(|label| label.starts_with("Docs: 1 added"))
+    });
+    window.wait("the end of the old shell", |labels| {
+        labels.iter().any(|label| label.contains("no longer open on the server"))
+    });
 }
