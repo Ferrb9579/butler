@@ -2,7 +2,7 @@
 
 use super::{framed, pair, strip, title, trouble};
 use crate::{
-    look::{Look, line, stack},
+    look::{Look, line, named, pressed, stack},
     phone::{Chat, Known, Page, Phone, ago},
 };
 use butler_protocol::{ThreadSummary, client::Status};
@@ -45,9 +45,8 @@ pub fn view(look: &Look, phone: &Phone) -> Widget {
     };
     let servers = phone.clone();
     let action = IconButton::new(look.icon(Icons::DNS, 24.0, look.colors.on_surface_variant))
-        .tooltip("Servers")
         .on_click(move || servers.show(Page::Servers));
-    framed_with_button(look, phone, action.into(), body)
+    framed_with_button(look, phone, named(action, "Servers"), body)
 }
 
 fn framed_with_button(look: &Look, phone: &Phone, action: Widget, body: Widget) -> Widget {
@@ -166,9 +165,7 @@ fn view_row(look: &Look, phone: &Phone, row: &Line) -> Widget {
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
             let (phone, chat) = (phone.clone(), *chat);
-            InkWell::new(content)
-                .on_tap(move || phone.show(Page::Chat(chat)))
-                .into()
+            pressed(InkWell::new(content).on_tap(move || phone.show(Page::Chat(chat))))
         }
     }
 }

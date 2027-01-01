@@ -7,7 +7,7 @@ use incular::{
         ColorScheme, InputBorder, InputDecorationThemeData, MaterialIcon, ThemeData, ThemeDataPatch,
     },
     prelude::*,
-    widgets::BuildContext,
+    widgets::{BuildContext, MergeSemantics, Semantics},
 };
 use std::rc::Rc;
 
@@ -177,6 +177,16 @@ impl Look {
 /// One line that ends in dots where it does not fit.
 pub fn line(text: Text) -> Text {
     text.max_lines(Some(1)).overflow(TextOverflow::Ellipsis)
+}
+
+/// A screen reader takes what can be pressed as one thing, with its words.
+pub fn pressed(what: impl Into<Widget>) -> Widget {
+    MergeSemantics::new(what).into()
+}
+
+/// A button without words, with a name for screen readers.
+pub fn named(button: impl Into<Widget>, name: &str) -> Widget {
+    pressed(Semantics::new(button).label(name))
 }
 
 /// Rows below each other, as wide as there is room.

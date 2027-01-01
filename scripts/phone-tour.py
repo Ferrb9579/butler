@@ -55,7 +55,7 @@ def server(*args):
 
 
 def serve():
-    return subprocess.Popen([SERVER, "serve"], env=env)
+    return subprocess.Popen([SERVER, "serve", "--name", "home-server"], env=env)
 
 
 def prepare():
@@ -381,18 +381,24 @@ def what_happened():
     print("\n".join(line[:400] for line in log if about.search(line))[-30000:])
     adb("root", check=False)
     adb("wait-for-device")
-    trace = shell("cat $(ls -t /data/anr/* | head -1)", check=False)
+    trace = shell("cat /data/anr/anr_* < /dev/null", check=False)
     for part in trace.split("\n\n"):
         if re.search(r'^"(main|incular|butler|.*[Rr]ender)', part) or "Cmd line" in part:
             print(part[:4000])
 
 
+def demo_bar():
+    """The pictures should show the app, and not the time of the run."""
+    shell("settings put global sysui_demo_allowed 1")
+    for command in ("enter", "clock -e hhmm 0900", "battery -e level 100 -e plugged false",
+                    "network -e wifi show -e level 4 -e mobile hide", "notifications -e visible false"):
+        shell(f"am broadcast -a com.android.systemui.demo -e command {command}", check=False)
+
+
 def settle():
     """A phone that just started is busy for minutes, and this one has four
-    small processors. Google's own apps are not part of the test."""
-    for app in ("gms", "googlequicksearchbox", "as", "gm", "apps.messaging", "apps.photos", "youtube"):
-        shell(f"pm disable-user --user 0 com.google.android.{app}", check=False)
-    shell("pm disable-user --user 0 com.android.vending", check=False)
+    small processors."""
+    shell("settings put global heads_up_notifications_enabled 0")
     for _ in range(40):
         load = float(shell("cat /proc/loadavg").split()[0])
         if load < 2.5:
@@ -410,18 +416,16 @@ try:
     # The emulator draws with the processor alone, so it gets fewer dots to
     # draw. Everything keeps its size.
     shell("wm size 720x1600; wm density 280")
-    # The pictures should show the app and not the time of the run.
-    shell("settings put global sysui_demo_allowed 1")
-    for command in ("enter", "clock -e hhmm 0900", "battery -e level 100 -e plugged false", "notifications -e visible false"):
-        shell(f"am broadcast -a com.android.systemui.demo -e command {command}", check=False)
     settle()
+    demo_bar()
     tour()
     failed = False
 finally:
     if failed:
         shot("failed", settle=0)
         print("\n".join(map(str, screen())))
+    serving.send_signal(signal.SIGTERM)
+    if failed:
         what_happened()
     (folder / "logcat.txt").write_text(shell("logcat -d", check=False))
-    serving.send_signal(signal.SIGTERM)
 print(f"{count} pictures, and everything was where it should be")

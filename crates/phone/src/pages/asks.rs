@@ -2,7 +2,7 @@
 
 use crate::{
     conversation::Ask,
-    look::{Look, stack, wide},
+    look::{Look, pressed, stack, wide},
     phone::{Chat, Phone, Picks},
 };
 use butler_agent::{ApprovalKind, Question, UserQuestions};
@@ -12,6 +12,7 @@ use incular::{
         FilledButton, Icons, InkWell, InputDecoration, OutlinedButton, TextButton, TextField,
     },
     prelude::*,
+    widgets::Semantics,
 };
 
 pub fn panel(
@@ -193,33 +194,35 @@ fn answer(look: &Look, phone: &Phone, chat: Chat, asked: &UserQuestions) -> (Wid
         }
         let (signal, id, label) = (signal.clone(), question.id.clone(), option.label.clone());
         let multiple = question.multiple;
-        rows.push(
-            InkWell::new(Padding::new(
-                EdgeInsets::symmetric(4.0, 8.0),
-                Row::new([
-                    look.icon(icon, 22.0, color),
-                    Widget::from(Expanded::new(stack(words, 0.0))),
-                ])
-                .spacing(12.0)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            ))
-            .border_radius(BorderRadius::circular(12.0))
-            .on_tap(move || {
-                signal.update(|picks| {
-                    let chosen = picks.chosen.entry(id.clone()).or_default();
-                    let on = chosen.contains(&label);
-                    if multiple && on {
-                        chosen.retain(|other| *other != label);
-                    } else {
-                        if !multiple {
-                            chosen.clear();
-                        }
-                        chosen.push(label.clone());
+        let row = InkWell::new(Padding::new(
+            EdgeInsets::symmetric(4.0, 8.0),
+            Row::new([
+                look.icon(icon, 22.0, color),
+                Widget::from(Expanded::new(stack(words, 0.0))),
+            ])
+            .spacing(12.0)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        ))
+        .border_radius(BorderRadius::circular(12.0))
+        .on_tap(move || {
+            signal.update(|picks| {
+                let chosen = picks.chosen.entry(id.clone()).or_default();
+                let on = chosen.contains(&label);
+                if multiple && on {
+                    chosen.retain(|other| *other != label);
+                } else {
+                    if !multiple {
+                        chosen.clear();
                     }
-                });
-            })
-            .into(),
-        );
+                    chosen.push(label.clone());
+                }
+            });
+        });
+        rows.push(pressed(
+            Semantics::new(row)
+                .checked(on)
+                .in_mutually_exclusive_group(!multiple),
+        ));
     }
     rows.push(
         TextField::new(typed.text.clone())

@@ -2,7 +2,7 @@
 //! scroll sideways in place.
 
 use crate::{
-    look::{Look, stack},
+    look::{Look, named, stack},
     phone::Phone,
 };
 use butler_markdown::{Align as Side, Block, ListItem, Span, parse, plain_text};
@@ -178,14 +178,14 @@ fn code(look: &Look, phone: &Phone, language: &str, text: &str) -> Widget {
     let (copier, copied) = (phone.clone(), text.to_owned());
     let head = Row::new([
         Expanded::new(look.muted(label)).into(),
-        Widget::from(
+        named(
             incular::material::IconButton::new(look.icon(
                 Icons::CONTENT_COPY,
                 18.0,
                 look.colors.on_surface_variant,
             ))
-            .tooltip("Copy code")
             .on_click(move || copier.copy(copied.clone())),
+            "Copy code",
         ),
     ])
     .cross_axis_alignment(CrossAxisAlignment::Center);

@@ -9,7 +9,7 @@ mod servers;
 mod sheets;
 
 use crate::{
-    look::Look,
+    look::{Look, named},
     phone::{Page, Phone},
 };
 use butler_protocol::{ThreadId, client::Status};
@@ -139,11 +139,11 @@ fn bar(look: &Look, phone: &Phone, title: Widget, actions: Vec<Widget>) -> AppBa
         .actions(actions);
     if phone.pages().len() > 1 {
         let phone = phone.clone();
-        bar = bar.title_spacing(0.0).leading(
+        bar = bar.title_spacing(0.0).leading(named(
             IconButton::new(look.icon(Icons::ARROW_BACK, 24.0, look.colors.on_surface))
-                .tooltip("Back")
                 .on_click(move || phone.back()),
-        );
+            "Back",
+        ));
     }
     bar
 }

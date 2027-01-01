@@ -1,7 +1,7 @@
 //! Where a chat runs, with which model, and what it may do without asking.
 
 use crate::{
-    look::{Look, line, stack},
+    look::{Look, line, pressed, stack},
     phone::{Chat, Phone, Sheet},
 };
 use butler_agent::{Effort, InteractionMode, RuntimeMode, catalog};
@@ -21,41 +21,43 @@ pub fn place(look: &Look, phone: &Phone, chat: Chat) -> Widget {
         })
         .unwrap_or_default();
     let opening = phone.clone();
-    let pick = InkWell::new(
-        Container::new()
-            .padding(EdgeInsets::symmetric(16.0, 12.0))
-            .decoration(
-                BoxDecoration::new()
-                    .border(Border::new(1.0, look.colors.outline_variant))
-                    .border_radius(BorderRadius::circular(16.0)),
-            )
-            .child(
-                Row::new([
-                    look.icon(Icons::FOLDER, 22.0, look.colors.primary),
-                    Widget::from(Flexible::new(
-                        Column::new([
-                            line(look.strong(&name.0)),
-                            line(look.muted(format!("on {}", name.1))),
-                        ])
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(CrossAxisAlignment::Start),
-                    )),
-                    look.icon(Icons::EXPAND_MORE, 22.0, look.colors.on_surface_variant),
-                ])
-                .spacing(14.0)
-                .main_axis_size(MainAxisSize::Min)
-                .cross_axis_alignment(CrossAxisAlignment::Center),
-            ),
-    )
-    .border_radius(BorderRadius::circular(16.0))
-    .on_tap(move || opening.open_sheet(Sheet::Place(chat)));
+    let pick = pressed(
+        InkWell::new(
+            Container::new()
+                .padding(EdgeInsets::symmetric(16.0, 12.0))
+                .decoration(
+                    BoxDecoration::new()
+                        .border(Border::new(1.0, look.colors.outline_variant))
+                        .border_radius(BorderRadius::circular(16.0)),
+                )
+                .child(
+                    Row::new([
+                        look.icon(Icons::FOLDER, 22.0, look.colors.primary),
+                        Widget::from(Flexible::new(
+                            Column::new([
+                                line(look.strong(&name.0)),
+                                line(look.muted(format!("on {}", name.1))),
+                            ])
+                            .main_axis_size(MainAxisSize::Min)
+                            .cross_axis_alignment(CrossAxisAlignment::Start),
+                        )),
+                        look.icon(Icons::EXPAND_MORE, 22.0, look.colors.on_surface_variant),
+                    ])
+                    .spacing(14.0)
+                    .main_axis_size(MainAxisSize::Min)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+                ),
+        )
+        .border_radius(BorderRadius::circular(16.0))
+        .on_tap(move || opening.open_sheet(Sheet::Place(chat))),
+    );
     Center::new(Padding::new(
         EdgeInsets::all(24.0),
         Column::new([
             Text::new("What's next?")
                 .style(look.style(24.0, FontWeight::W600, look.colors.on_surface))
                 .into(),
-            Widget::from(pick),
+            pick,
         ])
         .main_axis_size(MainAxisSize::Min)
         .spacing(18.0),
@@ -93,20 +95,21 @@ pub fn summary(look: &Look, phone: &Phone, chat: Chat) -> Widget {
     }
     let muted = look.colors.on_surface_variant;
     let phone = phone.clone();
-    InkWell::new(Padding::new(
-        EdgeInsets::symmetric(4.0, 12.0),
-        Row::new([
-            look.icon(mode_icon(options.runtime), 18.0, muted),
-            Widget::from(Flexible::new(line(look.muted(words.join(" · "))))),
-            look.icon(Icons::EXPAND_MORE, 18.0, muted),
-        ])
-        .spacing(6.0)
-        .main_axis_size(MainAxisSize::Min)
-        .cross_axis_alignment(CrossAxisAlignment::Center),
-    ))
-    .border_radius(BorderRadius::circular(12.0))
-    .on_tap(move || phone.open_sheet(Sheet::Options(chat)))
-    .into()
+    pressed(
+        InkWell::new(Padding::new(
+            EdgeInsets::symmetric(4.0, 12.0),
+            Row::new([
+                look.icon(mode_icon(options.runtime), 18.0, muted),
+                Widget::from(Flexible::new(line(look.muted(words.join(" · "))))),
+                look.icon(Icons::EXPAND_MORE, 18.0, muted),
+            ])
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+        ))
+        .border_radius(BorderRadius::circular(12.0))
+        .on_tap(move || phone.open_sheet(Sheet::Options(chat))),
+    )
 }
 
 /// The sheet with every project of every server.

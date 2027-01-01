@@ -3,7 +3,7 @@
 use super::{Views, asks, bar, options, strip, trouble};
 use crate::{
     conversation::{Conversation, Exchange},
-    look::{Look, line, stack},
+    look::{Look, line, named, pressed, stack},
     markdown,
     phone::{Chat, Phone},
 };
@@ -226,14 +226,20 @@ fn transcript(
             look.colors.on_surface_variant
         },
     ))
-    .tooltip("To the newest")
     .on_click(move || {
         view.away.set(false);
         let _ = view
             .scroll
             .animate_to(0.0, Duration::from_millis(250), Curves::EASE_OUT_CUBIC);
     });
-    Stack::new([list, Positioned::new(down).right(16.0).bottom(16.0).into()]).into()
+    Stack::new([
+        list,
+        Positioned::new(named(down, "To the newest"))
+            .right(16.0)
+            .bottom(16.0)
+            .into(),
+    ])
+    .into()
 }
 
 fn part(look: &Look, phone: &Phone, chat: Chat, part: &Part) -> Widget {
@@ -323,15 +329,16 @@ fn work(look: &Look, phone: &Phone, exchange: &Exchange) -> Widget {
         Icons::EXPAND_MORE
     };
     let phone = phone.clone();
-    InkWell::new(Padding::new(
-        EdgeInsets::symmetric(0.0, 8.0),
-        Row::new([look.muted(words).into(), look.icon(arrow, 20.0, muted)])
-            .spacing(4.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center),
-    ))
-    .border_radius(BorderRadius::circular(8.0))
-    .on_tap(move || phone.fold_or_unfold(&key))
-    .into()
+    pressed(
+        InkWell::new(Padding::new(
+            EdgeInsets::symmetric(0.0, 8.0),
+            Row::new([look.muted(words).into(), look.icon(arrow, 20.0, muted)])
+                .spacing(4.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+        ))
+        .border_radius(BorderRadius::circular(8.0))
+        .on_tap(move || phone.fold_or_unfold(&key)),
+    )
 }
 
 fn item(look: &Look, phone: &Phone, chat: Chat, item: &Item, key: String) -> Widget {
@@ -498,6 +505,21 @@ fn tool(look: &Look, phone: &Phone, chat: Chat, call: &ToolCall, key: String) ->
     folding(look, phone, key, icon, color, (&did, one_line), opened)
 }
 
+/// A round button in the message box.
+fn round(
+    look: &Look,
+    icon: incular::material::MaterialIcon,
+    fill: Color,
+    ink: Color,
+) -> IconButton {
+    IconButton::new(look.icon(icon, 22.0, ink)).style(
+        incular::material::ButtonStyle::new()
+            .background(fill)
+            .fixed_size(Size::new(44.0, 44.0))
+            .border_radius(22.0),
+    )
+}
+
 /// A line that opens to show more, if there is more.
 fn folding(
     look: &Look,
@@ -535,14 +557,12 @@ fn folding(
         return row.into();
     };
     let phone = phone.clone();
-    let row = InkWell::new(row)
-        .border_radius(BorderRadius::circular(8.0))
-        .on_tap(move || phone.fold_or_unfold(&key));
-    if open {
-        stack([row.into(), more], 4.0)
-    } else {
-        row.into()
-    }
+    let row = pressed(
+        InkWell::new(row)
+            .border_radius(BorderRadius::circular(8.0))
+            .on_tap(move || phone.fold_or_unfold(&key)),
+    );
+    if open { stack([row, more], 4.0) } else { row }
 }
 
 fn composer(
@@ -556,16 +576,6 @@ fn composer(
     let takes = phone.takes_message(chat);
     let typed = phone.composer(chat.thread).typed;
     let (stopping, sending) = (phone.clone(), phone.clone());
-    let round = |icon, fill, ink, name: &str| {
-        IconButton::new(look.icon(icon, 22.0, ink))
-            .style(
-                incular::material::ButtonStyle::new()
-                    .background(fill)
-                    .fixed_size(Size::new(44.0, 44.0))
-                    .border_radius(22.0),
-            )
-            .tooltip(name)
-    };
     let no_agent = phone.options(chat).is_none();
     let hint = if *status == Status::Connected && no_agent {
         "The server has no agent installed"
@@ -600,16 +610,16 @@ fn composer(
         .into(),
     ];
     if running {
-        under.push(
+        under.push(named(
             round(
+                look,
                 Icons::STOP,
                 look.colors.surface_container_highest,
                 look.colors.on_surface,
-                "Stop",
             )
-            .on_click(move || stopping.stop(chat))
-            .into(),
-        );
+            .on_click(move || stopping.stop(chat)),
+            "Stop",
+        ));
     }
     if takes {
         let look = look.clone();
@@ -623,19 +633,12 @@ fn composer(
                     (look.colors.surface_container_highest, look.colors.outline)
                 };
                 let sending = sending.clone();
-                IconButton::new(look.icon(Icons::ARROW_UPWARD, 22.0, ink))
-                    .style(
-                        incular::material::ButtonStyle::new()
-                            .background(fill)
-                            .fixed_size(Size::new(44.0, 44.0))
-                            .border_radius(22.0),
-                    )
-                    .tooltip("Send")
+                let button = round(&look, Icons::ARROW_UPWARD, fill, ink)
                     .enabled(ready)
                     .on_click(move || {
                         sending.send(chat);
-                    })
-                    .into()
+                    });
+                named(button, "Send")
             })
             .into(),
         );
