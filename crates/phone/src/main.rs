@@ -1,0 +1,32 @@
+//! Butler on a phone: the chats of the user's own servers. The agents, the
+//! projects and the record of every chat stay on the server.
+
+mod conversation;
+mod look;
+mod markdown;
+mod pages;
+mod phone;
+mod saved;
+mod vault;
+
+use incular::{platform::AppLifecycleListenerOptions, prelude::*};
+use phone::Phone;
+
+fn main() {
+    let mut options = WindowOptions::new("Butler");
+    // Only for the window on a computer.
+    options.initial_logical_size = Size::new(412.0, 892.0);
+    let root = pages::Root::new();
+    let build = root.clone();
+    let mut app = Application::new_with_options(options, move |context| build.view(context))
+        .expect("the first frame holds nothing that can fail");
+    let phone = Phone::open(app.tokio_handle(), app.dispatcher());
+    root.fill(phone.clone());
+    let (resting, waking) = (phone.clone(), phone);
+    app.on_app_lifecycle(AppLifecycleListenerOptions {
+        on_hide: Some(Box::new(move || resting.rest())),
+        on_show: Some(Box::new(move || waking.wake())),
+        ..AppLifecycleListenerOptions::default()
+    });
+    incular::run(app).expect("the phone can show the app");
+}

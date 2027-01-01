@@ -1,0 +1,48 @@
+[package]
+name = "butler-phone"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Butler's app for Android phones: the chats of your own Butler server"
+
+[[bin]]
+name = "butler-phone"
+path = "src/main.rs"
+
+[features]
+default = ["desktop"]
+# A phone-sized window on this computer, for working on the app and its tests.
+desktop = ["incular/desktop"]
+# What `cargo incular build android` turns on.
+mobile = ["incular/mobile"]
+
+[dependencies]
+async-channel = { workspace = true }
+butler-agent = { workspace = true }
+butler-markdown = { workspace = true }
+butler-protocol = { workspace = true, features = ["client"] }
+incular = { workspace = true, features = ["material"] }
+jiff = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = "2.5.9"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "2"
+android_system_properties = "0.1.6"
+keyring-core = "1"
+# Android's own certificates are not where the client looks for a system's.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots"] }
+webbrowser = "1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+open = "5"
+
+[dev-dependencies]
+butler-server = { path = "../server" }
+
+[lints.rust]
+unsafe_code = "forbid"

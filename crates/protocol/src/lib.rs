@@ -410,6 +410,13 @@ pub struct ThreadSummary {
     pub title: String,
     pub last: Sequence,
     pub running: bool,
+    /// The agent waits for an approval or an answer. Servers from before this
+    /// was told leave it out.
+    #[serde(default)]
+    pub asking: bool,
+    /// When something last happened in it, or 0 from an older server.
+    #[serde(default)]
+    pub changed_at_millis: u64,
 }
 
 /// One thing that happened in a thread. Steps are never changed.

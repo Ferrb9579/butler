@@ -196,6 +196,14 @@ impl Hub {
     }
 
     pub fn overview(&self) -> Result<Overview, StoreError> {
+        let mut threads = self.store.threads()?;
+        {
+            let sessions = self.sessions();
+            for thread in &mut threads {
+                let live = sessions.live.get(&thread.id);
+                thread.asking = live.is_some_and(|live| !live.waiting.is_empty());
+            }
+        }
         Ok(Overview {
             projects: self
                 .store
@@ -203,7 +211,7 @@ impl Hub {
                 .into_iter()
                 .map(|(project, _)| project)
                 .collect(),
-            threads: self.store.threads()?,
+            threads,
             providers: Provider::ALL
                 .into_iter()
                 .filter(|provider| self.programs.find(*provider, None).is_ok())
@@ -423,7 +431,9 @@ impl Hub {
         };
         self.store.append(thread, &[settled], now())?;
         live.session.send(command);
+        drop(sessions);
         self.tell(Notice::Steps(thread));
+        self.tell(Notice::Overview);
         Ok(())
     }
 
@@ -519,11 +529,14 @@ impl Hub {
             }
         }
         for (thread, steps) in threads {
-            let ended = steps.iter().any(|step| {
+            let listed = steps.iter().any(|step| {
                 matches!(
                     step,
                     What::Agent {
                         event: AgentEvent::TurnFinished(_)
+                            | AgentEvent::ApprovalRequested(_)
+                            | AgentEvent::QuestionsAsked(_)
+                            | AgentEvent::RequestWithdrawn(_)
                     }
                 )
             });
@@ -534,7 +547,7 @@ impl Hub {
                 continue;
             }
             self.tell(Notice::Steps(thread));
-            if ended {
+            if listed {
                 self.tell(Notice::Overview);
             }
         }

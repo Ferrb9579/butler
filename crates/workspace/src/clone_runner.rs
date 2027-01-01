@@ -123,6 +123,9 @@ pub(crate) mod local {
         ("/usr/bin/git", "/usr/libexec/git-core"),
     ];
     // /usr/bin/git on macOS is an xcrun shim which can request installation.
+    /// A phone asks a server to do this.
+    #[cfg(target_os = "android")]
+    const SYSTEM_GIT: &[(&str, &str)] = &[];
     #[cfg(target_os = "macos")]
     const SYSTEM_GIT: &[(&str, &str)] = &[
         (
@@ -264,7 +267,7 @@ pub(crate) mod local {
         }
         let mut magic = [0; 4];
         File::open(path).ok()?.read_exact(&mut magic).ok()?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let native = magic == *b"\x7fELF";
         #[cfg(target_os = "macos")]
         let native = matches!(

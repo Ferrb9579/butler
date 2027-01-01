@@ -311,7 +311,7 @@ impl Store {
     pub fn threads(&self) -> Result<Vec<ThreadSummary>> {
         let database = self.lock();
         let mut query = database.prepare_cached(
-            "SELECT id, project, title, running IS NOT NULL,
+            "SELECT id, project, title, running IS NOT NULL, changed_at,
                     (SELECT max(sequence) FROM steps WHERE thread = threads.id)
              FROM threads ORDER BY changed_at DESC",
         )?;
@@ -321,7 +321,10 @@ impl Store {
                 project: ProjectId(row.get(1)?),
                 title: row.get(2)?,
                 running: row.get(3)?,
-                last: Sequence(unsigned(row.get::<_, Option<i64>>(4)?.unwrap_or_default())),
+                // The hub knows.
+                asking: false,
+                changed_at_millis: unsigned(row.get(4)?),
+                last: Sequence(unsigned(row.get::<_, Option<i64>>(5)?.unwrap_or_default())),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

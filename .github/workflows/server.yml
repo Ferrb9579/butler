@@ -3,7 +3,7 @@ name: Server
 on:
   push:
     branches: [master, 'claude/**']
-    paths: ['crates/**', Cargo.lock, Cargo.toml, Dockerfile, .dockerignore, compose.yaml, docs/butler-server.service, .github/workflows/server.yml]
+    paths: ['crates/**', '!crates/phone/**', '!crates/markdown/**', Cargo.lock, Cargo.toml, Dockerfile, .dockerignore, compose.yaml, docs/butler-server.service, .github/workflows/server.yml]
   workflow_dispatch:
 
 permissions:

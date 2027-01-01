@@ -35,6 +35,10 @@ const PATIENCE: Duration = Duration::from_secs(15);
 const PING: Duration = Duration::from_secs(20);
 /// Without a word for this long, the connection is taken as lost.
 const SILENCE: Duration = Duration::from_secs(50);
+/// The same, right after the app was away.
+const WOKEN: Duration = Duration::from_secs(4);
+/// A server that cannot be reached is not waited for when nobody looks.
+const LAST_TRY: Duration = Duration::from_secs(10);
 const SHORTEST_PAUSE: Duration = Duration::from_millis(500);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
@@ -141,6 +145,10 @@ fn read(
 
 /// What the keeper is asked for.
 enum Wish {
+    /// Nobody looks at the app. Close the connection once all is answered.
+    Rest,
+    /// Somebody looks again. Be connected soon.
+    Wake,
     /// Repeated until it is answered.
     Request(Request),
     Work {
@@ -188,6 +196,7 @@ impl Connection {
                 unanswered: BTreeMap::new(),
                 working: BTreeMap::new(),
                 terminals: HashMap::new(),
+                resting: None,
                 next: 0,
             }
             .run(inbox),
@@ -199,6 +208,18 @@ impl Connection {
     pub fn request(&self, request: Request) {
         // The keeper ends only when this is dropped or access is refused.
         let _ = self.wishes.send(Wish::Request(request));
+    }
+
+    /// For a phone whose app is no longer on the screen. What was asked for is
+    /// still seen to, then the connection closes until `wake`.
+    pub fn rest(&self) {
+        let _ = self.wishes.send(Wish::Rest);
+    }
+
+    /// Connects at once. One that looks open may have died unnoticed while the
+    /// device slept, so the server has to answer soon to keep it.
+    pub fn wake(&self) {
+        let _ = self.wishes.send(Wish::Wake);
     }
 
     /// The way to one of the server's projects, as long as this lives.
@@ -312,6 +333,11 @@ impl Line for RemoteLine {
     }
 }
 
+enum Ended {
+    Dropped,
+    Asleep,
+}
+
 /// A terminal that this app shows.
 struct Shown {
     feed: Feed,
@@ -338,6 +364,8 @@ struct Keeper<T> {
     /// What was sent, or waits for the first connection, and is not repeated.
     working: BTreeMap<u64, (Waiting, Option<Request>)>,
     terminals: HashMap<TerminalId, Shown>,
+    /// Since when nobody looks.
+    resting: Option<Instant>,
     next: u64,
 }
 
@@ -345,6 +373,13 @@ impl<T: Clone + Send + Sync> Keeper<T> {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Wish>) {
         let mut pause = SHORTEST_PAUSE;
         loop {
+            while self.may_sleep() {
+                match inbox.recv().await {
+                    // Connecting starts with what was noted.
+                    Some(wish) => drop(self.take(wish)),
+                    None => return,
+                }
+            }
             self.tell(News::Status(Status::Connecting)).await;
             let access = Access::Token {
                 token: self.token.clone(),
@@ -357,7 +392,8 @@ impl<T: Clone + Send + Sync> Keeper<T> {
                     let ended = self.talk(socket, &mut inbox).await;
                     self.connected.store(false, Ordering::Release);
                     match ended {
-                        Ok(()) => return,
+                        Ok(Ended::Dropped) => return,
+                        Ok(Ended::Asleep) => continue,
                         Err(problem) => problem,
                     }
                 }
@@ -384,6 +420,10 @@ impl<T: Clone + Send + Sync> Keeper<T> {
                                 // Somebody waits for this.
                                 again = again.min(Instant::now() + SHORTEST_PAUSE);
                             }
+                            if matches!(wish, Wish::Wake) {
+                                again = Instant::now();
+                                pause = SHORTEST_PAUSE;
+                            }
                             self.take(wish);
                         }
                         None => return,
@@ -391,6 +431,13 @@ impl<T: Clone + Send + Sync> Keeper<T> {
                 }
             }
         }
+    }
+
+    fn may_sleep(&self) -> bool {
+        self.resting.is_some_and(|since| {
+            let idle = self.unanswered.is_empty() && self.working.is_empty();
+            idle || since.elapsed() > LAST_TRY
+        })
     }
 
     async fn tell(&self, news: News) {
@@ -418,6 +465,14 @@ impl<T: Clone + Send + Sync> Keeper<T> {
     /// what was noted.
     fn take(&mut self, wish: Wish) -> Option<Message> {
         let request = match wish {
+            Wish::Rest => {
+                self.resting.get_or_insert_with(Instant::now);
+                return None;
+            }
+            Wish::Wake => {
+                self.resting = None;
+                return None;
+            }
             Wish::Request(request) => request,
             Wish::Work {
                 project,
@@ -491,12 +546,12 @@ impl<T: Clone + Send + Sync> Keeper<T> {
         message(&ClientMessage::Request { id, request })
     }
 
-    /// Ends well when the app no longer wants the connection.
+    /// Ends well when the app no longer wants the connection, or not now.
     async fn talk(
         &mut self,
         mut socket: Socket,
         inbox: &mut mpsc::UnboundedReceiver<Wish>,
-    ) -> Result<(), ConnectError> {
+    ) -> Result<Ended, ConnectError> {
         for (id, request) in &self.unanswered {
             let request = request.clone();
             let again = ClientMessage::Request { id: *id, request };
@@ -517,28 +572,36 @@ impl<T: Clone + Send + Sync> Keeper<T> {
             let follow = self.once(Request::FollowTerminal { terminal, after });
             socket.send(follow).await?;
         }
-        let mut heard = Instant::now();
+        let mut deadline = Instant::now() + SILENCE;
         loop {
+            if self.may_sleep() {
+                let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
+                return Ok(Ended::Asleep);
+            }
             tokio::select! {
                 received = socket.next() => {
-                    heard = Instant::now();
+                    deadline = Instant::now() + SILENCE;
                     if let Some(message) = read(received)? {
                         self.hear(message).await?;
                     }
                 }
                 wish = inbox.recv() => match wish {
                     Some(wish) => {
+                        if matches!(wish, Wish::Wake) {
+                            deadline = deadline.min(Instant::now() + WOKEN);
+                            socket.send(Message::Ping(Default::default())).await?;
+                        }
                         if let Some(sent) = self.take(wish) {
                             socket.send(sent).await?;
                         }
                     }
                     None => {
                         let _ = timeout(Duration::from_secs(1), socket.close(None)).await;
-                        return Ok(());
+                        return Ok(Ended::Dropped);
                     }
                 },
                 () = sleep(PING) => socket.send(Message::Ping(Default::default())).await?,
-                () = sleep_until(heard + SILENCE) => return Err(ConnectError::Silent),
+                () = sleep_until(deadline) => return Err(ConnectError::Silent),
             }
         }
     }

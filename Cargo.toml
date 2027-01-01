@@ -1,12 +1,14 @@
 [workspace]
-members = ["crates/agent", "crates/protocol", "crates/server", "crates/workspace"]
+members = ["crates/agent", "crates/markdown", "crates/phone", "crates/protocol", "crates/server", "crates/workspace"]
 
 [workspace.dependencies]
 agent-client-protocol-schema = { version = "1.26", default-features = false }
 async-channel = "2.5"
 base64 = "0.22.1"
 dunce = "1"
+incular = { git = "https://github.com/FabortLabs/incular.git", rev = "e59b46e2a7caffd94c6a3e52cff8b103b343ebda", default-features = false }
 jiff = { version = "0.2.46", features = ["serde"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -17,6 +19,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 which = "7.0.3"
 butler-agent = { path = "crates/agent" }
+butler-markdown = { path = "crates/markdown" }
 butler-protocol = { path = "crates/protocol" }
 butler-workspace = { path = "crates/workspace" }
 
@@ -28,9 +31,10 @@ rust-version = "1.99"
 
 [dependencies]
 butler-agent = { workspace = true }
+butler-markdown = { workspace = true }
 butler-protocol = { workspace = true, features = ["client"] }
 butler-workspace = { workspace = true }
-incular = { git = "https://github.com/FabortLabs/incular.git", rev = "e59b46e2a7caffd94c6a3e52cff8b103b343ebda", default-features = false, features = ["desktop"] }
+incular = { workspace = true, features = ["desktop"] }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
@@ -39,7 +43,7 @@ uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 url = "2.5.9"
-pulldown-cmark = { version = "=0.13.6", default-features = false }
+pulldown-cmark = { workspace = true }
 regex = "1.12"
 notify = "=8.2.2"
 async-channel = { workspace = true }

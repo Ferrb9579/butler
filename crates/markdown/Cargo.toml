@@ -1,0 +1,11 @@
+[package]
+name = "butler-markdown"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+[dependencies]
+pulldown-cmark = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

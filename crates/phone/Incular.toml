@@ -1,0 +1,11 @@
+# How `cargo incular` packages the app. SERVER.md says how to build it.
+
+[app]
+name = "Butler"
+id = "io.github.ferrb9579.butler"
+version = "0.1.0"
+build = 1
+
+[android]
+min-sdk = 26
+abis = ["arm64-v8a", "x86_64"]

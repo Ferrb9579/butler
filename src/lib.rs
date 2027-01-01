@@ -2,7 +2,6 @@ pub mod accounts;
 pub mod archive_undo;
 pub mod attachments;
 pub mod awake;
-pub mod chat_markdown;
 pub mod dev_servers;
 pub mod diff_selection;
 pub mod editor_host;
@@ -46,6 +45,7 @@ pub mod agent {
     pub mod store;
 }
 pub use butler_agent::RealPath;
+pub use butler_markdown as chat_markdown;
 
 // The parts that the server has too.
 pub use butler_workspace::{

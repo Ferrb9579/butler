@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="butler_blue">#2557E0</color>
+    <!-- What the phone shows until the app has drawn: src/look.rs has the same. -->
+    <color name="butler_page">#FCFCFC</color>
+    <style name="Butler" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/butler_page</item>
+    </style>
+</resources>
