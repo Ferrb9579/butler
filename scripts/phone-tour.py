@@ -189,7 +189,7 @@ def shot(name, settle=1.0):
 
 
 def step(words):
-    print(f"== {words}", flush=True)
+    print(f"== {time.strftime('%H:%M:%S')} {words}", flush=True)
 
 
 def launch():
@@ -281,7 +281,7 @@ def tour():
     tap_at(*send)
     time.sleep(6)
     shot("working", settle=0)
-    shell("input swipe 540 900 540 1700 300")
+    shell("input swipe 360 600 360 1100 300")
     time.sleep(3)
     shot("reading-back-while-it-works", settle=0)
     tap_at(*send)
@@ -375,12 +375,27 @@ def tour():
     until(lambda: APP not in shell("dumpsys window | grep mCurrentFocus"), "the app stays")
 
 
+def what_happened():
+    log = shell("logcat -d", check=False).splitlines()
+    about = re.compile(rf"ActivityManager.*(ANR|CPU|Load|%)|{APP}|dev\.incular|RustStdoutStderr|DEBUG|AndroidRuntime")
+    print("\n".join(line[:400] for line in log if about.search(line))[-30000:])
+    adb("root", check=False)
+    adb("wait-for-device")
+    trace = shell("cat $(ls -t /data/anr/* | head -1)", check=False)
+    for part in trace.split("\n\n"):
+        if re.search(r'^"(main|incular|butler|.*[Rr]ender)', part) or "Cmd line" in part:
+            print(part[:4000])
+
+
 prepare()
 serving = serve()
 failed = True
 try:
     adb("wait-for-device")
     shell("logcat -c", check=False)
+    # The emulator draws with the processor alone, so it gets fewer dots to
+    # draw. Everything keeps its size.
+    shell("wm size 720x1600; wm density 280")
     # The pictures should show the app and not the time of the run.
     shell("settings put global sysui_demo_allowed 1")
     for command in ("enter", "clock -e hhmm 0900", "battery -e level 100 -e plugged false", "notifications -e visible false"):
@@ -391,7 +406,7 @@ finally:
     if failed:
         shot("failed", settle=0)
         print("\n".join(map(str, screen())))
-        print(shell("logcat -d -t 300", check=False))
+        what_happened()
     (folder / "logcat.txt").write_text(shell("logcat -d", check=False))
     serving.send_signal(signal.SIGTERM)
 print(f"{count} pictures, and everything was where it should be")
