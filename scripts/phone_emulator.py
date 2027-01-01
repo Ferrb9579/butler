@@ -112,13 +112,19 @@ def screen():
         return []
     nodes = [Node(element) for element in ElementTree.fromstring(found).iter("node")]
     # The whole emulator can stall for seconds while it starts something, and
-    # then Android asks whether to close the app.
-    wait = [node for node in nodes if node.says("^Wait$")]
-    if wait and any(node.says("isn.t responding") for node in nodes):
-        global stalls
-        stalls += 1
-        print(f"Android found the app slow to answer, load {shell('cat /proc/loadavg')}", flush=True)
-        tap_at(*wait[0].center)
+    # then Android asks whether to close the app. That can also be one that was
+    # busy since the start, which comes back better when it is closed.
+    stuck = [node for node in nodes if node.says("isn.t responding")]
+    if stuck:
+        own = stuck[0].says("^Butler")
+        if own:
+            global stalls
+            stalls += 1
+        print(f"{stuck[0]}, load {shell('cat /proc/loadavg')}", flush=True)
+        for button in nodes:
+            if button.says("^Wait$" if own else "^Close app$"):
+                tap_at(*button.center)
+                break
         time.sleep(3)
         return []
     return nodes
