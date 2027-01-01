@@ -76,6 +76,12 @@ jobs:
           echo "machine=$(uname -m)" >> "$GITHUB_OUTPUT"
           docker save butler-server | gzip > "dist/butler-server-image-$(uname -m).tar.gz"
           ls -l dist
+      - name: Load the packed image and start it
+        run: |
+          docker image rm butler-server
+          docker load -i "dist/butler-server-image-$(uname -m).tar.gz"
+          docker compose up -d --wait --no-build
+          docker compose down -v
       - uses: actions/upload-artifact@v4
         with:
           name: butler-server-linux-${{ steps.pack.outputs.machine }}
