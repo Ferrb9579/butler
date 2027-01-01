@@ -108,9 +108,12 @@ takes it away at once, also from a connected app. In the container, put
 It needs Android 8 or newer on a 64-bit phone. Open the latest run of the
 [Android workflow](.github/workflows/android.yml) on GitHub, signed in, and take
 `butler-android` from Artifacts. The `.zip` holds `butler.apk`. Open that on the
-phone; Android asks once whether this source may install apps. A newer one goes
-over it and keeps the pairing. It is signed with a debug key, so Android may warn
-about it, and it is in no store.
+phone; Android asks once whether this source may install apps. It is signed with a
+debug key, so Android may warn about it, and it is in no store.
+
+A newer one goes over it and keeps the pairing only if both were signed with the
+same key. That key is kept between the builds of one branch, until a week passes
+without one. Otherwise remove the old app first, and pair again.
 
 To reach the server the phone has to be in the same Tailscale network, with the
 Tailscale app on. Then run `butler-server pair` and type the address and the code

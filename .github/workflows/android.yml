@@ -35,6 +35,9 @@ jobs:
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # Where Gradle keeps the debug key. It would go elsewhere on this runner.
+      ANDROID_USER_HOME: /home/runner/.android
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
@@ -49,7 +52,8 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android,x86_64-linux-android
       # Android installs a new version over an old one only if both are signed
-      # with the same key, so the debug key is kept between runs.
+      # with the same key, so the debug key is kept between the runs of a branch.
+      # GitHub shares it with other branches only from the default one.
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
