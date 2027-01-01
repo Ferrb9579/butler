@@ -440,8 +440,8 @@ fn a_terminal_ends_with_its_devices_access_or_when_it_is_closed() {
     };
     second.connection.request(Request::Revoke { device: owner });
     theirs.until(|screen| screen.worker.status() == SessionStatus::Lost);
-    let left = second.overview(|overview| overview.terminals.len() == 1);
-    assert_eq!(left.terminals[0].id, id);
+    // An older overview, from before this terminal, may come first.
+    second.overview(|overview| matches!(&overview.terminals[..], [left] if left.id == id));
     while !matches!(
         first.news.recv_blocking().unwrap().1,
         News::Status(Status::Refused(_))
