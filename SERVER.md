@@ -83,9 +83,11 @@ butler-server pair                                         # a code for one devi
   as a password.
 - **Codex's code sign-in** has to be switched on first, in ChatGPT's security
   settings.
-- **Codex needs two more lines** in `compose.yaml`, which are there to uncomment.
+- **Codex needs four more lines** in `compose.yaml`, which are there to uncomment.
   Without them it cannot make its sandbox, and its commands can fail in every mode
-  but Full access. They loosen what Docker holds back.
+  but Full access. They loosen what Docker holds back. Ubuntu 24.04 and later also
+  need `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` on the host,
+  and the same setting in a file in `/etc/sysctl.d` to keep it.
 - **Other programs that projects need** go into an image of your own: start from
   `FROM butler-server`, add `USER root`, install them, and end with `USER butler`.
 - **If Docker starts before Tailscale**, the address is not there yet and the

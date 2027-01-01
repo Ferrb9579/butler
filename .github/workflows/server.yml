@@ -49,19 +49,17 @@ jobs:
           docker compose up -d --wait
           docker compose exec -T butler butler-server pair
           docker compose down -v
-      - name: Which options let Codex make its sandbox
+      - name: Make a sandbox like Codex's, as SERVER.md says
         run: |
-          try() { echo "== $*"; docker run --rm "$@" butler-server unshare -Urmpfn --mount-proc echo works || true; }
-          open='--security-opt seccomp=unconfined --security-opt systempaths=unconfined'
-          try $open
-          try $open --security-opt apparmor=unconfined
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-          try $open
-          try $open --security-opt apparmor=unconfined
+          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined butler-server unshare -Urmpfn --mount-proc true
       - name: Start the service as SERVER.md says
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          loginctl enable-linger
+          # There is no session here that it could be enabled from.
+          sudo loginctl enable-linger "$USER"
+          timeout 30 sh -c 'until systemctl --user show-environment > /dev/null; do sleep 1; done'
           mkdir -p ~/.local/bin ~/.config/systemd/user
           tar -xzf "dist/butler-server-linux-$(uname -m).tar.gz" -C "$RUNNER_TEMP"
           mv "$RUNNER_TEMP/butler-server" ~/.local/bin/

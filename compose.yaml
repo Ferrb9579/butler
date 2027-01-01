@@ -17,9 +17,10 @@ services:
       # A folder of this computer's. It has to belong to user 1000.
       # - ~/code:/home/butler/code
     # Codex holds commands back with a sandbox of its own, which Docker's usual
-    # limits do not let it make. These two lines lift them.
+    # limits do not let it make. These lines lift them.
     # security_opt:
     #   - seccomp=unconfined
+    #   - apparmor=unconfined
     #   - systempaths=unconfined
 
 volumes:
