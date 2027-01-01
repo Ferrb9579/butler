@@ -338,8 +338,8 @@ def tour():
     time.sleep(3)
     shot("reading-back-while-it-works", settle=0)
     tap_at(*send)
-    see("You stopped this")
     tap("To the newest")
+    see("You stopped this")
     shot("stopped")
 
     step("Carries on while the app is in the background")
@@ -444,7 +444,7 @@ def demo_bar():
     """The pictures should show the app, and not the time of the run."""
     shell("settings put global sysui_demo_allowed 1")
     for command in ("enter", "clock -e hhmm 0900", "battery -e level 100 -e plugged false",
-                    "network -e wifi show -e level 4 -e mobile hide", "notifications -e visible false"):
+                    "network -e wifi show -e fully true -e level 4", "notifications -e visible false"):
         shell(f"am broadcast -a com.android.systemui.demo -e command {command}", check=False)
 
 
