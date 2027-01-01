@@ -462,7 +462,9 @@ use persistence::{inline_closed, save_closed};
 pub struct LocalDetails {
     pub thread: Uuid,
     pub machine: String,
+    /// As that computer has it.
     pub path: PathBuf,
+    pub on_server: bool,
     pub visibility: Visibility,
     pub presentation: Presentation,
     pub popover_open: bool,
@@ -664,13 +666,18 @@ impl LocalDetails {
                 .max_lines(Some(1))
                 .overflow(TextOverflow::Ellipsis),
         );
+        let (glyph, kind) = if self.on_server {
+            ("server", "Server")
+        } else {
+            ("monitor", "Local")
+        };
         let row = Container::new()
             .height(32.0)
             .padding(EdgeInsets::symmetric(10.0, 0.0))
             .alignment(Alignment::CENTER_LEFT)
             .child(
                 Row::new([
-                    icon("monitor", 16.0, muted_color()),
+                    icon(glyph, 16.0, muted_color()),
                     Expanded::new(row_text).into(),
                     icon("folder", 16.0, muted_color()),
                 ])
@@ -683,7 +690,7 @@ impl LocalDetails {
         ))
         .semantics(
             ExplicitSemantics::new(SemanticRole::Text)
-                .label(format!("Run context: {}, Local workspace", self.machine))
+                .label(format!("Run context: {}, {kind} workspace", self.machine))
                 .state(SemanticState {
                     tooltip: Some(path),
                     ..SemanticState::default()

@@ -55,6 +55,8 @@ impl OpenIn {
     }
 
     pub fn poll(&self, cx: &BuildContext, root: Option<&Path>) -> Option<Editors> {
+        // Programs here cannot open a folder of a server.
+        let root = root.filter(|root| !butler::remote::is_remote(root));
         let folder = root.map(Path::to_owned);
         let key = folder.clone().map(|root| (root, 0));
         let host = self
@@ -69,6 +71,11 @@ impl OpenIn {
 
     /// Opens a folder in the editor picked last, or else the first one found.
     pub fn open_favorite(&self, cx: &BuildContext, root: PathBuf) {
+        if butler::remote::is_remote(&root) {
+            let problem = "This folder is on a server, where programs here cannot open it.";
+            self.error.set(Some(problem.into()));
+            return;
+        }
         let (owner, preferred) = (self.clone(), self.preferred.get());
         let folder = root.clone();
         let _ = cx.spawn_blocking(

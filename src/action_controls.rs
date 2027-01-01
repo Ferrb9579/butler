@@ -209,6 +209,9 @@ impl ActionControls {
         let (Some(project), Some(worktree)) = (project, worktree) else {
             return;
         };
+        if butler::remote::is_remote(worktree) {
+            return;
+        }
         let scope = Scope {
             root: worktree.to_owned(),
             thread,

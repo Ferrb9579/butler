@@ -20,6 +20,7 @@ use butler::{
     git_actions::Runner,
     git_actions::Style,
     profile::Provider,
+    projects::{LocalProject, LocalProjects},
     scratch::ScratchWorkspaces,
     settings::{FollowUpBehavior, NotificationMode, WritingStyle},
     threads::{Conversation, Exchange, ThreadStore, Workspace},
@@ -32,7 +33,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -155,6 +156,8 @@ struct Inner {
     ticking: Cell<bool>,
     revision: Signal<u64>,
     open_thread: Cell<Option<Uuid>>,
+    /// Where the next thread would start.
+    open_project: RefCell<Option<PathBuf>>,
     saved: RefCell<Option<Saved>>,
     folded: RefCell<HashSet<(Uuid, usize, String)>>,
     alerts: RefCell<Vec<(Uuid, &'static str)>>,
@@ -189,6 +192,7 @@ impl Chat {
             ticking: Cell::new(false),
             revision: Signal::new(0),
             open_thread: Cell::new(None),
+            open_project: RefCell::default(),
             saved: RefCell::new(None),
             folded: RefCell::default(),
             alerts: RefCell::default(),
@@ -325,6 +329,45 @@ impl Chat {
         &self.0.servers
     }
 
+    /// Where a new thread of this project works, if not on this computer. A
+    /// server's own project is always worked on there.
+    fn place_for(&self, project: &Path) -> Option<Place> {
+        let servers = &self.0.servers;
+        servers.place_of(project).or_else(|| servers.place())
+    }
+
+    /// The folder that stands for that place, unless it is the project's own.
+    fn elsewhere(&self, place: Option<Place>, workspace: &Workspace) -> Option<PathBuf> {
+        let root = self.0.servers.root(place?)?;
+        (*workspace != Workspace::Local(root.clone())).then_some(root)
+    }
+
+    pub fn set_open_project(&self, project: Option<&Path>) {
+        let mut open = self.0.open_project.borrow_mut();
+        if open.as_deref() != project {
+            *open = project.map(Path::to_owned);
+        }
+    }
+
+    /// Adds the server's project to the sidebar, for threads that belong to no
+    /// project of this computer.
+    pub fn adopt_project(&self, place: Place) -> io::Result<LocalProject> {
+        let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let servers = &self.0.servers;
+        let root = servers.root(place).ok_or(io::ErrorKind::NotFound)?;
+        let projects = LocalProjects::new(state);
+        let known = projects.list()?.into_iter().find(|it| it.root == root);
+        match known {
+            Some(project) => Ok(project),
+            None => projects.open_named(&root, &servers.title(place)),
+        }
+    }
+
+    /// Where the panels of a new thread in this project look.
+    pub fn draft_checkout(&self, project: &Path) -> Option<PathBuf> {
+        self.0.servers.root(self.place_for(project)?)
+    }
+
     /// Where a thread's agent works, or where a new thread's would.
     fn place(&self, thread: Option<Uuid>) -> Option<Place> {
         match thread {
@@ -336,7 +379,10 @@ impl Chat {
                     project: remote.project,
                 })
             }
-            None => self.0.servers.place(),
+            None => match &*self.0.open_project.borrow() {
+                Some(project) => self.place_for(project),
+                None => self.0.servers.place(),
+            },
         }
     }
 
@@ -359,7 +405,15 @@ impl Chat {
 
     /// Under the message box: where the agent works.
     pub fn place_line(&self, thread: Option<Uuid>) -> Option<Widget> {
-        self.0.servers.line(self.place(thread), thread.is_none())
+        // A server's own project is always worked on there.
+        let fixed = self
+            .0
+            .open_project
+            .borrow()
+            .as_ref()
+            .is_some_and(|project| self.0.servers.place_of(project).is_some());
+        let choosing = thread.is_none() && !fixed;
+        self.0.servers.line(self.place(thread), choosing)
     }
 
     fn load(&self, thread: Uuid) {
@@ -468,11 +522,9 @@ impl Chat {
     /// Bring a thread that another device started to this one.
     pub fn open_remote(&self, place: Place, id: ThreadId, title: &str) -> io::Result<()> {
         let state = self.0.state.as_ref().ok_or_else(no_profile)?;
-        let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
-        ScratchWorkspaces::new(state).prepare(id.0, &today, title)?;
         let conversation = Conversation {
             id: id.0,
-            workspace: Workspace::Scratch,
+            workspace: Workspace::Local(self.adopt_project(place)?.root),
             prompt: title.to_owned(),
             reply: String::new(),
             follow_ups: Vec::new(),
@@ -771,6 +823,10 @@ impl Chat {
         options: Option<TurnOptions>,
     ) -> io::Result<Conversation> {
         let state = self.0.state.as_ref().ok_or_else(no_profile)?;
+        let project = match (project, self.0.servers.place()) {
+            (None, Some(place)) if options.is_none() => Some(self.adopt_project(place)?.root),
+            (project, _) => project,
+        };
         let workspace = match project {
             Some(root) => Workspace::Local(root),
             None => {
@@ -780,7 +836,11 @@ impl Chat {
             }
         };
         // Only a thread from the message box goes to the picked server.
-        let place = options.is_none().then(|| self.0.servers.place()).flatten();
+        let place = match &workspace {
+            Workspace::Local(root) => self.place_for(root).filter(|_| options.is_none()),
+            Workspace::Scratch => None,
+        };
+        let worktree = worktree.or_else(|| self.elsewhere(place, &workspace));
         let conversation = Conversation {
             id,
             workspace,

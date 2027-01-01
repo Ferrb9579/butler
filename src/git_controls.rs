@@ -15,6 +15,8 @@ use butler::{
         feature_branch_disabled, menu, menu_disabled_reason, quick,
     },
     git_actions::{ActionError, Outcome, PullRequest, Request, Runner, Visibility},
+    remote,
+    repository::Repository,
     workspace_branch::{GitActionFacts, WorkingTreeState},
 };
 use incular::{prelude::*, runtime::BuildContext};
@@ -123,12 +125,7 @@ pub fn status(facts: &GitActionFacts, open_request: bool) -> Option<Status> {
 }
 
 impl GitControls {
-    #[cfg(test)]
-    pub fn new(prepare: impl Fn(&Path) -> Result<Runner, ActionError> + 'static) -> Self {
-        Self::with(move |root| prepare(root).map(Repository::from))
-    }
-
-    fn with(prepare: impl Fn(&Path) -> Result<Repository, ActionError> + 'static) -> Self {
+    fn new(prepare: impl Fn(&Path) -> Result<Repository, ActionError> + 'static) -> Self {
         Self(Rc::new(Inner {
             prepare: Rc::new(prepare),
             notes: RefCell::default(),
@@ -145,7 +142,7 @@ impl GitControls {
     /// Butler's own programs and the first agent that can write short texts.
     pub fn for_chat(chat: &crate::agent_chat::Chat) -> Self {
         let chat = chat.clone();
-        Self::with(move |root| {
+        Self::new(move |root| {
             if remote::is_remote(root) {
                 return Ok(Repository::There {
                     root: root.to_owned(),

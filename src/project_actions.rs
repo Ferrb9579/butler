@@ -4,6 +4,7 @@
 use crate::{
     dev_servers,
     keybindings::{Rule, Shortcut, resolve_native},
+    project_file_views, remote,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path};
@@ -226,6 +227,10 @@ pub fn offered(project: &Path) -> Vec<ProjectAction> {
         scripts: Vec<ProjectAction>,
     }
     let read = || {
+        if remote::is_remote(project) {
+            let text = project_file_views::read_text(project, Path::new(FILE)).ok()?;
+            return serde_json::from_str::<ProjectFile>(&text.text).ok();
+        }
         let path = project.join(FILE);
         if !std::fs::metadata(&path).ok()?.is_file() {
             return None;

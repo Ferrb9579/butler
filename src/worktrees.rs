@@ -12,5 +12,9 @@ pub fn unused(
     let Some(path) = deleted.worktree.clone() else {
         return Ok(None);
     };
+    // A server's own checkout is not this thread's to delete.
+    if crate::remote::is_remote(&path) {
+        return Ok(None);
+    }
     Ok((!store.uses_worktree(&path)?).then_some(path))
 }

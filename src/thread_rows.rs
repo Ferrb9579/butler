@@ -647,12 +647,19 @@ impl Shown {
 
     fn copy_page(&self, id: Uuid, menu: &MenuController) -> Vec<(f32, Widget)> {
         let folder = (self.actions.folder)(id);
-        let branch = folder.as_deref().and_then(butler::workspace_branch::named);
+        let branch = folder
+            .as_deref()
+            // A server would keep the menu waiting.
+            .filter(|folder| !butler::remote::is_remote(folder))
+            .and_then(butler::workspace_branch::named);
         [
             (
                 "Copy path",
                 "folder",
-                folder.map(|folder| folder.display().to_string()),
+                folder.map(|folder| {
+                    let folder = butler::remote::real_folder(&folder);
+                    folder.display().to_string()
+                }),
             ),
             ("Copy branch", "git-branch", branch),
             ("Copy thread ID", "hash", Some(id.to_string())),

@@ -101,6 +101,7 @@ use butler::{
     places::Move,
     profile::Profile,
     projects::{LocalProject, LocalProjects},
+    remote,
     remote_projects::{self, RemoteProject},
     settings::{Choice, ColorScheme, DiffColors},
     threads::{Conversation, ThreadStore, Workspace},
@@ -114,6 +115,30 @@ use std::{
     rc::Rc,
 };
 use thread_commands::{Command, Step};
+
+/// The thread's terminals that go on at its server come back to their panels.
+fn adopt_terminals(
+    cx: &BuildContext,
+    chat: &agent_chat::Chat,
+    scope: &right_panel_layout::Scope,
+    panels: [&terminal_panel::Panel; 2],
+) {
+    let size = terminal_panel::INITIAL;
+    for (place, worker) in chat
+        .servers()
+        .more_terminals(&scope.root, scope.thread, size)
+    {
+        let Some(panel) = panels.into_iter().find(|panel| panel.place() == place) else {
+            continue;
+        };
+        let (panel, scope) = (panel.clone(), scope.clone());
+        cx.spawn_into(std::future::ready(()), move |_, _| {
+            if let Err(error) = panel.adopt(&scope, worker) {
+                eprintln!("Butler: could not show a server's terminal: {error}");
+            }
+        });
+    }
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     incular::run(application(profile_root(), local_home(), machine_label())?)?;
@@ -244,7 +269,10 @@ fn application_with_services(
     let posted_message_jump = Cell::new(None);
     let thread_find_input = TextEditingController::new();
     let thread_title_editor = thread_title::Editor::default();
-    let open_checkout = checkout::OpenCheckout::new(&selected_thread, &active_project);
+    let open_checkout = checkout::OpenCheckout::new(&selected_thread, &active_project, {
+        let chat = chat.clone();
+        move |project| chat.draft_checkout(project)
+    });
     let details_visibility = thread_details::Visibility::new(details_profile);
     let picker_error = Signal::new(
         saved_project
@@ -375,6 +403,25 @@ fn application_with_services(
         let saved = conversation_saved.clone();
         move |turn| saved(turn)
     });
+    chat.servers().on_picked({
+        let (chat, active) = (chat.clone(), active_project.clone());
+        let error = picker_error.clone();
+        move |place| {
+            // Without a project here, the server's own one is opened.
+            if active.get().is_none() {
+                match chat.adopt_project(place) {
+                    Ok(project) => {
+                        active.set(Some(project));
+                    }
+                    Err(problem) => {
+                        error.set(Some(format!("Could not open the project: {problem}")));
+                    }
+                }
+            }
+        }
+    });
+    // How new each server project's files on screen are.
+    let looked_at = RefCell::new(std::collections::HashMap::<PathBuf, u64>::new());
     let project_busy = Signal::new(false);
     let queued_project = Rc::new(RefCell::new(None::<ProjectWork>));
     // Where the computer's own folder chooser should open, once asked for.
@@ -561,6 +608,22 @@ fn application_with_services(
             )
         } else {
             let project = active_project.get();
+            chat.set_open_project(project.as_ref().map(|project| project.root.as_path()));
+            if let Some((thread, root)) = open_checkout.thread()
+                && remote::is_remote(&root)
+            {
+                let epoch = chat.servers().epoch(&root);
+                if looked_at.borrow_mut().insert(root.clone(), epoch) != Some(epoch) {
+                    let (files, root) = (files.clone(), root.clone());
+                    let branch = workspace_branch.clone();
+                    cx.spawn_into(std::future::ready(()), move |_, _| {
+                        files.look_again(&root);
+                        branch.look_again();
+                    });
+                }
+                let scope = right_panel_layout::Scope { root, thread };
+                adopt_terminals(cx, &chat, &scope, [&terminals, &drawer_terminals]);
+            }
             let commit_target =
                 open_checkout
                     .thread()
@@ -858,15 +921,10 @@ fn application_with_services(
                     let strip = {
                         git_controls.poll(cx);
                         worktree_choice.poll(cx);
-                        let root = project
-                            .as_ref()
-                            .filter(|project| {
-                                current.is_none() && project.root.join(".git").exists()
-                            })
-                            .map(|project| project.root.as_path());
                         let place = chat.place_line(current.as_ref().map(|turn| turn.id));
-                        // A server's agent works in the server's own checkout.
-                        let root = root.filter(|_| chat.servers().place().is_none());
+                        let root = checkout_root
+                            .as_deref()
+                            .filter(|root| current.is_none() && remote::is_repository(root));
                         let checkout = root
                             .and_then(|root| branch_menu.poll(cx, Some(root)))
                             .map(|branches| branches.strip(&worktree_choice));
@@ -931,7 +989,7 @@ fn application_with_services(
                             .map(|(turn, root)| {
                                 let (files, thread, root) = (files.clone(), turn.id, root.clone());
                                 chat_markdown_view::FileLinks {
-                                    root: root.clone(),
+                                    root: remote::real_folder(&root),
                                     folder: PathBuf::new(),
                                     open: Rc::new(move |path, line| {
                                         files.open_path(root.clone(), Some(thread), path, line);
@@ -995,8 +1053,7 @@ fn application_with_services(
                     .filter(|(_, path)| {
                         branch.is_some()
                             && checkout_root.as_deref() == Some(*path)
-                            && std::fs::symlink_metadata(path.join(".git"))
-                                .is_ok_and(|entry| entry.is_dir() || entry.is_file())
+                            && remote::is_repository(path)
                     })
                     .map(|(thread, path)| {
                         let path = path.to_owned();
@@ -1073,7 +1130,7 @@ fn application_with_services(
                 let initialize_git = local_thread
                     .filter(|(_, path)| {
                         details_open
-                            && std::fs::symlink_metadata(path.join(".git")).is_err()
+                            && !remote::is_repository(path)
                             && checkout_root.as_deref() == Some(*path)
                     })
                     .map(|(_, path)| {
@@ -1117,8 +1174,12 @@ fn application_with_services(
                         .map(
                             |((thread, path), presentation)| thread_details::LocalDetails {
                                 thread,
-                                machine: device.clone(),
-                                path: path.to_owned(),
+                                machine: chat
+                                    .servers()
+                                    .name_of(path)
+                                    .unwrap_or_else(|| device.clone()),
+                                path: remote::real_folder(path),
+                                on_server: remote::is_remote(path),
                                 presentation,
                                 inline_open: details_visibility.open(presentation),
                                 popover_open: details_visibility.popover_open(presentation),
@@ -1146,10 +1207,7 @@ fn application_with_services(
                     let open_checkout = open_checkout.clone();
                     let visibility = details_visibility.clone();
                     let action: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                        if !open_checkout.shows(thread, &root)
-                            || !std::fs::symlink_metadata(root.join(".git"))
-                                .is_ok_and(|entry| entry.is_dir() || entry.is_file())
-                        {
+                        if !open_checkout.shows(thread, &root) || !remote::is_repository(&root) {
                             return false;
                         }
                         if let Some(presentation) = presentation
@@ -1398,8 +1456,7 @@ fn application_with_services(
                         }
                     });
                     let diff_panel = diff_panel.clone();
-                    let git_available = std::fs::symlink_metadata(scope.root.join(".git"))
-                        .is_ok_and(|entry| entry.is_dir() || entry.is_file());
+                    let git_available = remote::is_repository(&scope.root);
                     let open_diff: Rc<dyn Fn()> = Rc::new(move || {
                         if current() {
                             diff_panel.open(scope.thread, scope.root.clone());

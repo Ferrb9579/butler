@@ -455,7 +455,7 @@ impl ThreadStore {
             let tree = self
                 .load_active(thread.summary.id)?
                 .and_then(|turn| turn.worktree)
-                .filter(|tree| tree.is_dir());
+                .filter(|tree| tree.is_dir() && !crate::remote::is_remote(tree));
             if tree.is_some() {
                 return Ok(tree);
             }

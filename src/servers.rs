@@ -1,5 +1,9 @@
 //! Servers that run agents for this app: the saved ones, their connections,
 //! where a new thread should run, and Settings > Environments.
+//!
+//! Each project of a server also has an empty folder here, which stands for
+//! it: the panels treat that like any other project's folder, and
+//! `butler::remote` asks the server.
 
 use crate::{
     agent_chat::Chat,
@@ -9,11 +13,17 @@ use crate::{
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::{agent::session, profile::Provider};
+use butler::{
+    RealPath,
+    agent::session,
+    profile::Provider,
+    remote::{self, Fault, Host, TerminalPlace},
+    terminal_worker::{PtySize, TerminalWorker},
+};
 use butler_protocol::{
-    Address, Answered, Device, DeviceId, Overview, Project, ProjectId, Request, Sequence, ServerId,
-    ThreadId, ThreadSummary, Welcome,
-    client::{self, Connection, News, Status},
+    Address, Answered, Call, Device, DeviceId, Overview, Project, ProjectId, Request, Sequence,
+    ServerId, TerminalId, ThreadId, ThreadSummary, Welcome,
+    client::{self, Connection, News, RemoteProject, Status},
 };
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
 use serde::{Deserialize, Serialize};
@@ -24,10 +34,15 @@ use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+    thread,
     time::Duration,
 };
+use uuid::Uuid;
 
 const FILE: &str = "servers.json";
+/// Holds the folders that stand for the servers' projects.
+const FOLDERS: &str = "servers";
 /// Steps arrive far faster than frames; one repaint covers a batch.
 const BATCH: Duration = Duration::from_millis(40);
 
@@ -36,6 +51,55 @@ const BATCH: Duration = Duration::from_millis(40);
 pub struct Place {
     pub server: ServerId,
     pub project: ProjectId,
+}
+
+/// The terminals that this app shows already.
+type ShownTerminals = Arc<Mutex<HashSet<TerminalId>>>;
+
+/// A server's project, behind its folder here.
+#[derive(Debug)]
+struct Mounted {
+    remote: RemoteProject,
+    /// None until the server has said so.
+    about: Option<Project>,
+    terminals: ShownTerminals,
+    window: thread::ThreadId,
+}
+
+impl Host for Mounted {
+    fn ask(&self, call: Call, progress: &dyn Fn(&str)) -> Result<serde_json::Value, Fault> {
+        if thread::current().id() == self.window {
+            debug_assert!(false, "the window would wait for {}", call.name());
+            return Err(Fault::other("The window cannot wait for a server."));
+        }
+        self.remote.ask(call, progress)
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(&self.about.as_ref()?.folder))
+    }
+
+    fn repository(&self) -> bool {
+        self.about.as_ref().is_some_and(|about| about.repository)
+    }
+
+    fn open_terminal(
+        &self,
+        thread: Uuid,
+        place: TerminalPlace,
+        size: PtySize,
+    ) -> io::Result<TerminalWorker> {
+        let id = TerminalId::new();
+        let worker = self
+            .remote
+            .open_terminal(id, ThreadId(thread), place, size.into())?;
+        let mut shown = self
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        shown.insert(id);
+        Ok(worker)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -67,6 +131,8 @@ struct Known {
     followed: HashMap<ThreadId, Sequence>,
     devices: Vec<Device>,
     problem: Option<String>,
+    /// Goes up when its projects may have changed without this app.
+    epoch: u64,
 }
 
 type Paired = (Address, Result<Welcome, String>);
@@ -74,6 +140,7 @@ type Heard = (ServerId, News);
 
 struct Inner {
     folder: Option<PathBuf>,
+    terminals: ShownTerminals,
     all: RefCell<Vec<Known>>,
     changed: Signal<u64>,
     place: Signal<Option<Place>>,
@@ -91,6 +158,7 @@ struct Inner {
     address: TextEditingController,
     code: TextEditingController,
     menu: MenuController,
+    picked: RefCell<Option<Rc<dyn Fn(Place)>>>,
 }
 
 #[derive(Clone)]
@@ -106,7 +174,8 @@ impl Servers {
             Err(problem) => (Vec::new(), Some(problem.to_string())),
         };
         let servers = Self(Rc::new(Inner {
-            folder,
+            folder: folder.map(|folder| folder.real_path().unwrap_or(folder)),
+            terminals: Arc::default(),
             all: RefCell::default(),
             changed: Signal::new(0),
             place: Signal::new(None),
@@ -120,11 +189,180 @@ impl Servers {
             address: TextEditingController::new(),
             code: TextEditingController::new(),
             menu: MenuController::new(),
+            picked: RefCell::default(),
         }));
+        if let Some(home) = servers.home() {
+            remote::declare(&home);
+        }
         for saved in saved {
             servers.keep(saved);
         }
         servers
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        Some(self.0.folder.as_ref()?.join(FOLDERS))
+    }
+
+    /// The folder that stands for a server's project, made when it is first
+    /// needed. It keeps its name when the project gets another.
+    fn folder(&self, place: Place, name: &str) -> io::Result<PathBuf> {
+        let home = self.home().ok_or(io::ErrorKind::NotFound)?;
+        let outer = home
+            .join(place.server.to_string())
+            .join(place.project.to_string());
+        if let Ok(entries) = fs::read_dir(&outer) {
+            for entry in entries {
+                let path = entry?.path();
+                if path.is_dir() {
+                    return Ok(path);
+                }
+            }
+        }
+        let plain: String = name
+            .chars()
+            .map(|letter| match letter {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+                letter if letter.is_control() => '-',
+                letter => letter,
+            })
+            .take(80)
+            .collect();
+        let plain = plain.trim_matches(['.', ' ']);
+        let folder = outer.join(if plain.is_empty() { "project" } else { plain });
+        fs::create_dir_all(&folder)?;
+        Ok(folder)
+    }
+
+    /// Lets the panels ask the server about its projects.
+    fn mount(&self, known: &Known) {
+        let (Some(connection), Some(home)) = (&known.connection, self.home()) else {
+            return;
+        };
+        let server = known.saved.id;
+        let mounted = |project: ProjectId, about: Option<Project>| {
+            Arc::new(Mounted {
+                remote: connection.project(project),
+                about,
+                terminals: self.0.terminals.clone(),
+                window: thread::current().id(),
+            })
+        };
+        // Those that were there when this app was last open.
+        let earlier = fs::read_dir(home.join(server.to_string()));
+        for entry in earlier.into_iter().flatten().flatten() {
+            let id = entry.file_name().to_str().and_then(|id| id.parse().ok());
+            let Some(project) = id.map(ProjectId) else {
+                continue;
+            };
+            let about = known.overview.projects.iter().find(|it| it.id == project);
+            if about.is_none()
+                && let Ok(folder) = self.folder(Place { server, project }, "")
+            {
+                remote::mount(&folder, mounted(project, None));
+            }
+        }
+        for about in &known.overview.projects {
+            let place = Place {
+                server,
+                project: about.id,
+            };
+            match self.folder(place, &about.name) {
+                Ok(folder) => remote::mount(&folder, mounted(about.id, Some(about.clone()))),
+                Err(problem) => {
+                    self.0.problem.set(Some(format!(
+                        "Could not make a folder for {}: {problem}",
+                        about.name
+                    )));
+                }
+            }
+        }
+    }
+
+    /// The folder here that stands for this project.
+    pub fn root(&self, place: Place) -> Option<PathBuf> {
+        self.0.changed.get();
+        let name = self.with(place.server, |known| {
+            let mut projects = known.overview.projects.iter();
+            projects
+                .find(|project| project.id == place.project)
+                .map_or(String::new(), |project| project.name.clone())
+        });
+        self.folder(place, &name.unwrap_or_default()).ok()
+    }
+
+    /// The server that a folder stands for a project of.
+    pub fn name_of(&self, root: &Path) -> Option<String> {
+        let place = self.place_of(root)?;
+        self.with(place.server, |known| known.saved.name.clone())
+    }
+
+    /// What a server's project is called in the sidebar.
+    pub fn title(&self, place: Place) -> String {
+        self.with(place.server, |known| {
+            let mut projects = known.overview.projects.iter();
+            let project = projects.find(|project| project.id == place.project);
+            let name = project.map_or("Project", |project| &project.name);
+            format!("{name} · {}", known.saved.name)
+        })
+        .unwrap_or_else(|| "Project on a server".into())
+    }
+
+    /// The server's project that a folder stands for.
+    pub fn place_of(&self, root: &Path) -> Option<Place> {
+        let inside = root.strip_prefix(self.home()?).ok()?;
+        let mut parts = inside.iter().map(|part| part.to_str()?.parse().ok());
+        Some(Place {
+            server: ServerId(parts.next()??),
+            project: ProjectId(parts.next()??),
+        })
+    }
+
+    /// Changes when the panels should read a server's project again: after
+    /// its connection came back, and when an agent there has finished.
+    pub fn epoch(&self, root: &Path) -> u64 {
+        self.0.changed.get();
+        self.place_of(root)
+            .and_then(|place| self.with(place.server, |known| known.epoch))
+            .unwrap_or_default()
+    }
+
+    /// The thread's terminals on the server that this app does not show yet:
+    /// opened before it was closed, or by another device.
+    pub fn more_terminals(
+        &self,
+        root: &Path,
+        thread: Uuid,
+        size: PtySize,
+    ) -> Vec<(TerminalPlace, TerminalWorker)> {
+        self.0.changed.get();
+        let Some(place) = self.place_of(root) else {
+            return Vec::new();
+        };
+        let mut shown = self
+            .0
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.with(place.server, |known| {
+            let (Some(connection), Status::Connected) = (&known.connection, &known.status) else {
+                return Vec::new();
+            };
+            let remote = connection.project(place.project);
+            known
+                .overview
+                .terminals
+                .iter()
+                .filter(|it| it.thread.0 == thread && it.project == place.project)
+                .filter_map(|it| {
+                    if !shown.insert(it.id) {
+                        return None;
+                    }
+                    Some((it.place, remote.show_terminal(it.id, size.into()).ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn keep(&self, saved: Saved) {
@@ -151,19 +389,24 @@ impl Servers {
             followed: HashMap::new(),
             devices: Vec::new(),
             problem: None,
+            epoch: 0,
         };
         let mut all = self.0.all.borrow_mut();
         if let Some(at) = all
             .iter()
             .position(|other| other.saved.id == known.saved.id)
         {
-            known.followed = all.remove(at).followed;
+            let old = all.remove(at);
+            known.epoch = old.epoch + 1;
+            known.overview = old.overview;
+            known.followed = old.followed;
             if let Some(connection) = &known.connection {
                 for (&thread, &after) in &known.followed {
                     connection.request(Request::Follow { thread, after });
                 }
             }
         }
+        self.mount(&known);
         all.push(known);
     }
 
@@ -239,6 +482,7 @@ impl Servers {
         match news {
             News::Status(status) => {
                 known.status = status.clone();
+                known.epoch += u64::from(*status == Status::Connected);
                 if *status == Status::Connected
                     && let Some(connection) = &known.connection
                 {
@@ -246,7 +490,15 @@ impl Servers {
                 }
             }
             News::Overview(overview) => {
+                let working =
+                    |overview: &Overview| overview.threads.iter().filter(|it| it.running).count();
+                known.epoch += u64::from(working(overview) < working(&known.overview));
+                let about_projects = known.overview.projects != overview.projects;
                 known.overview = overview.clone();
+                if about_projects {
+                    known.epoch += 1;
+                    self.mount(known);
+                }
                 let picked = self.0.place.get();
                 if picked.is_some_and(|place| {
                     place.server == server
@@ -312,6 +564,10 @@ impl Servers {
     /// Where the next thread runs; none is this computer.
     pub fn place(&self) -> Option<Place> {
         self.0.place.get()
+    }
+
+    pub fn on_picked(&self, picked: impl Fn(Place) + 'static) {
+        *self.0.picked.borrow_mut() = Some(Rc::new(picked));
     }
 
     pub fn set_known(&self, thread: ThreadId, here: bool) {
@@ -382,6 +638,9 @@ impl Servers {
                 connection.request(Request::Revoke { device });
             }
         });
+        if let Some(home) = self.home() {
+            remote::unmount_below(&home.join(server.to_string()));
+        }
         // Dropped last, so the request above still goes out.
         self.0
             .all
@@ -419,15 +678,10 @@ impl Servers {
                     Row::new([
                         icon("server", 12.0, muted_color()),
                         say(&name, 12.0, FontWeight::W500, muted_color()),
-                        Expanded::new(say(
-                            &format!("{status} · files and terminals here are this computer's"),
-                            12.0,
-                            FontWeight::W400,
-                            muted_color(),
-                        ))
-                        .into(),
+                        say(&status, 12.0, FontWeight::W400, muted_color()),
                     ])
                     .spacing(6.0)
+                    .main_axis_size(MainAxisSize::Min)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
                 )
                 .into(),
@@ -503,6 +757,10 @@ impl Servers {
                 .on_click(move || {
                     servers.0.menu.close();
                     servers.0.place.set(choice);
+                    let picked = servers.0.picked.borrow().clone();
+                    if let Some((picked, place)) = picked.zip(choice) {
+                        picked(place);
+                    }
                 })
                 .into()
             });

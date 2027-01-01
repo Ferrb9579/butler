@@ -4,6 +4,7 @@ use crate::{
 };
 use butler::RealPath;
 use butler::{
+    remote::{self, Reach, TerminalPlace},
     terminal_grid::TerminalGrid,
     terminal_surface::{
         CloseMember, MAX_TERMINALS_PER_GROUP, SplitDirection, TerminalSurface, next_terminal_id,
@@ -30,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const INITIAL: PtySize = PtySize {
+pub const INITIAL: PtySize = PtySize {
     rows: 24,
     cols: 80,
     pixel_width: 0,
@@ -120,6 +121,7 @@ pub(crate) struct Panel {
     drawer_heights: Signal<BTreeMap<uuid::Uuid, f32>>,
     drawer_profile: Option<butler::profile::Profile>,
     drawer_drag: Signal<Option<DrawerDrag>>,
+    place: TerminalPlace,
 }
 
 impl Default for Panel {
@@ -136,6 +138,7 @@ impl Default for Panel {
             drawer_heights: Signal::new(BTreeMap::new()),
             drawer_profile: None,
             drawer_drag: Signal::new(None),
+            place: TerminalPlace::Panel,
         }
     }
 }
@@ -689,8 +692,33 @@ impl Panel {
         slot: usize,
         environment: &[(&'static str, std::ffi::OsString)],
     ) -> std::io::Result<Rc<Session>> {
-        let id = self.next_member_id(&scope);
-        let session = Self::spawn(&scope, environment)?;
+        let session = self.spawn(&scope, environment)?;
+        self.add(&scope, slot, session.clone())?;
+        self.activate(&scope);
+        self.refresh();
+        Ok(session)
+    }
+
+    /// Shows a server's terminal that was open before. What the person looks
+    /// at stays as it is.
+    pub fn adopt(&self, scope: &Scope, worker: TerminalWorker) -> std::io::Result<()> {
+        let selected = self.sessions.borrow().get(scope).map(|it| it.selected);
+        self.add(scope, 0, Self::session(worker)?)?;
+        if let Some(selected) = selected
+            && let Some(workspace) = self.sessions.borrow_mut().get_mut(scope)
+        {
+            workspace.selected = selected;
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    pub fn place(&self) -> TerminalPlace {
+        self.place
+    }
+
+    fn add(&self, scope: &Scope, slot: usize, session: Rc<Session>) -> std::io::Result<()> {
+        let id = self.next_member_id(scope);
         let key = self
             .sequence
             .get()
@@ -701,7 +729,7 @@ impl Panel {
             key,
             slot: Cell::new(slot),
             tabs: RefCell::new(TerminalSurface::new(id.clone())),
-            sessions: RefCell::new(BTreeMap::from([(id, session.clone())])),
+            sessions: RefCell::new(BTreeMap::from([(id, session)])),
         });
         {
             let mut workspaces = self.sessions.borrow_mut();
@@ -709,9 +737,7 @@ impl Panel {
             workspace.groups.push(group);
             workspace.selected = key;
         }
-        self.activate(&scope);
-        self.refresh();
-        Ok(session)
+        Ok(())
     }
 
     fn next_member_id(&self, scope: &Scope) -> String {
@@ -761,9 +787,14 @@ impl Panel {
     }
 
     fn spawn(
+        &self,
         scope: &Scope,
         environment: &[(&'static str, std::ffi::OsString)],
     ) -> std::io::Result<Rc<Session>> {
+        if let Reach::There(host) = remote::reach(&scope.root) {
+            // The server sets its own environment.
+            return Self::session(host.open_terminal(scope.thread, self.place, INITIAL)?);
+        }
         let root = scope.root.real_path()?;
         if root != scope.root || !root.is_dir() {
             return Err(std::io::Error::new(
@@ -841,7 +872,10 @@ impl Panel {
         for (name, value) in environment {
             command.env(name, value);
         }
-        let worker = TerminalWorker::start(command, INITIAL)?;
+        Self::session(TerminalWorker::start(command, INITIAL)?)
+    }
+
+    fn session(worker: TerminalWorker) -> std::io::Result<Rc<Session>> {
         thread_local! {
             static NEXT: Cell<u64> = const { Cell::new(0) };
         }
@@ -885,7 +919,7 @@ impl Panel {
             return;
         }
         let id = self.next_member_id(scope);
-        let Ok(new) = Self::spawn(scope, &[]) else {
+        let Ok(new) = self.spawn(scope, &[]) else {
             return;
         };
         if !group.tabs.borrow_mut().split(id.clone(), direction) {
@@ -1459,6 +1493,7 @@ impl Panel {
             .unwrap_or_default();
         self.drawer_heights.set(heights);
         self.drawer_profile = profile;
+        self.place = TerminalPlace::Drawer;
         self
     }
 

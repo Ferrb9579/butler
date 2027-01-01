@@ -3,8 +3,8 @@
 
 use butler_agent::program::Programs;
 use butler_protocol::{
-    Address, FaultKind, NewTerminal, Overview, ProjectId, Request, TerminalId, TerminalPlace,
-    TerminalSize, ThreadId,
+    Address, FaultKind, Overview, ProjectId, Request, TerminalId, TerminalPlace, TerminalSize,
+    ThreadId,
     client::{Connection, News, Status, pair},
 };
 use butler_server::{Hub, Store, router, store::now};
@@ -133,13 +133,10 @@ impl App {
 
     fn terminal(&self) -> (TerminalId, Screen) {
         let terminal = TerminalId::new();
-        let worker = self.connection.open_terminal(NewTerminal {
-            terminal,
-            project: self.project,
-            thread: ThreadId::new(),
-            place: TerminalPlace::Panel,
-            size: SIZE,
-        });
+        let project = self.connection.project(self.project);
+        let worker = project
+            .open_terminal(terminal, ThreadId::new(), TerminalPlace::Panel, SIZE)
+            .unwrap();
         (terminal, Screen::new(worker))
     }
 }
@@ -367,7 +364,13 @@ fn a_terminal_goes_on_without_its_app() {
     let other = server.app("App");
     let open = other.overview(|overview| !overview.terminals.is_empty());
     assert_eq!(open.terminals[0].id, id);
-    let mut again = Screen::new(other.connection.show_terminal(id, SIZE));
+    let mut again = Screen::new(
+        other
+            .connection
+            .project(other.project)
+            .show_terminal(id, SIZE)
+            .unwrap(),
+    );
     again.shows("sum 42 in shop");
     again.shows("later");
     again.type_in("exit 3\r");

@@ -11,7 +11,11 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
 };
 
-use crate::calls::Call;
+use crate::{
+    calls::Call,
+    terminal_worker::{PtySize, TerminalWorker},
+};
+use uuid::Uuid;
 
 /// Why a server could not do what it was asked.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, thiserror::Error)]
@@ -94,6 +98,40 @@ pub struct Work<'a> {
 pub trait Host: fmt::Debug + Send + Sync {
     /// Waits for the answer, so never on the window's thread.
     fn ask(&self, call: Call, progress: &dyn Fn(&str)) -> Result<serde_json::Value, Fault>;
+
+    /// Where the project is on the server, as far as is known.
+    fn folder(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether it is a Git repository, as far as is known.
+    fn repository(&self) -> bool {
+        false
+    }
+
+    fn open_terminal(
+        &self,
+        _thread: Uuid,
+        _place: TerminalPlace,
+        _size: PtySize,
+    ) -> io::Result<TerminalWorker> {
+        Err(gone().into())
+    }
+}
+
+/// Where an app shows a terminal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalPlace {
+    Drawer,
+    Panel,
+}
+
+fn gone() -> Fault {
+    Fault::new(
+        FaultKind::Unreachable,
+        "This computer is not connected to that server any more.",
+    )
 }
 
 /// Who answers for a folder.
@@ -128,10 +166,10 @@ pub fn mount(root: &Path, host: Arc<dyn Host>) {
     hosts.insert(root.to_owned(), host);
 }
 
-pub fn unmount(root: &Path) {
+pub fn unmount_below(home: &Path) {
     let mut registry = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
     if let Some(registry) = registry.as_mut() {
-        registry.hosts.remove(root);
+        registry.hosts.retain(|root, _| !root.starts_with(home));
     }
 }
 
@@ -149,10 +187,7 @@ struct Gone;
 
 impl Host for Gone {
     fn ask(&self, _: Call, _: &dyn Fn(&str)) -> Result<serde_json::Value, Fault> {
-        Err(Fault::new(
-            FaultKind::Unreachable,
-            "This computer is not connected to that server any more.",
-        ))
+        Err(gone())
     }
 }
 
@@ -168,6 +203,23 @@ pub fn reach(root: &Path) -> Reach {
         return Reach::There(Arc::new(Gone));
     }
     Reach::Here
+}
+
+/// Whether Git keeps this folder's history. Never waits for a server.
+pub fn is_repository(root: &Path) -> bool {
+    match reach(root) {
+        Reach::There(host) => host.repository(),
+        Reach::Here => std::fs::symlink_metadata(root.join(".git"))
+            .is_ok_and(|entry| entry.is_dir() || entry.is_file()),
+    }
+}
+
+/// Where a folder really is, to show and to copy.
+pub fn real_folder(root: &Path) -> PathBuf {
+    match reach(root) {
+        Reach::There(host) => host.folder().unwrap_or_else(|| root.to_owned()),
+        Reach::Here => root.to_owned(),
+    }
 }
 
 pub fn ask_host<A: Ask>(

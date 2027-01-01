@@ -19,7 +19,7 @@ pub use butler_agent::{
 
 pub use butler_workspace::{
     calls::{Bytes, Call},
-    remote::FaultKind,
+    remote::{FaultKind, TerminalPlace},
 };
 
 use serde::{Deserialize, Serialize};
@@ -151,14 +151,6 @@ pub struct NewTurn {
 pub struct TerminalSize {
     pub rows: u16,
     pub cols: u16,
-}
-
-/// Where the app that opened a terminal showed it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TerminalPlace {
-    Drawer,
-    Panel,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -497,7 +489,7 @@ mod tests {
         assert!(!format!("{hello:?}").contains("secret"));
         assert_eq!(
             serde_json::to_string(&hello).unwrap(),
-            r#"{"type":"hello","version":1,"access":{"type":"token","token":"secret"}}"#
+            r#"{"type":"hello","version":2,"access":{"type":"token","token":"secret"}}"#
         );
     }
 }

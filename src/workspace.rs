@@ -890,7 +890,9 @@ fn transcript(
 ) -> Widget {
     let mut messages = Vec::new();
     let last = turn.follow_ups.len();
-    let root = turn.checkout();
+    // An agent on a server writes the server's own paths.
+    let root = turn.checkout().map(butler::remote::real_folder);
+    let root = root.as_deref();
     let pairs = std::iter::once((&turn.prompt, &turn.reply)).chain(
         turn.follow_ups
             .iter()

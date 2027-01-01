@@ -400,7 +400,7 @@ impl Explorer {
         self.bump();
     }
 
-    fn refresh(&self) {
+    pub fn refresh(&self) {
         self.stop_bulk();
         self.load(None);
         // Only refresh directories the user actually opened.

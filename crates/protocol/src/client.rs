@@ -5,7 +5,7 @@
 use crate::{
     Access, Address, Answered, Bytes, Call, ClientMessage, FaultKind, MESSAGE_LIMIT, NewTerminal,
     Overview, ProjectId, Refusal, Request, Sequence, ServerMessage, Step, TerminalId, TerminalNews,
-    TerminalSize, ThreadId, VERSION, Welcome,
+    TerminalPlace, TerminalSize, ThreadId, VERSION, Welcome,
 };
 use butler_workspace::{
     remote::{Fault, Host},
@@ -207,26 +207,9 @@ impl Connection {
     pub fn project(&self, project: ProjectId) -> RemoteProject {
         RemoteProject {
             wishes: self.wishes.downgrade(),
+            connected: self.connected.clone(),
             project,
         }
-    }
-
-    pub fn open_terminal(&self, new: NewTerminal) -> TerminalWorker {
-        let (terminal, size) = (new.terminal, new.size);
-        self.request(Request::OpenTerminal(new));
-        self.show_terminal(terminal, size)
-    }
-
-    /// One that is already open, with what the server still has of it.
-    pub fn show_terminal(&self, terminal: TerminalId, size: TerminalSize) -> TerminalWorker {
-        let line = RemoteLine {
-            wishes: self.wishes.downgrade(),
-            connected: self.connected.clone(),
-            terminal,
-        };
-        let (worker, feed) = TerminalWorker::elsewhere(size.into(), Box::new(line));
-        let _ = self.wishes.send(Wish::Show { terminal, feed });
-        worker
     }
 }
 
@@ -250,8 +233,10 @@ impl From<PtySize> for TerminalSize {
     }
 }
 
+#[derive(Clone)]
 pub struct RemoteProject {
     wishes: mpsc::WeakUnboundedSender<Wish>,
+    connected: Arc<AtomicBool>,
     project: ProjectId,
 }
 
@@ -265,26 +250,68 @@ fn unreachable(message: impl Into<String>) -> Fault {
     Fault::new(FaultKind::Unreachable, message)
 }
 
-impl Host for RemoteProject {
-    fn ask(&self, call: Call, progress: &dyn Fn(&str)) -> Result<serde_json::Value, Fault> {
+impl RemoteProject {
+    fn wish(&self, wish: Wish) -> Result<(), Fault> {
+        self.wishes
+            .upgrade()
+            .and_then(|wishes| wishes.send(wish).ok())
+            .ok_or_else(|| unreachable("This computer is not connected to that server any more."))
+    }
+
+    /// Waits for the answer.
+    pub fn ask(&self, call: Call, progress: &dyn Fn(&str)) -> Result<serde_json::Value, Fault> {
         let (reply, answers) = async_channel::unbounded();
-        let wish = Wish::Work {
+        self.wish(Wish::Work {
             project: self.project,
             call,
             reply,
-        };
-        let gone = || unreachable("This computer is not connected to that server any more.");
-        let wishes = self.wishes.upgrade().ok_or_else(gone)?;
-        wishes.send(wish).map_err(|_| gone())?;
-        // Waiting must not keep the connection alive.
-        drop(wishes);
+        })?;
         loop {
             match answers.recv_blocking() {
                 Ok(Reply::Progress(line)) => progress(&line),
                 Ok(Reply::Done(result)) => return result,
-                Err(_) => return Err(gone()),
+                Err(_) => return Err(unreachable("The connection to the server has ended.")),
             }
         }
+    }
+
+    pub fn open_terminal(
+        &self,
+        terminal: TerminalId,
+        thread: ThreadId,
+        place: TerminalPlace,
+        size: TerminalSize,
+    ) -> Result<TerminalWorker, Fault> {
+        self.wish(Wish::Request(Request::OpenTerminal(NewTerminal {
+            terminal,
+            project: self.project,
+            thread,
+            place,
+            size,
+        })))?;
+        self.show_terminal(terminal, size)
+    }
+
+    /// One that is already open, with what the server still has of it.
+    pub fn show_terminal(
+        &self,
+        terminal: TerminalId,
+        size: TerminalSize,
+    ) -> Result<TerminalWorker, Fault> {
+        let line = RemoteLine {
+            wishes: self.wishes.clone(),
+            connected: self.connected.clone(),
+            terminal,
+        };
+        let (worker, feed) = TerminalWorker::elsewhere(size.into(), Box::new(line));
+        self.wish(Wish::Show { terminal, feed })?;
+        Ok(worker)
+    }
+}
+
+impl Host for RemoteProject {
+    fn ask(&self, call: Call, progress: &dyn Fn(&str)) -> Result<serde_json::Value, Fault> {
+        Self::ask(self, call, progress)
     }
 }
 

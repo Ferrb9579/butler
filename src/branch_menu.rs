@@ -11,7 +11,10 @@ use crate::{
     ui::{Button, ButtonStyle, ButtonVariant},
     worktree_choice::WorktreeChoice,
 };
-use butler::branches::{Branch, typed_name};
+use butler::{
+    branches::{Branch, typed_name},
+    remote,
+};
 use incular::{prelude::*, runtime::BuildContext, widgets::MenuController};
 use std::{
     path::{Path, PathBuf},
@@ -125,7 +128,12 @@ impl Branches {
         } else {
             self.menu(anchor)
         };
-        let place = place.picker(&self.root);
+        // A server's agent works in the server's own checkout.
+        let place = if remote::is_remote(&self.root) {
+            SizedBox::new().into()
+        } else {
+            place.picker(&self.root)
+        };
         let mut lines = vec![Widget::from(
             Container::new()
                 .padding(EdgeInsets::symmetric(0.0, 0.0))

@@ -121,7 +121,13 @@ impl AgentWindow {
 
     fn conversation(&self) -> Conversation {
         let store = ThreadStore::new(&self.state);
-        let rows = store.history(&Workspace::Scratch).unwrap();
+        let projects = LocalProjects::new(&self.state).list().unwrap();
+        let mut places = vec![Workspace::Scratch];
+        places.extend(projects.into_iter().map(|it| Workspace::Local(it.root)));
+        let rows: Vec<_> = places
+            .iter()
+            .flat_map(|place| store.history(place).unwrap())
+            .collect();
         assert_eq!(rows.len(), 1);
         store.load_active(rows[0].id).unwrap().unwrap()
     }
@@ -1843,7 +1849,6 @@ done
         thread::sleep(Duration::from_millis(20));
     }
     window.reopen();
-    window.act(|sim| sim.click("Start without a project").unwrap());
     window.wait_for("Open thread: Set up the shop");
     window.act(|sim| sim.click("Open thread: Set up the shop").unwrap());
     window.wait_for("The shop is ready.");
@@ -1944,4 +1949,56 @@ done
         labels.iter().any(|label| label.starts_with("No access"))
     });
     assert_eq!(server.store().devices().unwrap().len(), 1);
+}
+
+/// Files, changes, Git and the terminal of a server's project, in an app that
+/// has nothing of it on its own computer.
+#[cfg(unix)]
+#[test]
+fn a_servers_project_is_worked_on_in_the_panels() {
+    let mut window = AgentWindow::new(butler::profile::Provider::Claude, "exit 1");
+    let mut server = TestServer::new(
+        &window._folder.0,
+        r##"read open
+while read turn; do
+echo '{"type":"system","subtype":"init","session_id":"native-1"}'
+printf 'Opens at nine.\n' > hours.txt
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Wrote `hours.txt`."}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+done
+"##,
+    );
+    let shop = server.folder.join("shop");
+    let git = |arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.com"])
+            .args(arguments)
+            .current_dir(&shop)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    fs::write(shop.join("README.md"), "# The shop\n").unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Fixture"]);
+    git(&["config", "user.email", "f@example.com"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "First"]);
+    server.stop();
+    server.start();
+    pair_in_settings(&mut window, &server);
+    window.act(|sim| sim.press(Code::Escape).unwrap());
+    window.act(|sim| sim.click("Start without a project").unwrap());
+    window.wait_for("Runs on: This computer");
+    window.act(|sim| sim.click("Runs on: This computer").unwrap());
+    window.wait_for("Home server · shop");
+    window.act(|sim| sim.click("Home server · shop").unwrap());
+    window.wait_for("Submit message");
+    window.send("Message New thread", "When does it open?");
+    window.wait("the answer", |labels| {
+        labels.iter().any(|label| label.contains("hours.txt"))
+    });
+    println!("{:#?}", window.labels());
+    panic!();
 }

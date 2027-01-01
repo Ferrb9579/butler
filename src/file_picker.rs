@@ -6,7 +6,10 @@ use crate::{
     settings_icons::{file_preview_tab_icon, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::project_file_views::{self, ContentOptions, ContentResults, Index};
+use butler::{
+    project_file_views::{self, ContentOptions, ContentResults, Index},
+    remote,
+};
 use incular::{
     prelude::*,
     widgets::{BackdropFilter, MenuController, RawMenuAnchor, internal::ActionSurface},
@@ -550,6 +553,35 @@ impl Files {
             .clone()
     }
 
+    /// Reads what a server's project has now. Files that were being changed
+    /// stay as they are.
+    pub fn look_again(&self, root: &Path) {
+        let explorer = self.explorers.borrow().get(root).cloned();
+        if let Some(explorer) = explorer {
+            explorer.refresh();
+        }
+        let mut tabs = self.opened.get();
+        for tab in &mut tabs {
+            if &tab.key.root == root && matches!(tab.body, Loading::Failed(_)) {
+                self.pending_file.borrow_mut().push(PendingFile {
+                    id: tab.id,
+                    key: tab.key.clone(),
+                    line: tab.line,
+                });
+                *tab = Rc::new(OpenedFile {
+                    key: tab.key.clone(),
+                    id: tab.id,
+                    line: tab.line,
+                    from_markdown_link: tab.from_markdown_link,
+                    body: Loading::Pending,
+                });
+            }
+        }
+        self.opened.set(tabs);
+        let revision = self.workspace_revision_signal(root);
+        revision.set(revision.get().wrapping_add(1));
+    }
+
     pub fn workspace_revision(&self, root: &Path) -> u64 {
         self.workspace_revision_signal(root).get()
     }
@@ -874,23 +906,13 @@ impl Files {
             let index = index.as_ref().clone();
             cx.spawn_blocking(
                 move || {
-                    let pattern = request
-                        .options
-                        .compile(&request.query)
-                        .map_err(|error| {
-                            if error.starts_with("Invalid search pattern:") {
-                                "Invalid regular expression.".to_owned()
-                            } else {
-                                error
-                            }
-                        })?
-                        .ok_or_else(|| "Enter a search query.".to_owned())?;
-                    Ok::<_, String>(project_file_views::search_contents(
+                    project_file_views::search_text(
                         &request.root,
                         &index,
-                        &pattern,
+                        &request.query,
+                        request.options,
                         &reader_cancel,
-                    ))
+                    )
                 },
                 move |result, _| {
                     let mut scan = state.scan.borrow_mut();
@@ -998,33 +1020,23 @@ impl Files {
         let mut choices = Vec::new();
         let mut file_index = 0;
         let mut diff = None;
+        // A server is not asked here. What is gone says so when it is read.
+        let exists = |path: &Path, folder| {
+            remote::is_remote(&scope.root)
+                || project_file_views::saved_view_exists(&scope.root, path, folder)
+        };
         for (index, surface) in panel.surfaces.iter().enumerate() {
             let (path, folder) = match surface {
-                File { path }
-                    if project_file_views::saved_view_exists(&scope.root, path, false) =>
-                {
-                    (path, None)
-                }
-                Folder { path, trail }
-                    if project_file_views::saved_view_exists(&scope.root, path, true) =>
-                {
-                    (
-                        path,
-                        Some(
-                            if project_file_views::saved_view_exists(&scope.root, trail, false)
-                                || project_file_views::saved_view_exists(&scope.root, trail, true)
-                            {
-                                trail
-                            } else {
-                                path
-                            },
-                        ),
-                    )
-                }
-                Diff if self.mixed_review.is_some()
-                    && std::fs::symlink_metadata(scope.root.join(".git"))
-                        .is_ok_and(|entry| entry.is_dir() || entry.is_file()) =>
-                {
+                File { path } if exists(path, false) => (path, None),
+                Folder { path, trail } if exists(path, true) => (
+                    path,
+                    Some(if exists(trail, false) || exists(trail, true) {
+                        trail
+                    } else {
+                        path
+                    }),
+                ),
+                Diff if self.mixed_review.is_some() && remote::is_repository(&scope.root) => {
                     diff = Some((index, file_index));
                     choices.push((index, None));
                     continue;
@@ -2354,7 +2366,7 @@ impl Files {
                         ),
                         Preview::Page(source) => {
                             let files = crate::chat_markdown_view::FileLinks {
-                                root: active.key.root.clone(),
+                                root: remote::real_folder(&active.key.root),
                                 folder: active
                                     .key
                                     .path
@@ -2633,8 +2645,7 @@ impl Files {
         let menu_by_key = controller.clone();
         let focus_by_key = popup_focus.clone();
         let state = self.clone();
-        let show_disabled_diff = !std::fs::symlink_metadata(root.join(".git"))
-            .is_ok_and(|entry| entry.is_dir() || entry.is_file());
+        let show_disabled_diff = !remote::is_repository(&root);
         let open_diff = if show_disabled_diff {
             None
         } else {
