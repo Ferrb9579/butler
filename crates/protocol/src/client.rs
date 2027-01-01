@@ -3,9 +3,9 @@
 //! work in a project: whoever waits for that is told that it got lost.
 
 use crate::{
-    Access, Address, Answered, Bytes, Call, ClientMessage, FaultKind, MESSAGE_LIMIT, NewTerminal,
-    Overview, ProjectId, Refusal, Request, Sequence, ServerMessage, Step, TerminalId, TerminalNews,
-    TerminalPlace, TerminalSize, ThreadId, VERSION, Welcome,
+    Access, Address, Alert, Answered, Bytes, Call, ClientMessage, FaultKind, MESSAGE_LIMIT,
+    NewTerminal, Overview, ProjectId, Refusal, Request, Sequence, ServerMessage, Step, TerminalId,
+    TerminalNews, TerminalPlace, TerminalSize, ThreadId, VERSION, Welcome,
 };
 use butler_workspace::{
     remote::{Fault, Host},
@@ -24,7 +24,7 @@ use std::{
 use tokio::{
     net::TcpStream,
     sync::mpsc,
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
@@ -50,6 +50,8 @@ pub enum ConnectError {
     Silent,
     #[error("That address answered, but not as a Butler server.")]
     Stranger,
+    #[error("The server is too old for alerts. Update it.")]
+    NoAlerts,
     #[error(transparent)]
     Refused(#[from] Refusal),
 }
@@ -84,7 +86,7 @@ pub enum News {
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-async fn greet(address: &Address, access: Access) -> Result<(Socket, Welcome), ConnectError> {
+async fn greet(address: &str, access: Access) -> Result<(Socket, Welcome), ConnectError> {
     // Only the first call does something; another provider in place is as good.
     #[expect(deprecated, reason = "the app's other requests use ring too")]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -92,8 +94,7 @@ async fn greet(address: &Address, access: Access) -> Result<(Socket, Welcome), C
         .max_message_size(Some(MESSAGE_LIMIT))
         .max_frame_size(Some(MESSAGE_LIMIT));
     let talk = async {
-        let (mut socket, _) =
-            connect_async_with_config(address.as_str(), Some(config), true).await?;
+        let (mut socket, _) = connect_async_with_config(address, Some(config), true).await?;
         let hello = ClientMessage::Hello {
             version: VERSION,
             access,
@@ -119,9 +120,71 @@ pub async fn pair(address: &Address, code: &str, device: &str) -> Result<Welcome
         code: code.to_owned(),
         device: device.to_owned(),
     };
-    let (mut socket, welcome) = greet(address, access).await?;
+    let (mut socket, welcome) = greet(address.as_str(), access).await?;
     let _ = socket.close(None).await;
     Ok(welcome)
+}
+
+/// A connection that only tells which threads have something for the user. The
+/// caller keeps it, since when to try again depends on what the phone allows.
+#[derive(Debug)]
+pub struct Listener {
+    socket: Socket,
+    /// When an answer to `probe` has to be there.
+    answer_by: Option<Instant>,
+}
+
+impl Listener {
+    pub async fn open(address: &Address, token: String) -> Result<Self, ConnectError> {
+        let access = Access::Token { token };
+        match greet(address.for_alerts().as_str(), access).await {
+            Ok((socket, _)) => Ok(Self {
+                socket,
+                answer_by: None,
+            }),
+            Err(ConnectError::Unreachable(problem)) => Err(match *problem {
+                tungstenite::Error::Http(ref answer) if answer.status() == 404 => {
+                    ConnectError::NoAlerts
+                }
+                _ => ConnectError::Unreachable(problem),
+            }),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    /// Waits for the next list, for as long as it takes. Can be dropped and
+    /// called again without losing one.
+    pub async fn next(&mut self) -> Result<Vec<Alert>, ConnectError> {
+        loop {
+            let received = match self.answer_by {
+                Some(by) => timeout_at(by, self.socket.next())
+                    .await
+                    .map_err(|_| ConnectError::Silent)?,
+                None => self.socket.next().await,
+            };
+            self.answer_by = None;
+            match read(received)? {
+                Some(ServerMessage::Alerts { alerts }) => return Ok(alerts),
+                Some(ServerMessage::Refused { reason }) => return Err(reason.into()),
+                Some(_) => return Err(ConnectError::Stranger),
+                None => {}
+            }
+        }
+    }
+
+    /// A connection can die unnoticed, above all while a phone sleeps. After
+    /// this, `next` fails unless the server is heard soon.
+    pub async fn probe(&mut self) -> Result<(), ConnectError> {
+        self.answer_by
+            .get_or_insert_with(|| Instant::now() + PATIENCE);
+        timeout(
+            PATIENCE,
+            self.socket.send(Message::Ping(Default::default())),
+        )
+        .await
+        .map_err(|_| ConnectError::Silent)??;
+        Ok(())
+    }
 }
 
 fn message(message: &ClientMessage) -> Message {
@@ -384,7 +447,7 @@ impl<T: Clone + Send + Sync> Keeper<T> {
             let access = Access::Token {
                 token: self.token.clone(),
             };
-            let problem = match greet(&self.address, access).await {
+            let problem = match greet(self.address.as_str(), access).await {
                 Ok((socket, _)) => {
                     self.connected.store(true, Ordering::Release);
                     self.tell(News::Status(Status::Connected)).await;
@@ -655,7 +718,9 @@ impl<T: Clone + Send + Sync> Keeper<T> {
                 }
             },
             ServerMessage::Refused { reason } => return Err(reason.into()),
-            ServerMessage::Welcome(_) => return Err(ConnectError::Stranger),
+            ServerMessage::Welcome(_) | ServerMessage::Alerts { .. } => {
+                return Err(ConnectError::Stranger);
+            }
         };
         self.tell(news).await;
         Ok(())

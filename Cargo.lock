@@ -866,6 +866,7 @@ dependencies = [
  "butler-server",
  "incular",
  "jiff 0.2.46",
+ "jni 0.21.1",
  "keyring-core",
  "open",
  "serde",

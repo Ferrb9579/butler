@@ -2,82 +2,19 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/running.rs"]
+mod running;
 
-use butler_agent::{AgentEvent, Turn, TurnOutcome, TurnState, program::Programs};
+use butler_agent::{AgentEvent, Turn, TurnOutcome, TurnState};
 use butler_protocol::{
-    Address, Answered, Overview, ProjectId, Refusal, Request, Sequence, Step, ThreadId, TurnId,
-    What,
+    Answered, Overview, Refusal, Request, Sequence, Step, ThreadId, TurnId, What,
     client::{ConnectError, News, Status, pair},
 };
-use butler_server::{Hub, Store, router, store::now};
-use common::{AGENT, App, approve, asks, ends, start};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
-use tempfile::TempDir;
-use tokio::{net::TcpListener, task::JoinHandle, time::sleep};
-
-struct Server {
-    folder: TempDir,
-    hub: Arc<Hub>,
-    address: Address,
-    project: ProjectId,
-    task: JoinHandle<()>,
-}
-
-impl Server {
-    async fn new() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        fs::create_dir_all(folder.path().join("programs")).unwrap();
-        fs::create_dir_all(folder.path().join("project")).unwrap();
-        let agent = folder.path().join("programs/claude");
-        fs::write(&agent, AGENT).unwrap();
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
-        Self::open(folder).await
-    }
-
-    async fn open(folder: TempDir) -> Self {
-        let data = folder.path().join("data");
-        let store = Store::open(&data).unwrap();
-        let project = store
-            .add_project(&folder.path().join("project"), None)
-            .unwrap()
-            .id;
-        let programs = Programs::only_in(&folder.path().join("programs"));
-        let hub = Hub::start(store, programs, &data).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port())
-            .parse()
-            .unwrap();
-        let app = router(hub.clone(), "Test server");
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self {
-            folder,
-            hub,
-            address,
-            project,
-            task,
-        }
-    }
-
-    async fn restart(self) -> Self {
-        self.task.abort();
-        self.hub.stop().await;
-        Self::open(self.folder).await
-    }
-
-    async fn device(&self, name: &str) -> App {
-        let code = self.hub.store().new_code(now()).unwrap();
-        let token = pair(&self.address, &code, name)
-            .await
-            .unwrap()
-            .token
-            .unwrap();
-        App::connect(&self.address, &token)
-    }
-
-    fn start(&self, thread: ThreadId, turn: TurnId) -> Request {
-        start(self.project, thread, turn)
-    }
-}
+use butler_server::{Store, store::now};
+use common::{App, approve, asks, ends};
+use running::Server;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use tokio::time::sleep;
 
 fn unbroken(steps: &[Step], from: u64) {
     let numbers: Vec<_> = steps.iter().map(|step| step.sequence.0).collect();

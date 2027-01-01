@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Merged over the manifest that `cargo incular` makes. -->
+<!-- Merged over the manifest that `cargo incular` makes. Incular.toml has the
+     permissions. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <!-- The keys in the Keystore do not leave the phone, so a copy of the
@@ -7,9 +8,51 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false">
+        <!-- Replaced by a class of its own, which opens the chat of an alert.
+             The rest is as Incular's tool has it. -->
         <activity
             android:name="dev.incular.IncularActivity"
-            android:theme="@style/Butler"
-            tools:replace="android:theme" />
+            tools:node="remove" />
+        <activity
+            android:name="io.github.ferrb9579.butler.MainActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|fontScale|layoutDirection|locale"
+            android:theme="@style/Butler">
+            <meta-data
+                android:name="dev.incular.lib_name"
+                android:value="incular_app" />
+        </activity>
+        <!-- `cargo incular run` and icons on the home screen know this name. -->
+        <activity-alias
+            android:name="dev.incular.IncularActivity"
+            android:exported="true"
+            android:targetActivity="io.github.ferrb9579.butler.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <service
+            android:name="io.github.ferrb9579.butler.Listening"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a connection to the user's own server, which has no push service, to tell when an agent needs them" />
+        </service>
+        <!-- Android itself may reach it all the same. -->
+        <receiver
+            android:name="io.github.ferrb9579.butler.Starter"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

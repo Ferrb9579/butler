@@ -2,9 +2,10 @@
 //! step of every thread. The command line uses it beside a running server.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use butler_agent::{AgentEvent, TurnOutcome};
 use butler_protocol::{
-    Device, DeviceId, Project, ProjectId, Sequence, ServerId, Step, ThreadId, ThreadSummary,
-    TurnId, What,
+    Alert, Concern, Device, DeviceId, Project, ProjectId, Sequence, ServerId, Step, ThreadId,
+    ThreadSummary, TurnId, What,
 };
 use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -72,6 +73,10 @@ type Result<T> = std::result::Result<T, StoreError>;
 pub struct Store {
     database: Mutex<Connection>,
 }
+
+/// Told in a thread whose agent ended with the server.
+pub const RESTARTED: &str =
+    "The server restarted while the agent was working. Send a message to go on.";
 
 /// What the hub needs to go on with a thread.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -413,7 +418,6 @@ impl Store {
     }
 
     pub fn append(&self, thread: ThreadId, steps: &[What], now: u64) -> Result<()> {
-        use butler_protocol::AgentEvent;
         let mut database = self.lock();
         let change = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
         add(&change, thread, steps, now)?;
@@ -440,6 +444,93 @@ impl Store {
         }
         change.commit()?;
         Ok(())
+    }
+
+    /// A thread's project, the project's name, and the thread's title.
+    pub fn place(&self, thread: ThreadId) -> Result<Option<(ProjectId, String, String)>> {
+        Ok(self
+            .lock()
+            .prepare_cached(
+                "SELECT project, projects.name, title FROM threads
+                 JOIN projects ON projects.id = project WHERE threads.id = ?1",
+            )?
+            .query_row([thread.0], |row| {
+                Ok((ProjectId(row.get(0)?), row.get(1)?, row.get(2)?))
+            })
+            .optional()?)
+    }
+
+    /// The threads whose last turn ended after `since`, and how. Not the ones
+    /// that the user stopped.
+    pub fn endings(&self, since: u64) -> Result<Vec<Alert>> {
+        let database = self.lock();
+        let mut query = database.prepare_cached(
+            "SELECT threads.id, project, projects.name, title FROM threads
+             JOIN projects ON projects.id = project
+             WHERE running IS NULL AND changed_at >= ?1 ORDER BY changed_at DESC",
+        )?;
+        let threads = query
+            .query_map([signed(since)], |row| {
+                Ok((
+                    ThreadId(row.get(0)?),
+                    ProjectId(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // An agent can still tell something after its turn, but not much.
+        let mut latest = database.prepare_cached(
+            "SELECT at, what FROM steps WHERE thread = ?1 ORDER BY sequence DESC LIMIT 20",
+        )?;
+        let mut endings = Vec::new();
+        for (thread, project, project_name, title) in threads {
+            let mut ended = None;
+            let mut rows = latest.query([thread.0])?;
+            while let Some(row) = rows.next()? {
+                let text = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+                let what: What = serde_json::from_str(text)?;
+                match (ended, what) {
+                    (
+                        None,
+                        What::Agent {
+                            event: AgentEvent::TurnFinished(outcome),
+                        },
+                    ) => {
+                        let at = unsigned(row.get(0)?);
+                        match outcome {
+                            TurnOutcome::Completed => ended = Some((at, Some(Concern::Finished))),
+                            TurnOutcome::Failed(_) => ended = Some((at, Some(Concern::Failed))),
+                            // The step before says whose doing it was.
+                            TurnOutcome::Interrupted => {
+                                ended = Some((at, None));
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    (None, _) => {}
+                    (Some((at, _)), what) => {
+                        let restarted = matches!(&what,
+                            What::Agent { event: AgentEvent::Notice { text, .. } }
+                                if text == RESTARTED);
+                        ended = restarted.then_some((at, Some(Concern::Stopped)));
+                        break;
+                    }
+                }
+            }
+            if let Some((since_millis, Some(concern))) = ended {
+                endings.push(Alert {
+                    thread,
+                    project,
+                    project_name,
+                    title,
+                    concern,
+                    since_millis,
+                });
+            }
+        }
+        Ok(endings)
     }
 
     /// The next agent session of this thread starts from nothing.

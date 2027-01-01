@@ -9,10 +9,12 @@
 //! work in a project, which may have been done, and what is typed in a terminal.
 
 mod address;
+pub mod alerts;
 #[cfg(feature = "client")]
 pub mod client;
 
 pub use address::{Address, AddressError};
+pub use alerts::{Alert, Concern};
 pub use butler_agent::{
     AgentEvent, Answers, Approval, Decision, Provider, RequestId, TurnOptions, TurnOutcome,
 };
@@ -271,6 +273,11 @@ pub enum ServerMessage {
     },
     /// Sent after the welcome and whenever something in it changes.
     Overview(Overview),
+    /// Only on the connection for alerts: everything that waits for the user
+    /// now.
+    Alerts {
+        alerts: Vec<Alert>,
+    },
     Step {
         thread: ThreadId,
         step: Step,

@@ -1,4 +1,4 @@
-use crate::PATH;
+use crate::{PATH, alerts};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 use url::Url;
@@ -21,6 +21,13 @@ pub const PORT: u16 = 4100;
 impl Address {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+
+    /// Where the same server tells alerts.
+    pub fn for_alerts(&self) -> Url {
+        let mut url = self.0.clone();
+        url.set_path(alerts::PATH);
+        url
     }
 }
 

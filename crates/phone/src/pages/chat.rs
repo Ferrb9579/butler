@@ -1,6 +1,6 @@
 //! One chat: what was said and done, and the message box under it.
 
-use super::{Views, asks, bar, options, strip, trouble};
+use super::{Views, alerts, asks, bar, options, strip, trouble};
 use crate::{
     conversation::{Conversation, Exchange},
     look::{Look, line, named, stack},
@@ -187,6 +187,12 @@ pub fn view(
     let asked = conversation
         .as_ref()
         .and_then(|it| Some((it.asks.first()?.clone(), it.asks.len())));
+    let works = conversation
+        .as_ref()
+        .is_some_and(|it| it.running().is_some());
+    if works && asked.is_none() && phone.offers_alerts() {
+        column.push(alerts::offer(look, phone));
+    }
     column.push(match asked {
         Some((ask, count)) => asks::panel(look, phone, chat, &ask, count, room * 0.6),
         None => composer(look, phone, chat, &view, conversation.as_ref(), &status),

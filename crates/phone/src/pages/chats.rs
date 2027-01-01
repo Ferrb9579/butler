@@ -2,6 +2,7 @@
 
 use super::{framed, pair, strip, title, trouble};
 use crate::{
+    alerts,
     look::{Look, line, named, stack},
     phone::{Chat, Known, Page, Phone, ago},
 };
@@ -46,12 +47,23 @@ pub fn view(look: &Look, phone: &Phone) -> Widget {
     let servers = phone.clone();
     let action = IconButton::new(look.icon(Icons::DNS, 24.0, look.colors.on_surface_variant))
         .on_click(move || servers.show(Page::Servers));
-    framed_with_button(look, phone, named(action, "Servers"), body)
+    let wishes = alerts::wishes();
+    let works = wishes.on == Some(true) && alerts::allowed().alerts;
+    let bell = match wishes.on {
+        Some(true) if works => Icons::NOTIFICATIONS,
+        Some(true) => Icons::NOTIFICATIONS_OFF,
+        _ => Icons::NOTIFICATIONS_NONE,
+    };
+    let telling = phone.clone();
+    let bell = IconButton::new(look.icon(bell, 24.0, look.colors.on_surface_variant))
+        .on_click(move || telling.show(Page::Alerts));
+    let actions = vec![named(bell, "Alerts"), named(action, "Servers")];
+    framed_with_button(look, phone, actions, body)
 }
 
-fn framed_with_button(look: &Look, phone: &Phone, action: Widget, body: Widget) -> Widget {
+fn framed_with_button(look: &Look, phone: &Phone, actions: Vec<Widget>, body: Widget) -> Widget {
     let mut page = Scaffold::new(body)
-        .app_bar(super::bar(look, phone, title(look, "Chats"), vec![action]))
+        .app_bar(super::bar(look, phone, title(look, "Chats"), actions))
         .background_color(look.colors.surface);
     if let Some((server, project)) = phone.usual_place() {
         let phone = phone.clone();

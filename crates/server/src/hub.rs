@@ -2,7 +2,7 @@
 //! event before it is told, so apps only ever see what will still be there.
 
 use crate::{
-    store::{Saved, Store, StoreError, now},
+    store::{RESTARTED, Saved, Store, StoreError, now},
     terminals::{TerminalError, Terminals},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,12 +11,12 @@ use butler_agent::{
     TurnOptions, TurnOutcome, TurnRequest, program::Programs,
 };
 use butler_protocol::{
-    Answered, Call, DeviceId, NewTurn, Overview, Picture, ProjectId, Provider, Request, Sequence,
-    Step, TerminalId, ThreadId, TurnId, What,
+    Alert, Answered, Call, Concern, DeviceId, NewTurn, Overview, Picture, ProjectId, Provider,
+    Request, Sequence, Step, TerminalId, ThreadId, TurnId, What,
 };
 use butler_workspace::remote::{Fault, FaultKind, Work};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -29,6 +29,8 @@ use tokio::sync::broadcast;
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const LOOK: Duration = Duration::from_secs(2);
 const TITLE: usize = 80;
+/// Work that ended longer ago than this is no news to anyone.
+const NEWS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum HubError {
@@ -77,7 +79,8 @@ struct Live {
     number: u64,
     session: AgentSession,
     options: TurnOptions,
-    waiting: HashSet<RequestId>,
+    /// What the agent waits for, and since when.
+    waiting: HashMap<RequestId, (Concern, u64)>,
     used: Instant,
 }
 
@@ -183,9 +186,7 @@ impl Hub {
             let steps = [
                 AgentEvent::Notice {
                     level: NoticeLevel::Warning,
-                    text:
-                        "The server restarted while the agent was working. Send a message to go on."
-                            .into(),
+                    text: RESTARTED.into(),
                 },
                 AgentEvent::TurnFinished(TurnOutcome::Interrupted),
             ]
@@ -218,6 +219,38 @@ impl Hub {
                 .collect(),
             terminals: self.terminals.list(),
         })
+    }
+
+    /// Every thread that has something for the user, for a device that is put
+    /// away.
+    pub fn alerts(&self) -> Result<Vec<Alert>, StoreError> {
+        let long_ago = now().saturating_sub(u64::try_from(NEWS.as_millis()).unwrap_or_default());
+        let mut alerts = self.store.endings(long_ago)?;
+        // Once for each thread, for the newest thing that it waits for.
+        let waiting: HashMap<ThreadId, (Concern, u64)> = self
+            .sessions()
+            .live
+            .iter()
+            .filter_map(|(thread, live)| {
+                let newest = live.waiting.values().max_by_key(|(_, since)| *since)?;
+                Some((*thread, *newest))
+            })
+            .collect();
+        for (thread, (concern, since_millis)) in waiting {
+            if let Some((project, project_name, title)) = self.store.place(thread)? {
+                alerts.push(Alert {
+                    thread,
+                    project,
+                    project_name,
+                    title,
+                    concern,
+                    since_millis,
+                });
+            }
+        }
+        // In the same order each time, so that an unchanged list is the same.
+        alerts.sort_by_key(|alert| (alert.since_millis, alert.thread));
+        Ok(alerts)
     }
 
     pub fn steps(&self, thread: ThreadId, after: Sequence) -> Result<Vec<Step>, StoreError> {
@@ -372,7 +405,7 @@ impl Hub {
                 number,
                 session,
                 options,
-                waiting: HashSet::new(),
+                waiting: HashMap::new(),
                 used: Instant::now(),
             },
         );
@@ -423,7 +456,7 @@ impl Hub {
     ) -> Result<(), HubError> {
         let mut sessions = self.sessions();
         let live = sessions.live.get_mut(&thread).ok_or(HubError::Settled)?;
-        if !live.waiting.remove(request) {
+        if live.waiting.remove(request).is_none() {
             return Err(HubError::Settled);
         }
         let settled = What::Settled {
@@ -511,10 +544,12 @@ impl Hub {
             live.used = Instant::now();
             match &event {
                 AgentEvent::ApprovalRequested(approval) => {
-                    live.waiting.insert(approval.request.clone());
+                    live.waiting
+                        .insert(approval.request.clone(), (Concern::Approval, now()));
                 }
                 AgentEvent::QuestionsAsked(asked) => {
-                    live.waiting.insert(asked.request.clone());
+                    live.waiting
+                        .insert(asked.request.clone(), (Concern::Question, now()));
                 }
                 AgentEvent::RequestWithdrawn(request) => {
                     live.waiting.remove(request);

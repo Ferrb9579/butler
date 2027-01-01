@@ -1,5 +1,6 @@
 //! The pages, one on top of the other, as Android's Back expects them.
 
+mod alerts;
 mod asks;
 mod chat;
 mod chats;
@@ -115,6 +116,7 @@ impl Root {
                 Page::Chat(chat) => chat::view(context, &look, &phone, &views, *chat),
                 Page::Servers => servers::all(&look, &phone),
                 Page::Server(server) => servers::one(&look, &phone, *server),
+                Page::Alerts => alerts::view(&look, &phone),
                 Page::Pair => pair::view(&look, &phone),
             }
         })

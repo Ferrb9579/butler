@@ -3,6 +3,7 @@
 //! news is handed over in batches.
 
 use crate::{
+    alerts::{self, Place, Wishes},
     conversation::Conversation,
     saved::{Outgoing, Saved, SavedServer},
     vault,
@@ -19,6 +20,7 @@ use std::{
     cell::{Cell, Ref, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -43,6 +45,7 @@ pub enum Page {
     Chat(Chat),
     Servers,
     Server(ServerId),
+    Alerts,
     Pair,
 }
 
@@ -152,6 +155,8 @@ struct Inner {
     /// When each request first showed.
     seen: RefCell<HashMap<RequestId, Instant>>,
     unfolded: Signal<HashSet<String>>,
+    /// Whether the app is on the screen.
+    visible: Cell<bool>,
     options: RefCell<Option<TurnOptions>>,
     project: Cell<Option<(ServerId, ProjectId)>>,
     tokio: TokioHandle,
@@ -179,6 +184,23 @@ pub fn here(act: impl FnOnce(&Phone)) {
     }
 }
 
+/// The chat of an alert that was tapped before there was a window.
+static TAPPED: Mutex<Option<Place>> = Mutex::new(None);
+
+/// Called by Android when an alert was tapped, on the window's thread if there
+/// is one.
+#[cfg_attr(
+    not(target_os = "android"),
+    expect(dead_code, reason = "Android calls")
+)]
+pub fn open_from_alert(place: Place) {
+    *TAPPED.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+    here(|phone| {
+        let ui = phone.0.ui.clone();
+        ui.dispatch(|_| here(Phone::open_tapped));
+    });
+}
+
 fn now_millis() -> u64 {
     u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or_default()
 }
@@ -204,6 +226,7 @@ impl Phone {
             picks: RefCell::default(),
             seen: RefCell::default(),
             unfolded: Signal::new(HashSet::new()),
+            visible: Cell::new(true),
             options: RefCell::new(saved.options),
             project: Cell::new(saved.project),
             tokio: tokio.clone(),
@@ -230,6 +253,10 @@ impl Phone {
             }
         }
         PHONE.set(Some(phone.clone()));
+        let telling = ui.clone();
+        alerts::on_change(move || telling.dispatch(|_| here(Phone::change)));
+        alerts::open_app();
+        phone.open_tapped();
         tokio.spawn(async move {
             while let Ok(first) = heard.recv().await {
                 tokio::time::sleep(BATCH).await;
@@ -258,6 +285,79 @@ impl Phone {
                 pages.push(page);
             }
         });
+        self.say_what_shows();
+    }
+
+    /// Alerts stay quiet for the chat on the screen.
+    fn say_what_shows(&self) {
+        let pages = self.0.pages.get_untracked();
+        alerts::look_at(match pages.last() {
+            Some(Page::Chat(chat)) if self.0.visible.get() => Some(Place {
+                server: chat.server,
+                thread: chat.thread,
+            }),
+            _ => None,
+        });
+    }
+
+    /// Shows the chat of an alert that was tapped. Back leads to all chats.
+    fn open_tapped(&self) {
+        let tapped = TAPPED.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let Some(Place { server, thread }) = tapped else {
+            return;
+        };
+        // What the app knows can be older than the alert.
+        if let Some(alert) = alerts::about(Place { server, thread }) {
+            self.edit(server, |known| {
+                if known.thread(thread).is_none() {
+                    known.saved.overview.threads.insert(
+                        0,
+                        ThreadSummary {
+                            id: thread,
+                            project: alert.project,
+                            title: alert.title,
+                            last: Sequence::default(),
+                            running: alert.concern.waits(),
+                            asking: alert.concern.waits(),
+                            changed_at_millis: alert.since_millis,
+                        },
+                    );
+                }
+            });
+        }
+        let project = self.with(server, |known| known.thread(thread).map(|it| it.project));
+        let Some(Some(project)) = project else { return };
+        self.close_sheet();
+        self.0.pages.set(vec![Page::Chats]);
+        self.show(Page::Chat(Chat {
+            server,
+            thread,
+            project,
+        }));
+        self.change();
+    }
+
+    // Alerts.
+
+    /// Whether to ask the user if they want alerts. Work that goes on without
+    /// them is when they can tell.
+    pub fn offers_alerts(&self) -> bool {
+        alerts::wishes().on.is_none()
+    }
+
+    pub fn want_alerts(&self, on: bool) {
+        self.wish(Wishes {
+            on: Some(on),
+            ..alerts::wishes()
+        });
+        if on && !alerts::allowed().alerts {
+            alerts::system::ask_to_alert();
+        }
+    }
+
+    pub fn wish(&self, wishes: Wishes) {
+        alerts::wish(wishes);
+        self.change();
     }
 
     pub fn sheet(&self) -> Option<Sheet> {
@@ -281,6 +381,7 @@ impl Phone {
             self.0.pages.update(|pages| {
                 pages.pop();
             });
+            self.say_what_shows();
         }
     }
 
@@ -448,6 +549,7 @@ impl Phone {
         self.0.code.clear();
         self.0.pages.set(vec![Page::Chats]);
         self.save();
+        alerts::servers_changed();
         self.change();
     }
 
@@ -482,6 +584,7 @@ impl Phone {
             .retain(|message| message.server != server);
         self.0.pages.set(vec![Page::Chats]);
         self.save();
+        alerts::servers_changed();
         self.change();
     }
 
@@ -504,6 +607,8 @@ impl Phone {
 
     /// The app is no longer on the screen.
     pub fn rest(&self) {
+        self.0.visible.set(false);
+        self.say_what_shows();
         self.save();
         // Or the keyboard would be up again on the way back.
         for composer in self.0.composers.borrow().values() {
@@ -517,6 +622,8 @@ impl Phone {
     }
 
     pub fn wake(&self) {
+        self.0.visible.set(true);
+        self.say_what_shows();
         for known in self.0.servers.borrow().iter() {
             if let Some(connection) = &known.connection {
                 connection.wake();

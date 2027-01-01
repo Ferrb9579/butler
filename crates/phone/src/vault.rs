@@ -16,13 +16,20 @@ pub enum VaultError {
 #[cfg(target_os = "android")]
 mod place {
     use super::{ServerId, VaultError};
+    use crate::alerts;
+    use android_native_keyring_store::{Store, by_store::store::StoreConfig};
     use keyring_core::{Entry, Error};
 
     const SERVICE: &str = "butler-server";
 
     /// Call before the others.
     pub fn open() -> Result<(), VaultError> {
-        keyring_core::set_default_store(android_native_keyring_store::Store::new()?);
+        if keyring_core::get_default_store().is_none() {
+            // There may be no window yet, which is where the store would look.
+            let context = alerts::system::context().ok_or(Error::NoDefaultStore)?;
+            let store = Store::new_with_context(context, StoreConfig::default())?;
+            keyring_core::set_default_store(store);
+        }
         Ok(())
     }
 

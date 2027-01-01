@@ -19,7 +19,7 @@ use axum::{
 };
 use butler_protocol::{
     Access, Answered, Call, ClientMessage, DeviceId, MESSAGE_LIMIT, PATH, ProjectId, Refusal,
-    Request, Sequence, ServerMessage, TerminalId, TerminalNews, ThreadId, VERSION, Welcome,
+    Request, Sequence, ServerMessage, TerminalId, TerminalNews, ThreadId, VERSION, Welcome, alerts,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -35,6 +35,9 @@ use tokio::{
 const HELLO: Duration = Duration::from_secs(10);
 /// Apps send something at least every 20 seconds.
 const SILENCE: Duration = Duration::from_secs(60);
+/// How long a device that only listens for alerts may take to answer a ping. A
+/// phone that sleeps can need a while.
+const ANSWER: Duration = Duration::from_secs(90);
 const SEND: Duration = Duration::from_secs(30);
 /// How many may be connected without having said who they are.
 const STRANGERS: usize = 16;
@@ -51,6 +54,7 @@ struct Door {
 pub fn router(hub: Arc<Hub>, name: &str) -> Router {
     Router::new()
         .route(PATH, any(connect))
+        .route(alerts::PATH, any(connect_for_alerts))
         .route("/health", get(|| async { "ok" }))
         .with_state(Door {
             hub,
@@ -68,6 +72,64 @@ async fn connect(State(door): State<Door>, upgrade: WebSocketUpgrade) -> Respons
                 tracing::error!(%problem, "a connection ended");
             }
         })
+}
+
+async fn connect_for_alerts(State(door): State<Door>, upgrade: WebSocketUpgrade) -> Response {
+    // All that is said here is who it is.
+    upgrade
+        .max_message_size(4096)
+        .on_upgrade(|socket| async move {
+            if let Err(End::Problem(problem)) = tell_alerts(door, socket).await {
+                tracing::error!(%problem, "a connection for alerts ended");
+            }
+        })
+}
+
+/// Each thing that is sent wakes a phone, so only what is new goes out.
+async fn tell_alerts(door: Door, mut socket: WebSocket) -> Result<(), End> {
+    let device = greet(&door, &mut socket).await?;
+    let hub = &door.hub;
+    let mut notices = hub.notices();
+    let mut told = hub.alerts()?;
+    let alerts = told.clone();
+    send(&mut socket, &ServerMessage::Alerts { alerts }).await?;
+    let mut due = Instant::now() + alerts::QUIET;
+    let mut asked = false;
+    loop {
+        tokio::select! {
+            received = socket.recv() => match received {
+                // Any word will do, and pings are answered on the way.
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(End::Gone),
+                Some(Ok(_)) => {
+                    asked = false;
+                    due = Instant::now() + alerts::QUIET;
+                }
+            },
+            notice = notices.recv() => {
+                match notice {
+                    Ok(Notice::Overview | Notice::Access) | Err(RecvError::Lagged(_)) => {}
+                    Ok(Notice::Steps(_) | Notice::Terminal(_)) => continue,
+                    Ok(Notice::Stopping) | Err(RecvError::Closed) => return Ok(()),
+                }
+                if !hub.store().has_access(device)? {
+                    return refuse(&mut socket, Refusal::Access).await;
+                }
+                let alerts = hub.alerts()?;
+                if alerts != told {
+                    told.clone_from(&alerts);
+                    send(&mut socket, &ServerMessage::Alerts { alerts }).await?;
+                }
+            }
+            () = sleep_until(due) => {
+                let ping = socket.send(Message::Ping(Default::default()));
+                if asked || !matches!(timeout(SEND, ping).await, Ok(Ok(()))) {
+                    return Err(End::Gone);
+                }
+                asked = true;
+                due = Instant::now() + ANSWER;
+            }
+        }
+    }
 }
 
 enum End {

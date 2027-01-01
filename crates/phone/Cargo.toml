@@ -33,6 +33,8 @@ url = "2.5.9"
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 android_system_properties = "0.1.6"
+# The version that the store above takes a context from.
+jni = { version = "0.21", default-features = false }
 keyring-core = "1"
 # Android's own certificates are not where the client looks for a system's.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["rustls-tls-webpki-roots"] }
@@ -45,4 +47,5 @@ open = "5"
 butler-server = { path = "../server" }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only the functions that Android calls by name need it.
+unsafe_code = "deny"
