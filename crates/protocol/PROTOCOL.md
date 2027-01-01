@@ -43,6 +43,27 @@ number was seen before.
 tool's final `output` replace it. `Turn::apply` in
 [`timeline.rs`](../agent/src/timeline.rs) does the folding.
 
+## Alerts
+
+For a device that is put away there is a second address, `/v1/alerts`. It takes
+the same `hello` with a token and answers with the same `welcome` or `refused`.
+After that only the server speaks:
+
+```json
+{"type":"alerts","alerts":[{"thread":"…","project":"…","project_name":"web-shop",
+ "title":"Fix the queue","concern":"approval","since_millis":1798800000000}]}
+```
+
+It comes at once and whenever it changes, and always is the whole list. A thread
+that is not in it has nothing for the user, so take its alert down. `concern` is
+`approval`, `question`, `finished`, `failed`, or `stopped` when the server
+restarted under the agent. In the same thread, a later `since_millis` is something
+new. What ended more than a week ago is left out.
+
+The server sends a ping after 4 quiet minutes and hangs up if nothing comes back
+within 90 seconds. Any message or ping of the app counts too. A server from before
+this answers the address with 404.
+
 ## Requests
 
 `{"type":"request","id":7,"request":{…}}` is answered by

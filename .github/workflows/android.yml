@@ -3,7 +3,7 @@ name: Android
 on:
   push:
     branches: [master, 'claude/**']
-    paths: ['crates/phone/**', 'crates/protocol/**', 'crates/server/**', 'crates/agent/**', 'crates/markdown/**', 'crates/workspace/**', Cargo.lock, Cargo.toml, scripts/phone-tour.py, scripts/stand-in-claude.mjs, .github/workflows/android.yml]
+    paths: ['crates/phone/**', 'crates/protocol/**', 'crates/server/**', 'crates/agent/**', 'crates/markdown/**', 'crates/workspace/**', Cargo.lock, Cargo.toml, 'scripts/phone*', scripts/other-device.mjs, scripts/stand-in-claude.mjs, .github/workflows/android.yml]
   workflow_dispatch:
 
 permissions:
@@ -87,6 +87,10 @@ jobs:
     needs: apk
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [tour, alerts]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
@@ -123,10 +127,10 @@ jobs:
           # frames black.
           emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 scripts/phone-tour.py dist/butler.apk tour
+          script: python3 scripts/phone-${{ matrix.what }}.py dist/butler.apk pictures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: butler-android-tour
-          path: tour
+          name: butler-android-${{ matrix.what }}
+          path: pictures
           retention-days: 90

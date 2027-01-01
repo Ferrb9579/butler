@@ -114,6 +114,12 @@ async function questions(n, started) {
   finish(started, text);
 }
 
+// "Take 20 seconds" in the message: works that long and says nothing. What else
+// the message says comes after it.
+async function quietWork(seconds) {
+  for (let tick = 0; tick < seconds * 10 && !stopped; tick++) await wait(100);
+}
+
 // "Keep going" in the message: a long answer that only an interrupt or its end stops.
 async function longAnswer(n, started) {
   const event = (value) => emit({ type: "stream_event", parent_tool_use_id: null, event: value });
@@ -142,6 +148,14 @@ async function turn(prompt) {
     mcp_servers: [], permissionMode: "default", slash_commands: commands.map(({ name }) => name),
     apiKeySource: "none", claude_code_version: "2.1.358", output_style: "default", skills: [], plugins: [],
   });
+  const quiet = /take (\d+) seconds/i.exec(prompt);
+  if (quiet) await quietWork(Number(quiet[1]));
+  if (stopped) return finish(started, "", "error_during_execution");
+  if (/just finish/i.test(prompt)) {
+    assistant(`m${n}-1`, { type: "text", text: "All of it is in place." });
+    return finish(started, "All of it is in place.");
+  }
+  if (/break down/i.test(prompt)) return finish(started, "The model is overloaded.", "error_during_execution");
   if (/ask me first/i.test(prompt)) return questions(n, started);
   if (/keep going/i.test(prompt)) return longAnswer(n, started);
   await wait(300);

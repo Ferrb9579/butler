@@ -116,6 +116,17 @@ To reach the server the phone has to be in the same Tailscale network, with the
 Tailscale app on. Then run `butler-server pair` and type the address and the code
 in the app.
 
+**Alerts.** The app offers them in the first chat in which an agent works; later
+they are under the bell on the first page. The phone then tells when an agent
+needs an approval, asks a question, is done or ends with a problem. There is
+nothing to set up on the server, which has to be as new as the app. Two things
+help them come in time:
+
+- On the app's page for alerts, **Let Butler run in the background**. Android then
+  starts it again sooner if it was ended. Some makers, Samsung and Xiaomi among
+  them, have a switch of their own for this in the phone's battery settings.
+- Keep Tailscale on, as its always-on VPN if the phone has that.
+
 To build it yourself: Rust with the targets `aarch64-linux-android` and
 `x86_64-linux-android`, JDK 17, Gradle 8.9 or newer, the Android SDK with an NDK
 in `ANDROID_HOME`, and Incular's command line tool at the revision that
@@ -161,6 +172,8 @@ A server's thread goes through the same place, with steps in place of events.
   closes the connection. When it is opened again it connects at once and follows
   each chat from the last step it saw. A message that was not confirmed is saved
   and sent again, also after Android ended the app.
+- **A phone that is put away still listens for alerts** if the user wants that, on
+  a second connection that is made for it. See below.
 - **Apps never name a path outside a project.** They pick from the projects added
   on the server, and name files from there.
 
@@ -181,6 +194,54 @@ with the same functions. So the panels did not need a second version:
   so a terminal goes on while the app is closed and is there again afterwards.
   The shell waits for a slow app, so Ctrl+C always gets through.
 - **The window never waits for a server.** A debug build stops if it tries to.
+
+### Alerts on the phone
+
+The app keeps one quiet connection to each server itself, in an Android service
+that goes on while the app is closed. These were the choices:
+
+| | Comes while the phone sleeps | Battery | To set up | Who learns of it |
+| --- | --- | --- | --- | --- |
+| **The app's own connection** | Yes, if Android and the phone's maker let the service run | A wake-up every 4 minutes for each server | Nothing | Nobody else |
+| A push service of your own (UnifiedPush, for example with ntfy) | The same: its app holds the same kind of connection | The same, shared between apps that use it | A second server and a second app | Nobody else |
+| Google's push service | Best: Android makes room for it | Least | A Google account with a Firebase project, its key on the server, and an app built for that project | Google: which phone, and when |
+
+So a push service of your own costs more work and is no more reliable for one
+app. Google's would be the better one on phones that end apps eagerly, but it
+needs an account and tells an outside company when agents need you. It can be
+added later beside this: the server already knows what to tell.
+
+- **The server sends the whole list each time**, not what changed (`/v1/alerts` in
+  [PROTOCOL.md](crates/protocol/PROTOCOL.md)). After a lost connection the first
+  message sets the phone right, and an alert goes as soon as its chat no longer
+  waits, whoever answered.
+- **The phone decides what to show** (`crates/phone/src/alerts/desk.rs`): each thing
+  once, nothing for the chat on the screen, nothing that the user turned off, and
+  nothing for what the user stopped. It remembers that in a file, since Android
+  can end the app at any time.
+- **A locked phone only says that an agent needs you**, not which chat, unless the
+  user wants it to. What the agent wants to run is in no alert at any time; the
+  server does not even send it.
+- **An alert cannot approve anything.** A command has to be read in full before it
+  may run, and an alert has no room for that. A tap opens the chat.
+- **Lost connections are found** by a ping that the server sends every 4 minutes,
+  by Android when the network changes or the screen turns on, and otherwise by a
+  look every 10 minutes. While the phone lies still, Android can hold that look
+  back some more.
+- **A device whose access was taken** is cut off at once, and its alerts are taken
+  down. Forgetting a server does the same and ends the service.
+
+What to know about it:
+
+- Android shows a silent line for as long as the service runs. It says whether the
+  server can be reached. It can be wiped away or turned off.
+- **If the phone cannot reach the server, no alert comes**, and nobody else can say
+  so. They come when it is back.
+- After the phone was restarted, alerts come once it was unlocked.
+- If the user ends Butler in Android's settings or its list of active apps, alerts
+  stop until the app is opened again. Swiping the app away does not stop them.
+- A proxy in front of the server must leave a connection alone that is quiet for
+  5 minutes. Many close it after one, and then the phone connects anew each time.
 
 ## Who gets in
 
@@ -225,12 +286,10 @@ Ranked by what someone who uses it would miss first.
    sign-in.
 7. **Changes made outside Butler** show up after a refresh, when the agent is
    done, or when the connection comes back. The server does not watch the files.
-8. **Alerts on the phone** when an agent asks for something or is done. Until
-   then the app shows it when it is opened.
-9. **More on the phone**: files, changes, Git and terminals of a project, pictures
+8. **More on the phone**: files, changes, Git and terminals of a project, pictures
    in a message, and colors in code. Only chats are there now.
-10. **A container for each job**, with the keys kept outside of it.
-11. **Other things that start work**: webhooks and messages, then memory between
+9. **A container for each job**, with the keys kept outside of it.
+10. **Other things that start work**: webhooks and messages, then memory between
     threads.
 
 **The rig crate** calls model APIs with a key, while the agents here are programs
