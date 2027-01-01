@@ -454,6 +454,16 @@ struct PreparedPatch {
     marks: PreparedMarks,
 }
 
+/// A file's header that is made anew when the lines above it change.
+///
+/// Incular keeps painting a header where it was when lines arrive above it, so
+/// a file's name ended up on top of another file's code. `above` is what the
+/// files before this one leave of the line budget; the header that someone
+/// presses stays the same one and keeps the keyboard.
+fn settled(above: usize, path: &[u8], header: Widget) -> Widget {
+    header.with_key(format!("{above} {}", String::from_utf8_lossy(path)).as_str())
+}
+
 /// Only the name matters, to know the language.
 fn named(path: &[u8]) -> &Path {
     Path::new(std::str::from_utf8(path).unwrap_or_default())
@@ -2429,6 +2439,12 @@ impl Pane {
             let selected = path.clone();
             let on_open = open.clone();
             rows.push(
+                Widget::from(SizedBox::new().height(0.0))
+                    .with_key(self.file_tree.key_for(file.path)),
+            );
+            rows.push(settled(
+                budget,
+                file.path,
                 diff_panel_view::file_header(
                     &file,
                     is_expanded,
@@ -2441,9 +2457,8 @@ impl Pane {
                     },
                     move || on_open(&path),
                     Some(&self.copies),
-                )
-                .with_key(self.file_tree.key_for(file.path)),
-            );
+                ),
+            ));
             if is_expanded {
                 self.render_patch_status(
                     file.path,
@@ -2503,6 +2518,12 @@ impl Pane {
             let expand = self.flipped.clone();
             let open = open.clone();
             rows.push(
+                Widget::from(SizedBox::new().height(0.0))
+                    .with_key(self.file_tree.key_for(file.path)),
+            );
+            rows.push(settled(
+                budget,
+                file.path,
                 diff_panel_view::file_header(
                     &file,
                     is_open,
@@ -2515,9 +2536,8 @@ impl Pane {
                     },
                     move || open(&path),
                     Some(&self.copies),
-                )
-                .with_key(self.file_tree.key_for(file.path)),
-            );
+                ),
+            ));
             if is_open {
                 self.render_patch_status(
                     file.path,

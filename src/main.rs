@@ -928,14 +928,21 @@ fn application_with_services(
                         let checkout = root
                             .and_then(|root| branch_menu.poll(cx, Some(root)))
                             .map(|branches| branches.strip(&worktree_choice));
+                        // Beside something else, a long name gives way.
+                        let held = |place: Widget| -> Widget {
+                            Container::new()
+                                .constraints(Constraints::new(0.0, 280.0, 0.0, f32::INFINITY))
+                                .child(place)
+                                .into()
+                        };
                         match (place, checkout) {
                             (Some(place), Some(checkout)) => Some(
-                                Row::new([place, Expanded::new(checkout).into()])
+                                Row::new([held(place), Expanded::new(checkout).into()])
                                     .cross_axis_alignment(CrossAxisAlignment::Center)
                                     .into(),
                             ),
                             (Some(place), None) if current.is_none() => Some(
-                                Row::new([place, Spacer::new().into()])
+                                Row::new([held(place), Spacer::new().into()])
                                     .cross_axis_alignment(CrossAxisAlignment::Center)
                                     .into(),
                             ),

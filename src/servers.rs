@@ -678,7 +678,7 @@ impl Servers {
                 .child(
                     Row::new([
                         icon("server", 12.0, muted_color()),
-                        say(&name, 12.0, FontWeight::W500, muted_color()),
+                        Flexible::new(say(&name, 12.0, FontWeight::W500, muted_color())).into(),
                         say(&status, 12.0, FontWeight::W400, muted_color()),
                     ])
                     .spacing(6.0)
