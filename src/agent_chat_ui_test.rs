@@ -500,6 +500,7 @@ read forever
     let root = LocalProjects::new(&window.state).open(&root).unwrap().root;
     window.reopen();
     window.wait_for("Branch: main");
+    window.wait_for("Workspace: Current checkout");
     window.act(|sim| {
         sim.click("Workspace: Current checkout").unwrap();
         sim.click("New worktree").unwrap();
@@ -704,6 +705,7 @@ read forever
         sim.click("Import Install").unwrap();
     });
     window.wait_for("Run Install");
+    window.wait_for("Workspace: Current checkout");
     window.act(|sim| {
         sim.click("Workspace: Current checkout").unwrap();
         sim.click("New worktree").unwrap();

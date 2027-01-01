@@ -4521,7 +4521,7 @@ mod ui_tests {
                     sim.key_up(modifier).unwrap();
                 }
             });
-            for _ in 0..100 {
+            for _ in 0..1000 {
                 app.process_runtime_work();
                 if LocalProjects::new(&state).list().unwrap().len() == 1 {
                     break;
@@ -5719,7 +5719,16 @@ mod ui_tests {
             sim.click("Unarchive An archive candidate").unwrap();
             assert!(sim.focus("Unarchive An archive candidate").is_err());
             sim.click("Back to workspace").unwrap();
-            sim.click("Open thread: An archive candidate").unwrap();
+            assert!(
+                (0..400).any(|_| {
+                    let back = sim.click("Open thread: An archive candidate").is_ok();
+                    if !back {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    back
+                }),
+                "the restored thread did not come back to the list"
+            );
             sim.focus("Thread actions for An archive candidate")
                 .unwrap();
         });
