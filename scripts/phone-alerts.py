@@ -85,7 +85,11 @@ def connected(seconds=60):
     def right():
         return "Listening to home-server" in shell("dumpsys notification --noredact")
 
-    until(right, "the phone does not find the server", seconds)
+    try:
+        until(right, "", seconds)
+    except AssertionError:
+        said = re.findall(r"android\.title=.*", shell("dumpsys notification --noredact"))
+        raise AssertionError(f"the phone does not find the server, but: {said}") from None
 
 
 def home():
@@ -338,7 +342,7 @@ def ended_by_android():
 
 def not_let():
     """Android does not let the app go on, which says so."""
-    shell(f"am stopservice -n {APP}/.Listening")
+    shell(f"am stopservice -n {APP}/.Listening", check=False)
     listens(False)
     shell(f"am broadcast -n {APP}/.Starter -a {APP}.LOOK")
     time.sleep(3)
@@ -366,7 +370,7 @@ def set_free():
     gone("Let Butler run")
     shot("alerts-set-up")
     home()
-    shell(f"am stopservice -n {APP}/.Listening")
+    shell(f"am stopservice -n {APP}/.Listening", check=False)
     listens(False)
     shell(f"am broadcast -n {APP}/.Starter -a {APP}.LOOK")
     listens()

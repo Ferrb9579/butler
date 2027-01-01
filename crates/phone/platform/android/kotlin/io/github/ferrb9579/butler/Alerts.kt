@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 
 /** What is up in Android's list of notifications. */
 internal object Alerts {
@@ -98,7 +99,12 @@ internal object Alerts {
     fun listening(context: Context, words: String): Notification {
         makeChannels(context)
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return base(context, SERVICE)
+        val builder = base(context, SERVICE)
+        // Else it takes Android ten seconds.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder
             .setGroup(SERVICE)
             .setContentTitle(words)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))

@@ -48,17 +48,22 @@ class Listening : Service() {
         }
     }
 
+    /** Puts up the line that Android wants to see while the service runs, or changes it. */
+    private fun stand(words: String) {
+        val notification = Alerts.listening(this, words)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(Alerts.LISTENING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(Alerts.LISTENING, notification)
+        }
+    }
+
     private fun isLocked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
     override fun onCreate() {
         super.onCreate()
-        val notification = Alerts.listening(this, "Connecting")
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(Alerts.LISTENING, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(Alerts.LISTENING, notification)
-            }
+            stand("Connecting")
         } catch (refused: IllegalStateException) {
             // Android brought the service back at a moment when it lets no app do this. The next
             // look at it, or opening the app, tries again.
@@ -137,8 +142,13 @@ class Listening : Service() {
 
         fun say(words: String) {
             val service = here ?: return
-            service.getSystemService(android.app.NotificationManager::class.java)
-                .notify(Alerts.LISTENING, Alerts.listening(service, words))
+            try {
+                // Not as a plain notification: right after a start, Android can still put the
+                // first one over that.
+                service.stand(words)
+            } catch (refused: IllegalStateException) {
+                Log.w(TAG, "may not change the line", refused)
+            }
         }
 
         fun stayAwake(millis: Long) {
