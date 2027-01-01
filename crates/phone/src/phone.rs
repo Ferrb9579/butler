@@ -80,6 +80,7 @@ impl Known {
 #[derive(Clone)]
 pub struct Typed {
     pub text: TextEditingController,
+    pub focus: FocusNode,
     edits: Signal<u64>,
     _watch: Rc<dyn std::any::Any>,
 }
@@ -91,6 +92,7 @@ impl Typed {
         let watch = text.observe(move |_| count.update(|count| *count += 1));
         Self {
             text,
+            focus: FocusNode::new(),
             edits,
             _watch: Rc::new(watch),
         }
@@ -503,6 +505,10 @@ impl Phone {
     /// The app is no longer on the screen.
     pub fn rest(&self) {
         self.save();
+        // Or the keyboard would be up again on the way back.
+        for composer in self.0.composers.borrow().values() {
+            composer.typed.focus.unfocus();
+        }
         for known in self.0.servers.borrow().iter() {
             if let Some(connection) = &known.connection {
                 connection.rest();

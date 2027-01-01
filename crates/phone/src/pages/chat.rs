@@ -621,6 +621,7 @@ fn composer(
         "What should the agent do?"
     };
     let field = TextField::new(typed.text.clone())
+        .focus_node(typed.focus.clone())
         .input_decoration(
             InputDecoration::new()
                 .hint_text(hint)

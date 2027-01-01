@@ -353,6 +353,7 @@ def tour():
     launch()
     time.sleep(3)
     assert running() == before, "the app was started again"
+    assert not keyboard_shows(), "the keyboard came back by itself"
     shot("back-after-45-seconds", settle=0)
     tap_at(*send)
     see("You stopped this")
