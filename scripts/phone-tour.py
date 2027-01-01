@@ -230,7 +230,7 @@ def tour():
 
     step("Starts a chat in a project")
     tap("New chat")
-    see("What's next")
+    see("What.s next")
     shot("new-chat")
     tap("docs-site", kind=None)
     see("Where should it run")
@@ -387,6 +387,20 @@ def what_happened():
             print(part[:4000])
 
 
+def settle():
+    """A phone that just started is busy for minutes, and this one has four
+    small processors. Google's own apps are not part of the test."""
+    for app in ("gms", "googlequicksearchbox", "as", "gm", "apps.messaging", "apps.photos", "youtube"):
+        shell(f"pm disable-user --user 0 com.google.android.{app}", check=False)
+    shell("pm disable-user --user 0 com.android.vending", check=False)
+    for _ in range(40):
+        load = float(shell("cat /proc/loadavg").split()[0])
+        if load < 2.5:
+            break
+        time.sleep(5)
+    step(f"The emulator is ready, its load is {load}")
+
+
 prepare()
 serving = serve()
 failed = True
@@ -400,6 +414,7 @@ try:
     shell("settings put global sysui_demo_allowed 1")
     for command in ("enter", "clock -e hhmm 0900", "battery -e level 100 -e plugged false", "notifications -e visible false"):
         shell(f"am broadcast -a com.android.systemui.demo -e command {command}", check=False)
+    settle()
     tour()
     failed = False
 finally:
