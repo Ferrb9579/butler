@@ -9,9 +9,7 @@ use crate::{
 };
 use butler_workspace::{
     remote::{Fault, Host},
-    terminal_worker::{
-        Feed, Line, LineInput, PtySize, RejectedInput, SessionStatus, TerminalWorker,
-    },
+    terminal_worker::{Feed, Line, LineInput, RejectedInput, SessionStatus, TerminalWorker},
 };
 use futures_util::{SinkExt, StreamExt};
 use std::{
@@ -209,26 +207,6 @@ impl Connection {
             wishes: self.wishes.downgrade(),
             connected: self.connected.clone(),
             project,
-        }
-    }
-}
-
-impl From<TerminalSize> for PtySize {
-    fn from(size: TerminalSize) -> Self {
-        Self {
-            rows: size.rows,
-            cols: size.cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        }
-    }
-}
-
-impl From<PtySize> for TerminalSize {
-    fn from(size: PtySize) -> Self {
-        Self {
-            rows: size.rows,
-            cols: size.cols,
         }
     }
 }

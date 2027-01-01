@@ -1,0 +1,27 @@
+# Butler's server in a container. SERVER.md has the steps.
+services:
+  butler:
+    image: butler-server
+    build: .
+    # What apps call this server.
+    hostname: butler
+    restart: unless-stopped
+    ports:
+      # This computer alone, unless BUTLER_ADDRESS (in a file named .env here) is
+      # its Tailscale address. Without an address in front, Docker would let in
+      # anyone who can reach this computer, past its firewall.
+      - "${BUTLER_ADDRESS:-127.0.0.1}:4100:4100"
+    volumes:
+      # Records, agents, their sign-ins and projects.
+      - home:/home/butler
+      # A folder of this computer's. It has to belong to user 1000.
+      # - ~/code:/home/butler/code
+    # Codex holds commands back with a sandbox of its own, which Docker's usual
+    # limits do not let it make. These two lines lift them.
+    # security_opt:
+    #   - seccomp=unconfined
+    #   - systempaths=unconfined
+
+volumes:
+  home:
+    name: butler

@@ -22,6 +22,7 @@ pub use butler_workspace::{
     remote::{FaultKind, TerminalPlace},
 };
 
+use butler_workspace::terminal_worker::PtySize;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -151,6 +152,26 @@ pub struct NewTurn {
 pub struct TerminalSize {
     pub rows: u16,
     pub cols: u16,
+}
+
+impl From<TerminalSize> for PtySize {
+    fn from(size: TerminalSize) -> Self {
+        Self {
+            rows: size.rows,
+            cols: size.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+}
+
+impl From<PtySize> for TerminalSize {
+    fn from(size: PtySize) -> Self {
+        Self {
+            rows: size.rows,
+            cols: size.cols,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -1,44 +1,18 @@
 //! Apps, the server and a stand-in agent, talking over real connections.
 #![cfg(unix)]
 
-use butler_agent::{
-    AgentEvent, Decision, InteractionMode, RequestId, RuntimeMode, Turn, TurnOptions, TurnOutcome,
-    TurnState, catalog, program::Programs,
-};
+mod common;
+
+use butler_agent::{AgentEvent, Turn, TurnOutcome, TurnState, program::Programs};
 use butler_protocol::{
-    Address, Answered, NewTurn, ProjectId, Provider, Refusal, Request, Sequence, Step, ThreadId,
-    TurnId, What,
-    client::{ConnectError, Connection, News, Status, pair},
+    Address, Answered, ProjectId, Refusal, Request, Sequence, Step, ThreadId, TurnId, What,
+    client::{ConnectError, News, Status, pair},
 };
 use butler_server::{Hub, Store, router, store::now};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
+use common::{AGENT, App, approve, asks, ends, start};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
 use tempfile::TempDir;
-use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
-
-/// Stops after each part until it is allowed on, and says which conversation
-/// it was asked to resume.
-const AGENT: &str = r#"#!/bin/sh
-PATH=/usr/bin:/bin
-resumed=no
-previous=
-for argument in "$@"; do
-  [ "$previous" = --resume ] && resumed=$argument
-  previous=$argument
-done
-while read -r line; do
-  case "$line" in
-    *'"type":"user"'*)
-      echo '{"type":"system","subtype":"init","session_id":"native-1"}'
-      echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"Resumed: '$resumed'"}]}}'
-      echo '{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"ls"}}}'
-      ;;
-    *'"control_response"'*'"behavior"'*)
-      echo '{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"All done."}]}}'
-      echo '{"type":"result","subtype":"success","is_error":false,"result":"All done."}'
-      ;;
-  esac
-done
-"#;
+use tokio::{net::TcpListener, task::JoinHandle};
 
 struct Server {
     folder: TempDir,
@@ -100,96 +74,7 @@ impl Server {
     }
 
     fn start(&self, thread: ThreadId, turn: TurnId) -> Request {
-        Request::StartTurn {
-            thread,
-            project: Some(self.project),
-            new: NewTurn {
-                turn,
-                text: "Do it".into(),
-                pictures: vec![],
-                options: TurnOptions {
-                    model: catalog::default_choice(Provider::Claude),
-                    runtime: RuntimeMode::ApprovalRequired,
-                    interaction: InteractionMode::Default,
-                },
-                context: None,
-                fresh: false,
-            },
-        }
-    }
-}
-
-struct App {
-    token: String,
-    connection: Connection,
-    news: async_channel::Receiver<((), News)>,
-}
-
-impl App {
-    fn connect(address: &Address, token: &str) -> Self {
-        let (send, news) = async_channel::unbounded();
-        Self {
-            token: token.into(),
-            connection: Connection::keep(address.clone(), token.into(), (), send),
-            news,
-        }
-    }
-
-    async fn until<T>(&self, mut wanted: impl FnMut(News) -> Option<T>) -> T {
-        timeout(Duration::from_secs(20), async {
-            loop {
-                if let Some(found) = wanted(self.news.recv().await.unwrap().1) {
-                    return found;
-                }
-            }
-        })
-        .await
-        .expect("the news did not come")
-    }
-
-    /// The steps up to and including the one that is wanted.
-    async fn steps(&self, last: impl Fn(&What) -> bool) -> Vec<Step> {
-        let mut steps = Vec::new();
-        self.until(|news| {
-            let News::Step(_, step) = news else {
-                return None;
-            };
-            let found = last(&step.what);
-            steps.push(step);
-            found.then_some(())
-        })
-        .await;
-        steps
-    }
-
-    fn follow(&self, thread: ThreadId, after: Sequence) {
-        self.connection.request(Request::Follow { thread, after });
-    }
-}
-
-fn asks(what: &What) -> bool {
-    matches!(
-        what,
-        What::Agent {
-            event: AgentEvent::ApprovalRequested(_)
-        }
-    )
-}
-
-fn ends(what: &What) -> bool {
-    matches!(
-        what,
-        What::Agent {
-            event: AgentEvent::TurnFinished(_)
-        }
-    )
-}
-
-fn approve(thread: ThreadId) -> Request {
-    Request::Decide {
-        thread,
-        request: RequestId::new("ask-1"),
-        decision: Decision::Approve,
+        start(self.project, thread, turn)
     }
 }
 

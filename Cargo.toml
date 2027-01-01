@@ -77,6 +77,13 @@ winapi-util = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { version = "0.18", default-features = false }
 
+# What is handed out ready to run, where size matters more than build time.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+
 # Incular is made with its own copies of these; a dependency's patches do not
 # reach the program that uses it, so they are named here again.
 [patch.crates-io]

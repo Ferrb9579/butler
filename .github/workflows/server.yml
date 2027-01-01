@@ -3,7 +3,7 @@ name: Server
 on:
   push:
     branches: [master, 'claude/**']
-    paths: ['crates/**', 'Cargo.lock', 'Cargo.toml', .github/workflows/server.yml]
+    paths: ['crates/**', Cargo.lock, Cargo.toml, Dockerfile, .dockerignore, compose.yaml, docs/butler-server.service, .github/workflows/server.yml]
   workflow_dispatch:
 
 permissions:
@@ -25,3 +25,63 @@ jobs:
           cargo +1.100.0 test --locked -p butler-server -p butler-protocol -p butler-agent -p butler-workspace --features butler-protocol/client
       - name: Look for mistakes
         run: cargo +1.100.0 clippy --locked -p butler-server -p butler-protocol --all-targets --no-deps -- -D warnings
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the download and the image
+        run: |
+          docker build --target download --output dist .
+          docker build -t butler-server .
+      - name: Install both on fresh systems and chat
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          BUTLER_IMAGE=butler-server BUTLER_DOWNLOAD="$PWD/dist/butler-server-linux-$(uname -m).tar.gz" \
+            cargo +1.100.0 test --locked -p butler-server --test installed -- --ignored --nocapture
+      - name: Start the container as SERVER.md says
+        run: |
+          docker compose up -d --wait
+          docker compose exec -T butler butler-server pair
+          docker compose down -v
+      - name: Make a sandbox like Codex's with the options in compose.yaml
+        run: |
+          docker run --rm --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
+            butler-server unshare -Urmpfn --mount-proc true
+      - name: Start the service as SERVER.md says
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          loginctl enable-linger
+          mkdir -p ~/.local/bin ~/.config/systemd/user
+          tar -xzf "dist/butler-server-linux-$(uname -m).tar.gz" -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/butler-server" ~/.local/bin/
+          mv "$RUNNER_TEMP/butler-server.service" ~/.config/systemd/user/
+          systemctl --user enable --now butler-server
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 \
+            http://127.0.0.1:4100/health
+          ~/.local/bin/butler-server pair
+          systemctl --user status --no-pager butler-server
+          systemctl --user disable --now butler-server
+      - name: Pack the image
+        id: pack
+        run: |
+          echo "machine=$(uname -m)" >> "$GITHUB_OUTPUT"
+          docker save butler-server | gzip > "dist/butler-server-image-$(uname -m).tar.gz"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: butler-server-linux-${{ steps.pack.outputs.machine }}
+          path: dist/butler-server-linux-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: butler-server-image-${{ steps.pack.outputs.machine }}
+          path: dist/butler-server-image-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
