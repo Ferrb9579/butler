@@ -50,6 +50,7 @@ pub struct Known {
     pub saved: SavedServer,
     connection: Option<Connection>,
     pub status: Status,
+    since: Instant,
     /// Counts the changes of the real status, which the shown one may lag.
     changes: u64,
     pub devices: Vec<Device>,
@@ -57,6 +58,11 @@ pub struct Known {
 }
 
 impl Known {
+    /// Connecting for the first time, which mostly takes a blink.
+    pub fn is_new(&self) -> bool {
+        self.since.elapsed() < BLINK
+    }
+
     pub fn overview(&self) -> &Overview {
         &self.saved.overview
     }
@@ -345,6 +351,11 @@ impl Phone {
             }
         }
         self.put(saved, Some(connection), Status::Connecting);
+        let ui = self.0.ui.clone();
+        self.0.tokio.spawn(async move {
+            tokio::time::sleep(BLINK).await;
+            ui.dispatch(|_| here(|phone| phone.change()));
+        });
     }
 
     /// One that this phone lost its access to.
@@ -359,6 +370,7 @@ impl Phone {
             saved,
             connection,
             status,
+            since: Instant::now(),
             changes: 0,
             devices: Vec::new(),
             chats: HashMap::new(),

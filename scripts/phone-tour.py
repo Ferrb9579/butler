@@ -160,8 +160,21 @@ def enter(words, field=0):
             break
         screen()
     assert keyboard_shows(), "no keyboard"
-    if words:
-        write(words)
+    if not words:
+        return
+    write(words)
+    for slowly in (False, True):
+        until(lambda: screen(), "the screen does not stand still")
+        typed = [node for node in screen() if node.kind == "EditText"][field].words[0]
+        if typed.strip() == words or words.startswith("10."):
+            return
+        # The keyboard itself loses letters while the emulator is busy.
+        print(f"typed {words!r} and got {typed!r}", flush=True)
+        assert not slowly, "letters are lost even when typed slowly"
+        shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * (len(words) + 5))
+        for letter in words:
+            write(letter)
+            time.sleep(0.15)
 
 
 def write(words):
@@ -216,6 +229,24 @@ def launch():
 
 def running():
     return shell(f"pidof {APP}", check=False).strip()
+
+
+def fast_typing(where):
+    words, right = "the quick brown fox jumps over the lazy dog", 0
+    for _ in range(5):
+        fields = [node for node in screen() if node.kind == "EditText"]
+        if not fields:
+            print(f"no field in {where}")
+            return
+        tap_at(*fields[0].center)
+        time.sleep(1)
+        write(words)
+        time.sleep(1.5)
+        typed = [node for node in screen() if node.kind == "EditText"]
+        right += bool(typed) and typed[0].words[0].strip().lower() == words
+        shell("input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 50)
+    print(f"{where} got {right} of 5 fast sentences whole", flush=True)
+    hide_keyboard()
 
 
 # What is tried.
@@ -279,6 +310,7 @@ def tour():
     see("cargo test")
     shot("what-it-did")
     tap("Worked for")
+    tap("To the newest") if any(node.says("To the newest") for node in screen()) else None
 
     step("Answers questions")
     enter("Ask me first")
@@ -343,6 +375,16 @@ def tour():
     shot("dark-answer")
     shell("cmd uimode night no")
     back()
+
+    step("Fast typing, here and in Android's own settings")
+    tap("Fix the queue loop")
+    fast_typing("Butler")
+    back()
+    shell("am start -W -a android.settings.APP_SEARCH_SETTINGS")
+    time.sleep(3)
+    fast_typing("Settings")
+    launch()
+    see("Fix the queue loop")
 
     step("Loses the server and finds it again")
     global serving

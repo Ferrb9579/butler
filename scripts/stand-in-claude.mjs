@@ -48,7 +48,11 @@ const commands = [
 const answers = new Map();
 
 function control({ request_id, request }) {
-  if (request.subtype === "interrupt") stopped = true;
+  if (request.subtype === "interrupt") {
+    stopped = true;
+    for (const done of answers.values()) done();
+    answers.clear();
+  }
   const response = request.subtype === "initialize"
     ? {
         commands, agents: [], models: [], output_style: "default", available_output_styles: ["default"],
@@ -102,6 +106,7 @@ async function questions(n, started) {
   ] };
   assistant(`m${n}-1`, tool(`t${n}-1`, "AskUserQuestion", input));
   const answer = await approve(`t${n}-1`, "AskUserQuestion", input);
+  if (stopped) return finish(started, "", "error_during_execution");
   const chosen = Object.values(answer?.updatedInput?.answers ?? {}).flat().join(", ") || "no preference";
   result(`t${n}-1`, chosen);
   const text = `Understood: **${chosen}**. I'll set the queue up that way.`;
@@ -156,6 +161,7 @@ async function turn(prompt) {
   const input = { command: "rm notes.txt", description: "Remove the notes file" };
   assistant(`m${n}-3`, tool(`t${n}-4`, "Bash", input));
   await approve(`t${n}-4`, "Bash", input);
+  if (stopped) return finish(started, "", "error_during_execution");
   result(`t${n}-4`, "");
   // Hold the answer until the harness has its picture of the running turn.
   const gate = process.env.STAND_IN_GATE;

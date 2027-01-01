@@ -27,8 +27,9 @@ const AWAY: f32 = 24.0;
 pub struct View {
     scroll: ScrollController,
     away: Signal<bool>,
-    /// What is on the screen. It holds still while the user reads further up.
-    shown: Rc<RefCell<Rc<Vec<Part>>>>,
+    /// What is on the screen. It holds still while the user reads further up,
+    /// or the rows would move under their eyes.
+    shown: Rc<RefCell<Option<Conversation>>>,
 }
 
 impl Default for View {
@@ -38,6 +39,26 @@ impl Default for View {
             away: Signal::new(false),
             shown: Rc::default(),
         }
+    }
+}
+
+impl View {
+    /// Back to the newest words.
+    fn follow(&self) {
+        self.away.set(false);
+        let quarter = Duration::from_millis(250);
+        let _ = self.scroll.animate_to(0.0, quarter, Curves::EASE_OUT_CUBIC);
+    }
+
+    /// The list is held at its bottom. What opens further up has to push that
+    /// down, and not the line that was tapped up.
+    fn fold_or_unfold(&self, phone: &Phone, key: &str) {
+        let (place, height) = (self.scroll.offset(), self.scroll.content_extent());
+        phone.fold_or_unfold(key);
+        let scroll = self.scroll.clone();
+        add_post_frame_callback(move |_| {
+            let _ = scroll.jump_to(place + scroll.content_extent() - height);
+        });
     }
 }
 
@@ -101,15 +122,14 @@ pub fn view(
     let view = views.borrow_mut().entry(chat.thread).or_default().clone();
     let conversation = phone.conversation(chat);
     let away = view.away.get();
-    let fresh = parts(phone, chat, conversation.as_ref());
-    let behind = away && fresh.len() > view.shown.borrow().len();
-    // Its rows would move under the reader's eyes if the newest one grew.
-    if !away || view.shown.borrow().is_empty() {
-        *view.shown.borrow_mut() = Rc::new(fresh);
+    if !away || view.shown.borrow().is_none() {
+        view.shown.borrow_mut().clone_from(&conversation);
     }
     let shown = view.shown.borrow().clone();
+    let behind = shown.as_ref().map(|it| it.last) != conversation.as_ref().map(|it| it.last);
+    let shown = Rc::new(parts(phone, chat, shown.as_ref()));
 
-    let (name, place, status) = phone
+    let (name, place, status, trouble) = phone
         .with(chat.server, |known| {
             let project = known.project(chat.project);
             (
@@ -120,9 +140,10 @@ pub fn view(
                     known.saved.name
                 ),
                 known.status.clone(),
+                trouble(known),
             )
         })
-        .unwrap_or_else(|| (None, "Removed server".into(), Status::Connecting));
+        .unwrap_or_else(|| (None, "Removed server".into(), Status::Connecting, None));
     let started = name.is_some() || !shown.is_empty();
     let waiting = name.is_some() && conversation.as_ref().is_none_or(|it| it.last.0 == 0);
     let head = stack(
@@ -141,8 +162,7 @@ pub fn view(
     );
 
     let mut column: Vec<Widget> = Vec::new();
-    let server = phone.with(chat.server, |known| known.saved.name.clone());
-    if let Some(words) = trouble(server.as_deref().unwrap_or("the server"), &status) {
+    if let Some(words) = trouble {
         column.push(strip(look, &words, matches!(status, Status::Refused(_))));
     }
     // A message that waits to be sent shows even then.
@@ -169,7 +189,7 @@ pub fn view(
         .and_then(|it| Some((it.asks.first()?.clone(), it.asks.len())));
     column.push(match asked {
         Some((ask, count)) => asks::panel(look, phone, chat, &ask, count, room * 0.6),
-        None => composer(look, phone, chat, conversation.as_ref(), &status),
+        None => composer(look, phone, chat, &view, conversation.as_ref(), &status),
     });
     let body = Column::new(column).cross_axis_alignment(CrossAxisAlignment::Stretch);
     Scaffold::new(body)
@@ -186,7 +206,7 @@ fn transcript(
     parts: Rc<Vec<Part>>,
     behind: bool,
 ) -> Widget {
-    let (rows, phone) = (look.clone(), phone.clone());
+    let (rows, phone, reading) = (look.clone(), phone.clone(), view.clone());
     let count = parts.len();
     // The list grows from the bottom, so the newest words stay in view.
     let list = ListView::builder(count, move |index| {
@@ -197,7 +217,7 @@ fn transcript(
         };
         Padding::new(
             EdgeInsets::only(16.0, gap, 16.0, if index == 0 { 16.0 } else { 0.0 }),
-            part(&rows, &phone, chat, &parts[at]),
+            part(&rows, &phone, chat, &reading, &parts[at]),
         )
     })
     .reverse(true)
@@ -226,12 +246,7 @@ fn transcript(
             look.colors.on_surface_variant
         },
     ))
-    .on_click(move || {
-        view.away.set(false);
-        let _ = view
-            .scroll
-            .animate_to(0.0, Duration::from_millis(250), Curves::EASE_OUT_CUBIC);
-    });
+    .on_click(move || view.follow());
     Stack::new([
         list,
         Positioned::new(named(down, "To the newest"))
@@ -242,7 +257,7 @@ fn transcript(
     .into()
 }
 
-fn part(look: &Look, phone: &Phone, chat: Chat, part: &Part) -> Widget {
+fn part(look: &Look, phone: &Phone, chat: Chat, view: &View, part: &Part) -> Widget {
     match part {
         Part::Prompt(exchange) => {
             let mut words = exchange.prompt.clone();
@@ -261,10 +276,10 @@ fn part(look: &Look, phone: &Phone, chat: Chat, part: &Part) -> Widget {
             ],
             4.0,
         ),
-        Part::Work(exchange) => work(look, phone, exchange),
+        Part::Work(exchange) => work(look, phone, view, exchange),
         Part::Item(exchange, index) => {
             let key = format!("{}-{index}", exchange.id);
-            item(look, phone, chat, &exchange.turn.items[*index], key)
+            item(look, phone, chat, view, &exchange.turn.items[*index], key)
         }
         Part::Busy => Row::new([
             SizedBox::square(16.0)
@@ -318,7 +333,7 @@ fn length(millis: u64) -> String {
     }
 }
 
-fn work(look: &Look, phone: &Phone, exchange: &Exchange) -> Widget {
+fn work(look: &Look, phone: &Phone, view: &View, exchange: &Exchange) -> Widget {
     let key = exchange.id.to_string();
     let open = phone.is_unfolded(&key);
     let muted = look.colors.on_surface_variant;
@@ -328,7 +343,7 @@ fn work(look: &Look, phone: &Phone, exchange: &Exchange) -> Widget {
     } else {
         Icons::EXPAND_MORE
     };
-    let (phone, spoken) = (phone.clone(), words.clone());
+    let (phone, view, spoken) = (phone.clone(), view.clone(), words.clone());
     named(
         InkWell::new(Padding::new(
             EdgeInsets::symmetric(0.0, 8.0),
@@ -337,12 +352,12 @@ fn work(look: &Look, phone: &Phone, exchange: &Exchange) -> Widget {
                 .cross_axis_alignment(CrossAxisAlignment::Center),
         ))
         .border_radius(BorderRadius::circular(8.0))
-        .on_tap(move || phone.fold_or_unfold(&key)),
+        .on_tap(move || view.fold_or_unfold(&phone, &key)),
         spoken,
     )
 }
 
-fn item(look: &Look, phone: &Phone, chat: Chat, item: &Item, key: String) -> Widget {
+fn item(look: &Look, phone: &Phone, chat: Chat, view: &View, item: &Item, key: String) -> Widget {
     match item {
         Item::Assistant { text, .. } => {
             SelectionArea::new(markdown::view(look, phone, text)).into()
@@ -352,14 +367,14 @@ fn item(look: &Look, phone: &Phone, chat: Chat, item: &Item, key: String) -> Wid
             folding(
                 look,
                 phone,
+                view,
                 key,
-                Icons::PSYCHOLOGY,
-                look.colors.on_surface_variant,
+                (Icons::PSYCHOLOGY, look.colors.on_surface_variant),
                 ("Thought", ""),
                 (!text.trim().is_empty()).then(|| thought.into()),
             )
         }
-        Item::Tool(call) => tool(look, phone, chat, call, key),
+        Item::Tool(call) => tool(look, phone, chat, view, call, key),
         Item::Plan { markdown, .. } => card(
             look,
             stack(
@@ -451,7 +466,14 @@ fn notice(look: &Look, level: NoticeLevel, words: &str) -> Widget {
     .into()
 }
 
-fn tool(look: &Look, phone: &Phone, chat: Chat, call: &ToolCall, key: String) -> Widget {
+fn tool(
+    look: &Look,
+    phone: &Phone,
+    chat: Chat,
+    view: &View,
+    call: &ToolCall,
+    key: String,
+) -> Widget {
     let muted = look.colors.on_surface_variant;
     let (icon, doing, did) = match call.kind {
         ToolKind::Command => (Icons::TERMINAL, "Run", "Ran"),
@@ -503,7 +525,15 @@ fn tool(look: &Look, phone: &Phone, chat: Chat, call: &ToolCall, key: String) ->
             .into()
     });
     let one_line = detail.lines().next().unwrap_or_default();
-    folding(look, phone, key, icon, color, (&did, one_line), opened)
+    folding(
+        look,
+        phone,
+        view,
+        key,
+        (icon, color),
+        (&did, one_line),
+        opened,
+    )
 }
 
 /// A round button in the message box.
@@ -525,9 +555,9 @@ fn round(
 fn folding(
     look: &Look,
     phone: &Phone,
+    view: &View,
     key: String,
-    icon: incular::material::MaterialIcon,
-    color: Color,
+    (icon, color): (incular::material::MaterialIcon, Color),
     (name, detail): (&str, &str),
     opened: Option<Widget>,
 ) -> Widget {
@@ -557,12 +587,12 @@ fn folding(
     let Some(more) = opened else {
         return row.into();
     };
-    let phone = phone.clone();
+    let (phone, view) = (phone.clone(), view.clone());
     let spoken = format!("{name} {detail}");
     let row = named(
         InkWell::new(row)
             .border_radius(BorderRadius::circular(8.0))
-            .on_tap(move || phone.fold_or_unfold(&key)),
+            .on_tap(move || view.fold_or_unfold(&phone, &key)),
         spoken,
     );
     if open { stack([row, more], 4.0) } else { row }
@@ -572,13 +602,14 @@ fn composer(
     look: &Look,
     phone: &Phone,
     chat: Chat,
+    view: &View,
     conversation: Option<&Conversation>,
     status: &Status,
 ) -> Widget {
     let running = conversation.is_some_and(|it| it.running().is_some());
     let takes = phone.takes_message(chat);
     let typed = phone.composer(chat.thread).typed;
-    let (stopping, sending) = (phone.clone(), phone.clone());
+    let (stopping, sending, view) = (phone.clone(), phone.clone(), view.clone());
     let no_agent = phone.options(chat).is_none();
     let hint = if *status == Status::Connected && no_agent {
         "The server has no agent installed"
@@ -635,11 +666,13 @@ fn composer(
                 } else {
                     (look.colors.surface_container_highest, look.colors.outline)
                 };
-                let sending = sending.clone();
+                let (sending, view) = (sending.clone(), view.clone());
                 let button = round(&look, Icons::ARROW_UPWARD, fill, ink)
                     .enabled(ready)
                     .on_click(move || {
-                        sending.send(chat);
+                        if sending.send(chat) {
+                            view.follow();
+                        }
                     });
                 named(button, "Send")
             })

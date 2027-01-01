@@ -72,7 +72,7 @@ fn rows(phone: &Phone) -> Vec<Line> {
     let mut rows: Vec<Line> = servers
         .iter()
         .filter_map(|known| {
-            let words = trouble(&known.saved.name, &known.status)?;
+            let words = trouble(known)?;
             Some(Line::Trouble(
                 words,
                 matches!(known.status, Status::Refused(_)),
@@ -210,6 +210,9 @@ fn empty(look: &Look, phone: &Phone, rows: &[Line]) -> Widget {
             )
             .into(),
         );
+    } else if phone.servers().iter().any(Known::is_new) {
+        let wait = Center::new(CircularProgressIndicator::new()).height_factor(1.0);
+        parts.push(Padding::new(EdgeInsets::only(0.0, 110.0, 0.0, 0.0), wait).into());
     }
     stack(parts, 0.0)
 }

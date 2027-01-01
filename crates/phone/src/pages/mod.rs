@@ -10,7 +10,7 @@ mod sheets;
 
 use crate::{
     look::{Look, named},
-    phone::{Page, Phone},
+    phone::{Known, Page, Phone},
 };
 use butler_protocol::{ThreadId, client::Status};
 use chat::View;
@@ -155,9 +155,11 @@ fn title(look: &Look, words: impl Into<String>) -> Widget {
 }
 
 /// What to know about a connection, unless it is fine.
-fn trouble(name: &str, status: &Status) -> Option<String> {
-    match status {
+fn trouble(known: &Known) -> Option<String> {
+    let name = &known.saved.name;
+    match &known.status {
         Status::Connected => None,
+        Status::Connecting if known.is_new() => None,
         Status::Connecting => Some(format!("Connecting to {name}…")),
         Status::Lost { .. } => Some(format!("Can't reach {name}. Trying again…")),
         Status::Refused(refusal) => Some(refusal.to_string()),

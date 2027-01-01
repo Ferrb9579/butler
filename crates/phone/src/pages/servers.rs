@@ -61,7 +61,7 @@ pub fn one(look: &Look, phone: &Phone, id: ServerId) -> Widget {
         return SizedBox::shrink().into();
     };
     let mut rows = Vec::new();
-    if let Some(words) = trouble(&known.saved.name, &known.status) {
+    if let Some(words) = trouble(known) {
         rows.push(strip(
             look,
             &words,
