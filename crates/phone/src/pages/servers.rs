@@ -2,7 +2,7 @@
 
 use super::{framed, strip, title, trouble};
 use crate::{
-    look::{Look, stack},
+    look::{Look, named, stack},
     phone::{Confirm, Page, Phone, Sheet, ago},
 };
 use butler_protocol::{ServerId, client::Status};
@@ -24,19 +24,22 @@ pub fn all(look: &Look, phone: &Phone) -> Widget {
             } else {
                 look.colors.on_surface_variant
             };
-            ListTile::new(look.strong(&known.saved.name))
-                .subtitle(look.muted(known.saved.address.to_string()))
+            let state = if connected {
+                "Connected"
+            } else {
+                "Not connected"
+            };
+            let (name, address) = (&known.saved.name, &known.saved.address);
+            let spoken = format!("{name}, {address}, {state}");
+            let row = ListTile::new(look.strong(name))
+                .subtitle(look.muted(address.to_string()))
                 .leading(look.icon(Icons::DNS, 24.0, color))
-                .trailing(look.muted(if connected {
-                    "Connected"
-                } else {
-                    "Not connected"
-                }))
+                .trailing(look.muted(state))
                 .on_tap(move || {
                     phone.ask_for_devices(id);
                     phone.show(Page::Server(id));
-                })
-                .into()
+                });
+            named(row, spoken)
         })
         .collect();
     let adding = phone.clone();
@@ -68,16 +71,11 @@ pub fn one(look: &Look, phone: &Phone, id: ServerId) -> Widget {
             matches!(known.status, Status::Refused(_)),
         ));
     }
-    let fact = |label: &str, value: String| -> Widget {
-        ListTile::new(look.text(value))
-            .subtitle(look.muted(label))
-            .into()
-    };
-    rows.push(fact("Address", known.saved.address.to_string()));
+    rows.push(fact(look, known.saved.address.to_string(), "Address", None));
     let agents = known.overview().providers.iter();
     let agents: Vec<_> = agents.map(|provider| provider.label()).collect();
     if !agents.is_empty() {
-        rows.push(fact("Agents", agents.join(", ")));
+        rows.push(fact(look, agents.join(", "), "Agents", None));
     }
     if matches!(known.status, Status::Refused(_)) {
         let phone = phone.clone();
@@ -95,23 +93,23 @@ pub fn one(look: &Look, phone: &Phone, id: ServerId) -> Widget {
     for device in &known.devices {
         let own = device.id == known.saved.device;
         let seen = ago(device.seen_at_millis).unwrap_or_default();
-        let mut row = ListTile::new(look.text(&device.name)).subtitle(look.muted(if own {
+        let under = if own {
             "This phone".to_owned()
         } else {
             format!("Last connected {seen}")
-        }));
-        if !own {
+        };
+        let remove = (!own).then(|| {
             let (phone, dialog) = (phone.clone(), device.clone());
-            row = row.trailing(asking(
+            asking(
                 look,
                 &phone.clone(),
                 "Remove",
                 format!("Remove {}?", dialog.name),
                 "It is disconnected at once and needs a new code to come back.",
                 move || phone.revoke(id, dialog.id),
-            ));
-        }
-        rows.push(row.into());
+            )
+        });
+        rows.push(fact(look, &device.name, &under, remove));
     }
     let forgetting = phone.clone();
     rows.push(
@@ -135,6 +133,18 @@ pub fn one(look: &Look, phone: &Phone, id: ServerId) -> Widget {
         Vec::new(),
         SingleChildScrollView::new(stack(rows, 0.0)).into(),
     )
+}
+
+/// What it is, with what it means under it.
+fn fact(look: &Look, what: impl Into<String>, under: &str, button: Option<Widget>) -> Widget {
+    let words = stack([look.text(what).into(), look.muted(under).into()], 2.0);
+    let mut row = vec![Expanded::new(words).into()];
+    row.extend(button);
+    Padding::new(
+        EdgeInsets::symmetric(16.0, 10.0),
+        Row::new(row).cross_axis_alignment(CrossAxisAlignment::Center),
+    )
+    .into()
 }
 
 /// A button that asks first.

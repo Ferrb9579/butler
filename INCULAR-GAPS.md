@@ -260,7 +260,7 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 ### IG-027: The words inside an `InkWell` are lost to screen readers
 
-**Status:** Reproduced with Incular `e59b46e` on an Android 14 emulator: `InkWell::new(Text::new("web-shop")).on_tap(…)` is a button without a name for TalkBack and uiautomator, also inside `MergeSemantics`. In Flutter the text stays a node of its own, or becomes the button's name when merged. Buttons that take a label, and `ListTile`, are fine.
+**Status:** Reproduced with Incular `e59b46e` on an Android 14 emulator: `InkWell::new(Text::new("web-shop")).on_tap(…)` is a button without a name for TalkBack and uiautomator, also inside `MergeSemantics`. In Flutter the text stays a node of its own, or becomes the button's name when merged. Buttons that take a label are fine. A `ListTile` says its title and loses its subtitle and trailing text.
 
 **Butler:** `named` in `crates/phone/src/look.rs` gives each one its name by hand. The test `what_can_be_pressed_has_a_name_and_presses` covers it.
 

@@ -1,7 +1,7 @@
 //! Where a chat runs, with which model, and what it may do without asking.
 
 use crate::{
-    look::{Look, line, named, stack},
+    look::{Look, line, named, option, stack},
     phone::{Chat, Phone, Sheet},
 };
 use butler_agent::{Effort, InteractionMode, RuntimeMode, catalog};
@@ -124,17 +124,20 @@ pub fn places(look: &Look, phone: &Phone, chat: Chat) -> Widget {
         for project in &known.overview().projects {
             let (server, id) = (known.saved.id, project.id);
             let moving = phone.clone();
+            let on = (server, id) == (chat.server, chat.project);
+            let under = format!("{} · {}", known.saved.name, project.folder);
+            let spoken = format!("{}, {under}", project.name);
             let mut row = ListTile::new(look.strong(&project.name))
-                .subtitle(look.muted(format!("{} · {}", known.saved.name, project.folder)))
+                .subtitle(look.muted(under))
                 .leading(look.icon(Icons::FOLDER, 22.0, look.colors.on_surface_variant))
                 .on_tap(move || {
                     moving.close_sheet();
                     moving.move_chat(chat, server, id);
                 });
-            if (server, id) == (chat.server, chat.project) {
+            if on {
                 row = row.trailing(look.icon(Icons::CHECK, 22.0, look.colors.primary));
             }
-            rows.push(row.into());
+            rows.push(option(row, spoken, on));
         }
     }
     stack(rows, 0.0)
@@ -160,7 +163,8 @@ pub fn choices(look: &Look, phone: &Phone, chat: Chat) -> Widget {
         if let Some(tick) = tick(mode == options.runtime) {
             row = row.trailing(tick);
         }
-        rows.push(row.into());
+        let spoken = format!("{}. {}", mode.label(), mode.description());
+        rows.push(option(row, spoken, mode == options.runtime));
     }
     let (planning, plan) = (phone.clone(), options.clone());
     rows.push(
@@ -220,7 +224,7 @@ pub fn choices(look: &Look, phone: &Phone, chat: Chat) -> Widget {
             if let Some(tick) = tick(on) {
                 row = row.trailing(tick);
             }
-            rows.push(row.into());
+            rows.push(option(row, model.name, on));
         }
     }
     stack(rows, 0.0)

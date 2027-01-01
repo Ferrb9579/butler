@@ -258,3 +258,14 @@ app pairs, chats with a stand-in agent, and goes on with the same chat after a
 restart, which for the image is a new container. The Server workflow runs it on
 x86_64 and ARM, starts the systemd service and `compose.yaml`, and only then keeps
 the files.
+
+The Android workflow builds the app, and then
+[`scripts/phone-tour.py`](scripts/phone-tour.py) uses it on an Android 14 emulator
+with the real server and a stand-in agent, by tapping and by typing on Google's
+keyboard. It pairs with a wrong and a right code, starts a chat in a project,
+approves, declines and answers questions, reads back while the agent works, stops
+it, leaves for 45 seconds, ends the server and starts it again, lets Android end
+the app, turns the phone sideways, and forgets the server. Each step checks the
+names that a screen reader gets, and takes a picture (`butler-android-tour`).
+
+Not tried: a real phone, Tailscale on one, and a signed-in agent.

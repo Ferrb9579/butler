@@ -421,7 +421,7 @@ def tour():
     tap("^Forget this server$")
     see("Forget .*\\?")
     shot("forget-the-server")
-    tap("^Forget")
+    tap("^Forget this server$")
     see("Connect to your server")
 
     step("Back leaves the app")

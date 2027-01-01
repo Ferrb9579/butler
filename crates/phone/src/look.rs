@@ -185,6 +185,12 @@ pub fn named(what: impl Into<Widget>, name: impl Into<String>) -> Widget {
     MergeSemantics::new(Semantics::new(what).label(name).button(true)).into()
 }
 
+/// One of several things to pick from.
+pub fn option(what: impl Into<Widget>, name: impl Into<String>, on: bool) -> Widget {
+    let what = Semantics::new(what).label(name).button(true).selected(on);
+    MergeSemantics::new(what).into()
+}
+
 /// Rows below each other, as wide as there is room.
 pub fn stack(children: impl IntoIterator<Item = Widget>, spacing: f32) -> Widget {
     Column::new(children)
