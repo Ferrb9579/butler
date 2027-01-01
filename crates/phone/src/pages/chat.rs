@@ -145,8 +145,17 @@ pub fn view(
     if let Some(words) = trouble(server.as_deref().unwrap_or("the server"), &status) {
         column.push(strip(look, &words, matches!(status, Status::Refused(_))));
     }
-    let content: Widget = if waiting {
-        Center::new(CircularProgressIndicator::new()).into()
+    // A message that waits to be sent shows even then.
+    let content: Widget = if waiting && shown.is_empty() {
+        let words = "The messages show as soon as the server can be reached.";
+        Center::new(match status {
+            Status::Connected | Status::Connecting => CircularProgressIndicator::new().into(),
+            Status::Lost { .. } | Status::Refused(_) => Widget::from(Padding::new(
+                EdgeInsets::all(32.0),
+                look.muted(words).align(TextAlign::Center),
+            )),
+        })
+        .into()
     } else if started {
         transcript(look, phone, chat, &view, shown, behind)
     } else {

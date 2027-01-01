@@ -103,6 +103,31 @@ Git, branches and terminals beside such a thread are the server's.
 takes it away at once, also from a connected app. In the container, put
 `docker compose exec butler` in front.
 
+### The Android app
+
+It needs Android 8 or newer on a 64-bit phone. Open the latest run of the
+[Android workflow](.github/workflows/android.yml) on GitHub, signed in, and take
+`butler-android` from Artifacts. The `.zip` holds `butler.apk`. Open that on the
+phone; Android asks once whether this source may install apps. A newer one goes
+over it and keeps the pairing. It is signed with a debug key, so Android may warn
+about it, and it is in no store.
+
+To reach the server the phone has to be in the same Tailscale network, with the
+Tailscale app on. Then run `butler-server pair` and type the address and the code
+in the app.
+
+To build it yourself: Rust with the targets `aarch64-linux-android` and
+`x86_64-linux-android`, JDK 17, Gradle 8.9 or newer, the Android SDK with an NDK
+in `ANDROID_HOME`, and Incular's command line tool at the revision that
+`Cargo.toml` names.
+
+```sh
+cargo install --locked --git https://github.com/FabortLabs/incular --rev REVISION incular-cli
+cargo incular build android --release -p butler-phone
+cargo incular run android -p butler-phone    # on a phone or emulator that adb sees
+cargo run -p butler-phone                    # the same app in a window, to work on it
+```
+
 ## How it is split
 
 | Part | Holds |
@@ -111,6 +136,8 @@ takes it away at once, also from a connected app. In the container, put
 | `crates/workspace` | Files, Git and terminals of a project. Both use this too |
 | `crates/protocol` | The messages ([PROTOCOL.md](crates/protocol/PROTOCOL.md)), and the client that reconnects |
 | `crates/server` | The server: SQLite records, agent sessions, devices, the command line |
+| `crates/phone` | The Android app, which shows chats and holds no part of an agent |
+| `crates/markdown` | Reads the agents' Markdown, for both apps |
 | `butler` | The desktop app. Threads on this computer work as before, without a server |
 
 The window and the agents met in one place already: `Chat` in
@@ -126,6 +153,14 @@ A server's thread goes through the same place, with steps in place of events.
   as interrupted, with a note. The next message resumes the agent's own
   conversation. If the server is killed outright, an agent can live on for a
   moment; systemd ends it too, so run the server as a service.
+- **The phone app is written in Rust with Incular**, like the desktop app. It
+  uses the same client, steps and Markdown reader, so there is no second version
+  of the protocol to keep in line. Its screens are its own: nothing of the
+  desktop window is squeezed onto the phone.
+- **A phone that is put away lets go.** The app sees to what was asked for, then
+  closes the connection. When it is opened again it connects at once and follows
+  each chat from the last step it saw. A message that was not confirmed is saved
+  and sent again, also after Android ended the app.
 - **Apps never name a path outside a project.** They pick from the projects added
   on the server, and name files from there.
 
@@ -158,8 +193,10 @@ Whoever gets in can run commands as the server's user. So:
 - A code pairs one device, once, within ten minutes. Five wrong codes throw away
   every open one.
 - Each device has its own random token. The server keeps only its hash, in a
-  folder that only its user can read. The app keeps the token in a file that only
-  its user can read, not yet in the system's keychain.
+  folder that only its user can read. The desktop app keeps the token in a file
+  that only its user can read, not yet in the system's keychain. The Android app
+  encrypts it with a key that Android's Keystore makes and never hands out, and
+  is left out of Android's backups.
 - Every paired device can do everything, removing other devices included.
 - A path in a project is opened one name at a time and never through a link, and
   `.git` is refused. Branches are picked from Git's own list, commits by their
@@ -188,9 +225,10 @@ Ranked by what someone who uses it would miss first.
    sign-in.
 7. **Changes made outside Butler** show up after a refresh, when the agent is
    done, or when the connection comes back. The server does not watch the files.
-8. **An Android app.** The protocol has what it needs: pairing, the list of
-   threads, steps, approvals and questions.
-9. **Alerts on the phone** when an agent asks for something or is done.
+8. **Alerts on the phone** when an agent asks for something or is done. Until
+   then the app shows it when it is opened.
+9. **More on the phone**: files, changes, Git and terminals of a project, pictures
+   in a message, and colors in code. Only chats are there now.
 10. **A container for each job**, with the keys kept outside of it.
 11. **Other things that start work**: webhooks and messages, then memory between
     threads.

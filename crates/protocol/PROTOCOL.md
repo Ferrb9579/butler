@@ -1,6 +1,6 @@
 # Butler server protocol, version 2
 
-For an app that is not written in Rust, such as the Android one. The Rust types
+For an app that is not written in Rust, such as one for another phone. The Rust types
 in [`src/lib.rs`](src/lib.rs) are the reference, and
 [`scripts/server-client-example.mjs`](../../scripts/server-client-example.mjs)
 is a small working client.
@@ -18,7 +18,9 @@ Everything is JSON text over one WebSocket at `/v1/connect`. Ids are UUIDs.
    `access` or `code` and closes. After pairing, `welcome` holds this device's
    `token`. It is given once. Keep it where only the app can read it.
 3. An `overview` follows, and comes again whenever it changes: the projects, the
-   threads, the installed agents and the open terminals.
+   threads, the installed agents and the open terminals. A thread's `asking`
+   says that it waits for the user, and `changed_at_millis` when its last step
+   came.
 
 Send a WebSocket ping at least every 50 seconds, or the server hangs up after 60.
 

@@ -3,7 +3,7 @@
 Native Rust desktop application using Incular. The initial workspace includes a sidebar and an editable prompt.
 
 [SERVER.md](SERVER.md) describes the server that runs agents on another computer,
-what it does today and what comes next.
+what it does today and what comes next, and how to get the Android app for it.
 
 See [T3 Code parity checklist](PARITY.md) for tested surfaces and remaining work.
 
