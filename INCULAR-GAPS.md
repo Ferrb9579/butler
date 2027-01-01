@@ -273,3 +273,11 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 **Butler:** Nothing to change. Only a phone or tablet with a hardware keyboard is affected.
 
 **Acceptance:** `input text` of a sentence arrives whole twenty times in a row, and `onStartInput` appears once.
+
+### IG-029: An Android app cannot hear of new intents and permission answers
+
+**Status:** Missing in Incular `e59b46e`. The app's Rust code learns neither which intent opened the window, nor of one that comes later, nor what the user answered to a permission request. Flutter's plugins get all three from `ActivityPluginBinding`. The generated manifest also names `dev.incular.IncularActivity` itself, so an app that needs them has to bring a manifest of its own.
+
+**Butler:** `MainActivity.kt` extends `IncularActivity`. The manifest makes the old name an alias of it, because Incular's command line tool starts the app under that name.
+
+**Acceptance:** An app can name its own subclass in `Incular.toml`, or gets the three as events in Rust.

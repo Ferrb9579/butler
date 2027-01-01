@@ -227,6 +227,9 @@ added later beside this: the server already knows what to tell.
   server does not even send it.
 - **An alert cannot approve anything.** A command has to be read in full before it
   may run, and an alert has no room for that. A tap opens the chat.
+- **Changes to many alerts go out one after another**, because Android drops those
+  that come faster than five in a second. With ten up, the last names are gone
+  three seconds after the phone was locked.
 - **Lost connections are found** by a ping that the server sends every 4 minutes,
   by Android when the network changes or the screen turns on, and otherwise by a
   look every 10 minutes. While the phone lies still, Android can hold that look
@@ -241,6 +244,8 @@ What to know about it:
 - **If the phone cannot reach the server, no alert comes**, and nobody else can say
   so. They come when it is back.
 - After the phone was restarted, alerts come once it was unlocked.
+- If Android ends the app and does not let it start again by itself, an alert says
+  so, and a tap on it goes on. Letting Butler run in the background avoids that.
 - If the user ends Butler in Android's settings or its list of active apps, alerts
   stop until the app is opened again. Swiping the app away does not stop them.
 - A proxy in front of the server must leave a connection alone that is quiet for
@@ -330,4 +335,20 @@ it, leaves for 45 seconds, ends the server and starts it again, lets Android end
 the app, turns the phone sideways, and forgets the server. Each step checks the
 names that a screen reader gets, and takes a picture (`butler-android-tour`).
 
-Not tried: a real phone, Tailscale on one, and a signed-in agent.
+[`scripts/phone-alerts.py`](scripts/phone-alerts.py) does the same for alerts
+(`butler-android-alerts`), with another paired device that starts chats and answers
+in them. Android refuses permission and then gives it. An approval, a question, an
+end and a problem each bring an alert while the app is put away, a tap opens the
+right chat, and an answer elsewhere takes the alert down. Alerts come with the
+phone locked, the app swiped away, no network for a while, the server restarted,
+the app ended by Android, the service not allowed to go on until the user taps,
+and the phone restarted. At the end its access is taken. Three of these are only
+like the real thing: Android is told to go into Doze, though the emulator's
+processor never sleeps; the app is swiped away and ended by a command; and a
+network that goes away is airplane mode.
+
+`crates/server/tests/alerts.rs` and the tests in `crates/phone/src/alerts/desk.rs`
+cover what is told and what is shown.
+
+Not tried: a real phone, and so neither its battery nor the battery saving of its
+maker; Tailscale on one; and a signed-in agent.
