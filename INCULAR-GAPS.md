@@ -257,3 +257,11 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 **Butler:** `crates/phone/src/look.rs` names Droid Sans Mono and keeps `FontFamily::Monospace` as the fallback.
 
 **Acceptance:** On Android, `Text` styled with `FontFamily::Monospace` draws `iiii` and `WWWW` equally wide.
+
+### IG-027: The words inside an `InkWell` are lost to screen readers
+
+**Status:** Reproduced with Incular `e59b46e` on an Android 14 emulator: `InkWell::new(Text::new("web-shop")).on_tap(…)` is a button without a name for TalkBack and uiautomator, also inside `MergeSemantics`. In Flutter the text stays a node of its own, or becomes the button's name when merged. Buttons that take a label, and `ListTile`, are fine.
+
+**Butler:** `named` in `crates/phone/src/look.rs` gives each one its name by hand. The test `what_can_be_pressed_has_a_name_and_presses` covers it.
+
+**Acceptance:** Without a name given, the semantics tree holds `web-shop` for the `InkWell` above.

@@ -2,7 +2,7 @@
 
 use crate::{
     conversation::Ask,
-    look::{Look, pressed, stack, wide},
+    look::{Look, stack, wide},
     phone::{Chat, Phone, Picks},
 };
 use butler_agent::{ApprovalKind, Question, UserQuestions};
@@ -12,7 +12,7 @@ use incular::{
         FilledButton, Icons, InkWell, InputDecoration, OutlinedButton, TextButton, TextField,
     },
     prelude::*,
-    widgets::Semantics,
+    widgets::{MergeSemantics, Semantics},
 };
 
 pub fn panel(
@@ -192,6 +192,7 @@ fn answer(look: &Look, phone: &Phone, chat: Chat, asked: &UserQuestions) -> (Wid
         if !option.description.is_empty() {
             words.push(look.muted(&option.description).into());
         }
+        let spoken = format!("{}. {}", option.label, option.description);
         let (signal, id, label) = (signal.clone(), question.id.clone(), option.label.clone());
         let multiple = question.multiple;
         let row = InkWell::new(Padding::new(
@@ -218,11 +219,15 @@ fn answer(look: &Look, phone: &Phone, chat: Chat, asked: &UserQuestions) -> (Wid
                 }
             });
         });
-        rows.push(pressed(
-            Semantics::new(row)
-                .checked(on)
-                .in_mutually_exclusive_group(!multiple),
-        ));
+        rows.push(
+            MergeSemantics::new(
+                Semantics::new(row)
+                    .label(spoken)
+                    .checked(on)
+                    .in_mutually_exclusive_group(!multiple),
+            )
+            .into(),
+        );
     }
     rows.push(
         TextField::new(typed.text.clone())

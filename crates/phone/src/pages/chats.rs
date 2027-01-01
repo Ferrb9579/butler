@@ -2,7 +2,7 @@
 
 use super::{framed, pair, strip, title, trouble};
 use crate::{
-    look::{Look, line, named, pressed, stack},
+    look::{Look, line, named, stack},
     phone::{Chat, Known, Page, Phone, ago},
 };
 use butler_protocol::{ThreadSummary, client::Status};
@@ -132,6 +132,12 @@ fn view_row(look: &Look, phone: &Phone, row: &Line) -> Widget {
                 Some(ago) => format!("{place} · {ago}"),
                 None => place.clone(),
             };
+            let state = match summary {
+                it if it.asking => ", needs you",
+                it if it.running => ", working",
+                _ => "",
+            };
+            let spoken = format!("{}{state}, {under}", summary.title);
             let mark: Widget = if summary.asking {
                 look.icon(Icons::BACK_HAND, 20.0, look.amber())
             } else if summary.running {
@@ -165,7 +171,10 @@ fn view_row(look: &Look, phone: &Phone, row: &Line) -> Widget {
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
             let (phone, chat) = (phone.clone(), *chat);
-            pressed(InkWell::new(content).on_tap(move || phone.show(Page::Chat(chat))))
+            named(
+                InkWell::new(content).on_tap(move || phone.show(Page::Chat(chat))),
+                spoken,
+            )
         }
     }
 }

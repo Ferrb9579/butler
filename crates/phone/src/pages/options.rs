@@ -1,7 +1,7 @@
 //! Where a chat runs, with which model, and what it may do without asking.
 
 use crate::{
-    look::{Look, line, pressed, stack},
+    look::{Look, line, named, stack},
     phone::{Chat, Phone, Sheet},
 };
 use butler_agent::{Effort, InteractionMode, RuntimeMode, catalog};
@@ -20,8 +20,9 @@ pub fn place(look: &Look, phone: &Phone, chat: Chat) -> Widget {
             (name.to_owned(), known.saved.name.clone())
         })
         .unwrap_or_default();
+    let spoken = format!("Project: {} on {}", name.0, name.1);
     let opening = phone.clone();
-    let pick = pressed(
+    let pick = named(
         InkWell::new(
             Container::new()
                 .padding(EdgeInsets::symmetric(16.0, 12.0))
@@ -50,6 +51,7 @@ pub fn place(look: &Look, phone: &Phone, chat: Chat) -> Widget {
         )
         .border_radius(BorderRadius::circular(16.0))
         .on_tap(move || opening.open_sheet(Sheet::Place(chat))),
+        spoken,
     );
     Center::new(Padding::new(
         EdgeInsets::all(24.0),
@@ -95,12 +97,14 @@ pub fn summary(look: &Look, phone: &Phone, chat: Chat) -> Widget {
     }
     let muted = look.colors.on_surface_variant;
     let phone = phone.clone();
-    pressed(
+    let words = words.join(" · ");
+    let spoken = format!("{words}. {}", options.runtime.label());
+    named(
         InkWell::new(Padding::new(
             EdgeInsets::symmetric(4.0, 12.0),
             Row::new([
                 look.icon(mode_icon(options.runtime), 18.0, muted),
-                Widget::from(Flexible::new(line(look.muted(words.join(" · "))))),
+                Widget::from(Flexible::new(line(look.muted(words)))),
                 look.icon(Icons::EXPAND_MORE, 18.0, muted),
             ])
             .spacing(6.0)
@@ -109,6 +113,7 @@ pub fn summary(look: &Look, phone: &Phone, chat: Chat) -> Widget {
         ))
         .border_radius(BorderRadius::circular(12.0))
         .on_tap(move || phone.open_sheet(Sheet::Options(chat))),
+        spoken,
     )
 }
 

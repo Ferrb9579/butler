@@ -179,14 +179,10 @@ pub fn line(text: Text) -> Text {
     text.max_lines(Some(1)).overflow(TextOverflow::Ellipsis)
 }
 
-/// A screen reader takes what can be pressed as one thing, with its words.
-pub fn pressed(what: impl Into<Widget>) -> Widget {
-    MergeSemantics::new(what).into()
-}
-
-/// A button without words, with a name for screen readers.
-pub fn named(button: impl Into<Widget>, name: &str) -> Widget {
-    pressed(Semantics::new(button).label(name))
+/// Something to press, with the name that a screen reader says. Incular does
+/// not take it from the words inside, see IG-027 in INCULAR-GAPS.md.
+pub fn named(what: impl Into<Widget>, name: impl Into<String>) -> Widget {
+    MergeSemantics::new(Semantics::new(what).label(name).button(true)).into()
 }
 
 /// Rows below each other, as wide as there is room.
@@ -208,4 +204,54 @@ pub fn wide(words: &str) -> Widget {
 /// Android's own. Its name has to be said, see IG-026 in INCULAR-GAPS.md.
 pub fn code_font() -> FontFamily {
     FontFamily::named("Droid Sans Mono")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use incular::{
+        material::{IconButton, Icons, InkWell, MaterialApp},
+        semantics::{Role, SemanticActionKind},
+    };
+    use std::time::Instant;
+
+    #[test]
+    fn what_can_be_pressed_has_a_name_and_presses() {
+        let mut app = Application::new(|_| {
+            let icon = Icon::from(Icons::ADD);
+            MaterialApp::new(Column::new([
+                named(IconButton::new(icon).on_click(|| {}), "Send"),
+                named(
+                    InkWell::new(Text::new("web-shop")).on_tap(|| {}),
+                    "web-shop",
+                ),
+            ]))
+            .into()
+        })
+        .unwrap();
+        let window = app.active_window_ids()[0];
+        let _kept = app.ensure_semantics(window);
+        let size = Constraints::tight(Size::new(400.0, 800.0));
+        for _ in 0..2 {
+            app.process_runtime_work();
+            app.run_window_frame_at(window, size, Instant::now())
+                .unwrap();
+        }
+        let (send, found) = std::sync::mpsc::channel();
+        app.dispatch(move |runtime| {
+            let tree = runtime.tree().semantics();
+            let mut ids = tree.roots().to_vec();
+            while let Some(id) = ids.pop() {
+                let node = tree.node(id).unwrap();
+                ids.extend(node.children.iter().rev().copied());
+                if node.supports_action(SemanticActionKind::Activate) {
+                    send.send((node.role, node.label.clone())).unwrap();
+                }
+            }
+        });
+        app.process_runtime_work();
+        let found: Vec<_> = found.try_iter().collect();
+        let button = |name: &str| (Role::Button, Some(name.to_owned()));
+        assert_eq!(found, [button("Send"), button("web-shop")]);
+    }
 }

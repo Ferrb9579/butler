@@ -227,6 +227,7 @@ def tour():
     launch()
     see("Connect to your server", seconds=60)
     calm()
+    demo_bar()
     shot("first-start")
 
     step("A wrong code is refused")
@@ -258,7 +259,7 @@ def tour():
     tap("web-shop")
     gone("Where should it run")
     see("web-shop")
-    tap("Medium")
+    tap("Medium. ")
     see("What it may do")
     shot("choosing-the-model")
     back()

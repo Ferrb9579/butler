@@ -3,7 +3,7 @@
 use super::{Views, asks, bar, options, strip, trouble};
 use crate::{
     conversation::{Conversation, Exchange},
-    look::{Look, line, named, pressed, stack},
+    look::{Look, line, named, stack},
     markdown,
     phone::{Chat, Phone},
 };
@@ -328,8 +328,8 @@ fn work(look: &Look, phone: &Phone, exchange: &Exchange) -> Widget {
     } else {
         Icons::EXPAND_MORE
     };
-    let phone = phone.clone();
-    pressed(
+    let (phone, spoken) = (phone.clone(), words.clone());
+    named(
         InkWell::new(Padding::new(
             EdgeInsets::symmetric(0.0, 8.0),
             Row::new([look.muted(words).into(), look.icon(arrow, 20.0, muted)])
@@ -338,6 +338,7 @@ fn work(look: &Look, phone: &Phone, exchange: &Exchange) -> Widget {
         ))
         .border_radius(BorderRadius::circular(8.0))
         .on_tap(move || phone.fold_or_unfold(&key)),
+        spoken,
     )
 }
 
@@ -557,10 +558,12 @@ fn folding(
         return row.into();
     };
     let phone = phone.clone();
-    let row = pressed(
+    let spoken = format!("{name} {detail}");
+    let row = named(
         InkWell::new(row)
             .border_radius(BorderRadius::circular(8.0))
             .on_tap(move || phone.fold_or_unfold(&key)),
+        spoken,
     );
     if open { stack([row, more], 4.0) } else { row }
 }
