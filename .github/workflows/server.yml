@@ -49,10 +49,15 @@ jobs:
           docker compose up -d --wait
           docker compose exec -T butler butler-server pair
           docker compose down -v
-      - name: Make a sandbox like Codex's with the options in compose.yaml
+      - name: Which options let Codex make its sandbox
         run: |
-          docker run --rm --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
-            butler-server unshare -Urmpfn --mount-proc true
+          try() { echo "== $*"; docker run --rm "$@" butler-server unshare -Urmpfn --mount-proc echo works || true; }
+          open='--security-opt seccomp=unconfined --security-opt systempaths=unconfined'
+          try $open
+          try $open --security-opt apparmor=unconfined
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          try $open
+          try $open --security-opt apparmor=unconfined
       - name: Start the service as SERVER.md says
         run: |
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
