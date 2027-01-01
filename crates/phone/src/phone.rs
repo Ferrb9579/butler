@@ -24,6 +24,8 @@ use std::{
 
 /// Steps arrive far faster than frames; one repaint covers a batch.
 const BATCH: Duration = Duration::from_millis(40);
+/// How long connecting again may take before the app says so.
+const BLINK: Duration = Duration::from_millis(1500);
 /// How long something new on the screen takes no taps that give consent.
 const SETTLED: Duration = Duration::from_millis(500);
 
@@ -48,6 +50,8 @@ pub struct Known {
     pub saved: SavedServer,
     connection: Option<Connection>,
     pub status: Status,
+    /// Counts the changes of the real status, which the shown one may lag.
+    changes: u64,
     pub devices: Vec<Device>,
     chats: HashMap<ThreadId, Conversation>,
 }
@@ -355,6 +359,7 @@ impl Phone {
             saved,
             connection,
             status,
+            changes: 0,
             devices: Vec::new(),
             chats: HashMap::new(),
         };
@@ -536,7 +541,7 @@ impl Phone {
 
     fn note(&self, server: ServerId, news: News) {
         match news {
-            News::Status(status) => self.edit(server, |known| known.status = status),
+            News::Status(status) => self.note_status(server, status),
             News::Overview(overview) => self.edit(server, |known| known.saved.overview = overview),
             News::Step(thread, step) => {
                 self.edit(server, |known| {
@@ -576,6 +581,35 @@ impl Phone {
             }
             News::Failed(_, problem) => self.say(problem),
         }
+    }
+
+    /// Coming back to the app connects again, mostly within a blink. That is
+    /// not worth a word, and neither is every new try at a lost server.
+    fn note_status(&self, server: ServerId, status: Status) {
+        let mut waits = None;
+        self.edit(server, |known| {
+            known.changes += 1;
+            match (&known.status, status) {
+                (Status::Connected, Status::Connecting) => waits = Some(known.changes),
+                (Status::Lost { .. }, Status::Connecting) => {}
+                (_, status) => known.status = status,
+            }
+        });
+        let Some(change) = waits else { return };
+        let ui = self.0.ui.clone();
+        self.0.tokio.spawn(async move {
+            tokio::time::sleep(BLINK).await;
+            ui.dispatch(move |_| {
+                here(|phone| {
+                    phone.edit(server, |known| {
+                        if known.changes == change {
+                            known.status = Status::Connecting;
+                        }
+                    });
+                    phone.change();
+                });
+            });
+        });
     }
 
     fn edit(&self, server: ServerId, edit: impl FnOnce(&mut Known)) {

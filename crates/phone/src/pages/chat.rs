@@ -164,7 +164,7 @@ pub fn view(
     });
     let body = Column::new(column).cross_axis_alignment(CrossAxisAlignment::Stretch);
     Scaffold::new(body)
-        .app_bar(bar(look, phone, head, Vec::new()).title_spacing(0.0))
+        .app_bar(bar(look, phone, head, Vec::new()))
         .background_color(look.colors.surface)
         .into()
 }

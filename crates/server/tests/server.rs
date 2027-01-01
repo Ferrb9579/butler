@@ -5,14 +5,15 @@ mod common;
 
 use butler_agent::{AgentEvent, Turn, TurnOutcome, TurnState, program::Programs};
 use butler_protocol::{
-    Address, Answered, ProjectId, Refusal, Request, Sequence, Step, ThreadId, TurnId, What,
+    Address, Answered, Overview, ProjectId, Refusal, Request, Sequence, Step, ThreadId, TurnId,
+    What,
     client::{ConnectError, News, Status, pair},
 };
 use butler_server::{Hub, Store, router, store::now};
 use common::{AGENT, App, approve, asks, ends, start};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 use tempfile::TempDir;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{net::TcpListener, task::JoinHandle, time::sleep};
 
 struct Server {
     folder: TempDir,
@@ -133,6 +134,50 @@ async fn an_app_that_left_gets_the_rest_and_another_device_can_answer() {
         })
         .await;
     assert!(problem.contains("already answered"), "{problem}");
+}
+
+#[tokio::test]
+async fn a_phone_that_is_put_away_lets_go_and_catches_up() {
+    let server = Server::new().await;
+    let phone = server.device("Phone").await;
+    let (thread, turn) = (ThreadId::new(), TurnId::new());
+    phone.follow(thread, Sequence::default());
+    phone.connection.request(server.start(thread, turn));
+    let seen = phone.steps(asks).await;
+    let waits = |overview: &Overview| {
+        let summary = overview.threads.iter().find(|it| it.id == thread);
+        summary.map(|it| (it.asking, it.changed_at_millis > 0))
+    };
+    phone
+        .until(|news| match news {
+            News::Overview(overview) => (waits(&overview) == Some((true, true))).then_some(()),
+            _ => None,
+        })
+        .await;
+
+    // What was asked for just before still arrives, and then it is quiet.
+    let desktop = server.device("Desktop").await;
+    desktop.follow(thread, seen.last().unwrap().sequence);
+    phone.connection.request(approve(thread));
+    phone.connection.rest();
+    let after = desktop.steps(ends).await;
+    sleep(Duration::from_millis(500)).await;
+    while let Ok((_, news)) = phone.news.try_recv() {
+        assert!(!matches!(news, News::Status(_)), "{news:?}");
+    }
+    desktop
+        .connection
+        .request(server.start(thread, TurnId::new()));
+    let second = desktop.steps(asks).await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(phone.news.is_empty(), "the phone is still connected");
+
+    // It gets what it missed, whatever part of the first turn it had seen.
+    phone.connection.wake();
+    let missed = phone.steps(asks).await;
+    assert_eq!(missed.last(), second.last());
+    unbroken(&missed, missed[0].sequence.0);
+    assert!(missed[0].sequence <= after.last().unwrap().sequence.next());
 }
 
 #[tokio::test]
