@@ -771,6 +771,7 @@ dependencies = [
  "butler-agent",
  "butler-protocol",
  "butler-server",
+ "butler-workspace",
  "csscolorparser",
  "dunce",
  "icu_collator",
@@ -865,6 +866,28 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "butler-workspace"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "butler-agent",
+ "dunce",
+ "portable-pty",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+ "vt100",
+ "which",
+ "winapi-util",
 ]
 
 [[package]]

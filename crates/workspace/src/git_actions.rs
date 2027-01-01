@@ -829,7 +829,7 @@ pub fn free_branch_name(existing: &[String], wanted: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::profile::Provider;
+    use crate::agent::Provider;
     use std::os::unix::fs::PermissionsExt as _;
 
     struct Place {

@@ -2,13 +2,8 @@ pub mod accounts;
 pub mod archive_undo;
 pub mod attachments;
 pub mod awake;
-pub mod branches;
-pub mod changed_file_kind;
 pub mod chat_markdown;
-pub mod clone_runner;
-pub mod clone_stage;
 pub mod dev_servers;
-pub mod diff_metadata;
 pub mod diff_selection;
 pub mod editor_host;
 pub mod editor_launch;
@@ -16,51 +11,26 @@ pub mod editor_probe;
 pub mod file_markdown_clipboard;
 pub mod file_markdown_links;
 pub mod file_markdown_source;
-pub mod folder;
-pub mod git_action_state;
-pub mod git_actions;
-pub mod git_commit_selection;
-pub mod git_partial_commit;
-pub mod issues;
 pub mod keybinding_conditions;
 pub mod keybinding_config;
 pub mod keybinding_rows;
 pub mod keybindings;
 pub mod landing;
 pub mod large_scroll;
-pub mod large_text;
-pub mod local_pty;
 pub mod managed_projects;
 pub mod onboarding;
 pub mod online;
 pub mod places;
 pub mod profile;
 pub mod project_actions;
-pub mod project_file_edit;
-pub mod project_file_views;
 pub mod projects;
-pub mod pull_request_host;
-pub mod pull_request_list;
-pub mod pull_request_query;
-pub mod pull_requests;
-pub mod remote_projects;
-pub mod review_context;
-pub mod review_index;
-pub mod review_patch;
-pub mod review_search;
-pub mod review_worktree_candidates;
-pub mod review_worktree_patch;
-mod review_worktree_renames;
 pub mod saved_views;
 pub mod schedules;
 pub mod scratch;
 pub mod settings;
-pub mod stacks;
 pub mod stash;
-pub mod terminal_grid;
 pub mod terminal_surface;
 pub mod terminal_view;
-pub mod terminal_worker;
 pub mod theme_maker;
 pub mod theme_search;
 pub mod themes;
@@ -68,7 +38,6 @@ pub mod threads;
 pub mod usage;
 pub mod usage_limits;
 pub mod usage_prices;
-pub mod workspace_branch;
 pub mod worktrees;
 
 /// Agent sessions, which the server runs too, and what this app keeps of them.
@@ -77,3 +46,13 @@ pub mod agent {
     pub mod store;
 }
 pub use butler_agent::RealPath;
+
+// The parts that the server has too.
+pub use butler_workspace::{
+    branches, changed_file_kind, clone_runner, clone_stage, diff_metadata, folder,
+    git_action_state, git_actions, git_commit_selection, git_partial_commit, issues, large_text,
+    local_pty, project_file_edit, project_file_views, pull_request_host, pull_request_list,
+    pull_request_query, pull_requests, remote_projects, review_context, review_index, review_patch,
+    review_search, review_worktree_candidates, review_worktree_patch, stacks, terminal_grid,
+    terminal_worker, workspace_branch,
+};
