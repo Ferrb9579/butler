@@ -344,6 +344,37 @@ fn an_app_reviews_and_commits_the_servers_changes() {
 }
 
 #[test]
+fn a_part_of_a_repository_does_not_reach_the_rest() {
+    let server = Server::new();
+    let app = server.app("App");
+    let store = server.hub.store();
+    let part = store.add_project(&server.root.join("src"), None).unwrap();
+    assert!(!part.repository);
+    fs::write(server.root.join("README.md"), "changed\n").unwrap();
+    let host = app.connection.project(part.id);
+    let commit = calls::RunGit {
+        request: GitRequest {
+            message: Some("Everything".into()),
+            ..GitRequest::new(Action::Commit)
+        },
+        style: Style::default(),
+        writer: None,
+    };
+    let fault = ask_host(&host, commit, &|_| ()).unwrap_err();
+    assert_eq!(fault.kind, FaultKind::NotFound);
+    assert!(ask_host(&host, calls::Branches {}, &|_| ()).is_err());
+    assert_eq!(ask_host(&host, calls::GitFacts {}, &|_| ()).unwrap(), None);
+    assert_eq!(git(&server.root, &["log", "--format=%s"]), "First");
+
+    // It can become a repository of its own, which every app hears of.
+    ask_host(&host, calls::Initialize {}, &|_| ()).unwrap();
+    app.overview(|overview| {
+        let mut projects = overview.projects.iter();
+        projects.any(|project| project.id == part.id && project.repository)
+    });
+}
+
+#[test]
 fn a_terminal_goes_on_without_its_app() {
     let server = Server::new();
     let app = server.app("App");

@@ -6,7 +6,7 @@ const socket = new WebSocket(`${address}/v1/connect`);
 const thread = crypto.randomUUID();
 let id = 0;
 const ask = (request) => socket.send(JSON.stringify({ type: "request", id: ++id, request }));
-socket.onopen = () => socket.send(JSON.stringify({ type: "hello", version: 1, access: { type: "code", code, device: "Example client" } }));
+socket.onopen = () => socket.send(JSON.stringify({ type: "hello", version: 2, access: { type: "code", code, device: "Example client" } }));
 let started = false;
 socket.onmessage = ({ data }) => {
   const message = JSON.parse(data);

@@ -137,6 +137,7 @@ struct Known {
 
 type Paired = (Address, Result<Welcome, String>);
 type Heard = (ServerId, News);
+type Picked = Rc<dyn Fn(Place)>;
 
 struct Inner {
     folder: Option<PathBuf>,
@@ -158,7 +159,7 @@ struct Inner {
     address: TextEditingController,
     code: TextEditingController,
     menu: MenuController,
-    picked: RefCell<Option<Rc<dyn Fn(Place)>>>,
+    picked: RefCell<Option<Picked>>,
 }
 
 #[derive(Clone)]

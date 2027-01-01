@@ -17,7 +17,8 @@ butler-server pair                          # a code for one device
 computer.
 
 In the app, open Settings > Environments and type the address and the code. A new
-thread then has a choice of where it runs, under the message box.
+thread then has a choice of where it runs, under the message box. Files, changes,
+Git, branches and terminals beside such a thread are the server's.
 
 `butler-server devices` lists what has access, and `butler-server revoke ID`
 takes it away at once, also from a connected app. The agents must be installed
@@ -28,6 +29,7 @@ and signed in on the server, as the user that runs it.
 | Part | Holds |
 | --- | --- |
 | `crates/agent` | Drives the agent programs. Both the app and the server use it |
+| `crates/workspace` | Files, Git and terminals of a project. Both use this too |
 | `crates/protocol` | The messages ([PROTOCOL.md](crates/protocol/PROTOCOL.md)), and the client that reconnects |
 | `crates/server` | The server: SQLite records, agent sessions, devices, the command line |
 | `butler` | The desktop app. Threads on this computer work as before, without a server |
@@ -45,7 +47,26 @@ A server's thread goes through the same place, with steps in place of events.
   as interrupted, with a note. The next message resumes the agent's own
   conversation. If the server is killed outright, an agent can live on for a
   moment; systemd ends it too, so run the server as a service.
-- **Apps never name a path.** They pick from the projects added on the server.
+- **Apps never name a path outside a project.** They pick from the projects added
+  on the server, and name files from there.
+
+### Files, Git and terminals
+
+The app's panels ask `crates/workspace` about a folder, and the server answers
+with the same functions. So the panels did not need a second version:
+
+- **Each server project has an empty folder in the app's profile** that stands
+  for it. `remote.rs` knows which folders those are and sends the question to the
+  server instead. A panel that forgets to ask finds an empty folder, never this
+  computer's files.
+- **A question and its answer are one type** (`calls.rs`). Adding one there gives
+  the app, the protocol and the server the same new call.
+- **Work is never repeated by itself.** A commit that got lost with the
+  connection may have been made. The app says so, and the person looks.
+- **The server owns its terminals.** It keeps the last MiB that each one wrote,
+  so a terminal goes on while the app is closed and is there again afterwards.
+  The shell waits for a slow app, so Ctrl+C always gets through.
+- **The window never waits for a server.** A debug build stops if it tries to.
 
 ## Who gets in
 
@@ -61,29 +82,39 @@ Whoever gets in can run commands as the server's user. So:
   folder that only its user can read. The app keeps the token in a file that only
   its user can read, not yet in the system's keychain.
 - Every paired device can do everything, removing other devices included.
+- A path in a project is opened one name at a time and never through a link, and
+  `.git` is refused. Branches are picked from Git's own list, commits by their
+  full id, so no name is read as an option.
+- A project that is only part of a repository cannot commit or switch the rest.
+- Removing a project or a device takes effect at the next request, and ends the
+  terminals that belong to it. Work that is already running ends by itself.
+- A terminal is the server user's own shell. The limits above keep mistakes
+  inside a project; they do not hold back someone who has access.
 
 ## What is left
 
 Ranked by what someone who uses it would miss first.
 
-1. **Files, diffs, Git and terminals of the server.** The app's panels show this
-   computer's folders, also beside a server's thread, and say so. The server
-   needs requests for them and the panels a second source. This finishes the
-   first version.
-2. **A run with a signed-in agent.** Only stand-in agents were used.
-3. **A release build and a container image**, so nobody has to build it.
-4. **Messages waiting for a busy agent** are kept by the app that typed them, and
+1. **A run with a signed-in agent.** Only stand-in agents were used.
+2. **A release build and a container image**, so nobody has to build it.
+3. **Messages waiting for a busy agent** are kept by the app that typed them, and
    lost if it closes. They belong on the server.
-5. **Scheduled tasks** run only in the app. On the server they would run with it
+4. **The pull request and issue pages** work for this computer's projects only. A
+   server's thread can commit, push and open a pull request.
+5. **Web servers that run on the server** are not listed, and their pages not
+   opened from the app.
+6. **Scheduled tasks** run only in the app. On the server they would run with it
    closed.
-6. **Titles, worktrees and accounts** for a server's threads: they are named after
+7. **Titles, worktrees and accounts** for a server's threads: they are named after
    their first line, work in the project's own folder, and use the agent's usual
    sign-in.
-7. **An Android app.** The protocol has what it needs: pairing, the list of
+8. **Changes made outside Butler** show up after a refresh, when the agent is
+   done, or when the connection comes back. The server does not watch the files.
+9. **An Android app.** The protocol has what it needs: pairing, the list of
    threads, steps, approvals and questions.
-8. **Alerts on the phone** when an agent asks for something or is done.
-9. **A container for each job**, with the keys kept outside of it.
-10. **Other things that start work**: webhooks and messages, then memory between
+10. **Alerts on the phone** when an agent asks for something or is done.
+11. **A container for each job**, with the keys kept outside of it.
+12. **Other things that start work**: webhooks and messages, then memory between
     threads.
 
 **The rig crate** calls model APIs with a key, while the agents here are programs
@@ -98,3 +129,9 @@ over real connections: catching up, answering on another device, a repeated
 message, a restart, pairing and revoking. The window test
 `a_server_does_the_work_and_carries_on_while_the_app_is_closed` does the same
 through the desktop app, which has no agent of its own there.
+
+`crates/server/tests/projects.rs` is an app in a server's project: reading,
+searching and saving files, two people saving the same one, paths and links that
+lead outside, changes, commits, branches, and terminals that are left, flooded,
+closed and taken away. `a_servers_project_is_worked_on_in_the_panels` does this
+through the window, with a closed app and a lost server in between.

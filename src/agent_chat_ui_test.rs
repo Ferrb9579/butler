@@ -2034,7 +2034,7 @@ done
         move |sim: Simulation| {
             sim.focus("Terminal drawer input").unwrap();
             for letter in line.chars() {
-                let key = KeyboardKey::Character(letter.to_string().into());
+                let key = KeyboardKey::Character(letter.to_string());
                 sim.press_key(key, Code::KeyA).unwrap();
             }
             sim.press(Code::Enter).unwrap();

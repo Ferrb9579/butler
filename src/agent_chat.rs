@@ -837,7 +837,8 @@ impl Chat {
         };
         // Only a thread from the message box goes to the picked server.
         let place = match &workspace {
-            Workspace::Local(root) => self.place_for(root).filter(|_| options.is_none()),
+            Workspace::Local(root) if options.is_none() => self.place_for(root),
+            Workspace::Local(root) => self.0.servers.place_of(root),
             Workspace::Scratch => None,
         };
         let worktree = worktree.or_else(|| self.elsewhere(place, &workspace));
@@ -1173,6 +1174,10 @@ impl Chat {
             .ok_or_else(no_profile)
             .and_then(|store| store.workspace_directory(conversation))
             .map_err(|error| AgentError::Rejected(error.to_string()))?;
+        if butler::remote::is_remote(&folder) {
+            let problem = "This project is on a server. Start a new thread to work there.";
+            return Err(AgentError::Rejected(problem.into()));
+        }
         let session = self.0.sessions.get() + 1;
         self.0.sessions.set(session);
         let programs = self

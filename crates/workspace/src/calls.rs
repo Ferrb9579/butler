@@ -13,7 +13,7 @@ use crate::{
         self as files, ContentOptions, ContentResults, ExplorerChildren, Index, OpenExplorerTree,
         Preview,
     },
-    remote::{Ask, Fault, FaultKind, Work},
+    remote::{self, Ask, Fault, FaultKind, Work},
     workspace_branch::{
         self as git, CommitDiff, ComparisonRefs, GitActionFacts, ReviewCommitList, ReviewRange,
         WorkingReview, WorkingScope,
@@ -220,7 +220,7 @@ calls! {
     } -> Outcome, |call, work| {
         let writer = call.writer.into_iter().chain(Provider::ALL).map(|one| (one, None));
         let writer = Writer::choose(work.programs, writer);
-        let runner = Runner::new(work.programs, work.root, writer)?.styled(call.style);
+        let runner = in_repository(work, writer)?.styled(call.style);
         Ok(runner.run(&call.request, work.progress)?)
     };
 
@@ -230,7 +230,9 @@ calls! {
         Ok(runner(work)?.publish(&call.name, call.visibility)?)
     };
 
-    Initialize {} -> (), |_call, work| Ok(runner(work)?.initialize()?);
+    Initialize {} -> (), |_call, work| {
+        Ok(Runner::new(work.programs, work.root, None)?.initialize()?)
+    };
 
     Branches {} -> Vec<Branch>, |_call, work| Ok(runner(work)?.list_branches(work.root)?);
 
@@ -247,8 +249,18 @@ calls! {
     CreateBranch { name: String, } -> (), |call, work| Ok(runner(work)?.create_branch(&call.name)?);
 }
 
-fn runner(work: &Work<'_>) -> Result<Runner, ActionError> {
-    Runner::new(work.programs, work.root, None)
+fn runner(work: &Work<'_>) -> Result<Runner, Fault> {
+    in_repository(work, None)
+}
+
+/// Git would go on to a repository that the project is only a part of, whose
+/// other files are not the app's to change.
+fn in_repository(work: &Work<'_>, writer: Option<Writer>) -> Result<Runner, Fault> {
+    if !remote::is_repository(work.root) {
+        let problem = "This project is not a Git repository.";
+        return Err(Fault::new(FaultKind::NotFound, problem));
+    }
+    Ok(Runner::new(work.programs, work.root, writer)?)
 }
 
 impl From<ActionError> for Fault {

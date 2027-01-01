@@ -388,8 +388,7 @@ impl<T: Clone + Send + Sync> Keeper<T> {
             self.give_up(&problem);
             if let ConnectError::Refused(refusal) = problem {
                 for shown in self.terminals.values() {
-                    let status = SessionStatus::Failed(refusal.to_string());
-                    shown.feed.status(status);
+                    shown.feed.status(SessionStatus::Lost);
                 }
                 self.tell(News::Status(Status::Refused(refusal))).await;
                 return;
