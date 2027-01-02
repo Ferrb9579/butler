@@ -120,7 +120,18 @@ impl Window {
         worker.join().unwrap();
     }
 
+    /// Wait until so many links were asked for.
+    #[track_caller]
+    fn asked(&self, count: usize) {
+        let began = Instant::now();
+        while self.desk.0.lock().unwrap().len() < count {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn send(&self, text: &str) {
+        self.asked(1);
         let asked = self.desk.0.lock().unwrap();
         let feed = asked.last().unwrap().1.as_ref().unwrap();
         feed.send(Ok(text.as_bytes().to_vec())).unwrap();
@@ -185,11 +196,7 @@ fn a_new_link_takes_the_place_of_one_that_still_loads() {
         .open("https://github.com/o/r/commit/83fea5e63ef8751d");
     let labels = window.wait("Fetching diff");
     assert!(!has(&labels, "old page"));
-    let began = Instant::now();
-    while window.desk.0.lock().unwrap().len() < 2 {
-        assert!(began.elapsed() < Duration::from_secs(5));
-        window.labels();
-    }
+    window.asked(2);
     window.send(&file("new.rs", "new page"));
     window.end();
     let labels = window.wait("new page");
@@ -204,11 +211,7 @@ fn a_diff_that_fails_or_breaks_off_can_be_loaded_again() {
     window.wait("Couldn't load the diff");
     window.act(|sim| sim.click("Try again").unwrap());
     window.wait("Fetching diff");
-    let began = Instant::now();
-    while window.desk.0.lock().unwrap().len() < 2 {
-        assert!(began.elapsed() < Duration::from_secs(5));
-        window.labels();
-    }
+    window.asked(2);
     window.send(&file("a.rs", "one"));
     window.send(&file("b.rs", "two"));
     window.wait("Loading more");

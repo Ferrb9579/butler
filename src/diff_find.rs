@@ -575,7 +575,12 @@ mod tests {
         let mut app = incular::runtime::Application::new(move |_| {
             Directionality::new(
                 TextDirection::Ltr,
-                search.overlay(Container::new().color(page_color()).into(), 2, 538.0, false),
+                search.overlay(
+                    Container::new().color(page_color()).into(),
+                    2,
+                    538.0,
+                    Progress::Done,
+                ),
             )
             .into()
         })

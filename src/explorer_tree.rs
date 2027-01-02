@@ -33,7 +33,8 @@ fn path(bytes: &[u8]) -> PathBuf {
 }
 #[cfg(not(unix))]
 fn path(bytes: &[u8]) -> PathBuf {
-    String::from_utf8_lossy(bytes).split('/').collect()
+    // With slashes, as the listings have it.
+    String::from_utf8_lossy(bytes).as_ref().into()
 }
 
 fn folder_bytes(path: &Path) -> Vec<u8> {
