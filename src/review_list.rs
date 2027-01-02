@@ -167,6 +167,7 @@ struct State {
     /// The name that stays at the top while its file is read.
     pinned: RefCell<Option<(usize, Widget)>>,
     revision: Signal<u64>,
+    moved: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl ReviewList {
@@ -179,6 +180,7 @@ impl ReviewList {
             lanes: RefCell::default(),
             pinned: RefCell::default(),
             revision: Signal::new(0),
+            moved: RefCell::default(),
         }))
     }
 
@@ -186,9 +188,11 @@ impl ReviewList {
         WeakList(Rc::downgrade(&self.0))
     }
 
-    /// Call back whenever the list is scrolled.
+    /// Call back whenever the list is scrolled, or moved to another place.
     pub fn on_scroll(&self, act: impl Fn() + 'static) -> incular::core::ChangeNotifierSubscription {
-        self.0.scroll.add_position_listener(act)
+        let act: Rc<dyn Fn()> = Rc::new(act);
+        self.0.moved.replace(Some(act.clone()));
+        self.0.scroll.add_position_listener(move || act())
     }
 
     /// Start over at the top, for another list of files.
@@ -366,6 +370,9 @@ impl ReviewList {
                 let now = list.0.scroll.diagnostic_pixels();
                 let step = wanted.clamp(0.0, most) as f32 - now;
                 list.0.scroll.apply_layout_correction_by(step);
+                if let Some(moved) = list.0.moved.borrow().clone().filter(|_| step != 0.0) {
+                    add_post_frame_callback(move |_| moved());
+                }
             }
             list.0.pinned.take();
             list.items(laid)

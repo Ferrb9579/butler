@@ -207,13 +207,46 @@ pub struct FileComparison {
 pub enum ReviewNormalizationUnsupported {
     Filter,
     Encoding,
-    AutomaticText,
+}
+
+/// What `text=auto` goes by: bytes that look like text, and whole line ends
+/// of Windows. The rules are those of Git's `convert.c`.
+struct AutoText {
+    text: bool,
+    windows_ends: bool,
+}
+
+impl AutoText {
+    fn of(bytes: &[u8]) -> Self {
+        let (mut printable, mut other) = (0_usize, 0_usize);
+        let (mut zero, mut lone_return, mut windows_ends) = (false, false, false);
+        for (place, byte) in bytes.iter().enumerate() {
+            match byte {
+                b'\r' if bytes.get(place + 1) == Some(&b'\n') => windows_ends = true,
+                b'\r' => lone_return = true,
+                b'\n' => {}
+                0x08 | b'\t' | 0x0c | 0x1b => printable += 1,
+                0 => zero = true,
+                1..=31 | 127 => other += 1,
+                _ => printable += 1,
+            }
+        }
+        // An old editor's mark for the end of a file.
+        if bytes.last() == Some(&0x1a) {
+            other -= 1;
+        }
+        Self {
+            text: !zero && !lone_return && other <= printable >> 7,
+            windows_ends,
+        }
+    }
 }
 
 impl FileComparison {
     /// Compare `text` or explicit `eol` checkin bytes. Keep the original
     /// buffer unchanged and let explicit -text take precedence over eol.
-    /// Automatic/binary-inferred Git rules are not guessed here.
+    /// With `text=auto`, a file that was committed with Windows line ends
+    /// keeps them, and one that is not text stays as it is.
     pub fn normalized_working(
         &self,
     ) -> Result<Option<std::borrow::Cow<'_, [u8]>>, ReviewNormalizationUnsupported> {
@@ -231,7 +264,13 @@ impl FileComparison {
         let normalize = match &self.attributes.text {
             Set => true,
             Unset => false,
-            Named(value) if value == b"auto" => return Err(AutomaticText),
+            Named(value) if value == b"auto" => {
+                let kept = self.committed.as_ref().is_some_and(|old| {
+                    let old = AutoText::of(&old.bytes);
+                    old.text && old.windows_ends
+                });
+                !kept && AutoText::of(&working.bytes).text
+            }
             _ => {
                 matches!(&self.attributes.eol, Named(value) if matches!(value.as_slice(), b"lf" | b"crlf"))
             }
@@ -399,6 +438,62 @@ mod tests {
         assert!(parse_review_attribute_batch(&joined, [path]).is_none());
         assert!(parse_review_attribute_batch(&joined, [other, path]).is_none());
         assert!(parse_review_attribute_batch(&joined[..joined.len() - 2], [path, other]).is_none());
+    }
+
+    #[test]
+    fn automatic_text_is_what_git_would_add() {
+        let version = |bytes: &[u8]| FileVersion {
+            executable: false,
+            bytes: bytes.to_vec(),
+        };
+        let long = b"word\r\n".repeat(200);
+        let cases: [(&[u8], &[u8]); 9] = [
+            (b"a\nb\n", b"a\r\nc\r\n"),
+            (b"a\r\nb\r\n", b"a\r\nc\r\n"),
+            (b"a\nb\n", b"a\r\nlone\rc\r\n"),
+            (b"a\nb\n", b"a\r\nzero\0\r\n"),
+            (b"a\nb\n", b"a\r\nbell\x07\r\n"),
+            (b"a\nb\n", b"a\r\nend\r\n\x1a"),
+            (b"a\0\r\n", b"now text\r\n"),
+            (b"plain\n", &long),
+            (b"plain\n", b""),
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(folder.path())
+                .args(["-c", "core.autocrlf=false", "-c", "core.safecrlf=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        git(&["init", "-q"]);
+        for (place, (old, new)) in cases.into_iter().enumerate() {
+            let name = format!("file{place}");
+            let attributes = folder.path().join(".gitattributes");
+            let _ = std::fs::remove_file(&attributes);
+            std::fs::write(folder.path().join(&name), old).unwrap();
+            git(&["add", &name]);
+            std::fs::write(&attributes, "* text=auto\n").unwrap();
+            std::fs::write(folder.path().join(&name), new).unwrap();
+            git(&["add", &name]);
+            let expected = git(&["show", &format!(":{name}")]);
+            let file = FileComparison {
+                committed: Some(version(old)),
+                working: Some(version(new)),
+                attributes: ReviewAttributes {
+                    text: Attribute::Named(b"auto".to_vec()),
+                    filter: Attribute::Unspecified,
+                    eol: Attribute::Unspecified,
+                    encoding: Attribute::Unspecified,
+                    diff: Attribute::Unspecified,
+                },
+            };
+            let found = file.normalized_working().unwrap().unwrap();
+            assert_eq!(found.as_ref(), expected.as_slice(), "{name}");
+        }
     }
 
     #[test]

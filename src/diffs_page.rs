@@ -6,7 +6,7 @@
 use crate::{
     code_colors::LARGEST_PATCH,
     diff_file_tree::{Entry as TreeEntry, TreePanel},
-    diff_find::Find,
+    diff_find::{Find, Progress},
     diff_panel::{counted_separator, layout_controls},
     diff_panel_view::{self, FileFind, FindPaint, Look, PathCopy},
     empty_workspace::{ink_color, muted_color, page_color, rule_color},
@@ -50,7 +50,6 @@ const COLORING: usize = 3;
 /// Colors kept of files that are far from the screen.
 const COLOR_BYTES: usize = 64 * 1024 * 1024;
 const MOST_HITS: usize = 100_000;
-const RECENT: usize = 6;
 
 /// What happened to a file, as the tree's filter tells them apart.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -224,7 +223,7 @@ struct Shown {
     filters: Widget,
     entries: Rc<[TreeEntry]>,
     found: usize,
-    unsupported: bool,
+    progress: Progress,
 }
 
 /// The tree's files for one state of the page.
@@ -242,7 +241,6 @@ struct Inner {
     revision: Signal<u64>,
     spawner: RefCell<Option<RuntimeSpawner>>,
     load: RefCell<Load>,
-    recent: RefCell<Vec<Target>>,
     colors: RefCell<Colors>,
     /// Files whose lines were wrapped, which takes time for each.
     wrapped: RefCell<BTreeSet<usize>>,
@@ -333,7 +331,6 @@ impl DiffsPage {
             revision: Signal::new(0),
             spawner: RefCell::default(),
             load: RefCell::default(),
-            recent: RefCell::default(),
             colors: RefCell::default(),
             wrapped: RefCell::default(),
             wraps: Cell::new(false),
@@ -376,12 +373,6 @@ impl DiffsPage {
     fn show(&self, target: Target) {
         let page = &self.0;
         page.bad_link.set(None);
-        {
-            let mut recent = page.recent.borrow_mut();
-            recent.retain(|known| *known != target);
-            recent.insert(0, target.clone());
-            recent.truncate(RECENT);
-        }
         let mut load = Load::default();
         load.news = Some(fetch(page.source.clone(), target.clone()));
         load.target = Some(target);
@@ -810,14 +801,15 @@ impl DiffsPage {
     }
 
     /// The matches of every open file, by its place.
-    fn hits(&self, load: &Load, look: Look) -> (Vec<(usize, Rc<Vec<Hit>>)>, bool) {
+    fn hits(&self, load: &Load, look: Look) -> (Vec<(usize, Rc<Vec<Hit>>)>, Progress) {
         let state = self.0.find.state.get();
         if !state.visible {
-            return (Vec::new(), false);
+            return (Vec::new(), Progress::Done);
         }
         let query = match Query::new(&state.text, state.options) {
             Ok(query) => query,
-            Err(error) => return (Vec::new(), error == InvalidQuery::UnsupportedRegex),
+            Err(InvalidQuery::UnsupportedRegex) => return (Vec::new(), Progress::Unsupported),
+            Err(_) => return (Vec::new(), Progress::Done),
         };
         let closed = self.0.closed.get();
         let (mut all, mut found) = (Vec::new(), 0);
@@ -834,7 +826,15 @@ impl DiffsPage {
                 all.push((place, hits));
             }
         }
-        (all, false)
+        let more = matches!(load.phase, Phase::Fetching | Phase::Streaming);
+        (
+            all,
+            if more {
+                Progress::Reading
+            } else {
+                Progress::Done
+            },
+        )
     }
 
     /// Everything that does not depend on the room there is.
@@ -844,7 +844,7 @@ impl DiffsPage {
             return None;
         }
         let look = self.look();
-        let (hits, unsupported) = self.hits(load, look);
+        let (hits, progress) = self.hits(load, look);
         let found = hits.iter().map(|(_, hits)| hits.len()).sum();
         let current = self.0.find.current(found);
         let mut paints = HashMap::<usize, FileFind>::new();
@@ -890,7 +890,7 @@ impl DiffsPage {
             filters: self.filters(load),
             entries,
             found,
-            unsupported,
+            progress,
         })
     }
 
@@ -902,7 +902,7 @@ impl DiffsPage {
         let tree_width = self.0.tree_resize.width(&(), ordinary, bounds);
         let list = if self.0.find.state.get().visible {
             let lane = if open { width - tree_width } else { width };
-            self.0.find.overlay(list, found, lane, shown.unsupported)
+            self.0.find.overlay(list, found, lane, shown.progress)
         } else {
             list
         };

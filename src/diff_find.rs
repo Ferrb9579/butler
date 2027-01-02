@@ -49,6 +49,16 @@ pub struct FindState {
     pub active: Option<usize>,
 }
 
+/// How far a search got.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Progress {
+    Done,
+    /// More files are still being read.
+    Reading,
+    /// Nothing can be searched for with these words.
+    Unsupported,
+}
+
 #[derive(Clone)]
 pub struct Find {
     pub state: Signal<FindState>,
@@ -171,14 +181,14 @@ impl Find {
         content: Widget,
         total: usize,
         pane_width: f32,
-        unsupported: bool,
+        progress: Progress,
     ) -> Widget {
         // In the pinned 1280px capture the CodeView anchor precedes
         // Pierre's 16px inset by 24px. The control wrapper itself includes
         // another 10px for its close affordance across the card corner.
         Stack::new([
             content,
-            Positioned::new(self.bar(total, pane_width, unsupported))
+            Positioned::new(self.bar(total, pane_width, progress))
                 .right(6.0)
                 .top(30.0)
                 .into(),
@@ -186,7 +196,7 @@ impl Find {
         .into()
     }
 
-    fn bar(&self, total: usize, pane_width: f32, unsupported: bool) -> Widget {
+    fn bar(&self, total: usize, pane_width: f32, progress: Progress) -> Widget {
         if self.pending_focus.replace(false) {
             let field = self.field.clone();
             let state = self.state.clone();
@@ -200,8 +210,10 @@ impl Find {
         let narrow = pane_width < 400.0;
         let width = (pane_width - 32.0).clamp(1.0, 320.0);
         let active = self.current(total);
-        let counter = if unsupported {
+        let counter = if progress == Progress::Unsupported {
             "No results".to_owned()
+        } else if total == 0 && progress == Progress::Reading {
+            "Searching…".into()
         } else if let Some(index) = active {
             format!("{} of {total}", index + 1)
         } else if total == 0 {

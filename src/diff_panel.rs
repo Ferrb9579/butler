@@ -2,7 +2,7 @@
 //! Scope changes invalidate in-flight work before making it visible.
 use crate::diff_base_refs::BaseMenu;
 use crate::diff_file_tree::{Entry as FileTreeEntry, TreePanel};
-use crate::diff_find::Find;
+use crate::diff_find::{Find, Progress};
 use crate::diff_panel_lookup::{CommitLookup, Load, committed_target};
 use crate::diff_panel_view::{self, FileFind, FindPaint, Look};
 use crate::diff_test_paths::is_test_or_mock;
@@ -788,6 +788,14 @@ impl PatchQueue {
                 },
             );
         }
+    }
+
+    /// Whether open files are still on their way.
+    fn is_reading(&self) -> bool {
+        let state = self.state.borrow();
+        let coming =
+            |slot: &PatchSlot| matches!(slot.status, PatchStatus::Waiting | PatchStatus::Reading);
+        state.reading > 0 && state.slots.values().any(coming)
     }
 
     /// The matches of every file that is open and read, in order.
@@ -2279,10 +2287,14 @@ impl Pane {
         let find_state = self.find.state.get();
         let mut find_by_file = BTreeMap::<Vec<u8>, FileFind>::new();
         let mut found = 0;
-        let mut unsupported = false;
+        let mut progress = Progress::Done;
         if find_state.visible {
             let query = ReviewQuery::new(&find_state.text, find_state.options);
-            unsupported = matches!(query, Err(InvalidQuery::UnsupportedRegex));
+            if matches!(query, Err(InvalidQuery::UnsupportedRegex)) {
+                progress = Progress::Unsupported;
+            } else if self.patches.is_reading() {
+                progress = Progress::Reading;
+            }
             if let Ok(query) = query {
                 let hits = self.patches.find(&listed, &query, style(self.layout()));
                 found = hits.iter().map(|(_, hits)| hits.len()).sum();
@@ -2358,7 +2370,7 @@ impl Pane {
             } else {
                 width
             };
-            self.find.overlay(content, found, lane_width, unsupported)
+            self.find.overlay(content, found, lane_width, progress)
         } else {
             content
         };

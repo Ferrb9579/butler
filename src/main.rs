@@ -5991,9 +5991,10 @@ mod ui_tests {
                 .filter(|(_, glyphs)| glyphs.len() > 100)
                 .map(|(origin, _)| origin.x)
                 .collect();
+            // A digit with the spaces that put it to the right.
             let gutters: Vec<_> = runs
                 .iter()
-                .filter(|(_, glyphs)| glyphs.len() == 1)
+                .filter(|(_, glyphs)| glyphs.len() == 3)
                 .map(|(origin, _)| origin.x)
                 .collect();
             assert_eq!(lanes.len(), 2, "exactly two long fixture code lines");

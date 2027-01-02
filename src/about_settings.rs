@@ -686,14 +686,14 @@ mod tests {
 
     #[test]
     fn filter_uses_all_terms_from_metadata_in_source_order() {
-        assert_eq!(indices(""), [0, 1, 2, 3, 4, 5, 6]);
-        assert_eq!(indices("  \u{feff}  "), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(indices(""), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(indices("  \u{feff}  "), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(indices("AsSeTs"), [0, 1, 3]);
-        assert_eq!(indices("  MIT "), [1, 2, 3, 5, 6]);
+        assert_eq!(indices("  MIT "), [1, 2, 3, 5, 8, 9]);
         assert_eq!(indices("ISC\u{feff}feather"), [1]);
         assert_eq!(indices("0.1.11 CODE desktop"), [2]);
-        assert_eq!(indices("cmark MIT"), [5]);
-        assert_eq!(indices("unicase 2.10.0"), [6]);
+        assert_eq!(indices("cmark MIT"), [8]);
+        assert_eq!(indices("unicase 2.10.0"), [9]);
         assert!(indices("assets 0.1.11").is_empty());
         assert!(indices("permission is hereby granted").is_empty());
     }
