@@ -507,7 +507,9 @@ mod tests {
     fn each_language_has_its_grammar_and_its_colors() {
         // The scope whose color the first such word has, "" for plain.
         let wanted = |kind| match kind {
-            Kind::Bash => "local:keyword tar:entity.name.function --gzip:constant docs:string",
+            Kind::Bash => {
+                "local:keyword tar:entity.name.function --gzip:constant docs:string ||:keyword.operator"
+            }
             Kind::C => {
                 "typedef:keyword size_t:storage.type strcmp:entity.name.function LIMIT];:constant full:comment"
             }

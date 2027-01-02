@@ -8,6 +8,8 @@
 ((command argument: (concatenation (word) @constant))
  (#match? @constant "^-"))
 (file_redirect destination: (word) @string)
+(file_redirect destination: (number) @constant.numeric)
+(expansion (word) @string)
 (variable_assignment value: [(word) (number) (concatenation (word))] @string)
 (array (word) @string)
 (for_statement (word) @string)
@@ -20,6 +22,6 @@
 ["declare" "typeset" "readonly" "local" "unsetenv"] @keyword
 [(special_variable_name) (variable_name)] @variable
 
-["=" "+=" "==" "=~" "!=" "|" "|&" "&" ">&" "&>" "&>>" "<<<" "<<" "<<-"] @keyword.operator
+["||" "&&" "=" "+=" "==" "=~" "!=" "|" "|&" "&" ">&" "&>" "&>>" "<<<" "<<" "<<-"] @keyword.operator
 ["(" ")" "((" "))" "[" "]" "[[" "]]" "{" "}" ";" ";;" "$" "${" "$(" "<(" ">(" "`"] @punctuation
 (expansion ":" @punctuation)
