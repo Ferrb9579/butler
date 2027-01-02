@@ -198,6 +198,8 @@ struct Inner {
     pages: Signal<Vec<Page>>,
     sheet: Signal<Option<Sheet>>,
     opened: Cell<Instant>,
+    /// Whether the keyboard takes a part of the screen.
+    keyboard: Cell<bool>,
     outbox: RefCell<Vec<Outgoing>>,
     composers: RefCell<HashMap<ThreadId, Composer>>,
     picks: RefCell<HashMap<RequestId, (Signal<Picks>, Typed)>>,
@@ -298,6 +300,7 @@ impl Phone {
             pages: Signal::new(vec![Page::Chats]),
             sheet: Signal::new(None),
             opened: Cell::new(Instant::now()),
+            keyboard: Cell::new(false),
             outbox: RefCell::new(saved.outbox),
             composers: RefCell::default(),
             picks: RefCell::default(),
@@ -728,6 +731,29 @@ impl Phone {
             .get_untracked()
             .iter()
             .any(|page| page.terminal() == Some(id))
+    }
+
+    pub fn note_keyboard(&self, shows: bool) {
+        self.0.keyboard.set(shows);
+    }
+
+    /// Brings the keyboard for a terminal.
+    pub fn type_into(&self, id: TerminalId) {
+        let Some(shell) = self.shell_if_open(id) else {
+            return;
+        };
+        if self.0.keyboard.get() || !shell.focus.has_focus() {
+            shell.focus.request_focus();
+            return;
+        }
+        // Android's Back put the keyboard away and left the focus, and asking
+        // for a focus that is there already does nothing.
+        shell.focus.unfocus();
+        self.later(Duration::from_millis(30), move |phone| {
+            if let Some(shell) = phone.shell_if_open(id) {
+                shell.focus.request_focus();
+            }
+        });
     }
 
     pub fn leave_shell(&self, id: TerminalId) {

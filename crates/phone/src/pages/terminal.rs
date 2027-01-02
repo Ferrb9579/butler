@@ -143,8 +143,8 @@ fn screen(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
             let drawn = viewport(screen, geometry, theme, true, focused, room.height);
             (drawn, screen.scrollback_len(), screen.alternate_screen())
         });
-        let typing = shell.clone();
-        let show_keyboard = move || typing.focus.request_focus();
+        let typing = phone.clone();
+        let show_keyboard = move || typing.type_into(id);
         // Nothing of it is drawn: it only takes what the keyboard writes.
         let field = EditableText::new(shell.field.clone())
             .focus_node(shell.focus.clone())
@@ -242,7 +242,7 @@ fn below(look: &Look, phone: &Phone, id: TerminalId) -> Widget {
         let content = if !is_open(&status) {
             ended(&look, &status)
         } else if shell.is_foreign() {
-            foreign(&look, &shell)
+            foreign(&look, &phone, id, &shell)
         } else {
             keys(&look, &phone, id, &shell)
         };
@@ -264,15 +264,15 @@ fn ended(look: &Look, status: &SessionStatus) -> Widget {
     Padding::new(EdgeInsets::symmetric(16.0, 14.0), look.muted(words)).into()
 }
 
-fn foreign(look: &Look, shell: &Rc<Shell>) -> Widget {
-    let shell = shell.clone();
+fn foreign(look: &Look, phone: &Phone, id: TerminalId, shell: &Rc<Shell>) -> Widget {
+    let (shell, phone) = (shell.clone(), phone.clone());
     Padding::new(
         EdgeInsets::only(16.0, 4.0, 8.0, 4.0),
         Row::new([
             Expanded::new(look.muted("Another device gave it its own size.")).into(),
             Widget::from(TextButton::new("Fit to this phone").on_click(move || {
                 shell.claim();
-                shell.focus.request_focus();
+                phone.type_into(id);
             })),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center),
@@ -300,7 +300,7 @@ fn keys(look: &Look, phone: &Phone, id: TerminalId, shell: &Rc<Shell>) -> Widget
         })
     };
     let held = |words, name: &str, held: &Signal<Held>| {
-        let (now, held, focus) = (held.get(), held.clone(), shell.focus.clone());
+        let (now, held, phone) = (held.get(), held.clone(), phone.clone());
         let state = match now {
             Held::No => "",
             Held::Once => ", for the next key",
@@ -311,7 +311,7 @@ fn keys(look: &Look, phone: &Phone, id: TerminalId, shell: &Rc<Shell>) -> Widget
             .on_tap(move || {
                 held.update(|held| *held = held.tapped());
                 // The letter that goes with it comes from the keyboard.
-                focus.request_focus();
+                phone.type_into(id);
             });
         option(key, format!("{name}{state}"), now != Held::No)
     };

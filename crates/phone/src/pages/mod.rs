@@ -120,6 +120,7 @@ impl Root {
         Builder::new(move |context| {
             let look = Look::of(context);
             phone.changed();
+            phone.note_keyboard(context.view_insets().bottom > 0.0);
             match &page {
                 Page::Chats => chats::view(&look, &phone),
                 Page::Chat(chat) => chat::view(context, &look, &phone, &views, *chat),
