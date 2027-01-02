@@ -46,6 +46,8 @@ mod merge_watch;
 mod message_jump;
 mod message_search;
 mod open_in;
+#[cfg(test)]
+mod painted_letters;
 mod pictures;
 mod popover;
 mod preferences;

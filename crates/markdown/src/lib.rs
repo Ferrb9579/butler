@@ -2,6 +2,9 @@
 //! projection this never declines: anything it does not know stays as text,
 //! because a reply has to be readable while it is still being written.
 
+mod growing;
+
+pub use growing::{Growing, Replies};
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
 };

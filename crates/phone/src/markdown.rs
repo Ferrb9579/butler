@@ -5,22 +5,55 @@ use crate::{
     look::{Look, named, stack},
     phone::Phone,
 };
-use butler_markdown::{Align as Side, Block, ListItem, Span, parse, plain_text};
+use butler_markdown::{Align as Side, Block, Growing, ListItem, Replies, Span, plain_text};
 use incular::{
-    material::Icons,
+    material::{ColorScheme, Icons},
     prelude::*,
     text::{InlineSpan, TextSpanGesture, TextSpanGestureKind},
     widgets::{Table, TableBorder, TableColumnWidth},
 };
 
+use std::{cell::RefCell, mem::ManuallyDrop};
+
 const TEXT: f32 = 16.0;
 
+/// More messages than a phone shows at once.
+const KEPT: usize = 24;
+const GAP: f32 = 12.0;
+
+/// What was shown before, and in which colors.
+#[derive(Default)]
+struct Shown {
+    colors: Option<ColorScheme>,
+    blocks: Growing<Widget>,
+}
+
+thread_local! {
+    /// Never dropped: widgets need others of Incular's own values of this
+    /// thread to go, and when the thread ends those may be gone already.
+    static SHOWN: RefCell<ManuallyDrop<Replies<Shown>>> =
+        const { RefCell::new(ManuallyDrop::new(Replies::new(KEPT))) };
+}
+
+/// A chat is built again with every few words of a reply. What was there
+/// before keeps its widgets, so that only the new words are laid out.
 pub fn view(look: &Look, phone: &Phone, source: &str) -> Widget {
-    flow(look, phone, &parse(source))
+    SHOWN.with_borrow_mut(|shown| {
+        let known = shown.find(|known| known.blocks.grows_into(source));
+        known.blocks.read(source);
+        if known.colors.as_ref() != Some(&look.colors) {
+            known.colors = Some(look.colors);
+            known.blocks.forget();
+        }
+        let blocks = known
+            .blocks
+            .make(|blocks, at| block(look, phone, &blocks[at]));
+        stack(blocks.iter().cloned(), GAP)
+    })
 }
 
 fn flow(look: &Look, phone: &Phone, blocks: &[Block]) -> Widget {
-    stack(blocks.iter().map(|one| block(look, phone, one)), 12.0)
+    stack(blocks.iter().map(|one| block(look, phone, one)), GAP)
 }
 
 fn block(look: &Look, phone: &Phone, block: &Block) -> Widget {
@@ -250,4 +283,64 @@ fn table(look: &Look, align: &[Side], header: &[Vec<Span>], rows: &[Vec<Vec<Span
             1.0,
         )));
     sideways(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    /// Each of `steps` has a few more letters, and is one frame.
+    fn write(source: &str, view: fn(&Look, &Phone, &str) -> Widget) -> Duration {
+        let text = Signal::new(source.to_owned());
+        let holder = Rc::new(RefCell::new(None::<Phone>));
+        let (shown, phone) = (text.clone(), holder.clone());
+        let mut app = Application::new(move |_| {
+            let text = shown.get();
+            let Some(phone) = &*phone.borrow() else {
+                return SizedBox::shrink().into();
+            };
+            let look = Look::with(Brightness::Light);
+            let reply = view(&look, phone, &text);
+            let page = SingleChildScrollView::new(reply).reverse(true);
+            Directionality::new(TextDirection::Ltr, page).into()
+        })
+        .expect("window");
+        *holder.borrow_mut() = Some(Phone::open(app.tokio_handle(), app.dispatcher()));
+        let window = app.primary_window();
+        let mut times = Vec::new();
+        for step in 0..60 {
+            let began = Instant::now();
+            text.set(format!("{source}{}", "more words ".repeat(step + 1)));
+            app.process_runtime_work();
+            let bounds = Constraints::tight(Size::new(412.0, 892.0));
+            app.run_window_frame_at(window, bounds, began)
+                .expect("frame");
+            times.push(began.elapsed());
+        }
+        times.sort_unstable();
+        times[times.len() / 2]
+    }
+
+    /// `cargo test --release -p butler-phone -- --ignored --nocapture speed_`
+    #[test]
+    #[ignore = "prints measurements"]
+    fn speed_replies() {
+        let part = "## Part\n\nI changed **two** files, and [the guide](https://example.com) says why.\n\n1. Read the list once.\n2. Keep what was read:\n   - by name\n\n```rust\nfn part(input: &str) -> usize {\n    input.len()\n}\n```\n\n| Step | Time |\n|---|---:|\n| after | 1 ms |\n\n";
+        for parts in [10, 80, 400] {
+            let source = part.repeat(parts);
+            let all = |look: &Look, phone: &Phone, source: &str| {
+                flow(look, phone, &butler_markdown::parse(source))
+            };
+            eprintln!(
+                "PHONE reply of {} KB, a few more words: {:.1?}, or {:.1?} with all of it made again",
+                source.len() / 1000,
+                write(&source, view),
+                write(&source, all),
+            );
+        }
+    }
 }

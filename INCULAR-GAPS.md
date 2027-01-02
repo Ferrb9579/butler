@@ -138,6 +138,14 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 **Acceptance:** Numbers of one to four digits in a box of eight cells end at the same place.
 
+### IG-035: An editable text in several colors is laid out as a whole for every letter
+
+**Status:** Measured on Linux with Incular `e59b46e`. `EditableText::paragraph_layout(true)` keeps the layout of the lines that an edit leaves alone, but the [field's layout](https://github.com/FabortLabs/incular/blob/e59b46e2a7caffd94c6a3e52cff8b103b343ebda/crates/incular-widgets/src/tree/layout/behavior/text.rs#L563-L564) turns it off when the field has `literal_text_spans`, and then shapes all of the text again. In a file of 6,500 lines that was the larger part of 160 ms for each letter and each move of the caret.
+
+**Butler:** Files of up to 8 KB still use `literal_text_spans`. In longer ones the field's own letters are clear, and `src/file_editor/colors.rs` draws the lines in view over them. The test `a_long_file_looks_the_same_as_one_that_is_colored_at_once` compares the two letter by letter.
+
+**Acceptance:** With `paragraph_layout(true)` and spans that differ only in color, typing in a file of 6,500 lines costs about the same as without spans. Butler's own drawing can then go.
+
 ## Investigations, not confirmed Incular gaps
 
 - Butler's compact scratch button clipped its label before switching from an outer width constraint to `ButtonStyle::fixed_size` ([native capture before the fix](https://github.com/Ferrb9579/butler/actions/runs/45329928604)). Reproduce the same widget constraints, font and padding in Flutter before blaming framework layout.

@@ -1,7 +1,7 @@
 //! Owner-scoped local editor state. T3 v0.1.11 debounces file saves by 500ms
 //! and keeps one serialized revision queue per workspace path.
 use crate::{
-    code_colors::{self, Language, Living},
+    code_colors::{self, Language},
     typography,
 };
 use butler::project_file_edit::{EditSnapshot, SavePhase, SaveSession};
@@ -9,6 +9,11 @@ use incular::{
     prelude::*,
     widgets::{RawScrollbar, RawScrollbarOrientation, RawScrollbarStyle},
 };
+mod colors;
+mod measures;
+
+use colors::Colors;
+use measures::Measures;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -39,28 +44,8 @@ pub struct Editor {
     on_saved: Option<Rc<dyn Fn()>>,
     /// Waits for `poll`, because the first reading of a long file takes a while.
     language: Rc<Cell<Option<Language>>>,
-    colors: Rc<RefCell<Option<Living>>>,
-}
-
-/// The text as spans in its code colors.
-fn painted(text: &str, colors: &mut Living) -> TextSpan {
-    let lines = colors.read(text);
-    let mut spans: Vec<(String, Option<Color>)> = Vec::new();
-    for (line, pieces) in text.split_inclusive('\n').zip(&lines) {
-        for (part, color) in code_colors::cut(line, pieces) {
-            match spans.last_mut() {
-                Some((text, last)) if *last == color => text.push_str(part),
-                _ => spans.push((part.to_owned(), color)),
-            }
-        }
-    }
-    TextSpan::empty().children(spans.into_iter().map(|(text, color)| {
-        let span = TextSpan::new(text);
-        match color {
-            Some(color) => span.style(TextStyle::new().color(color)),
-            None => span,
-        }
-    }))
+    colors: Rc<RefCell<Option<Colors>>>,
+    measures: Rc<RefCell<Measures>>,
 }
 
 impl Editor {
@@ -83,6 +68,7 @@ impl Editor {
             on_saved: None,
             language: Rc::new(Cell::new(language)),
             colors: Rc::default(),
+            measures: Rc::default(),
         }
     }
 
@@ -182,7 +168,7 @@ impl Editor {
             let text = self.field.text();
             cx.spawn_blocking(
                 move || {
-                    let mut colors = Living::new(language);
+                    let mut colors = Colors::new(language);
                     if text.len() <= code_colors::LARGEST_TEXT {
                         colors.read(&text);
                     }
@@ -321,26 +307,22 @@ impl Editor {
             let draft = session.draft();
             let gutter_width = code_gutter_width(draft, inset);
             let width = (viewport.width - gutter_width - 2.0 * inset).max(1.0);
-            let calculate =
-                |width: f32| gutter_geometry(draft, wrap.then_some((width - CARET_INSET).max(1.0)));
-            let initial = calculate(width);
-            let show_scrollbar = viewport.height.is_finite()
-                && code_surface_height(initial.height()) > viewport.height;
+            let mut measures = self.measures.borrow_mut();
+            measures.read(draft);
+            let room = |width: f32| wrap.then_some((width - CARET_INSET).max(1.0));
+            let too_high = |height| {
+                viewport.height.is_finite() && code_surface_height(height) > viewport.height
+            };
+            // Wrapping only adds rows, so a long file needs no first try.
+            let show_scrollbar = too_high(measures.lines() as f32 * 20.0)
+                || too_high(measures.geometry(room(width)).height());
             let width = if show_scrollbar {
                 (width - EDITOR_SCROLLBAR).max(1.0)
             } else {
                 width
             };
-            let geometry = if show_scrollbar && wrap {
-                calculate(width)
-            } else {
-                initial
-            };
-            let requested = if wrap {
-                width
-            } else {
-                unwrapped_width(draft, width)
-            };
+            let geometry = measures.geometry(room(width));
+            let requested = if wrap { width } else { measures.widest(width) };
             (gutter_width, show_scrollbar, geometry, requested)
         };
         let content_height = code_surface_height(geometry.height());
@@ -395,7 +377,7 @@ impl Editor {
             .soft_wrap(false)
             .into()
         } else {
-            Text::new(geometry.numbers)
+            Text::new(&geometry.numbers)
                 .align(TextAlign::End)
                 .soft_wrap(false)
                 .style(normal_numbers)
@@ -420,16 +402,31 @@ impl Editor {
             .cursor_width(CARET_WIDTH)
             .autocorrect(false)
             .enable_suggestions(false)
-            .style(
-                monospace(crate::typography::code_size())
-                    .color(crate::theme::rgba(10, 10, 10, 255)),
-            );
+            .paragraph_layout(true);
+        let mut drawn = None;
         if let Some(colors) = &mut *self.colors.borrow_mut() {
             let text = self.field.text();
             if text.len() <= code_colors::LARGEST_TEXT {
-                field = field.literal_text_spans(painted(&text, colors));
+                colors.read(&text);
+                if text.len() <= colors.at_once {
+                    field = field.literal_text_spans(colors.whole());
+                } else if self.field.preedit().is_none() {
+                    // An input method's letters are only in the field.
+                    drawn = Some(colors.in_view(
+                        geometry.clone(),
+                        scroll.clone(),
+                        viewport.height,
+                        wrap,
+                    ));
+                }
             }
         }
+        let ink = if drawn.is_some() {
+            Color::TRANSPARENT
+        } else {
+            ink()
+        };
+        let field = field.style(monospace(crate::typography::code_size()).color(ink));
         let field = Widget::from(field).accessibility_label(format!("Edit file: {relative}"));
         // The active-line tint belongs to the editor focus, not to an open
         // tab or a search result. This wrapper observes retained focus.
@@ -451,6 +448,10 @@ impl Editor {
             SingleActivator::new(KeyboardKey::Character("s".into()), primary).with_repeats(false),
             move || request.flush(),
         );
+        let field: Widget = match drawn {
+            Some(drawn) => Stack::new([Widget::from(field), Positioned::fill(drawn).into()]).into(),
+            None => field.into(),
+        };
         // The shipped Pierre [data-line] cell owns padding-inline: 1ch.
         // Measure the zero's advance through the same face as EditableText.
         let padding = EdgeInsets::symmetric(inset, 0.0);
@@ -682,6 +683,10 @@ fn centered_reveal_scroll(
         .clamp(0.0, (content_height - viewport_height).max(0.0))
 }
 
+fn ink() -> Color {
+    crate::theme::rgba(10, 10, 10, 255)
+}
+
 fn monospace(size: f32) -> TextStyle {
     TextStyle::new()
         .font_family(crate::typography::code_family())
@@ -723,88 +728,6 @@ fn code_inset() -> f32 {
     })
 }
 
-fn unwrapped_width(text: &str, viewport: f32) -> f32 {
-    // An additional caret width avoids wrapping the last glyph on a
-    // subpixel boundary. The editor, not the gutter, owns horizontal scroll.
-    incular::text::TextPainter::compute_max_intrinsic_width(
-        TextSpan::new(text).style(monospace(crate::typography::code_size())),
-        TextDirection::Ltr,
-        0.0,
-        f32::INFINITY,
-    )
-    .map_or(viewport, |width| viewport.max(width.ceil() + CARET_INSET))
-}
-
-struct GutterGeometry {
-    starts: Vec<usize>,
-    numbers: String,
-    ranges: Vec<(f32, f32)>,
-}
-
-impl GutterGeometry {
-    fn height(&self) -> f32 {
-        self.ranges.last().map_or(0.0, |(top, size)| top + size)
-    }
-
-    fn line_at(&self, byte: usize) -> usize {
-        self.starts.partition_point(|&start| start <= byte)
-    }
-
-    fn range(&self, one_based: usize) -> Option<(f32, f32)> {
-        self.ranges.get(one_based.checked_sub(1)?).copied()
-    }
-}
-
-fn gutter_geometry(text: &str, wrap_width: Option<f32>) -> GutterGeometry {
-    use incular::text::TextPainter;
-    use std::fmt::Write;
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
-        .collect();
-    let mut rows = Vec::new();
-    if let Some(width) = wrap_width {
-        let mut painter = TextPainter::with_span(
-            TextSpan::new(text).style(monospace(crate::typography::code_size())),
-            TextDirection::Ltr,
-        );
-        if painter.layout(0.0, width).is_ok()
-            && let Ok(metrics) = painter.line_metrics()
-        {
-            rows.extend(metrics.iter().map(|line| {
-                starts
-                    .partition_point(|&offset| offset <= line.start)
-                    .max(1)
-            }));
-        }
-    }
-    if rows.is_empty() {
-        rows.extend(1..=starts.len());
-    } else if rows.last().is_some_and(|line| *line < starts.len()) {
-        // An empty logical line after a terminal newline still has a caret row.
-        rows.push(starts.len());
-    }
-    let mut previous = 0;
-    let mut numbers = String::with_capacity(rows.len().saturating_mul(4));
-    let mut ranges = vec![(0.0, 20.0); starts.len()];
-    for (row, &line) in rows.iter().enumerate() {
-        if row > 0 {
-            numbers.push('\n');
-        }
-        if line != previous {
-            let _ = write!(&mut numbers, "{line}");
-            ranges[line - 1] = (row as f32 * 20.0, 20.0);
-            previous = line;
-        } else {
-            ranges[line - 1].1 += 20.0;
-        }
-    }
-    GutterGeometry {
-        starts,
-        numbers,
-        ranges,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,15 +766,18 @@ mod tests {
     #[test]
     fn word_wrap_aligns_real_logical_lines_and_their_reveal_geometry() {
         let text = "First line is quite long and must wrap\nSecond line\n";
-        let flat = gutter_geometry(text, None);
+        let mut measures = Measures::default();
+        measures.read(text);
+        let flat = measures.geometry(None);
         assert_eq!(flat.numbers, "1\n2\n3");
         assert_eq!(flat.range(2), Some((20.0, 20.0)));
-        let wrapped = gutter_geometry(text, Some(116.0));
+        let wrapped = measures.geometry(Some(116.0));
         assert!(wrapped.numbers.starts_with("1\n\n"));
         assert!(wrapped.numbers.ends_with("2\n3"));
         assert!(wrapped.range(2).unwrap().0 > 20.0);
-        assert!(unwrapped_width(text, 116.0) > 280.0);
-        assert_eq!(unwrapped_width("short", 240.0), 240.0);
+        assert!(measures.widest(116.0) > 280.0);
         assert_eq!(wrapped.range(2).unwrap().0, wrapped.range(1).unwrap().1);
+        measures.read("short");
+        assert_eq!(measures.widest(240.0), 240.0);
     }
 }

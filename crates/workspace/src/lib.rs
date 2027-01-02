@@ -36,6 +36,7 @@ mod review_worktree_renames;
 pub mod stacks;
 pub mod terminal_grid;
 pub mod terminal_worker;
+mod text_search;
 pub mod workspace_branch;
 pub mod worktrees;
 

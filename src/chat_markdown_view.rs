@@ -2,7 +2,7 @@
 //! the `.chat-markdown` rules in T3 Code v0.1.11's index.css (light theme).
 
 use crate::{
-    code_colors::{self, Language},
+    code_colors::{self, Language, Piece},
     empty_workspace::{ink_color, muted_color, rule_color},
     file_markdown_view::{TaskToggle, css_text, file_chip, markdown_ink_color},
     thread_details::ClipboardWriter,
@@ -18,6 +18,8 @@ use incular::{
     text::{InlineSpan, TextSpanGesture, TextSpanGestureKind, WidgetSpan, WidgetSpanAlignment},
     widgets::ExcludeSemantics,
 };
+mod live;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
@@ -95,6 +97,20 @@ pub struct Page<'a> {
     pub files: Option<&'a FileLinks>,
     /// Checks and unchecks a task, where the text can be edited.
     pub tasks: Option<&'a TaskToggle>,
+}
+
+/// A page, and what is known of the code on it while a reply is written.
+struct Paper<'a> {
+    page: Page<'a>,
+    codes: Option<&'a live::Codes>,
+}
+
+impl<'a> std::ops::Deref for Paper<'a> {
+    type Target = Page<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.page
+    }
 }
 
 /// Opens the project files that a reply names, beside the chat.
@@ -205,23 +221,25 @@ fn spans(blocks: &[Block], visit: &mut impl FnMut(&Span)) {
     }
 }
 
-/// `live` text changes with every delta, so it is not worth remembering.
+/// `live` text is still being written, and comes again with every few words.
 pub fn view(source: &str, live: bool, page: &Page<'_>) -> Widget {
-    let blocks = if live {
-        Rc::new(parse(source))
-    } else {
-        cached(
-            |caches| &mut caches.blocks,
-            key(&[source]),
-            || Rc::new(parse(source)),
-        )
-    };
+    if live && page.tasks.is_none() {
+        return live::view(source, page);
+    }
+    let blocks = cached(
+        |caches| &mut caches.blocks,
+        key(&[source]),
+        || Rc::new(parse(source)),
+    );
     let files = page.files.map(|files| files.for_reply(&blocks));
     flow(
         &blocks,
-        &Page {
-            files: files.as_ref(),
-            ..*page
+        &Paper {
+            page: Page {
+                files: files.as_ref(),
+                ..*page
+            },
+            codes: None,
         },
     )
 }
@@ -251,24 +269,37 @@ fn margins(block: &Block) -> (f32, f32) {
     }
 }
 
-fn flow(blocks: &[Block], page: &Page<'_>) -> Widget {
-    let mut previous = 0.0_f32;
-    let rows = blocks.iter().enumerate().map(|(index, item)| {
-        let (top, bottom) = margins(item);
-        let gap = if index == 0 { 0.0 } else { previous.max(top) };
-        previous = bottom;
-        Container::new()
-            .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
-            .child(block(item, page))
-            .into()
-    });
-    Column::new(rows.collect::<Vec<Widget>>())
+/// The room above a block.
+fn gap(blocks: &[Block], at: usize) -> f32 {
+    match at.checked_sub(1) {
+        None => 0.0,
+        Some(before) => margins(&blocks[before]).1.max(margins(&blocks[at]).0),
+    }
+}
+
+fn row(gap: f32, block: Widget) -> Widget {
+    Container::new()
+        .padding(EdgeInsets::only(0.0, gap, 0.0, 0.0))
+        .child(block)
+        .into()
+}
+
+fn column(rows: Vec<Widget>) -> Widget {
+    Column::new(rows)
         .main_axis_size(MainAxisSize::Min)
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .into()
 }
 
-fn block(block: &Block, page: &Page<'_>) -> Widget {
+fn flow(blocks: &[Block], page: &Paper<'_>) -> Widget {
+    let rows = blocks.iter().enumerate();
+    column(
+        rows.map(|(at, item)| row(gap(blocks, at), block(item, page)))
+            .collect(),
+    )
+}
+
+fn block(block: &Block, page: &Paper<'_>) -> Widget {
     match block {
         Block::Paragraph(spans) => inline(
             spans,
@@ -391,7 +422,7 @@ fn external(link: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.into())
 }
 
-fn list(start: Option<u64>, items: &[ListItem], page: &Page<'_>) -> Widget {
+fn list(start: Option<u64>, items: &[ListItem], page: &Paper<'_>) -> Widget {
     let digits = start.map_or(0, |start| (start + items.len() as u64).to_string().len());
     let gutter = if start.is_some() {
         12.0 + 8.0 * digits as f32
@@ -472,7 +503,7 @@ pub(crate) fn checkbox(done: bool) -> Widget {
     face.into()
 }
 
-fn quote(alert: Option<Alert>, blocks: &[Block], page: &Page<'_>) -> Widget {
+fn quote(alert: Option<Alert>, blocks: &[Block], page: &Paper<'_>) -> Widget {
     let mut rows = Vec::new();
     let line = match alert {
         None => crate::theme::rgba(47, 47, 49, 89),
@@ -528,14 +559,39 @@ fn quote(alert: Option<Alert>, blocks: &[Block], page: &Page<'_>) -> Widget {
     body.into()
 }
 
-fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
+fn code(language: &str, text: &str, page: &Paper<'_>) -> Widget {
+    if let Some(codes) = page.codes {
+        return codes.panel(language, text, page);
+    }
     let id = key(&[language, text, &crate::theme::stamp()]);
-    let wrapped = cached(|caches| &mut caches.wrap, id, || Signal::new(WRAP.get()));
+    let mut wrap = WRAP.get();
     let pieces = cached(
         |caches| &mut caches.code,
         id,
-        || Rc::new(highlight(language, text)),
+        || {
+            Rc::new(match live::finished(language, text) {
+                Some((pieces, wrapped)) => {
+                    wrap = wrapped;
+                    pieces
+                }
+                None => highlight(language, text),
+            })
+        },
     );
+    let wrapped = cached(|caches| &mut caches.wrap, id, || Signal::new(wrap));
+    code_panel(language, text, wrapped, page, move |wrap| {
+        code_text(&pieces, wrap)
+    })
+}
+
+/// Code of one size and font, which `contents` lays out wrapped or not.
+fn code_panel(
+    language: &str,
+    text: &str,
+    wrapped: Signal<bool>,
+    page: &Page<'_>,
+    contents: impl Fn(bool) -> Widget + 'static,
+) -> Widget {
     let label = if language.is_empty() {
         "text"
     } else {
@@ -594,23 +650,7 @@ fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
                 .spacing(2.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let spans = pieces
-            .iter()
-            .map(|(text, color)| TextSpan::new(text).style(TextStyle::new().color(*color)));
-        let text = RichText::new(
-            TextSpan::empty()
-                .style(
-                    css_text(
-                        crate::typography::code_size(),
-                        crate::typography::code_size() * 1.375,
-                    )
-                    .font_family(crate::typography::code_family())
-                    .color(ink_color()),
-                )
-                .children(spans),
-        )
-        .soft_wrap(wrap);
-        let text = crate::typography::own_size(text);
+        let text = contents(wrap);
         let content: Widget = if wrap {
             text
         } else {
@@ -641,6 +681,37 @@ fn code(language: &str, text: &str, page: &Page<'_>) -> Widget {
     .into()
 }
 
+fn code_text(pieces: &[(String, Color)], wrap: bool) -> Widget {
+    let spans = pieces
+        .iter()
+        .map(|(text, color)| TextSpan::new(text).style(TextStyle::new().color(*color)));
+    let text = RichText::new(
+        TextSpan::empty()
+            .style(
+                css_text(
+                    crate::typography::code_size(),
+                    crate::typography::code_size() * 1.375,
+                )
+                .font_family(crate::typography::code_family())
+                .color(ink_color()),
+            )
+            .children(spans),
+    )
+    .soft_wrap(wrap);
+    crate::typography::own_size(text)
+}
+
+/// Adds text in its colors to what came before it.
+fn paint(pieces: &mut Vec<(String, Color)>, text: &str, inks: &[Piece]) {
+    for (part, color) in code_colors::cut(text, inks) {
+        let color = color.unwrap_or_else(ink_color);
+        match pieces.last_mut() {
+            Some((text, last)) if *last == color => text.push_str(part),
+            _ => pieces.push((part.to_owned(), color)),
+        }
+    }
+}
+
 fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
     let mut pieces: Vec<(String, Color)> = Vec::new();
     let language = Language::named(language).filter(|_| text.len() <= HIGHLIGHT_LIMIT);
@@ -649,13 +720,7 @@ fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
     };
     for line in text.split_inclusive('\n') {
         let inks = reader.line(line.trim_end_matches('\n'));
-        for (part, color) in code_colors::cut(line, &inks) {
-            let color = color.unwrap_or_else(ink_color);
-            match pieces.last_mut() {
-                Some((text, last)) if *last == color => text.push_str(part),
-                _ => pieces.push((part.to_owned(), color)),
-            }
-        }
+        paint(&mut pieces, line, &inks);
     }
     pieces
 }

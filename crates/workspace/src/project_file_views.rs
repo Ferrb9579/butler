@@ -4,6 +4,7 @@ use crate::{
     calls::{self, Bytes},
     folder::{Folder, Kind, below},
     remote::{self, wire},
+    text_search::{Pattern, search_contents},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -51,57 +52,90 @@ pub struct Index {
 pub const INDEX_LIMIT: usize = 25_000;
 pub const PICKER_RESULT_LIMIT: usize = 200;
 
+/// The files whose path has the letters of `query` in order, best first. The
+/// scores are T3 Code's.
 pub fn matching_files(index: &Index, query: &str) -> Vec<std::path::PathBuf> {
-    let query: Vec<_> = query
+    let query: String = query
         .trim()
         .trim_start_matches(['@', '.', '/'])
         .to_lowercase()
         .chars()
         .filter(|ch| !ch.is_whitespace())
-        .collect::<String>()
-        .encode_utf16()
         .collect();
-    let mut matches = index
+    let units: Vec<u16> = query.encode_utf16().collect();
+    let mut matches: Vec<_> = index
         .paths
         .iter()
         .filter_map(|path| {
-            let value = path
-                .to_str()?
-                .to_lowercase()
-                .replace(std::path::MAIN_SEPARATOR, "/");
-            let chars: Vec<_> = value.encode_utf16().collect();
-            subsequence_score(&chars, &query).map(|score| (score, value, path))
+            let name = path.to_str()?;
+            let score = if name.is_ascii() {
+                subsequence_score(lowered(name), &units)
+            } else {
+                let name: Vec<_> = written(name).encode_utf16().collect();
+                subsequence_score(name.into_iter(), &units)
+            };
+            Some((score?, name, path))
         })
-        .collect::<Vec<_>>();
-    matches.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        .collect();
+    let better = |left: &(usize, &str, _), right: &(usize, &str, _)| {
+        left.0.cmp(&right.0).then_with(|| {
+            if left.1.is_ascii() && right.1.is_ascii() {
+                lowered(left.1).cmp(lowered(right.1))
+            } else {
+                written(left.1).cmp(&written(right.1))
+            }
+        })
+    };
+    // Only what is shown has to be in order.
+    if matches.len() > PICKER_RESULT_LIMIT {
+        matches.select_nth_unstable_by(PICKER_RESULT_LIMIT, better);
+        matches.truncate(PICKER_RESULT_LIMIT);
+    }
+    matches.sort_by(better);
     matches
         .into_iter()
-        .take(PICKER_RESULT_LIMIT)
         .map(|(_, _, path)| path.clone())
         .collect()
 }
 
-fn subsequence_score(value: &[u16], query: &[u16]) -> Option<usize> {
-    if query.is_empty() {
+fn written(path: &str) -> String {
+    path.to_lowercase().replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+/// The same as `written` for a path of ASCII letters, without a copy.
+fn lowered(path: &str) -> impl ExactSizeIterator<Item = u16> {
+    path.bytes().map(|letter| {
+        u16::from(match letter {
+            letter if char::from(letter) == std::path::MAIN_SEPARATOR => b'/',
+            letter => letter.to_ascii_lowercase(),
+        })
+    })
+}
+
+fn subsequence_score(value: impl ExactSizeIterator<Item = u16>, query: &[u16]) -> Option<usize> {
+    let length = value.len();
+    let Some(&first) = query.first() else {
         return Some(0);
-    }
-    let mut first = None;
-    let mut previous = None;
+    };
+    let mut wanted = first;
     let mut next = 0;
-    let mut gap = 0;
-    for (index, unit) in value.iter().enumerate() {
-        if *unit != query[next] {
+    let mut start = 0;
+    for (index, unit) in value.enumerate() {
+        if unit != wanted {
             continue;
         }
-        let start = *first.get_or_insert(index);
-        if let Some(prev) = previous {
-            gap += index - prev - 1;
+        if next == 0 {
+            start = index;
         }
-        previous = Some(index);
         next += 1;
-        if next == query.len() {
-            let span = index - start + 1 - query.len();
-            return Some(start * 2 + gap * 3 + span + (value.len() - query.len()).min(64));
+        match query.get(next) {
+            Some(&unit) => wanted = unit,
+            None => {
+                // What lies between the first letter and the last, but is
+                // not one of them, is all of the gaps together.
+                let gaps = index - start + 1 - query.len();
+                return Some(start * 2 + gaps * 4 + (length - query.len()).min(64));
+            }
         }
     }
     None
@@ -240,24 +274,16 @@ fn git_paths(directory: &Folder, git: &Path) -> io::Result<Index> {
         ));
     }
     let mut paths = std::collections::BTreeSet::new();
+    let mut nearby = Nearby::within(directory.try_clone()?);
     let mut truncated = false;
     for raw in bytes.split(|byte| *byte == 0) {
         let Ok(value) = std::str::from_utf8(raw) else {
             continue;
         };
         let path = Path::new(value);
-        let Ok(parts) = normal_parts(path) else {
-            continue;
-        };
-        // Reopen every path component without following symlinks, including
-        // tracked directories replaced by symlinks since Git wrote the index.
-        let Some((leaf, parents)) = parts.split_last() else {
-            continue;
-        };
-        let plain = directory
-            .descend(parents.iter().copied())
-            .and_then(|parent| parent.kind(leaf));
-        if !matches!(plain, Ok(Kind::File)) {
+        // Reach every file without following symlinks, including tracked
+        // directories replaced by symlinks since Git wrote the index.
+        if !matches!(nearby.kind(path), Ok(Kind::File)) {
             continue;
         }
         if paths.len() == INDEX_LIMIT {
@@ -292,14 +318,59 @@ pub fn saved_view_exists(root: &Path, relative: &Path, folder: bool) -> bool {
         .is_ok_and(|kind| kind == expected)
 }
 
-pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std::fs::File, u64)> {
-    let (directory, leaf) = anchored_target(root, relative)?;
-    let file = directory.read(leaf)?;
+fn regular(file: std::fs::File) -> io::Result<(std::fs::File, u64)> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(invalid_path());
     }
     Ok((file, metadata.len()))
+}
+
+pub(crate) fn open_regular_file(root: &Path, relative: &Path) -> io::Result<(std::fs::File, u64)> {
+    let (directory, leaf) = anchored_target(root, relative)?;
+    regular(directory.read(leaf)?)
+}
+
+/// Opens many files of one project, as `open_regular_file` opens one. The
+/// folder of the last file stays open, since the next is mostly beside it.
+pub(crate) struct Nearby {
+    root: Folder,
+    last: Option<(std::path::PathBuf, Folder)>,
+}
+
+impl Nearby {
+    pub(crate) fn new(root: &Path) -> io::Result<Self> {
+        Folder::open(root).map(Self::within)
+    }
+
+    fn within(root: Folder) -> Self {
+        Self { root, last: None }
+    }
+
+    fn folder<'a>(&mut self, relative: &'a Path) -> io::Result<(&Folder, &'a std::ffi::OsStr)> {
+        let parts = normal_parts(relative)?;
+        let (leaf, parents) = parts.split_last().ok_or_else(invalid_path)?;
+        let parent = relative.parent().ok_or_else(invalid_path)?;
+        let known = self.last.take_if(|(path, _)| path == parent);
+        let folder = match known {
+            Some(known) => known,
+            None => (
+                parent.to_owned(),
+                self.root.descend(parents.iter().copied())?,
+            ),
+        };
+        Ok((&self.last.insert(folder).1, *leaf))
+    }
+
+    pub(crate) fn open(&mut self, relative: &Path) -> io::Result<(std::fs::File, u64)> {
+        let (folder, leaf) = self.folder(relative)?;
+        regular(folder.read(leaf)?)
+    }
+
+    fn kind(&mut self, relative: &Path) -> io::Result<Kind> {
+        let (folder, leaf) = self.folder(relative)?;
+        folder.kind(leaf)
+    }
 }
 
 pub fn read_text(root: &Path, relative: &Path) -> io::Result<Preview> {
@@ -514,7 +585,7 @@ pub struct ContentResults {
 }
 
 impl ContentOptions {
-    pub fn compile(self, query: &str) -> Result<Option<regex::Regex>, String> {
+    pub fn compile(self, query: &str) -> Result<Option<Pattern>, String> {
         if query.trim().is_empty() {
             return Ok(None);
         }
@@ -529,12 +600,7 @@ impl ContentOptions {
         if self.whole_word {
             source = format!(r"\b(?:{source})\b");
         }
-        regex::RegexBuilder::new(&source)
-            .case_insensitive(!self.match_case)
-            .size_limit(1024 * 1024)
-            .build()
-            .map(Some)
-            .map_err(|error| format!("Invalid search pattern: {error}"))
+        Pattern::new(&source, self.match_case).map(Some)
     }
 }
 
@@ -566,175 +632,6 @@ pub fn search_text(
         Some(answer) => answer.map_err(|fault| fault.message),
         None => Ok(search_contents(root, index, &pattern, cancel)),
     }
-}
-
-/// Search the file itself, not the 1 MiB preview response. T3's workspace
-/// search is independent of its editable preview limit too.
-fn search_contents(
-    root: &Path,
-    index: &Index,
-    pattern: &regex::Regex,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> ContentResults {
-    use std::{
-        io::{BufReader, Read},
-        sync::atomic::Ordering,
-    };
-    const INPUT_BYTES: u64 = 64 * 1024 * 1024;
-    const RESULTS: usize = 1000;
-    const PER_FILE: usize = 100;
-    let mut result = ContentResults {
-        rows: Vec::new(),
-        incomplete: index.truncated,
-    };
-    let mut scanned = 0_u64;
-    let mut line = Vec::new();
-    for path in &index.paths {
-        if cancel.load(Ordering::Relaxed) || scanned >= INPUT_BYTES || result.rows.len() >= RESULTS
-        {
-            result.incomplete = true;
-            break;
-        }
-        let Ok((file, byte_length)) = open_regular_file(root, path) else {
-            continue;
-        };
-        let remaining = INPUT_BYTES - scanned;
-        let mut reader = BufReader::new(file.take(remaining));
-        let mut number = 0;
-        let mut seen = 0_u64;
-        let mut rows = Vec::new();
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                result.incomplete = true;
-                return result;
-            }
-            let read = match read_search_line(&mut reader, &mut line, cancel) {
-                Ok(read) => read,
-                Err(error) => {
-                    if error.kind() == io::ErrorKind::Interrupted {
-                        result.incomplete = true;
-                    }
-                    rows.clear();
-                    break;
-                }
-            };
-            if read.bytes == 0 {
-                break;
-            }
-            seen += read.bytes;
-            number += 1;
-            if read.binary {
-                rows.clear();
-                break;
-            }
-            if read.overflow || (!read.terminated && seen == remaining && byte_length > seen) {
-                result.incomplete = true;
-                continue;
-            }
-            let text = if number == 1 {
-                line.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&line)
-            } else {
-                &line
-            };
-            let Ok(text) = std::str::from_utf8(text) else {
-                rows.clear();
-                break;
-            };
-            let text = text
-                .strip_suffix("\r\n")
-                .or_else(|| text.strip_suffix('\n'))
-                .unwrap_or(text);
-            for hit in pattern.find_iter(text).filter(|hit| !hit.is_empty()) {
-                if rows.len() >= PER_FILE || result.rows.len() + rows.len() >= RESULTS {
-                    result.incomplete = true;
-                    break;
-                }
-                let (excerpt, start, end) = clipped_excerpt(text, hit.start(), hit.end());
-                rows.push(LineMatch {
-                    path: path.clone(),
-                    line: number,
-                    excerpt,
-                    start,
-                    end,
-                });
-            }
-        }
-        // Debit the bytes actually pulled, including read-ahead and rejected
-        // files, without charging the unread remainder of a large file.
-        let read_bytes = remaining - reader.get_ref().limit();
-        scanned += read_bytes;
-        result.incomplete |= read_bytes == remaining && byte_length > seen;
-        result.rows.extend(rows);
-    }
-    result
-}
-
-#[derive(Default)]
-struct SearchLine {
-    bytes: u64,
-    terminated: bool,
-    overflow: bool,
-    binary: bool,
-}
-
-fn read_search_line(
-    reader: &mut impl std::io::BufRead,
-    line: &mut Vec<u8>,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> io::Result<SearchLine> {
-    use std::sync::atomic::Ordering;
-    // Keep regex input bounded even for files with a multi-megabyte single
-    // line. Never match a partial line: anchors and boundaries would lie.
-    const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
-    line.clear();
-    let mut read = SearchLine::default();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let pending = reader.fill_buf()?;
-        if pending.is_empty() {
-            return Ok(read);
-        }
-        let limit = pending.iter().position(|&byte| byte == b'\n');
-        let bytes = limit.map_or(pending.len(), |at| at + 1);
-        let chunk = &pending[..bytes];
-        read.binary |= chunk.contains(&0);
-        if !read.overflow && bytes <= MAX_LINE_BYTES - line.len() {
-            line.extend_from_slice(chunk);
-        } else {
-            read.overflow = true;
-            line.clear();
-        }
-        read.bytes += bytes as u64;
-        reader.consume(bytes);
-        if read.binary || limit.is_some() {
-            read.terminated = limit.is_some();
-            return Ok(read);
-        }
-    }
-}
-
-fn clipped_excerpt(text: &str, start: usize, end: usize) -> (String, usize, usize) {
-    const MAX: usize = 512;
-    if text.len() <= MAX {
-        return (text.to_owned(), start, end);
-    }
-    let mut left = start.saturating_sub(48);
-    while !text.is_char_boundary(left) {
-        left -= 1;
-    }
-    let mut right = (left + MAX).min(text.len());
-    while !text.is_char_boundary(right) {
-        right -= 1;
-    }
-    let prefix = if left > 0 { "…" } else { "" };
-    let suffix = if right < text.len() { "…" } else { "" };
-    (
-        format!("{prefix}{}{suffix}", &text[left..right]),
-        prefix.len() + start - left,
-        prefix.len() + end.min(right) - left,
-    )
 }
 
 #[cfg(test)]
@@ -846,7 +743,7 @@ not a result";
         )
         .unwrap();
         let index = index_local(&root).unwrap();
-        let regex = regex::Regex::new("Obsidian needle").unwrap();
+        let regex = Pattern::new("Obsidian needle", true).unwrap();
         let result = search_contents(&root, &index, &regex, &AtomicBool::new(false));
         assert!(!result.incomplete);
         assert_eq!(result.rows.len(), 1);
@@ -876,7 +773,7 @@ not a result";
         }
         file.write_all(b"\nnext complete line\n").unwrap();
         drop(file);
-        let pattern = regex::Regex::new(r"^x+$|^next complete line$").unwrap();
+        let pattern = Pattern::new(r"^x+$|^next complete line$", true).unwrap();
         let out = search_contents(
             &root,
             &index_local(&root).unwrap(),
@@ -887,6 +784,57 @@ not a result";
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].line, 2);
         assert_eq!(out.rows[0].excerpt, "next complete line");
+    }
+
+    /// The score as T3 Code writes it down, one letter at a time.
+    fn plain_matches(index: &Index, query: &str) -> Vec<PathBuf> {
+        let query: Vec<u16> = query.to_lowercase().encode_utf16().collect();
+        let mut found = Vec::new();
+        for path in &index.paths {
+            let value = path.to_str().unwrap().to_lowercase();
+            let value = value.replace(std::path::MAIN_SEPARATOR, "/");
+            let units: Vec<u16> = value.encode_utf16().collect();
+            let (mut places, mut from) = (Vec::new(), 0);
+            for letter in &query {
+                let Some(at) = units[from..].iter().position(|unit| unit == letter) else {
+                    break;
+                };
+                places.push(from + at);
+                from += at + 1;
+            }
+            if places.len() < query.len() {
+                continue;
+            }
+            let gaps: usize = places.windows(2).map(|two| two[1] - two[0] - 1).sum();
+            let span = places[places.len() - 1] - places[0] + 1 - query.len();
+            let rest = (units.len() - query.len()).min(64);
+            found.push((places[0] * 2 + gaps * 3 + span + rest, value, path.clone()));
+        }
+        found.sort();
+        found.truncate(PICKER_RESULT_LIMIT);
+        found.into_iter().map(|(_, _, path)| path).collect()
+    }
+
+    #[test]
+    fn file_names_rank_as_in_t3_code_however_many_there_are() {
+        let mut paths: Vec<PathBuf> = (0..1_500)
+            .map(|at| format!("Area-{}/group{}/Panel_{at}.rs", at % 7, at % 31).into())
+            .collect();
+        paths.extend(["Übung/Panel.rs", "docs/İstanbul.md", "src/日本.rs"].map(Into::into));
+        let index = Index {
+            paths,
+            truncated: false,
+        };
+        for query in [
+            "p", "panel", "area-3/g", "a1rs", "ü", "übpan", "i", "日", "1499",
+        ] {
+            assert_eq!(
+                matching_files(&index, query),
+                plain_matches(&index, query),
+                "{query}"
+            );
+        }
+        assert_eq!(matching_files(&index, "").len(), PICKER_RESULT_LIMIT);
     }
 
     #[cfg(unix)]

@@ -11,7 +11,10 @@ use butler::{
     threads::{Conversation, Workspace},
     workspace_branch::{WorkingFileRow, WorkingReview},
 };
-use incular::{prelude::*, runtime::Application};
+use incular::{
+    prelude::*,
+    runtime::{Application, Simulation},
+};
 use std::{
     path::PathBuf,
     rc::Rc,
@@ -19,39 +22,50 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod everyday;
+
 fn window_size() -> Size {
     // What a simulated window has, so that nothing is laid out twice.
     Size::new(800.0, 600.0)
 }
 
+/// What a person does to the window.
+type Act = Box<dyn FnOnce(&Simulation) + Send>;
+
 /// One window driven by hand, so that each frame can be timed.
 struct Stage {
     app: Application,
-    scrolls: mpsc::Sender<Offset>,
+    acts: mpsc::Sender<Act>,
     done: mpsc::Receiver<()>,
 }
 
 impl Stage {
     fn new(app: Application) -> Self {
         let sim = app.simulation();
-        let (scrolls, asked) = mpsc::channel::<Offset>();
+        let (acts, asked) = mpsc::channel::<Act>();
         let (finished, done) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut placed = false;
-            for delta in asked {
-                if !placed {
-                    sim.mouse()
-                        .move_to(Offset::new(300.0, 400.0))
-                        .expect("pointer");
-                    placed = true;
-                }
-                sim.scroll(delta).expect("scroll");
+            for act in asked {
+                act(&sim);
                 if finished.send(()).is_err() {
                     return;
                 }
             }
         });
-        Self { app, scrolls, done }
+        Self { app, acts, done }
+    }
+
+    /// The time the window takes to answer, and to draw what came of it.
+    fn act(&mut self, act: impl FnOnce(&Simulation) + Send + 'static) -> Duration {
+        self.acts.send(Box::new(act)).expect("worker");
+        let began = Instant::now();
+        while self.done.try_recv().is_err() {
+            self.app.process_simulation_requests();
+            std::thread::yield_now();
+            assert!(began.elapsed() < Duration::from_secs(60));
+        }
+        let handled = began.elapsed();
+        handled + self.frame()
     }
 
     fn frame(&mut self) -> Duration {
@@ -111,17 +125,25 @@ impl Stage {
     }
 
     fn scroll(&mut self, by: f32, steps: usize) -> Frames {
+        self.act(|sim| {
+            sim.mouse()
+                .move_to(Offset::new(300.0, 400.0))
+                .expect("pointer");
+        });
+        self.repeat(steps, |stage, _| {
+            stage.act(move |sim| sim.scroll(Offset::new(0.0, by)).expect("scroll"))
+        })
+    }
+
+    /// Does the same again and again, for as long as a person would wait.
+    fn repeat(
+        &mut self,
+        steps: usize,
+        mut step: impl FnMut(&mut Self, usize) -> Duration,
+    ) -> Frames {
         let mut times = Vec::with_capacity(steps);
-        for _ in 0..steps {
-            self.scrolls.send(Offset::new(0.0, by)).expect("worker");
-            let began = Instant::now();
-            while self.done.try_recv().is_err() {
-                self.app.process_simulation_requests();
-                std::thread::yield_now();
-                assert!(began.elapsed() < Duration::from_secs(60));
-            }
-            let handled = began.elapsed();
-            times.push(handled + self.frame());
+        for index in 0..steps {
+            times.push(step(self, index));
             if times.iter().sum::<Duration>() > Duration::from_secs(20) {
                 break;
             }

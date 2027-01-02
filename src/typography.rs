@@ -7,8 +7,8 @@ use std::cell::{Cell, RefCell};
 const INTER_LATIN: &[u8] = include_bytes!("../assets/Inter-Latin-Variable.ttf");
 
 /// What the user chose; empty names stand for the usual ones.
-#[derive(Clone, PartialEq)]
-struct Fonts {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fonts {
     interface: String,
     interface_size: f32,
     prompt: String,
@@ -61,6 +61,11 @@ pub fn choose(settings: &Settings) {
     } else {
         terminal
     });
+}
+
+/// Differs whenever text would be styled differently.
+pub fn chosen() -> Fonts {
+    FONTS.with_borrow(Fonts::clone)
 }
 
 /// The window's words, larger or smaller by the size of the interface font.
