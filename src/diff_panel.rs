@@ -866,6 +866,11 @@ impl Pane {
         self
     }
 
+    #[cfg(test)]
+    pub fn show_file_tree(&self) {
+        self.file_tree.shown.set(true);
+    }
+
     fn layout(&self) -> DiffLayout {
         self.preferences.get().diff_layout
     }

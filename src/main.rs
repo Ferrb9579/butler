@@ -70,6 +70,8 @@ mod shell_keys;
 mod sidebar_search;
 mod stash_drawer;
 mod tab_drag;
+#[cfg(test)]
+mod speed_test;
 mod terminal_close_setting;
 mod terminal_panel;
 mod theme;

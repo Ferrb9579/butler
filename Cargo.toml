@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agent", "crates/code", "crates/markdown", "crates/phone", "crates/protocol", "crates/server", "crates/terminal", "crates/workspace"]
+members = ["crates/agent", "crates/code", "crates/markdown", "crates/phone", "crates/protocol", "crates/server", "crates/terminal", "crates/trees", "crates/workspace"]
 
 [workspace.dependencies]
 agent-client-protocol-schema = { version = "1.26", default-features = false }
@@ -24,6 +24,7 @@ butler-code = { path = "crates/code" }
 butler-markdown = { path = "crates/markdown" }
 butler-protocol = { path = "crates/protocol" }
 butler-terminal = { path = "crates/terminal" }
+butler-trees = { path = "crates/trees" }
 butler-workspace = { path = "crates/workspace" }
 
 [package]

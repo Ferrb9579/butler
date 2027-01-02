@@ -1,0 +1,13 @@
+[package]
+name = "butler-trees"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+description = "Large file trees that show only the rows on screen"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
