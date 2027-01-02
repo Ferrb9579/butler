@@ -24,6 +24,7 @@ mod diff_panel_lookup;
 mod diff_panel_view;
 mod diff_test_paths;
 mod empty_workspace;
+mod explorer_tree;
 mod file_breadcrumb_menu;
 mod file_editor;
 mod file_explorer;
@@ -70,10 +71,10 @@ mod settings_icons;
 mod settings_search;
 mod shell_keys;
 mod sidebar_search;
-mod stash_drawer;
-mod tab_drag;
 #[cfg(test)]
 mod speed_test;
+mod stash_drawer;
+mod tab_drag;
 mod terminal_close_setting;
 mod terminal_panel;
 mod theme;
@@ -5918,14 +5919,15 @@ mod ui_tests {
                 TextDirection::Ltr,
                 Align::new(
                     Alignment::TOP_LEFT,
-                    SizedBox::new().width(520.0).height(60.0).child(
-                        diff_panel_view::whole_patch(
+                    SizedBox::new()
+                        .width(520.0)
+                        .height(60.0)
+                        .child(diff_panel_view::whole_patch(
                             diff.as_bytes(),
                             look,
                             520.0,
                             diff_panel_view::FileFind::new(),
-                        ),
-                    ),
+                        )),
                 ),
             )
             .into()

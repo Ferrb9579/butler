@@ -311,9 +311,8 @@ impl TreePanel {
         Column::new([
             Widget::from(header),
             Expanded::new(
-                Widget::from(list).semantics(
-                    ExplicitSemantics::new(SemanticRole::List).label("Changes files"),
-                ),
+                Widget::from(list)
+                    .semantics(ExplicitSemantics::new(SemanticRole::List).label("Changes files")),
             )
             .into(),
         ])
@@ -519,17 +518,38 @@ mod tests {
         // A folder called src now holds a folder and a file called nested.
         let src = model.tree.find(b"src/").unwrap();
         model.set_expanded(src, true);
-        assert_eq!(navigation(&model.tree, 2, Code::ArrowLeft), Some(Nav::Focus(1)));
-        assert_eq!(navigation(&model.tree, 1, Code::ArrowLeft), Some(Nav::SetFolder(false)));
-        assert_eq!(navigation(&model.tree, 1, Code::ArrowRight), Some(Nav::Focus(2)));
+        assert_eq!(
+            navigation(&model.tree, 2, Code::ArrowLeft),
+            Some(Nav::Focus(1))
+        );
+        assert_eq!(
+            navigation(&model.tree, 1, Code::ArrowLeft),
+            Some(Nav::SetFolder(false))
+        );
+        assert_eq!(
+            navigation(&model.tree, 1, Code::ArrowRight),
+            Some(Nav::Focus(2))
+        );
         assert_eq!(navigation(&model.tree, 3, Code::Home), Some(Nav::Focus(0)));
         assert_eq!(navigation(&model.tree, 0, Code::End), Some(Nav::Focus(3)));
-        assert_eq!(navigation(&model.tree, 3, Code::ArrowDown), Some(Nav::Focus(3)));
+        assert_eq!(
+            navigation(&model.tree, 3, Code::ArrowDown),
+            Some(Nav::Focus(3))
+        );
         let nested = model.tree.find(b"src/nested/").unwrap();
         model.set_expanded(nested, false);
-        assert_eq!(navigation(&model.tree, 1, Code::ArrowRight), Some(Nav::SetFolder(true)));
-        assert_eq!(navigation(&model.tree, 1, Code::ArrowDown), Some(Nav::Focus(2)));
-        assert_eq!(navigation(&model.tree, 0, Code::ArrowUp), Some(Nav::Focus(0)));
+        assert_eq!(
+            navigation(&model.tree, 1, Code::ArrowRight),
+            Some(Nav::SetFolder(true))
+        );
+        assert_eq!(
+            navigation(&model.tree, 1, Code::ArrowDown),
+            Some(Nav::Focus(2))
+        );
+        assert_eq!(
+            navigation(&model.tree, 0, Code::ArrowUp),
+            Some(Nav::Focus(0))
+        );
         assert_eq!(navigation(&model.tree, 1, Code::Escape), None);
     }
 

@@ -635,7 +635,10 @@ impl FileRows {
             return 0;
         };
         let above = self.rows.rows(page.rows.start..row);
-        page.top + above.map(|row| self.file.row_height(&row, wrap)).sum::<u32>()
+        page.top
+            + above
+                .map(|row| self.file.row_height(&row, wrap))
+                .sum::<u32>()
     }
 
     /// The row at some way below the file's first, and where it starts.
@@ -721,9 +724,7 @@ impl FileRows {
             let cells: Vec<_> = rows
                 .iter()
                 .zip(&heights)
-                .map(|((row, before), height)| {
-                    self.cell(row, before.as_ref(), side, *height, inks)
-                })
+                .map(|((row, before), height)| self.cell(row, before.as_ref(), side, *height, inks))
                 .collect();
             let moved = &self.lanes[usize::from(side == Some(Side::Old))];
             self.lane(&cells, moved.part(first), palette)
@@ -841,10 +842,13 @@ impl FileRows {
             let line: Widget = match &cell.code {
                 None => SizedBox::shrink().into(),
                 Some(code) => {
-                    let marks = code.marks.as_ref().map_or(&[][..], |(marks, side)| match side {
-                        Side::Old => &marks.old[..],
-                        Side::New => &marks.new[..],
-                    });
+                    let marks = code
+                        .marks
+                        .as_ref()
+                        .map_or(&[][..], |(marks, side)| match side {
+                            Side::Old => &marks.old[..],
+                            Side::New => &marks.new[..],
+                        });
                     let breaks = wrap.map_or_else(Vec::new, |wrap| wrap_points(&code.text, wrap));
                     paint_code(
                         &code.text, code.inks, marks, code.found, word, &breaks, palette,
@@ -890,7 +894,11 @@ impl FileRows {
                     Size::new(width, height),
                     strip,
                 )),
-                Widget::from(Positioned::new(Widget::from(numbers).exclude_semantics()).left(0.0).top(0.0)),
+                Widget::from(
+                    Positioned::new(Widget::from(numbers).exclude_semantics())
+                        .left(0.0)
+                        .top(0.0),
+                ),
                 Positioned::new(body)
                     .left(gutter)
                     .top(0.0)

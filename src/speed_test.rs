@@ -20,7 +20,8 @@ use std::{
 };
 
 fn window_size() -> Size {
-    Size::new(1000.0, 800.0)
+    // What a simulated window has, so that nothing is laid out twice.
+    Size::new(800.0, 600.0)
 }
 
 /// One window driven by hand, so that each frame can be timed.
@@ -185,8 +186,12 @@ fn review_stage(files: usize, hunks: usize, tree: bool) -> Stage {
     let rows: Vec<_> = (0..files)
         .map(|index| WorkingFileRow {
             untracked: false,
-            path: format!("src/area_{}/part_{}/file_{index}.rs", index / 100, index / 10)
-                .into_bytes(),
+            path: format!(
+                "src/area_{}/part_{}/file_{index}.rs",
+                index / 100,
+                index / 10
+            )
+            .into_bytes(),
             previous_path: None,
             summary: WorktreeSummary::Text {
                 added: hunks as u32 as _,
@@ -234,7 +239,7 @@ fn review_stage(files: usize, hunks: usize, tree: bool) -> Stage {
                 cx,
                 Some(&conversation),
                 Some(&root),
-                1000.0,
+                800.0,
                 0,
                 Rc::new(|_| {}),
                 None,
@@ -249,12 +254,16 @@ fn review_stage(files: usize, hunks: usize, tree: bool) -> Stage {
 #[test]
 #[ignore = "prints measurements"]
 fn speed_reviews() {
+    let only = std::env::var("BUTLER_SPEED_ONLY").unwrap_or_default();
     for (name, files, hunks) in [
         ("200 files, 1,600 lines open", 200, 1),
         ("2,000 files, 64,000 lines open", 2_000, 4),
         ("1 file of 2,400 lines", 1, 300),
         ("1 file of 100,000 lines", 1, 12_500),
     ] {
+        if !name.contains(&only) {
+            continue;
+        }
         let before = resident_mb();
         let mut stage = review_stage(files, hunks, false);
         let first = stage.until("report(", Duration::from_secs(25));

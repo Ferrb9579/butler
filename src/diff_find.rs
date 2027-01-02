@@ -3,11 +3,9 @@ use crate::{empty_workspace::page_color, settings_icons::diff_file_icon};
 use butler::review_search::{FindOptions, Hit, step};
 use incular::{
     prelude::*,
-    widgets::{
-        internal::{
-            ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface,
-            ExplicitSemantics,
-        },
+    widgets::internal::{
+        ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface,
+        ExplicitSemantics,
     },
 };
 use std::{

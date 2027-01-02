@@ -508,6 +508,12 @@ impl PatchSlot {
     }
 }
 
+/// The files of a window, which may come from a longer list.
+fn near<'a>(files: &'a [PatchFile], window: &std::ops::Range<usize>) -> &'a [PatchFile] {
+    let end = window.end.min(files.len());
+    &files[window.start.min(end)..end]
+}
+
 impl PatchQueueState {
     fn retained_bytes(&self) -> usize {
         self.slots.values().map(PatchSlot::bytes).sum()
@@ -565,7 +571,7 @@ impl PatchQueueState {
         let room = PATCH_PARALLELISM.saturating_sub(self.reading);
         let mut jobs = Vec::new();
         let files = self.files.clone();
-        let near = files.get(window.clone()).unwrap_or_default();
+        let near = near(&files, window);
         let far = if all && self.retained_bytes() < SEARCHED_BYTES {
             &files[..]
         } else {
@@ -648,7 +654,7 @@ impl PatchQueue {
     fn look_at(&self, window: std::ops::Range<usize>) {
         let wants = {
             let state = self.state.borrow();
-            let near = state.files.get(window).unwrap_or_default();
+            let near = near(&state.files, &window);
             state.reading < PATCH_PARALLELISM
                 && near
                     .iter()
@@ -774,8 +780,7 @@ impl PatchQueue {
                     let more = {
                         let mut state = queue.state.borrow_mut();
                         state.finish(&path, ticket, read);
-                        job != Job::Colors
-                            || state.slots.values().any(|slot| slot.job().is_some())
+                        job != Job::Colors || state.slots.values().any(|slot| slot.job().is_some())
                     };
                     if more {
                         queue.wake();
@@ -2347,10 +2352,13 @@ impl Pane {
                         if active && self.find.moved_to(path, hit) {
                             self.list.show_line(path, hit.side, hit.line);
                         }
-                        lines.entry((hit.side, hit.line)).or_default().push(FindPaint {
-                            range: hit.range.clone(),
-                            active,
-                        });
+                        lines
+                            .entry((hit.side, hit.line))
+                            .or_default()
+                            .push(FindPaint {
+                                range: hit.range.clone(),
+                                active,
+                            });
                         position += 1;
                     }
                 }
@@ -2368,19 +2376,12 @@ impl Pane {
                         ))
                     });
                     match omitted {
-                        None if listed.is_empty() => {
-                            message("No net changes in this selection.")
-                        }
+                        None if listed.is_empty() => message("No net changes in this selection."),
                         None => self.files(&listed, &expanded, &open_path, find_by_file),
                         Some(omitted) => Column::new([
                             omitted,
-                            Expanded::new(self.files(
-                                &listed,
-                                &expanded,
-                                &open_path,
-                                find_by_file,
-                            ))
-                            .into(),
+                            Expanded::new(self.files(&listed, &expanded, &open_path, find_by_file))
+                                .into(),
                         ])
                         .cross_axis_alignment(CrossAxisAlignment::Stretch)
                         .into(),
@@ -3032,7 +3033,10 @@ mod tests {
         state.shed(&(40..60));
         assert!(state.retained_bytes() <= PATCH_CACHE_BYTES);
         let ready = |state: &PatchQueueState, place: usize| {
-            matches!(state.slots[&named(place).path].status, PatchStatus::Ready(_))
+            matches!(
+                state.slots[&named(place).path].status,
+                PatchStatus::Ready(_)
+            )
         };
         assert!(ready(&state, 45) && ready(&state, 65) && !ready(&state, 0));
         let jobs = state.next_jobs(&(40..60), false);

@@ -80,9 +80,9 @@ impl Inks {
             let (mut before, mut after) = (language.reader(), language.reader());
             let blocks = file.hunk_blocks(hunk);
             // What was there reads like what is there until a line goes away.
-            let goes = blocks.iter().rposition(
-                |block| matches!(block, Block::Change { removed, .. } if *removed > 0),
-            );
+            let goes = blocks
+                .iter()
+                .rposition(|block| matches!(block, Block::Change { removed, .. } if *removed > 0));
             for (place, block) in blocks.iter().enumerate() {
                 match *block {
                     Block::Context { old, new, lines } => {
@@ -324,13 +324,17 @@ impl ReviewFile {
 
     /// The code colors of a row on one side.
     pub fn colors<'a>(&'a self, inks: Option<&'a Inks>, row: &RowKind, side: Side) -> &'a [Piece] {
-        let line = |side, LineRef { index, .. }| inks.map_or(&[][..], |inks| inks.line(side, index));
+        let line =
+            |side, LineRef { index, .. }| inks.map_or(&[][..], |inks| inks.line(side, index));
         match (*row, side) {
             (RowKind::Context { new, .. }, _) => line(Side::New, new),
             (RowKind::Pair { old, .. } | RowKind::Removed(old), Side::Old) => line(Side::Old, old),
             (RowKind::Pair { new, .. } | RowKind::Added(new), Side::New) => line(Side::New, new),
             (RowKind::Revealed { new, .. }, _) => {
-                let around = self.around.get().and_then(|(around, _)| around.inks.as_ref());
+                let around = self
+                    .around
+                    .get()
+                    .and_then(|(around, _)| around.inks.as_ref());
                 around.map_or(&[], |inks| inks.line(Side::New, new - 1))
             }
             _ => &[],
@@ -375,8 +379,7 @@ impl ReviewFile {
                 if hits.len() >= limit || same && !split && side == Side::Old {
                     continue;
                 }
-                let Some((number, text)) =
-                    number(&row.kind, side).zip(self.text(&row.kind, side))
+                let Some((number, text)) = number(&row.kind, side).zip(self.text(&row.kind, side))
                 else {
                     continue;
                 };

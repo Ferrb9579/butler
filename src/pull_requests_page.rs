@@ -3,7 +3,6 @@
 //! and PullRequestDetailPanel.tsx.
 
 use crate::{
-    review_file::ReviewFile,
     archive_settings::destructive_confirmation_overlay,
     chat_markdown_view,
     diff_panel::Lookup,
@@ -12,6 +11,7 @@ use crate::{
     issues_page::StartThread,
     popover,
     preferences::Preferences,
+    review_file::ReviewFile,
     saved_view_menu::SavedViewMenu,
     settings_icons::icon,
     thread_details::ClipboardWriter,

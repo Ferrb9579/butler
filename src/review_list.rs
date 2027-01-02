@@ -381,7 +381,10 @@ impl ReviewList {
         let view = ListView::builder(count, move |item| Self::item(&shown, item))
             .item_extent_builder(move |item| extents.extent(item) as f32)
             .find_child_index_callback(move |key| {
-                let file = keys.files.iter().position(|file| *key == file.name.as_str().into())?;
+                let file = keys
+                    .files
+                    .iter()
+                    .position(|file| *key == file.name.as_str().into())?;
                 Some(keys.firsts[file])
             })
             .controller(self.0.scroll.clone());
@@ -413,11 +416,7 @@ impl ReviewList {
         ClipRect::new(
             Stack::new([
                 Widget::from(view),
-                Positioned::new(pinned)
-                    .left(0.0)
-                    .right(0.0)
-                    .top(0.0)
-                    .into(),
+                Positioned::new(pinned).left(0.0).right(0.0).top(0.0).into(),
             ])
             .fit(incular::widgets::StackFit::Expand),
         )

@@ -2,12 +2,12 @@
 //! Listings are lazy: opening a folder reads only its direct children.
 use crate::{
     empty_workspace::{ink_color, label, muted_color, page_color},
+    explorer_tree::ExplorerTree,
     settings_icons::{file_tree_chevron, file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::project_file_views::{
-    ExplorerChildren, ExplorerEntry, Index, expand_explorer_tree, explorer_children, index_local,
-    matching_files,
+    ExplorerChildren, Index, expand_explorer_tree, explorer_children, index_local, matching_files,
 };
 use icu_segmenter::GraphemeClusterSegmenter;
 use incular::prelude::*;
@@ -130,6 +130,13 @@ enum SearchIndex {
 
 type Listings = BTreeMap<Option<PathBuf>, (u64, Listing)>;
 
+/// What a search found, for as long as it is the same search.
+struct Found {
+    query: String,
+    index: Rc<Index>,
+    tree: Rc<RefCell<ExplorerTree>>,
+}
+
 #[derive(Clone)]
 pub struct Explorer {
     root: PathBuf,
@@ -144,6 +151,8 @@ pub struct Explorer {
     query_field: TextEditingController,
     query_focus: FocusNode,
     query_focused: Signal<bool>,
+    tree: Rc<RefCell<ExplorerTree>>,
+    found: Rc<RefCell<Option<Found>>>,
     index: Rc<RefCell<SearchIndex>>,
     index_generation: Rc<Cell<u64>>,
     index_requested: Rc<Cell<bool>>,
@@ -172,6 +181,8 @@ impl Explorer {
             query_field: TextEditingController::new(),
             query_focus: FocusNode::new(),
             query_focused: Signal::new(false),
+            tree: Rc::default(),
+            found: Rc::default(),
             index: Rc::new(RefCell::new(SearchIndex::Empty)),
             index_generation: Default::default(),
             index_requested: Default::default(),
@@ -438,6 +449,24 @@ impl Explorer {
         }
     }
 
+    fn search(&self, index: &Rc<Index>, query: &str) -> Rc<RefCell<ExplorerTree>> {
+        let mut found = self.found.borrow_mut();
+        if let Some(found) = &*found
+            && found.query == query
+            && Rc::ptr_eq(&found.index, index)
+        {
+            return found.tree.clone();
+        }
+        let tree = ExplorerTree::found(&matching_files(index, query));
+        let tree = Rc::new(RefCell::new(tree));
+        *found = Some(Found {
+            query: query.to_owned(),
+            index: index.clone(),
+            tree: tree.clone(),
+        });
+        tree
+    }
+
     fn clear_query(&self) {
         self.query_field.clear();
         self.set_query("");
@@ -454,7 +483,7 @@ impl Explorer {
         let q = self.query.get();
         let searching = !q.trim().is_empty();
         let expanded = self.expanded.get();
-        let mut rows = Vec::new();
+        let mut rows = None;
         let mut message = None;
         if searching {
             match &*self.index.borrow() {
@@ -462,12 +491,11 @@ impl Explorer {
                     message = Some("Loading files…".into())
                 }
                 SearchIndex::Ready(index) => {
-                    let matches = matching_files(index, &q);
-                    if matches.is_empty() {
+                    let tree = self.search(index, &q);
+                    if tree.borrow().len() == 0 {
                         message = Some("No matching files.".into());
-                    } else {
-                        rows = found_rows(matches);
                     }
+                    rows = Some(tree);
                 }
                 SearchIndex::Failed(error) => message = Some(error.clone()),
             }
@@ -475,30 +503,38 @@ impl Explorer {
             let listings = self.listings.borrow();
             match listings.get(&None).map(|(_, listing)| listing) {
                 Some(Listing::Ready(children)) => {
-                    flatten(&listings, &expanded, None, 0, &mut rows);
+                    let mut tree = self.tree.borrow_mut();
+                    tree.expand(&expanded);
+                    tree.list(listings.iter().filter_map(
+                        |(folder, (id, listing))| match listing {
+                            Listing::Ready(children) => Some((folder, *id, Some(&**children))),
+                            Listing::Failed(_) => Some((folder, *id, None)),
+                            Listing::Pending => None,
+                        },
+                    ));
+                    rows = Some(self.tree.clone());
                     if children.truncated {
                         message =
                             Some("More files are available. Search to narrow the list.".into());
                     }
                 }
                 Some(Listing::Failed(error)) => message = Some(error.clone()),
+                // While the list is read again, the one before stays.
+                _ if self.tree.borrow().len() > 0 => rows = Some(self.tree.clone()),
                 _ => message = Some("Loading files…".into()),
             }
         }
 
-        let known_directories: Vec<PathBuf> = rows
-            .iter()
-            .filter(|(entry, _)| entry.directory)
-            .map(|(entry, _)| entry.path.clone())
-            .collect();
-        let all_open = self.bulk.get()
-            || (!known_directories.is_empty()
-                && known_directories.iter().all(|path| expanded.contains(path)));
+        let (count, has_folders, any_collapsed) = rows.as_ref().map_or((0, false, false), |rows| {
+            let rows = rows.borrow();
+            (rows.len(), rows.has_folders(), rows.any_collapsed())
+        });
+        let all_open = self.bulk.get() || has_folders && !any_collapsed;
         if !searching && let Some(status) = self.bulk_status.get() {
             message = Some(status);
         }
         let all = self.clone();
-        let bulk_toggle: Widget = if !known_directories.is_empty() || self.bulk.get() {
+        let bulk_toggle: Widget = if has_folders || self.bulk.get() {
             Button::with_child(
                 if all_open {
                     "Collapse all folders"
@@ -641,10 +677,12 @@ impl Explorer {
         // Spacing lane: icon half-width minus its rule center, plus the
         // package's compact level gap and the lane-to-icon row gap.
         const TREE_LEVEL_INDENT: f32 = TREE_ICON_WIDTH / 2.0 - 0.5 + 8.0 * 0.8 + TREE_ROW_GAP;
-        let list = ListView::builder(rows.len(), move |n| {
-            let (entry, depth) = &rows[n];
+        let list = ListView::builder(count, move |n| {
+            let Some(shown) = rows.as_ref().and_then(|rows| rows.borrow().row(n)) else {
+                return SizedBox::shrink().into();
+            };
+            let (entry, depth, is_expanded) = (shown.entry, shown.depth, shown.expanded);
             let is_selected = entry.path == selected;
-            let is_expanded = searching || expanded.contains(&entry.path);
             let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
             let graphic = if entry.directory {
                 file_tree_chevron(is_expanded, TREE_ICON_WIDTH, muted_color())
@@ -678,7 +716,7 @@ impl Explorer {
                             format!("{action}: {}", path.display()),
                             Container::new()
                                 .padding(EdgeInsets::only(
-                                    TREE_LEVEL_INDENT * *depth as f32,
+                                    TREE_LEVEL_INDENT * depth as f32,
                                     0.0,
                                     0.0,
                                     0.0,
@@ -730,59 +768,6 @@ impl Explorer {
             .child(Column::new(body).cross_axis_alignment(CrossAxisAlignment::Stretch))
             .into()
     }
-}
-
-fn flatten(
-    listings: &Listings,
-    expanded: &BTreeSet<PathBuf>,
-    folder: Option<PathBuf>,
-    depth: usize,
-    rows: &mut Vec<(ExplorerEntry, usize)>,
-) {
-    // The editor's virtual row builder need not allocate beyond the index limit.
-    const ROW_LIMIT: usize = 25_000;
-    if depth >= 64 || rows.len() >= ROW_LIMIT {
-        return;
-    }
-    let Some((_, Listing::Ready(children))) = listings.get(&folder) else {
-        return;
-    };
-    for entry in &children.entries {
-        if rows.len() >= ROW_LIMIT {
-            break;
-        }
-        rows.push((entry.clone(), depth));
-        if entry.directory && expanded.contains(&entry.path) {
-            flatten(
-                listings,
-                expanded,
-                Some(entry.path.clone()),
-                depth + 1,
-                rows,
-            );
-        }
-    }
-}
-
-fn found_rows(paths: Vec<PathBuf>) -> Vec<(ExplorerEntry, usize)> {
-    let mut nodes = BTreeMap::<PathBuf, bool>::new();
-    for path in paths {
-        for parent in path
-            .ancestors()
-            .skip(1)
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            nodes.insert(parent.to_owned(), true);
-        }
-        nodes.insert(path, false);
-    }
-    nodes
-        .into_iter()
-        .map(|(path, directory)| {
-            let depth = path.components().count().saturating_sub(1);
-            (ExplorerEntry { path, directory }, depth)
-        })
-        .collect()
 }
 
 #[cfg(test)]
