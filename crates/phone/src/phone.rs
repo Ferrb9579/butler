@@ -732,7 +732,9 @@ impl Phone {
 
     pub fn leave_shell(&self, id: TerminalId) {
         let shell = self.0.shells.borrow_mut().remove(&id);
-        drop(shell);
+        if let Some(shell) = shell {
+            shell.leave();
+        }
     }
 
     /// Ends what runs in it, for everyone.

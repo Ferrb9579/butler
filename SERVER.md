@@ -130,6 +130,16 @@ help them come in time:
   them, have a switch of their own for this in the phone's battery settings.
 - Keep Tailscale on, as its always-on VPN if the phone has that.
 
+**Files, changes and terminals.** The folder on the first page lists the server's
+projects, and the one in a chat opens that chat's project. Folders, text with
+colors, pictures and Markdown pages can be read and searched there, and **Changes**
+compares them with the last commit or the whole branch. They are for reading; a
+terminal can do the rest. **Terminals** are the server's own, the same ones that
+the desktop app shows. Above the keyboard is a row of keys that it lacks: tap Ctrl
+or Alt for the next key, twice to keep it on. What runs in a terminal goes on with
+the app closed. The server should be as new as the app: an older one leaves files
+out of the changes in a project that has more than 512.
+
 To build it yourself: Rust with the targets `aarch64-linux-android` and
 `x86_64-linux-android`, JDK 17, Gradle 8.9 or newer, the Android SDK with an NDK
 in `ANDROID_HOME`, and Incular's command line tool at the revision that
@@ -150,8 +160,10 @@ cargo run -p butler-phone                    # the same app in a window, to work
 | `crates/workspace` | Files, Git and terminals of a project. Both use this too |
 | `crates/protocol` | The messages ([PROTOCOL.md](crates/protocol/PROTOCOL.md)), and the client that reconnects |
 | `crates/server` | The server: SQLite records, agent sessions, devices, the command line |
-| `crates/phone` | The Android app, which shows chats and holds no part of an agent |
+| `crates/phone` | The Android app, which shows a server's chats, files and terminals and runs none of it |
 | `crates/markdown` | Reads the agents' Markdown, for both apps |
+| `crates/code` | The colors of code, for both apps |
+| `crates/terminal` | Draws a terminal and turns keys into what a shell reads, for both apps |
 | `butler` | The desktop app. Threads on this computer work as before, without a server |
 
 The window and the agents met in one place already: `Chat` in
@@ -197,6 +209,21 @@ with the same functions. So the panels did not need a second version:
   so a terminal goes on while the app is closed and is there again afterwards.
   The shell waits for a slow app, so Ctrl+C always gets through.
 - **The window never waits for a server.** A debug build stops if it tries to.
+
+The phone asks the same questions, but keeps nothing of a project: its pages hold
+the last answers in memory and ask again when they are opened, when the connection
+comes back and when an agent is done.
+
+- **A terminal is replayed, not stored.** The phone keeps the screen of a terminal
+  it has open. After a lost connection the server sends what came since. When the
+  phone's width changes it asks for everything once more, so that long lines are
+  folded for it.
+- **A terminal has one size for all devices.** The one that opened it or
+  changed its own size last sets it. If that is another one, the phone offers to
+  take it back.
+- **The keyboard writes into a hidden field**, because Android keyboards send
+  finished words and corrections and not keys. `typewriter.rs` turns each edit into
+  the keys that would have made it.
 
 ### Alerts on the phone
 
@@ -294,8 +321,8 @@ Ranked by what someone who uses it would miss first.
    sign-in.
 7. **Changes made outside Butler** show up after a refresh, when the agent is
    done, or when the connection comes back. The server does not watch the files.
-8. **More on the phone**: files, changes, Git and terminals of a project, pictures
-   in a message, and colors in code. Only chats are there now.
+8. **More on the phone**: editing files, committing and pushing with buttons, the
+   list of commits, and pictures in a message.
 9. **A container for each job**, with the keys kept outside of it.
 10. **Other things that start work**: webhooks and messages, then memory between
     threads.
@@ -346,6 +373,13 @@ and the phone restarted. At the end its access is taken. Three of these are only
 like the real thing: Android is told to go into Doze, though the emulator's
 processor never sleeps; the app is swiped away and ended by a command; and a
 network that goes away is airplane mode.
+
+[`scripts/phone-files.py`](scripts/phone-files.py) reads a project's folders, code,
+a picture and a Markdown page, searches, and looks at its changes
+(`butler-android-files`, with both themes). In terminals it types on Google's
+keyboard with corrections, uses the extra keys, reads back, runs vi, and copies.
+While a command counts, the network goes away, the app is put away, and Android
+ends it; each time the terminal is there again and further on.
 
 `crates/server/tests/alerts.rs` and the tests in `crates/phone/src/alerts/desk.rs`
 cover what is told and what is shown.

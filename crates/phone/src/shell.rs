@@ -207,6 +207,11 @@ impl Shell {
         }
     }
 
+    /// Its page can hold it for another frame.
+    pub fn leave(&self) {
+        self.worker.leave();
+    }
+
     /// How many lines are above the screen.
     pub fn history(&self) -> usize {
         self.grid.borrow().screen().scrollback_len()
@@ -518,9 +523,16 @@ mod tests {
     use butler_workspace::terminal_worker::{Feed, Line, LineInput, PtySize};
 
     fn shell(rows: u16, cols: u16) -> (Rc<Shell>, Feed) {
-        struct Nowhere;
-        impl Line for Nowhere {
-            fn send(&self, _: LineInput) -> Result<(), RejectedInput> {
+        shell_with(rows, cols, Box::new(|_| {}))
+    }
+
+    type Hears = Box<dyn Fn(LineInput) + Send>;
+
+    fn shell_with(rows: u16, cols: u16, hears: Hears) -> (Rc<Shell>, Feed) {
+        struct Heard(Hears);
+        impl Line for Heard {
+            fn send(&self, input: LineInput) -> Result<(), RejectedInput> {
+                (self.0)(input);
                 Ok(())
             }
         }
@@ -528,7 +540,8 @@ mod tests {
         let app = Application::new(|_| SizedBox::shrink().into()).unwrap();
         let mut feed = None;
         let open = || {
-            let (worker, its) = TerminalWorker::elsewhere(size.into(), Box::new(Nowhere));
+            let line = Box::new(Heard(hears));
+            let (worker, its) = TerminalWorker::elsewhere(size.into(), line);
             feed = Some(its);
             Ok(worker)
         };
@@ -538,6 +551,19 @@ mod tests {
 
     fn size(rows: u16, cols: u16) -> PtySize {
         TerminalSize { rows, cols }.into()
+    }
+
+    /// Opening it again at another width would otherwise be followed by the
+    /// old one's leaving, and nothing more would come.
+    #[test]
+    fn it_leaves_at_once_and_only_once() {
+        let (said, hears) = std::sync::mpsc::channel();
+        let (shell, _feed) = shell_with(4, 10, Box::new(move |input| said.send(input).unwrap()));
+        let held = shell.clone();
+        shell.leave();
+        assert!(matches!(hears.try_recv(), Ok(LineInput::Leave)));
+        drop((shell, held));
+        assert!(!hears.try_iter().any(|it| matches!(it, LineInput::Leave)));
     }
 
     #[test]

@@ -372,13 +372,22 @@ impl TerminalWorker {
     }
 }
 
-impl Drop for TerminalWorker {
-    fn drop(&mut self) {
+impl TerminalWorker {
+    /// Done looking at a terminal of a server. Dropping it says the same, but
+    /// that can come too late when something still holds it and the terminal
+    /// was opened again meanwhile.
+    pub fn leave(&self) {
         if let End::There { line, .. } = &self.end
             && !self.shared.closing.swap(true, Ordering::AcqRel)
         {
             let _ = line.send(LineInput::Leave);
         }
+    }
+}
+
+impl Drop for TerminalWorker {
+    fn drop(&mut self) {
+        self.leave();
         self.close();
     }
 }

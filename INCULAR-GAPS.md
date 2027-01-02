@@ -281,3 +281,27 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 **Butler:** `MainActivity.kt` extends `IncularActivity`. The manifest makes the old name an alias of it, because Incular's command line tool starts the app under that name.
 
 **Acceptance:** An app can name its own subclass in `Incular.toml`, or gets the three as events in Rust.
+
+### IG-030: A `FocusNode`'s own key handler is lost once a field uses the node
+
+**Status:** Reproduced on Linux with Incular `e59b46e`. `node.set_on_key_event(Some(handler))` on the node that is given to `EditableText::focus_node` never runs: the mounted field installs its own handlers over it (`install_mounted_key_handlers`). In Flutter, a handler that was set on the node stays when the field has none of its own.
+
+**Butler:** `crates/phone/src/pages/terminal.rs` puts a `Focus` around the field and handles Tab, Escape and the arrows there.
+
+**Acceptance:** A handler on the node sees Tab before the focus moves on.
+
+### IG-031: `SingleChildScrollView` is as tall as it may be, not as tall as what it holds
+
+**Status:** Reproduced with Incular `e59b46e` on Linux and Android: three rows in a `SingleChildScrollView` with a height of 0 to 670 take all 670. Flutter's takes the height of the rows.
+
+**Butler:** The terminal's sheet in `crates/phone/src/pages/sheets.rs` does without one.
+
+**Acceptance:** Laid out with loose constraints, the view is as tall as its child up to the limit.
+
+### IG-032: `PopupMenuButton` opens a menu with dark corners and centered names
+
+**Status:** Seen on Linux with Incular `e59b46e`: the menu covers its button and touches the edge of the window, its four corners show the shadow as dark notches, and names are centered. Flutter's has rounded corners, names at the start, and 8 pixels to the edge.
+
+**Butler:** The phone's terminal offers the same choices on a sheet at the bottom.
+
+**Acceptance:** A menu of a button in the top right corner looks like Flutter's.
