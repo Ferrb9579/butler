@@ -826,6 +826,9 @@ impl FileRows {
             gutter,
             palette,
         };
+        // Spaces put the numbers to the right, which the text's own
+        // alignment does not do for lines that it may not wrap.
+        let room = self.digits() as usize + 2;
         let mut numbers = Vec::with_capacity(cells.len());
         let mut lines = Vec::with_capacity(cells.len());
         for (place, cell) in cells.iter().enumerate() {
@@ -834,7 +837,10 @@ impl FileRows {
                 Tone::Added => (palette.addition.number, palette.addition.word),
                 Tone::Removed => (palette.deletion.number, palette.deletion.word),
             };
-            let mut number = cell.number.map(|n| n.to_string()).unwrap_or_default();
+            let mut number = match cell.number {
+                Some(number) => format!("{number:>room$}"),
+                None => String::new(),
+            };
             if place + 1 < cells.len() {
                 let rows = (cell.height / LINE_HEIGHT).round() as usize;
                 number.extend(std::iter::repeat_n('\n', rows.max(1)));
@@ -867,7 +873,6 @@ impl FileRows {
                         .style(code(palette.gutter_text))
                         .children(numbers),
                 )
-                .text_align(TextAlign::Right)
                 .soft_wrap(false),
             );
         let room = width - gutter;

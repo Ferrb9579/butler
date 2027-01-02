@@ -3,7 +3,7 @@ name: Android
 on:
   push:
     branches: [master, 'claude/**']
-    paths: ['crates/phone/**', 'crates/protocol/**', 'crates/server/**', 'crates/agent/**', 'crates/code/**', 'crates/markdown/**', 'crates/terminal/**', 'crates/workspace/**', Cargo.lock, Cargo.toml, 'scripts/phone*', scripts/other-device.mjs, scripts/stand-in-claude.mjs, .github/workflows/android.yml]
+    paths: ['crates/phone/**', 'crates/protocol/**', 'crates/server/**', 'crates/agent/**', 'crates/code/**', 'crates/diffs/**', 'crates/markdown/**', 'crates/terminal/**', 'crates/workspace/**', Cargo.lock, Cargo.toml, 'scripts/phone*', scripts/other-device.mjs, scripts/stand-in-claude.mjs, .github/workflows/android.yml]
   workflow_dispatch:
 
 permissions:

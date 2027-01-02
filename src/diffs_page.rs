@@ -783,14 +783,9 @@ impl DiffsPage {
             resize.cancel();
             shown.set(!open);
         });
-        Container::new()
+        let bar = Container::new()
             .height(36.0)
             .padding(EdgeInsets::only(16.0, 0.0, 8.0, 0.0))
-            .decoration(
-                BoxDecoration::new()
-                    .color(page_color())
-                    .border(Border::new(1.0, rule_color())),
-            )
             .child(
                 Row::new([
                     Expanded::new(
@@ -806,7 +801,11 @@ impl DiffsPage {
                 ])
                 .spacing(4.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center),
-            )
+            );
+        let rule = || Widget::from(Container::new().height(1.0).color(rule_color()));
+        Column::new([rule(), bar.into(), rule()])
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .into()
     }
 

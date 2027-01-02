@@ -22,9 +22,9 @@ jobs:
       - name: Test the server, its protocol, the agents and the work in projects
         run: |
           rustup toolchain install 1.100.0 --profile minimal --component clippy
-          cargo +1.100.0 test --locked -p butler-server -p butler-protocol -p butler-agent -p butler-workspace --features butler-protocol/client
+          cargo +1.100.0 test --locked -p butler-server -p butler-protocol -p butler-agent -p butler-workspace -p butler-diffs -p butler-trees --features butler-protocol/client
       - name: Look for mistakes
-        run: cargo +1.100.0 clippy --locked -p butler-server -p butler-protocol --all-targets --no-deps -- -D warnings
+        run: cargo +1.100.0 clippy --locked -p butler-server -p butler-protocol -p butler-diffs -p butler-trees --all-targets --no-deps -- -D warnings
 
   install:
     strategy:

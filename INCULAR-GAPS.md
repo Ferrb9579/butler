@@ -130,6 +130,14 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 **Butler effect / acceptance:** In a terminal, colored words of a command's output stood on the line above it. Butler gives each place in the grid a key of its own (`crates/terminal/src/view.rs`). The test `a_line_that_gains_colors_paints_where_a_fresh_grid_would` should pass without those keys.
 
+### IG-034: Text that may not wrap is not aligned in the room it has
+
+**Status:** Seen on Linux with Incular `e59b46e`. `RichText::text_align(TextAlign::Right).soft_wrap(false)` in a `SizedBox` that is wider than the text paints every line at the left. In Flutter, the text is at least as wide as its box asks for, so the lines end at the right.
+
+**Butler:** The line numbers of a diff in `src/diff_panel_view.rs` have spaces in front.
+
+**Acceptance:** Numbers of one to four digits in a box of eight cells end at the same place.
+
 ## Investigations, not confirmed Incular gaps
 
 - Butler's compact scratch button clipped its label before switching from an outer width constraint to `ButtonStyle::fixed_size` ([native capture before the fix](https://github.com/Ferrb9579/butler/actions/runs/45329928604)). Reproduce the same widget constraints, font and padding in Flutter before blaming framework layout.

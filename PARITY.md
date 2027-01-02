@@ -33,6 +33,7 @@ is a stand-in too. No signed-in account has been used.
 | Git | Commit with a written message, push, pull, open a pull request, publish to GitHub, writing style | Test |
 | Diffs | Uncommitted, branch and commit views, split or stacked, wrap, whitespace, find, more context, word marks, colored code | Pair, Test |
 | Pull requests and issues | List with search, filters and sorting, detail with checks, changed lines and conversation; comments on lines with replies and resolving; labels and reviewers; stacks, merged or rebased as one; saved searches; merge now or when ready, close, reopen, draft, review, comment, check out; start a thread from either | Test, Looked |
+| Diffs page | Any pull request, commit or comparison on GitHub by its link, shown while it still loads, with a tree to search and filter. This is from Pierre's DiffsHub and not in T3 Code; see [docs/pierre.md](docs/pierre.md) | Test, Looked |
 | Files | Tree, tabs, colored editor that saves by itself, Markdown preview (a file with web links or colored code is laid out like a reply; its tasks can be checked), pictures, content search | Pair, Test |
 | Terminals | Tabs, splits, drawer, scrollback, copy and paste | Test |
 | Usage | What is left of each plan; tokens and their cost by day, provider and model, from the agents' own local records, a public price list and prices of your own | Test, Looked |

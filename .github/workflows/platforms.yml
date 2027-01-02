@@ -38,6 +38,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p butler -p butler-agent -p butler-protocol -p butler-workspace --lib --no-fail-fast 2>&1 | tail -n 400
+          cargo test --locked -p butler-diffs -p butler-trees --no-fail-fast 2>&1 | tail -n 400
       - name: Test the window
         if: ${{ !cancelled() }}
         shell: bash

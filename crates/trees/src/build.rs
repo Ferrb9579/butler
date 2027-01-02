@@ -39,9 +39,8 @@ impl<T> Tree<T> {
                 None => None,
             };
             let count = names.clone().count() - usize::from(last.is_some());
-            let mut shared = 0;
             let mut parent = NodeId::ROOT;
-            for name in names.by_ref().take(count) {
+            for (shared, name) in names.by_ref().take(count).enumerate() {
                 let known = trail
                     .get(shared)
                     .filter(|(id, _)| tree.names.value(*id) == name);
@@ -56,7 +55,6 @@ impl<T> Tree<T> {
                     };
                     trail.push((name, parent));
                 }
-                shared += 1;
             }
             match value {
                 Some(value) => {

@@ -44,7 +44,7 @@ struct Notice {
     text: &'static str,
 }
 
-const NOTICES: [Notice; 7] = [
+const NOTICES: [Notice; 10] = [
     Notice {
         name: "Inter",
         version: None,
@@ -76,6 +76,39 @@ const NOTICES: [Notice; 7] = [
             "\n",
             include_str!("../LICENSES/Pierre-Theme-Apache-2.0.txt")
         ),
+    },
+    Notice {
+        name: "Pierre Diffs and DiffsHub",
+        version: Some("c31665f"),
+        license: "Apache-2.0 · BSD-3-Clause",
+        bundle: "Desktop",
+        text: concat!(
+            "Butler's diffs are a changed translation to Rust of packages/diffs and apps/diffshub.\n\n",
+            include_str!("../LICENSES/Pierre-Diffs-Apache-2.0.txt"),
+            "\n",
+            include_str!("../LICENSES/JSDiff-BSD-3-Clause.txt")
+        ),
+    },
+    Notice {
+        name: "Pierre Trees and Path Store",
+        version: Some("c31665f"),
+        license: "Apache-2.0 · MIT",
+        bundle: "Desktop",
+        text: concat!(
+            "Butler's file trees are a changed translation to Rust of packages/path-store and packages/trees.\n\n",
+            include_str!("../LICENSES/Pierre-Path-Store-NOTICE.txt"),
+            "\n",
+            include_str!("../LICENSES/Pierre-Trees-NOTICE.txt"),
+            "\n",
+            include_str!("../LICENSES/Pierre-Trees-Apache-2.0.txt")
+        ),
+    },
+    Notice {
+        name: "imara-diff",
+        version: Some("0.2.0"),
+        license: "Apache-2.0",
+        bundle: "Desktop",
+        text: include_str!("../LICENSES/Imara-Diff-Apache-2.0.txt"),
     },
     Notice {
         name: "Code grammars from bat",
