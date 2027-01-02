@@ -44,7 +44,7 @@ struct Notice {
     text: &'static str,
 }
 
-const NOTICES: [Notice; 10] = [
+const NOTICES: [Notice; 13] = [
     Notice {
         name: "Inter",
         version: None,
@@ -116,6 +116,27 @@ const NOTICES: [Notice; 10] = [
         license: "Several",
         bundle: "Desktop",
         text: include_str!("../LICENSES/Bat-Grammars.txt"),
+    },
+    Notice {
+        name: "Tree-sitter and its grammars",
+        version: Some("0.27.3"),
+        license: "MIT",
+        bundle: "Desktop",
+        text: include_str!("../LICENSES/Tree-Sitter-MIT.txt"),
+    },
+    Notice {
+        name: "Oniguruma",
+        version: Some("6.9.9"),
+        license: "BSD-2-Clause · MIT",
+        bundle: "Desktop",
+        text: include_str!("../LICENSES/Oniguruma-BSD-2-Clause.txt"),
+    },
+    Notice {
+        name: "Alacritty's terminal",
+        version: Some("0.26.0"),
+        license: "Apache-2.0",
+        bundle: "Desktop",
+        text: include_str!("../LICENSES/Alacritty-Apache-2.0.txt"),
     },
     Notice {
         name: "Pulldown CMark",

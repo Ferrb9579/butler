@@ -93,12 +93,22 @@ impl TerminalGrid {
     /// hyperlinks, audio, or host control from output escape sequences.
     pub fn push(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        self.stay_in_history();
+    }
+
+    /// When rows above go away, Alacritty can go on pointing at where they
+    /// were.
+    fn stay_in_history(&mut self) {
+        if self.term.grid().display_offset() > self.term.history_size() {
+            self.term.scroll_display(Scroll::Top);
+        }
     }
 
     /// Long lines wrap anew, and whoever reads further up stays there.
     pub fn resize(&mut self, rows: u16, cols: u16) -> io::Result<()> {
         self.size = Size::new(rows, cols)?;
         self.term.resize(self.size);
+        self.stay_in_history();
         Ok(())
     }
 
@@ -466,5 +476,105 @@ mod tests {
         grid.resize(6, 20).unwrap();
         assert_eq!(grid.screen().scrollback(), SCROLLBACK_ROWS);
         assert_ne!(first(&grid), original);
+    }
+
+    #[test]
+    fn long_lines_wrap_anew_at_another_width() {
+        let mut grid = TerminalGrid::new(4, 12).unwrap();
+        grid.push(b"one two three four\r\n$ ");
+        assert_eq!(grid.screen().row(1).unwrap().filled(), 6);
+        // A line that wrapped is one line of text.
+        assert_eq!(grid.screen().contents(), "one two three four\n$");
+        grid.resize(4, 30).unwrap();
+        assert!(grid.screen().row(0).unwrap().filled() == 18);
+        assert_eq!(grid.screen().cursor_position(), (1, 2));
+        grid.resize(4, 5).unwrap();
+        assert_eq!(grid.screen().text(), "one two three four\n$");
+    }
+
+    #[test]
+    fn a_cleared_screen_goes_to_the_rows_above_and_clear_empties_those_too() {
+        let mut grid = TerminalGrid::new(3, 12).unwrap();
+        grid.push(b"one\r\ntwo\x1b[H\x1b[2J");
+        assert_eq!(grid.screen().contents(), "");
+        assert_eq!(grid.screen().text(), "one\ntwo");
+        grid.push(b"\x1b[3J");
+        assert_eq!(grid.screen().scrollback_len(), 0);
+        assert_eq!(grid.screen().text(), "");
+    }
+
+    #[test]
+    fn an_update_that_never_ends_is_shown_all_the_same() {
+        let mut grid = TerminalGrid::new(3, 12).unwrap();
+        grid.push(b"\x1b[?2026hhalf");
+        assert_eq!(grid.screen().contents(), "half");
+    }
+
+    #[test]
+    fn tabs_and_marks_take_the_room_that_they_need() {
+        let mut grid = TerminalGrid::new(3, 20).unwrap();
+        grid.push(b"a\tb\r\n\x1b[4m  \x1b[24m  ");
+        assert_eq!(grid.screen().contents(), "a       b");
+        assert_eq!(grid.screen().row(1).unwrap().filled(), 2, "underlined");
+        grid.push(format!("\r\ne{}", "\u{301}".repeat(5_000)).as_bytes());
+        let letter = grid.screen().cell(2, 0).unwrap().contents();
+        assert_eq!(letter.chars().count(), 1 + MAX_MARKS);
+    }
+
+    /// Whatever a program writes, and however small the terminal is.
+    #[test]
+    fn nothing_that_is_written_can_stop_it() {
+        const WORDS: [&str; 24] = [
+            "a",
+            "界",
+            "\u{301}",
+            "\r",
+            "\n",
+            "\t",
+            "\x08",
+            "\x1b[",
+            "\x1b]",
+            "\x07",
+            "\x1b",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[2J",
+            "\x1b[3J",
+            "\x1bc",
+            "\x1b[?7l",
+            "\x1b[?7h",
+            "\x1b[4h",
+            "\x1b[9;9H",
+            "\x1b[2;3r",
+            "99",
+            ";",
+            "L",
+        ];
+        let mut seed = 3_u64;
+        let mut random = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        let mut grid = TerminalGrid::new(1, 1).unwrap();
+        for _ in 0..40_000 {
+            match random(40) {
+                0 => {
+                    let (rows, cols) = (random(6) as u16 + 1, random(9) as u16 + 1);
+                    grid.resize(rows, cols).unwrap();
+                    assert_eq!(grid.screen().size(), (rows, cols));
+                }
+                1 => grid.scrollback(random(30)),
+                2 => grid.push(&[random(256) as u8]),
+                _ => grid.push(WORDS[random(WORDS.len())].as_bytes()),
+            }
+            let screen = grid.screen();
+            let ((rows, cols), (row, col)) = (screen.size(), screen.cursor_position());
+            assert!(row < rows && col < cols);
+            assert!(screen.scrollback() <= screen.scrollback_len());
+            assert!(screen.cell(rows - 1, cols - 1).is_some() && screen.row(rows).is_none());
+        }
+        assert!(grid.screen().text().len() < 1_000_000);
     }
 }
