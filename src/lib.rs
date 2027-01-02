@@ -29,7 +29,6 @@ pub mod scratch;
 pub mod settings;
 pub mod stash;
 pub mod terminal_surface;
-pub mod terminal_view;
 pub mod theme_maker;
 pub mod theme_search;
 pub mod themes;
@@ -46,6 +45,7 @@ pub mod agent {
 }
 pub use butler_agent::RealPath;
 pub use butler_markdown as chat_markdown;
+pub use butler_terminal::view as terminal_view;
 
 // The parts that the server has too.
 pub use butler_workspace::{

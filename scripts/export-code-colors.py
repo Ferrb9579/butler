@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write assets/code-colors.json: what T3 Code v0.1.11 paints each piece of code.
+"""Write crates/code/code-colors.json: what T3 Code v0.1.11 paints each piece of code.
 
 usage: export-code-colors.py PIERRE_THEME_DIR
 
@@ -54,7 +54,7 @@ def main():
             scopes = [scope for scope in scopes if scope != "storage.type"]
         out.append({"scope": ", ".join(scopes), "light": readable(day), "dark": night})
     lines = ",\n".join(json.dumps(rule) for rule in out)
-    pathlib.Path("assets/code-colors.json").write_text(f"[\n{lines}\n]\n")
+    pathlib.Path("crates/code/code-colors.json").write_text(f"[\n{lines}\n]\n")
 
 
 main()

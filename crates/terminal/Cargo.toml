@@ -1,0 +1,13 @@
+[package]
+name = "butler-terminal"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+[dependencies]
+butler-workspace = { workspace = true }
+incular = { workspace = true }
+vt100 = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

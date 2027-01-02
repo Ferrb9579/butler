@@ -1,0 +1,14 @@
+[package]
+name = "butler-code"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-default-fancy"] }
+
+[lints.rust]
+unsafe_code = "forbid"

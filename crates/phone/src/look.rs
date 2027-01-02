@@ -9,7 +9,7 @@ use incular::{
     prelude::*,
     widgets::{BuildContext, MergeSemantics, Semantics},
 };
-use std::rc::Rc;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone)]
 pub struct Look {
@@ -128,6 +128,40 @@ impl Look {
             Brightness::Light => gray([0, 130, 80]),
             Brightness::Dark => gray([74, 210, 140]),
         }
+    }
+
+    /// Behind a line of code that is new.
+    pub fn added(&self) -> Color {
+        match self.colors.brightness {
+            Brightness::Light => gray([220, 246, 228]),
+            Brightness::Dark => gray([18, 52, 34]),
+        }
+    }
+
+    /// Behind a line of code that is gone.
+    pub fn removed(&self) -> Color {
+        match self.colors.brightness {
+            Brightness::Light => gray([255, 228, 226]),
+            Brightness::Dark => gray([68, 28, 31]),
+        }
+    }
+
+    /// A color of code, so that it reads on the page and on both of these.
+    pub fn code_ink(&self, [light, night]: [butler_code::Rgb; 2]) -> Color {
+        let dark = self.colors.brightness == Brightness::Dark;
+        let ink = if dark { night } else { light };
+        thread_local! {
+            static KNOWN: RefCell<HashMap<(butler_code::Rgb, bool), Color>> = RefCell::default();
+        }
+        KNOWN.with_borrow_mut(|known| {
+            *known.entry((ink, dark)).or_insert_with(|| {
+                let plain = |color: Color| [color.red, color.green, color.blue];
+                let page = plain(self.colors.surface);
+                let marked = plain(if dark { self.added() } else { self.removed() });
+                let [red, green, blue] = butler_code::readable(ink, page, Some(marked), dark);
+                gray([red, green, blue])
+            })
+        })
     }
 
     pub fn style(&self, size: f32, weight: FontWeight, color: Color) -> TextStyle {

@@ -522,7 +522,10 @@ fn paint_code(
         while inks.get(inked).is_some_and(|piece| piece.end <= start) {
             inked += 1;
         }
-        let ink = inks.get(inked).and_then(Piece::color);
+        let ink = inks
+            .get(inked)
+            .and_then(|piece| piece.inks)
+            .map(code_colors::shown);
         let color = if let Some(hit) = found.get(matched).filter(|hit| hit.range.contains(&start)) {
             Some(if hit.anchor.is_some() {
                 crate::theme::rgba(0, 159, 255, 115)

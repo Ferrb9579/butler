@@ -101,7 +101,7 @@ impl Geometry {
     }
 
     pub fn grid_size(self, viewport: Size) -> (u16, u16) {
-        use crate::terminal_grid::{MAX_COLS, MAX_ROWS};
+        use butler_workspace::terminal_grid::{MAX_COLS, MAX_ROWS};
         let count = |pixels: f32, step: f32, limit: u16| {
             (((pixels - 2.0 * PADDING) / step).floor() as u16).clamp(1, limit)
         };
@@ -427,6 +427,8 @@ pub fn viewport(
                             } else {
                                 TextAlign::Start
                             })
+                            // A font without this weight can be wider than its cells.
+                            .soft_wrap(false)
                             .max_lines(Some(1))
                             .overflow(TextOverflow::Clip),
                     )
@@ -589,7 +591,7 @@ mod tests {
     #[test]
     fn terminal_padding_anchors_only_a_primary_grid_with_history() {
         let geometry = Geometry::measure(13.0);
-        let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let mut grid = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
         let full = 2.0 * PADDING + 4.0 * geometry.cell.height;
         let view_height = full + 5.0;
         grid.push(b"one\r\ntwo\r\nthree\r\nfour");
@@ -616,12 +618,12 @@ mod tests {
         let geometry = Geometry::measure(13.0);
         let theme = Theme::default_for(false);
         let size = Size::new(220.0, 85.0);
-        let mut fresh = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
-        let mut with_history = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let mut fresh = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let mut with_history = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
         fresh.push(b"\x1b[31;44mX\x1b[0m");
         with_history.push(b"old\r\n\r\n\r\n\r\n\x1b[H\x1b[31;44mX\x1b[0m");
 
-        let positions = |grid: &crate::terminal_grid::TerminalGrid| {
+        let positions = |grid: &butler_workspace::terminal_grid::TerminalGrid| {
             let mut tree = WidgetTree::new();
             tree.mount(viewport(
                 grid.screen(),
@@ -690,7 +692,7 @@ mod tests {
         let size = Size::new(220.0, 85.0);
         let cell_size = geometry.rect(4.0, 0, 0, 1).size;
         let capture = |bytes: &[u8], focused| {
-            let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+            let mut grid = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
             grid.push(bytes);
             let mut tree = WidgetTree::new();
             tree.mount(viewport(
@@ -754,7 +756,7 @@ mod tests {
         let theme = Theme::default_for(false);
         let size = Size::new(360.0, 85.0);
         let capture = |position: u16| {
-            let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+            let mut grid = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
             grid.push(format!("界\x1b[31mA\x1b[0m\x1b[1;{position}H\x1b[2 q").as_bytes());
             let mut tree = WidgetTree::new();
             tree.mount(viewport(
@@ -830,7 +832,7 @@ mod tests {
         geometry.cell = Size::new(10.0, 18.0);
         let theme = Theme::default_for(false);
         let input = "A\u{e0b0}\u{e0b2}\u{e0b4}\u{e0b6}\x1b[31mZ\x1b[0m\x1b[1;4H\x1b[2 q";
-        let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let mut grid = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
         grid.push(input.as_bytes());
         let mut tree = WidgetTree::new();
         tree.mount(viewport(grid.screen(), geometry, theme, true, true, 85.0))
@@ -893,7 +895,7 @@ mod tests {
         let geometry = Geometry::measure(13.0);
         let theme = Theme::default_for(false);
         let size = Constraints::tight(Size::new(420.0, 90.0));
-        let steps: Rc<Vec<crate::terminal_grid::TerminalGrid>> = {
+        let steps: Rc<Vec<butler_workspace::terminal_grid::TerminalGrid>> = {
             let mut sent = b"$ ".to_vec();
             let mut steps = Vec::new();
             for part in b"git status".iter().map(|byte| vec![*byte]).chain([
@@ -902,7 +904,7 @@ mod tests {
                 b"$ ".to_vec(),
             ]) {
                 sent.extend(part);
-                let mut grid = crate::terminal_grid::TerminalGrid::new(4, 40).unwrap();
+                let mut grid = butler_workspace::terminal_grid::TerminalGrid::new(4, 40).unwrap();
                 grid.push(&sent);
                 steps.push(grid);
             }
@@ -966,7 +968,7 @@ mod tests {
         };
         let geometry = Geometry::measure(13.0);
         let theme = Theme::default_for(false);
-        let mut grid = crate::terminal_grid::TerminalGrid::new(4, 20).unwrap();
+        let mut grid = butler_workspace::terminal_grid::TerminalGrid::new(4, 20).unwrap();
         grid.push(b"\x1b[31;44;4mAB\x1b[0mC");
         let mut tree = WidgetTree::new();
         tree.mount(viewport(grid.screen(), geometry, theme, true, false, 90.0))

@@ -1,5 +1,5 @@
-//! Butler on a phone: the chats of the user's own servers. The agents, the
-//! projects and the record of every chat stay on the server.
+//! Butler on a phone: the chats, files and terminals of the user's own
+//! servers. The agents, the projects and the record of every chat stay there.
 
 mod alerts;
 mod conversation;
@@ -7,7 +7,11 @@ mod look;
 mod markdown;
 mod pages;
 mod phone;
+mod reading;
 mod saved;
+mod shelf;
+mod shell;
+mod typewriter;
 mod vault;
 
 use incular::{platform::AppLifecycleListenerOptions, prelude::*};

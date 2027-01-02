@@ -57,7 +57,14 @@ pub fn view(look: &Look, phone: &Phone) -> Widget {
     let telling = phone.clone();
     let bell = IconButton::new(look.icon(bell, 24.0, look.colors.on_surface_variant))
         .on_click(move || telling.show(Page::Alerts));
-    let actions = vec![named(bell, "Alerts"), named(action, "Servers")];
+    let browsing = phone.clone();
+    let folder = look.icon(Icons::FOLDER_OPEN, 24.0, look.colors.on_surface_variant);
+    let folder = IconButton::new(folder).on_click(move || browsing.show(Page::Projects));
+    let actions = vec![
+        named(folder, "Projects"),
+        named(bell, "Alerts"),
+        named(action, "Servers"),
+    ];
     framed_with_button(look, phone, actions, body)
 }
 

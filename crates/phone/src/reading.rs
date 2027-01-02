@@ -1,0 +1,298 @@
+//! Files and changes, cut into the lines that the phone shows. This is done
+//! away from the window's thread, since a file can be long.
+
+use butler_code::{LARGEST_TEXT, Language, Living, Piece};
+use butler_workspace::{
+    project_file_views::Preview,
+    review_patch::{FilePatch, LineKind, parse_file_patch},
+};
+use std::{ops::Range, path::Path, sync::Arc};
+
+/// A longer line is cut, or laying it out would hold the screen up.
+const LONGEST: usize = 2_000;
+const TAB: usize = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mark {
+    Plain,
+    Added,
+    Removed,
+    /// What was left out between two parts of a change.
+    Gap,
+    /// Something that Git says about the line above.
+    Note,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLine {
+    pub mark: Mark,
+    pub number: Option<u64>,
+    /// With spaces in place of tabs.
+    pub text: String,
+    pub pieces: Vec<Piece>,
+}
+
+/// Lines of code, and how many columns the longest one takes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Code {
+    pub lines: Vec<CodeLine>,
+    pub columns: usize,
+}
+
+impl Code {
+    fn push(&mut self, mark: Mark, number: Option<u64>, text: &str, pieces: &[Piece]) {
+        let (text, pieces) = without_tabs(text, pieces);
+        for (nth, part) in parts(&text).enumerate() {
+            self.columns = self.columns.max(columns(&text[part.clone()]));
+            self.lines.push(CodeLine {
+                mark,
+                // The rest of a line that was cut has no number of its own.
+                number: number.filter(|_| nth == 0),
+                pieces: pieces_of(&pieces, &part),
+                text: text[part].to_owned(),
+            });
+        }
+    }
+
+    pub fn widest_number(&self) -> u64 {
+        let numbers = self.lines.iter().filter_map(|line| line.number);
+        numbers.max().unwrap_or_default()
+    }
+}
+
+fn columns(text: &str) -> usize {
+    // Chinese, Japanese and Korean signs, and emoji, are two columns wide.
+    text.chars()
+        .map(|sign| if sign >= '\u{1100}' { 2 } else { 1 })
+        .sum()
+}
+
+fn parts(text: &str) -> impl Iterator<Item = Range<usize>> {
+    let mut start = 0;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let end = text.floor_char_boundary(start + LONGEST);
+        let part = start..end;
+        start = end;
+        done = end == text.len();
+        Some(part)
+    })
+}
+
+fn pieces_of(pieces: &[Piece], part: &Range<usize>) -> Vec<Piece> {
+    let inside = pieces.iter().skip_while(|piece| piece.end <= part.start);
+    let mut found = Vec::new();
+    for piece in inside {
+        found.push(Piece {
+            end: piece.end.min(part.end) - part.start,
+            ..*piece
+        });
+        if piece.end >= part.end {
+            break;
+        }
+    }
+    found
+}
+
+/// A tab reaches to the next column that `TAB` divides.
+fn without_tabs(text: &str, pieces: &[Piece]) -> (String, Vec<Piece>) {
+    if !text.contains('\t') {
+        return (text.to_owned(), pieces.to_vec());
+    }
+    let mut wide = String::with_capacity(text.len() + 16);
+    let mut moved = Vec::with_capacity(pieces.len());
+    let (mut column, mut pieces) = (0, pieces.iter().peekable());
+    for (at, sign) in text.char_indices() {
+        while let Some(piece) = pieces.next_if(|piece| piece.end <= at) {
+            let end = wide.len();
+            moved.push(Piece { end, ..*piece });
+        }
+        if sign == '\t' {
+            let width = TAB - column % TAB;
+            wide.extend(std::iter::repeat_n(' ', width));
+            column += width;
+        } else {
+            wide.push(sign);
+            column += 1;
+        }
+    }
+    let end = wide.len();
+    moved.extend(pieces.map(|piece| Piece { end, ..*piece }));
+    (wide, moved)
+}
+
+/// A file as it is on the server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextFile {
+    pub code: Arc<Code>,
+    /// All of it, to copy, and to show Markdown as a page.
+    pub text: String,
+    pub bytes: u64,
+    /// Only its first part came.
+    pub cut: bool,
+}
+
+impl TextFile {
+    pub fn new(path: &str, preview: Preview) -> Self {
+        let Preview {
+            text,
+            byte_length,
+            truncated,
+        } = preview;
+        let plain: Vec<&str> = text.lines().collect();
+        let colors = Language::of_file(Path::new(path))
+            .filter(|_| text.len() <= LARGEST_TEXT)
+            .map(|language| Living::new(language).read(&plain.join("\n")));
+        let mut code = Code::default();
+        for (at, line) in plain.iter().enumerate() {
+            let pieces = colors.as_ref().and_then(|colors| colors.get(at));
+            let pieces = pieces.map_or(&[][..], |pieces| &pieces[..]);
+            code.push(Mark::Plain, Some(at as u64 + 1), line, pieces);
+        }
+        Self {
+            code: Arc::new(code),
+            text,
+            bytes: byte_length,
+            cut: truncated,
+        }
+    }
+}
+
+/// What changed in one file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Patch {
+    Lines(Arc<Code>),
+    Binary,
+    /// Only whether it can be run, for example.
+    NoLines,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The server sent changes that cannot be read.")]
+pub struct Unreadable;
+
+impl Patch {
+    pub fn new(path: &str, bytes: &[u8]) -> Result<Self, Unreadable> {
+        let FilePatch { binary, hunks, .. } = parse_file_patch(bytes).map_err(|_| Unreadable)?;
+        if binary {
+            return Ok(Self::Binary);
+        }
+        if hunks.is_empty() {
+            return Ok(Self::NoLines);
+        }
+        let language = Language::of_file(Path::new(path)).filter(|_| bytes.len() <= LARGEST_TEXT);
+        let mut code = Code::default();
+        let mut next = 1;
+        for hunk in &hunks {
+            if hunk.new_start > next {
+                let heading = String::from_utf8_lossy(hunk.heading);
+                code.push(Mark::Gap, None, heading.trim(), &[]);
+            }
+            next = hunk.new_start + hunk.new_count;
+            // What was and what is are each read as code of their own.
+            let mut old = language.map(Language::reader);
+            let mut new = language.map(Language::reader);
+            for line in &hunk.lines {
+                let text = String::from_utf8_lossy(line.text);
+                let text = text.strip_suffix('\r').unwrap_or(&text);
+                let was = old.as_mut().filter(|_| line.kind != LineKind::Addition);
+                let was = was.map(|reader| reader.line(text));
+                let is = new.as_mut().filter(|_| line.kind != LineKind::Deletion);
+                let is = is.map(|reader| reader.line(text));
+                let pieces = is.or(was).unwrap_or_default();
+                let (mark, number) = match line.kind {
+                    LineKind::Context => (Mark::Plain, line.new),
+                    LineKind::Addition => (Mark::Added, line.new),
+                    LineKind::Deletion => (Mark::Removed, line.old),
+                };
+                code.push(mark, number, text, &pieces);
+                if line.no_newline_at_end {
+                    code.push(Mark::Note, None, "No line break at the end", &[]);
+                }
+            }
+        }
+        Ok(Self::Lines(Arc::new(code)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, text: &str) -> TextFile {
+        let preview = Preview {
+            text: text.into(),
+            byte_length: text.len() as u64,
+            truncated: false,
+        };
+        TextFile::new(path, preview)
+    }
+
+    /// The colored parts, as they would be painted.
+    fn painted(line: &CodeLine) -> Vec<(&str, bool)> {
+        butler_code::cut(&line.text, &line.pieces)
+            .map(|(part, inks)| (part, inks.is_some()))
+            .collect()
+    }
+
+    #[test]
+    fn tabs_become_spaces_and_colors_stay_on_their_words() {
+        let file = file("a.go", "\treturn 1\n\nx\ty");
+        let lines = &file.code.lines;
+        assert_eq!(lines[0].text, "    return 1");
+        let colored: String = painted(&lines[0])
+            .into_iter()
+            .filter(|(_, colored)| *colored)
+            .map(|(part, _)| part.trim())
+            .collect();
+        assert!(colored.starts_with("return"), "{colored}");
+        assert_eq!(lines[1].text, "");
+        assert_eq!(lines[2].text, "x   y");
+        assert_eq!(lines[2].number, Some(3));
+        assert_eq!(file.code.columns, 12);
+    }
+
+    #[test]
+    fn a_very_long_line_goes_on_in_the_next_row() {
+        let long = "é".repeat(LONGEST);
+        let file = file("a.txt", &format!("{long}\nend"));
+        let lines = &file.code.lines;
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].number, Some(1));
+        assert_eq!(lines[1].number, None);
+        assert_eq!(format!("{}{}", lines[0].text, lines[1].text), long);
+        assert_eq!(lines[2].number, Some(2));
+    }
+
+    #[test]
+    fn a_change_shows_old_and_new_lines_with_their_numbers() {
+        let patch = b"diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n\
+            @@ -10,3 +10,3 @@ fn work() {\n let a = 1;\n-let b = 2;\n+let b = 3;\n let c = 4;\n\
+            \\ No newline at end of file\n";
+        let Patch::Lines(code) = Patch::new("a.rs", patch).unwrap() else {
+            panic!("no lines");
+        };
+        let shown: Vec<_> = code
+            .lines
+            .iter()
+            .map(|line| (line.mark, line.number, line.text.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Mark::Gap, None, "fn work() {"),
+                (Mark::Plain, Some(10), "let a = 1;"),
+                (Mark::Removed, Some(11), "let b = 2;"),
+                (Mark::Added, Some(11), "let b = 3;"),
+                (Mark::Plain, Some(12), "let c = 4;"),
+                (Mark::Note, None, "No line break at the end"),
+            ]
+        );
+        assert!(painted(&code.lines[2]).iter().any(|(_, colored)| *colored));
+        assert!(Patch::new("a.rs", b"nonsense\n").is_err());
+        assert_eq!(Patch::new("a.rs", b"").unwrap(), Patch::NoLines);
+    }
+}

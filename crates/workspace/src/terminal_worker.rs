@@ -315,6 +315,19 @@ impl TerminalWorker {
     /// Feed ordered bytes into a persistent parser. Bound each call so
     /// the renderer can coalesce notifications by frame.
     pub fn drain(&self, grid: &mut TerminalGrid, chunks: usize) -> usize {
+        self.drain_sized(grid, chunks, |grid, size| {
+            let _ = grid.resize(size.rows, size.cols);
+        })
+    }
+
+    /// The same for an app that decides itself what a new size does to its
+    /// grid. The size given last is `applied_size`.
+    pub fn drain_sized(
+        &self,
+        grid: &mut TerminalGrid,
+        chunks: usize,
+        mut resized: impl FnMut(&mut TerminalGrid, PtySize),
+    ) -> usize {
         let mut received = 0;
         for _ in 0..chunks.min(OUTPUT_QUEUE) {
             let Ok(piece) = self.output.try_recv() else {
@@ -323,9 +336,9 @@ impl TerminalWorker {
             let bytes = match piece {
                 Piece::Bytes(bytes) => bytes,
                 Piece::Size(size) => {
-                    if grid.resize(size.rows, size.cols).is_ok() {
-                        *self.shared.applied_size.lock().expect("terminal size lock") = size;
-                    }
+                    // Only sizes that a grid can have come this far.
+                    resized(grid, size);
+                    *self.shared.applied_size.lock().expect("terminal size lock") = size;
                     continue;
                 }
             };

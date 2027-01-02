@@ -4,19 +4,28 @@ mod alerts;
 mod asks;
 mod chat;
 mod chats;
+mod code;
+mod file;
 mod options;
 mod pair;
+mod project;
+mod search;
 mod servers;
 mod sheets;
+mod terminal;
 
 use crate::{
-    look::{Look, named},
+    look::{Look, line, named, stack},
     phone::{Known, Page, Phone},
+    shelf::{Desk, Slot},
 };
-use butler_protocol::{ThreadId, client::Status};
+use butler_protocol::{FaultKind, ThreadId, client::Status};
 use chat::View;
 use incular::{
-    material::{AppBar, IconButton, Icons, MaterialApp, Scaffold, ScaffoldMessenger, ThemeMode},
+    material::{
+        AppBar, CircularProgressIndicator, IconButton, Icons, MaterialApp, MaterialIcon, Scaffold,
+        ScaffoldMessenger, TextButton, ThemeMode,
+    },
     prelude::*,
     widgets::{ExcludeFocus, ExcludeSemantics, StackFit},
 };
@@ -114,6 +123,16 @@ impl Root {
             match &page {
                 Page::Chats => chats::view(&look, &phone),
                 Page::Chat(chat) => chat::view(context, &look, &phone, &views, *chat),
+                Page::Projects => project::all(&look, &phone),
+                Page::Project(desk) => project::view(&look, &phone, *desk),
+                Page::Folder(desk, path) => project::folder(&look, &phone, *desk, path),
+                Page::File(desk, path, line) => {
+                    file::view(&look, &phone, &page, *desk, path, *line)
+                }
+                Page::Search(desk) => search::view(&look, &phone, *desk),
+                Page::Change(desk, changed) => file::change(&look, &phone, &page, *desk, changed),
+                Page::Terminal(desk, id) => terminal::view(&look, &phone, *desk, *id),
+                Page::TerminalText(_, id) => terminal::text(&look, &phone, *id),
                 Page::Servers => servers::all(&look, &phone),
                 Page::Server(server) => servers::one(&look, &phone, *server),
                 Page::Alerts => alerts::view(&look, &phone),
@@ -154,6 +173,95 @@ fn title(look: &Look, words: impl Into<String>) -> Widget {
     Text::new(words)
         .style(look.style(20.0, FontWeight::W600, look.colors.on_surface))
         .into()
+}
+
+/// A title with where it is under it.
+fn headline(look: &Look, name: &str, under: &str) -> Widget {
+    let name = Text::new(name).style(look.style(17.0, FontWeight::W600, look.colors.on_surface));
+    stack([line(name).into(), line(look.muted(under)).into()], 0.0)
+}
+
+/// What a page of a project shows while it has nothing else, or nothing.
+fn empty(look: &Look, icon: MaterialIcon, head: &str, words: &str, more: Option<Widget>) -> Widget {
+    let mut parts = vec![look.icon(icon, 44.0, look.colors.outline)];
+    if !head.is_empty() {
+        parts.push(look.strong(head).align(TextAlign::Center).into());
+    }
+    if !words.is_empty() {
+        parts.push(look.muted(words).align(TextAlign::Center).into());
+    }
+    parts.extend(more);
+    Align::new(
+        Alignment::new(0.0, -0.35),
+        Padding::new(
+            EdgeInsets::all(32.0),
+            Column::new(parts)
+                .main_axis_size(MainAxisSize::Min)
+                .spacing(10.0),
+        ),
+    )
+    .into()
+}
+
+/// What the server answered, or why it did not. What came before stays while
+/// it is asked again.
+fn answered<T>(
+    look: &Look,
+    phone: &Phone,
+    desk: Desk,
+    slot: &Slot<T>,
+    show: impl FnOnce(&Rc<T>) -> Widget,
+) -> Widget {
+    let trouble = phone.with(desk.server, |known| {
+        trouble(known).map(|words| (words, matches!(known.status, Status::Refused(_))))
+    });
+    let trouble = trouble.unwrap_or_else(|| Some(("Removed server".into(), true)));
+    let lost = trouble.is_some();
+    let mut column: Vec<Widget> = Vec::new();
+    if let Some((words, bad)) = trouble {
+        column.push(strip(look, &words, bad));
+    }
+    // It asks again by itself once the server is back.
+    let problem = slot
+        .problem
+        .as_ref()
+        .filter(|problem| problem.kind != FaultKind::Unreachable || !lost);
+    let content = match (&slot.here, problem) {
+        (Some(here), problem) => {
+            if let Some(problem) = problem {
+                column.push(strip(look, &problem.message, true));
+            }
+            show(here)
+        }
+        (None, Some(problem)) => {
+            let again = phone.clone();
+            let button = TextButton::new("Try again").on_click(move || again.ask_again());
+            let button = Some(button.into());
+            empty(look, Icons::ERROR_OUTLINE, "", &problem.message, button)
+        }
+        (None, None) if lost => {
+            let words = "This shows as soon as the server can be reached.";
+            empty(look, Icons::CLOUD_OFF, "", words, None)
+        }
+        (None, None) => Center::new(CircularProgressIndicator::new()).into(),
+    };
+    column.push(Expanded::new(content).into());
+    Column::new(column)
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+}
+
+fn refresh_button(look: &Look, phone: &Phone, loading: bool) -> Widget {
+    let color = if loading {
+        look.colors.outline
+    } else {
+        look.colors.on_surface_variant
+    };
+    let phone = phone.clone();
+    named(
+        IconButton::new(look.icon(Icons::REFRESH, 22.0, color)).on_click(move || phone.ask_again()),
+        "Refresh",
+    )
 }
 
 /// What to know about a connection, unless it is fine.

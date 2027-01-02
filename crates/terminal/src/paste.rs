@@ -4,7 +4,7 @@
 const START: &[u8] = b"\x1b[200~";
 const END: &[u8] = b"\x1b[201~";
 
-pub(crate) fn encode(text: &str, bracketed: bool) -> Vec<u8> {
+pub fn encode(text: &str, bracketed: bool) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }

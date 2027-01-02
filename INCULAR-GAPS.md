@@ -128,7 +128,7 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 
 **Status:** Reproduced at `e59b46e` in a retained runtime. A child of a `Stack` whose `left` changes over several frames is painted in the right place each time. When the widget inside its `Positioned` then changes kind, that child paints at a place from an earlier frame until something lays it out again.
 
-**Butler effect / acceptance:** In a terminal, colored words of a command's output stood on the line above it. Butler gives each place in the grid a key of its own (`src/terminal_view.rs`). The test `a_line_that_gains_colors_paints_where_a_fresh_grid_would` should pass without those keys.
+**Butler effect / acceptance:** In a terminal, colored words of a command's output stood on the line above it. Butler gives each place in the grid a key of its own (`crates/terminal/src/view.rs`). The test `a_line_that_gains_colors_paints_where_a_fresh_grid_would` should pass without those keys.
 
 ## Investigations, not confirmed Incular gaps
 

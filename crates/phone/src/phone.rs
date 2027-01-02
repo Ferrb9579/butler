@@ -6,15 +6,18 @@ use crate::{
     alerts::{self, Place, Wishes},
     conversation::Conversation,
     saved::{Outgoing, Saved, SavedServer},
+    shelf::{Changed, Desk, Hunt, Shelf},
+    shell::Shell,
     vault,
 };
 use butler_agent::{RuntimeMode, catalog};
 use butler_protocol::{
     Address, Answered, Answers, Decision, Device, DeviceId, NewTurn, Overview, Project, ProjectId,
-    Provider, Refusal, Request, RequestId, Sequence, ServerId, ThreadId, ThreadSummary, TurnId,
-    TurnOptions, Welcome,
-    client::{self, Connection, News, Status},
+    Provider, Refusal, Request, RequestId, Sequence, ServerId, TerminalId, ThreadId, ThreadSummary,
+    TurnId, TurnOptions, Welcome,
+    client::{self, Connection, News, RemoteProject, Status},
 };
+use butler_workspace::workspace_branch::WorkingScope;
 use incular::{material::ScaffoldMessengerController, material::SnackBar, prelude::*};
 use std::{
     cell::{Cell, Ref, RefCell},
@@ -28,6 +31,8 @@ use std::{
 const BATCH: Duration = Duration::from_millis(40);
 /// How long connecting again may take before the app says so.
 const BLINK: Duration = Duration::from_millis(1500);
+/// How long typing has to pause before it is searched for.
+const TYPED: Duration = Duration::from_millis(250);
 /// How long something new on the screen takes no taps that give consent.
 const SETTLED: Duration = Duration::from_millis(500);
 
@@ -39,10 +44,30 @@ pub struct Chat {
     pub project: ProjectId,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// What of a project shows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Part {
+    #[default]
+    Files,
+    Changes,
+    Terminals,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum Page {
     Chats,
     Chat(Chat),
+    Projects,
+    Project(Desk),
+    /// A folder below the project's own.
+    Folder(Desk, String),
+    /// A file, at a line if it was found by its text.
+    File(Desk, String, Option<usize>),
+    Search(Desk),
+    Change(Desk, Changed),
+    Terminal(Desk, TerminalId),
+    /// What a terminal wrote, to select.
+    TerminalText(Desk, TerminalId),
     Servers,
     Server(ServerId),
     Alerts,
@@ -76,6 +101,29 @@ impl Known {
 
     pub fn thread(&self, id: ThreadId) -> Option<&ThreadSummary> {
         self.overview().threads.iter().find(|it| it.id == id)
+    }
+}
+
+impl Page {
+    fn terminal(&self) -> Option<TerminalId> {
+        match self {
+            Self::Terminal(_, id) | Self::TerminalText(_, id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The project that it shows a part of.
+    fn desk(&self) -> Option<Desk> {
+        match self {
+            Self::Project(desk)
+            | Self::Folder(desk, _)
+            | Self::File(desk, ..)
+            | Self::Search(desk)
+            | Self::Change(desk, _)
+            | Self::Terminal(desk, _)
+            | Self::TerminalText(desk, _) => Some(*desk),
+            _ => None,
+        }
     }
 }
 
@@ -159,6 +207,23 @@ struct Inner {
     visible: Cell<bool>,
     options: RefCell<Option<TurnOptions>>,
     project: Cell<Option<(ServerId, ProjectId)>>,
+    shelf: Shelf,
+    shells: RefCell<HashMap<TerminalId, Rc<Shell>>>,
+    /// A key that is held down, and which time that is.
+    held_key: RefCell<Option<Rc<dyn Fn()>>>,
+    held_times: Cell<u64>,
+    /// Terminals that this phone made up and the server has not opened yet.
+    new_terminals: RefCell<HashSet<TerminalId>>,
+    part: Signal<Part>,
+    scope: Signal<WorkingScope>,
+    wraps: Signal<bool>,
+    terminal_font: Signal<f32>,
+    /// What is typed in the page for searching.
+    query: Typed,
+    hunt: Signal<Hunt>,
+    _search: Rc<dyn std::any::Any>,
+    /// Where the pages with code are scrolled to.
+    reading: RefCell<HashMap<Page, ScrollController>>,
     tokio: TokioHandle,
     ui: UiDispatcher,
     news: async_channel::Sender<Heard>,
@@ -215,6 +280,17 @@ impl Phone {
             Err(problem) => (Saved::default(), Some(problem)),
         };
         let (news, heard) = async_channel::unbounded();
+        let query = Typed::new();
+        let search = query.text.observe(|_| {
+            here(|phone| {
+                let typed = phone.0.query.text.text();
+                phone.later(TYPED, move |phone| {
+                    if phone.0.query.text.text() == typed {
+                        phone.search_again();
+                    }
+                });
+            });
+        });
         let phone = Self(Rc::new(Inner {
             servers: RefCell::default(),
             changed: Signal::new(0),
@@ -229,6 +305,19 @@ impl Phone {
             visible: Cell::new(true),
             options: RefCell::new(saved.options),
             project: Cell::new(saved.project),
+            shelf: Shelf::default(),
+            shells: RefCell::default(),
+            held_key: RefCell::default(),
+            held_times: Cell::new(0),
+            new_terminals: RefCell::default(),
+            part: Signal::new(Part::default()),
+            scope: Signal::new(WorkingScope::Uncommitted),
+            wraps: Signal::new(saved.wraps),
+            terminal_font: Signal::new(saved.terminal_font),
+            query,
+            hunt: Signal::new(Hunt::default()),
+            _search: Rc::new(search),
+            reading: RefCell::default(),
             tokio: tokio.clone(),
             ui: ui.clone(),
             news,
@@ -280,12 +369,44 @@ impl Phone {
         if let Page::Chat(chat) = &page {
             self.follow(*chat);
         }
+        if matches!(page, Page::Search(_)) {
+            self.0.shelf.forget_searches();
+            self.0.query.text.clear();
+        }
+        self.ask_for(&page);
         self.0.pages.update(|pages| {
             if pages.last() != Some(&page) {
                 pages.push(page);
             }
         });
         self.say_what_shows();
+    }
+
+    /// Lets go of what only pages that are gone have shown.
+    fn tidy(&self) {
+        let pages = self.0.pages.get_untracked();
+        // Dropping one only ends the looking.
+        let gone = |(id, _): &(TerminalId, _)| !self.shows_terminal(*id);
+        let gone: Vec<_> = {
+            let mut shells = self.0.shells.borrow_mut();
+            let all = std::mem::take(&mut *shells);
+            let (gone, kept) = all.into_iter().partition::<Vec<_>, _>(gone);
+            shells.extend(kept);
+            gone
+        };
+        drop(gone);
+        self.0
+            .reading
+            .borrow_mut()
+            .retain(|page, _| pages.contains(page));
+        if !pages.iter().any(|page| page.desk().is_some()) {
+            self.0.shelf.clear();
+        }
+    }
+
+    fn put_pages(&self, pages: Vec<Page>) {
+        self.0.pages.set(pages);
+        self.tidy();
     }
 
     /// Alerts stay quiet for the chat on the screen.
@@ -328,7 +449,7 @@ impl Phone {
         let project = self.with(server, |known| known.thread(thread).map(|it| it.project));
         let Some(Some(project)) = project else { return };
         self.close_sheet();
-        self.0.pages.set(vec![Page::Chats]);
+        self.put_pages(vec![Page::Chats]);
         self.show(Page::Chat(Chat {
             server,
             thread,
@@ -381,7 +502,9 @@ impl Phone {
             self.0.pages.update(|pages| {
                 pages.pop();
             });
+            self.tidy();
             self.say_what_shows();
+            self.ask_again();
         }
     }
 
@@ -430,6 +553,195 @@ impl Phone {
                 unfolded.insert(part.to_owned());
             }
         });
+    }
+
+    // Projects.
+
+    /// The answers that the page needs, which are asked for each time that it
+    /// shows.
+    fn ask_for(&self, page: &Page) {
+        match page {
+            Page::Project(desk) => match self.0.part.get_untracked() {
+                Part::Files => self.fetch_folder(*desk, ""),
+                Part::Changes => self.fetch_changes(*desk, self.0.scope.get_untracked()),
+                Part::Terminals => {}
+            },
+            Page::Folder(desk, path) => self.fetch_folder(*desk, path),
+            Page::File(desk, path, _) => self.fetch_file(*desk, path),
+            Page::Change(desk, changed) => self.fetch_patch(*desk, changed.clone()),
+            Page::Search(desk) => {
+                let text = self.0.query.text.text().trim().to_owned();
+                if !text.is_empty() {
+                    self.search(*desk, self.0.hunt.get_untracked(), &text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// For the page on the screen, when what it shows may have changed.
+    pub fn ask_again(&self) {
+        if let Some(page) = self.0.pages.get_untracked().last() {
+            self.ask_for(page);
+        }
+    }
+
+    fn search_again(&self) {
+        if let Some(Page::Search(_)) = self.0.pages.get_untracked().last() {
+            self.ask_again();
+        }
+    }
+
+    pub fn query(&self) -> &Typed {
+        &self.0.query
+    }
+
+    pub fn hunt(&self) -> Hunt {
+        self.0.hunt.get()
+    }
+
+    pub fn hunt_for(&self, hunt: Hunt) {
+        self.0.hunt.set(hunt);
+        self.search_again();
+    }
+
+    pub fn part(&self) -> Part {
+        self.0.part.get()
+    }
+
+    pub fn show_part(&self, part: Part) {
+        self.0.part.set(part);
+        self.ask_again();
+    }
+
+    pub fn scope(&self) -> WorkingScope {
+        self.0.scope.get()
+    }
+
+    pub fn show_scope(&self, scope: WorkingScope) {
+        self.0.scope.set(scope);
+        self.ask_again();
+    }
+
+    pub fn wraps(&self) -> bool {
+        self.0.wraps.get()
+    }
+
+    pub fn wrap(&self, wraps: bool) {
+        self.0.wraps.set(wraps);
+        self.save();
+    }
+
+    pub fn terminal_font(&self) -> f32 {
+        self.0.terminal_font.get()
+    }
+
+    pub fn set_terminal_font(&self, size: f32) {
+        self.0.terminal_font.set(size.clamp(8.0, 22.0));
+        self.save();
+    }
+
+    pub fn shelf(&self) -> &Shelf {
+        &self.0.shelf
+    }
+
+    pub fn ui(&self) -> UiDispatcher {
+        self.0.ui.clone()
+    }
+
+    pub fn tokio(&self) -> &TokioHandle {
+        &self.0.tokio
+    }
+
+    pub fn later(&self, pause: Duration, act: impl FnOnce(&Phone) + Send + 'static) {
+        let ui = self.ui();
+        self.0.tokio.spawn(async move {
+            tokio::time::sleep(pause).await;
+            ui.dispatch(move |_| here(act));
+        });
+    }
+
+    /// The way to a project, unless this phone lost its access.
+    pub fn project(&self, desk: Desk) -> Option<RemoteProject> {
+        self.with(desk.server, |known| {
+            let connection = known.connection.as_ref()?;
+            Some(connection.project(desk.project))
+        })?
+    }
+
+    /// Where a page with code is scrolled to. A new one starts at `offset`.
+    pub fn reading(&self, page: &Page, offset: f32) -> ScrollController {
+        let mut reading = self.0.reading.borrow_mut();
+        let start = || ScrollController::new().with_initial_scroll_offset(offset);
+        reading.entry(page.clone()).or_insert_with(start).clone()
+    }
+
+    // Terminals. The rest is in `shell.rs`.
+
+    /// Goes on until `stop_repeating`.
+    pub fn repeat(&self, act: Rc<dyn Fn()>, pause: Duration) {
+        *self.0.held_key.borrow_mut() = Some(act);
+        self.0.held_times.update(|times| times + 1);
+        self.repeat_held(self.0.held_times.get(), pause);
+    }
+
+    fn repeat_held(&self, time: u64, pause: Duration) {
+        let act = self.0.held_key.borrow().clone();
+        if let Some(act) = act.filter(|_| self.0.held_times.get() == time) {
+            act();
+            self.later(pause, move |phone| phone.repeat_held(time, pause));
+        }
+    }
+
+    pub fn stop_repeating(&self) {
+        self.0.held_key.borrow_mut().take();
+    }
+
+    pub fn new_terminal(&self, desk: Desk) {
+        let id = TerminalId::new();
+        self.0.new_terminals.borrow_mut().insert(id);
+        self.show(Page::Terminal(desk, id));
+    }
+
+    pub fn take_new_terminal(&self, id: TerminalId) -> bool {
+        self.0.new_terminals.borrow_mut().remove(&id)
+    }
+
+    pub fn shell_if_open(&self, id: TerminalId) -> Option<Rc<Shell>> {
+        self.0.shells.borrow().get(&id).cloned()
+    }
+
+    pub fn keep_shell(&self, id: TerminalId, shell: Rc<Shell>) {
+        self.0.shells.borrow_mut().insert(id, shell);
+        self.change();
+    }
+
+    /// Whether one of the pages is about it.
+    pub fn shows_terminal(&self, id: TerminalId) -> bool {
+        self.0
+            .pages
+            .get_untracked()
+            .iter()
+            .any(|page| page.terminal() == Some(id))
+    }
+
+    pub fn leave_shell(&self, id: TerminalId) {
+        let shell = self.0.shells.borrow_mut().remove(&id);
+        drop(shell);
+    }
+
+    /// Ends what runs in it, for everyone.
+    pub fn close_terminal(&self, desk: Desk, id: TerminalId) {
+        self.0.pages.update(|pages| {
+            pages.retain(|page| page.terminal() != Some(id));
+        });
+        self.tidy();
+        self.ask(desk.server, Request::CloseTerminal { terminal: id });
+        // The server says so too, but perhaps only in a while.
+        self.edit(desk.server, |known| {
+            known.saved.overview.terminals.retain(|it| it.id != id);
+        });
+        self.change();
     }
 
     // Servers.
@@ -547,7 +859,7 @@ impl Phone {
         );
         self.0.address.clear();
         self.0.code.clear();
-        self.0.pages.set(vec![Page::Chats]);
+        self.put_pages(vec![Page::Chats]);
         self.save();
         alerts::servers_changed();
         self.change();
@@ -582,7 +894,7 @@ impl Phone {
             .outbox
             .borrow_mut()
             .retain(|message| message.server != server);
-        self.0.pages.set(vec![Page::Chats]);
+        self.put_pages(vec![Page::Chats]);
         self.save();
         alerts::servers_changed();
         self.change();
@@ -613,6 +925,9 @@ impl Phone {
         // Or the keyboard would be up again on the way back.
         for composer in self.0.composers.borrow().values() {
             composer.typed.focus.unfocus();
+        }
+        for shell in self.0.shells.borrow().values() {
+            shell.focus.unfocus();
         }
         for known in self.0.servers.borrow().iter() {
             if let Some(connection) = &known.connection {
@@ -651,6 +966,8 @@ impl Phone {
                 .collect(),
             options: self.0.options.borrow().clone(),
             project: self.0.project.get(),
+            wraps: self.0.wraps.get_untracked(),
+            terminal_font: self.0.terminal_font.get_untracked(),
         };
         if let Err(problem) = saved.write() {
             self.0.problem.set(Some(problem.to_string()));
@@ -669,7 +986,22 @@ impl Phone {
     fn note(&self, server: ServerId, news: News) {
         match news {
             News::Status(status) => self.note_status(server, status),
-            News::Overview(overview) => self.edit(server, |known| known.saved.overview = overview),
+            News::Overview(overview) => {
+                let mut done = false;
+                self.edit(server, |known| {
+                    // An agent that stopped may have changed files.
+                    done = overview.threads.iter().any(|now| {
+                        let before = known.thread(now.id);
+                        before.is_some_and(|it| {
+                            (it.running && !now.running) || (!it.asking && now.asking)
+                        })
+                    });
+                    known.saved.overview = overview;
+                });
+                if done {
+                    self.ask_again_about(server);
+                }
+            }
             News::Step(thread, step) => {
                 self.edit(server, |known| {
                     known.chats.entry(thread).or_default().apply(&step);
@@ -713,6 +1045,9 @@ impl Phone {
     /// Coming back to the app connects again, mostly within a blink. That is
     /// not worth a word, and neither is every new try at a lost server.
     fn note_status(&self, server: ServerId, status: Status) {
+        if status == Status::Connected {
+            self.ask_again_about(server);
+        }
         let mut waits = None;
         self.edit(server, |known| {
             known.changes += 1;
@@ -737,6 +1072,14 @@ impl Phone {
                 });
             });
         });
+    }
+
+    fn ask_again_about(&self, server: ServerId) {
+        let pages = self.0.pages.get_untracked();
+        let desk = pages.last().and_then(Page::desk);
+        if desk.is_some_and(|desk| desk.server == server) {
+            self.ask_again();
+        }
     }
 
     fn edit(&self, server: ServerId, edit: impl FnOnce(&mut Known)) {

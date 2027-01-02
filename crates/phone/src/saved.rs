@@ -49,7 +49,7 @@ pub struct Outgoing {
     pub new: NewTurn,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Saved {
     pub servers: Vec<SavedServer>,
@@ -59,6 +59,23 @@ pub struct Saved {
     /// What the last new chat started with.
     pub options: Option<TurnOptions>,
     pub project: Option<(ServerId, ProjectId)>,
+    /// Whether long lines of code go on in the next row.
+    pub wraps: bool,
+    pub terminal_font: f32,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            servers: Vec::new(),
+            outbox: Vec::new(),
+            drafts: BTreeMap::new(),
+            options: None,
+            project: None,
+            wraps: true,
+            terminal_font: 12.0,
+        }
+    }
 }
 
 pub fn folder() -> PathBuf {

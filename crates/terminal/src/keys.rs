@@ -3,7 +3,7 @@
 use incular::prelude::{Modifiers, NamedKey};
 
 /// Desktop editing shortcuts that T3Code's drawer handles before Ghostty.
-pub(crate) fn desktop_override(key: NamedKey, modifiers: Modifiers, mac: bool) -> Option<Vec<u8>> {
+pub fn desktop_override(key: NamedKey, modifiers: Modifiers, mac: bool) -> Option<Vec<u8>> {
     if modifiers.shift() || modifiers.ctrl() {
         return None;
     }
@@ -17,7 +17,7 @@ pub(crate) fn desktop_override(key: NamedKey, modifiers: Modifiers, mac: bool) -
     }
 }
 
-pub(crate) fn encode(
+pub fn encode(
     key: NamedKey,
     modifiers: Modifiers,
     application_cursor: bool,

@@ -5,7 +5,8 @@ use crate::{
     conversation::{Conversation, Exchange},
     look::{Look, line, named, stack},
     markdown,
-    phone::{Chat, Phone},
+    phone::{Chat, Page, Phone},
+    shelf::Desk,
 };
 use butler_agent::{Item, NoticeLevel, Todo, TodoState, ToolCall, ToolKind, ToolStatus, TurnState};
 use butler_protocol::client::Status;
@@ -198,8 +199,23 @@ pub fn view(
         None => composer(look, phone, chat, &view, conversation.as_ref(), &status),
     });
     let body = Column::new(column).cross_axis_alignment(CrossAxisAlignment::Stretch);
+    let there = phone.with(chat.server, |known| known.project(chat.project).is_some());
+    let mut actions = Vec::new();
+    if there == Some(true) {
+        let phone = phone.clone();
+        let desk = Desk {
+            server: chat.server,
+            project: chat.project,
+            thread: Some(chat.thread),
+        };
+        let icon = look.icon(Icons::FOLDER_OPEN, 24.0, look.colors.on_surface_variant);
+        actions.push(named(
+            IconButton::new(icon).on_click(move || phone.show(Page::Project(desk))),
+            "Files, changes and terminals",
+        ));
+    }
     Scaffold::new(body)
-        .app_bar(bar(look, phone, head, Vec::new()))
+        .app_bar(bar(look, phone, head, actions))
         .background_color(look.colors.surface)
         .into()
 }

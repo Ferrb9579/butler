@@ -468,7 +468,7 @@ that message. Older records and cross-project indexing are still unported.
 | `src/composer_menu.rs` | `composerTrigger.ts`, `ComposerCommandMenu.tsx`, `useComposerMenuItems.ts` |
 | `src/action_controls.rs`, `src/project_actions.rs` | `projectScripts.ts`, `t3ProjectFile.ts` |
 | `src/pull_requests_page.rs`, `src/issues_page.rs` | `PullRequestsPage.tsx`, `PullRequestDetailPanel.tsx`, `IssuesPage.tsx`, `IssueDetailPanel.tsx` |
-| `src/code_colors.rs`, `assets/code-colors.json` | `readableSyntaxTheme.ts`, `@pierre/theme` 2.0.0, `@pierre/highlights` 0.5.1 |
+| `src/code_colors.rs`, `crates/code/code-colors.json` | `readableSyntaxTheme.ts`, `@pierre/theme` 2.0.0, `@pierre/highlights` 0.5.1 |
 | `src/usage.rs`, `src/usage_page.rs`, `src/usage_prices.rs` | `claudeUsage.ts`, `codexUsage.ts`, `usageAggregation.ts`, `UsagePage.tsx`, `UsagePriceOverrides.tsx`; prices from LiteLLM's public list, as in T3 Code |
 | `src/usage_limits.rs`, `src/limits_panel.rs` | `claudeUsageLimits.ts`, `codexUsageLimits.ts`, `UsageLimits.tsx`, `ComposerUsageLimits.tsx` |
 | `src/stash.rs`, `src/stash_drawer.rs` | `promptStashStore.ts`, `ComposerStashMenu.tsx`, `ComposerStashBadge.tsx` |

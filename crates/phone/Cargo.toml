@@ -3,7 +3,7 @@ name = "butler-phone"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Butler's app for Android phones: the chats of your own Butler server"
+description = "Butler's app for Android phones: the chats, files and terminals of your own Butler server"
 
 [[bin]]
 name = "butler-phone"
@@ -19,8 +19,11 @@ mobile = ["incular/mobile"]
 [dependencies]
 async-channel = { workspace = true }
 butler-agent = { workspace = true }
+butler-code = { workspace = true }
 butler-markdown = { workspace = true }
 butler-protocol = { workspace = true, features = ["client"] }
+butler-terminal = { workspace = true }
+butler-workspace = { workspace = true }
 incular = { workspace = true, features = ["material"] }
 jiff = { workspace = true }
 serde = { workspace = true }

@@ -389,7 +389,7 @@ impl Session {
             let sent = result.and_then(|text| {
                 let bracketed = self.grid.borrow().screen().bracketed_paste();
                 self.worker
-                    .send_paste(crate::terminal_paste::encode(&text, bracketed))
+                    .send_paste(butler_terminal::paste::encode(&text, bracketed))
             });
             self.input_backpressure
                 .set(sent == Err(RejectedInput::Full));
@@ -1988,13 +1988,13 @@ impl Panel {
                 KeyboardKey::Named(key) => {
                     let grid = keyboard.grid.borrow();
                     let screen = grid.screen();
-                    crate::terminal_keys::desktop_override(
+                    butler_terminal::keys::desktop_override(
                         *key,
                         event.modifiers,
                         cfg!(target_os = "macos"),
                     )
                     .or_else(|| {
-                        crate::terminal_keys::encode(
+                        butler_terminal::keys::encode(
                             *key,
                             event.modifiers,
                             screen.application_cursor(),
