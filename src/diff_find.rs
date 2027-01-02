@@ -32,7 +32,12 @@ fn find_empty_color() -> Color {
     crate::theme::rgba(160, 160, 160, 255)
 }
 fn find_icon_color() -> Color {
-    crate::theme::rgba(87, 87, 87, 255)
+    // Pierre's gray would be too faint to see on a dark card.
+    if crate::theme::is_dark() {
+        crate::empty_workspace::muted_color()
+    } else {
+        crate::theme::rgba(87, 87, 87, 255)
+    }
 }
 fn find_active_color() -> Color {
     crate::theme::rgba(0, 159, 255, 255)
