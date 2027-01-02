@@ -26,7 +26,9 @@ work = pathlib.Path(tempfile.mkdtemp(prefix="butler-tour-"))
 
 
 def adb(*args, check=True, text=True):
-    done = subprocess.run(["adb", *args], capture_output=True, text=text, timeout=120)
+    # The phone's log can hold bytes that are no text.
+    errors = "replace" if text else None
+    done = subprocess.run(["adb", *args], capture_output=True, text=text, errors=errors, timeout=120)
     if check and done.returncode:
         raise RuntimeError(f"adb {args}: {done.stdout} {done.stderr}")
     return done.stdout

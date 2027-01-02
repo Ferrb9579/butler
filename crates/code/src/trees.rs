@@ -488,9 +488,10 @@ fn difference(old: &str, new: &str) -> (usize, usize) {
     /// Comparing this much at once is a lot faster than byte by byte.
     const BLOCK: usize = 64;
     let same = |(old, new): &(&u8, &u8)| old == new;
-    let blocks = |(old, new): &(&[u8], &[u8])| old == new;
+    let blocks = |(old, new): &(&[u8; BLOCK], &[u8; BLOCK])| old == new;
     let (one, other) = (old.as_bytes(), new.as_bytes());
-    let pairs = one.chunks_exact(BLOCK).zip(other.chunks_exact(BLOCK));
+    let (one_blocks, other_blocks) = (one.as_chunks().0, other.as_chunks().0);
+    let pairs = one_blocks.iter().zip(other_blocks);
     let mut from = pairs.take_while(blocks).count() * BLOCK;
     from += one[from..]
         .iter()
@@ -499,7 +500,8 @@ fn difference(old: &str, new: &str) -> (usize, usize) {
         .count();
     from = old.floor_char_boundary(from);
     let (one, other) = (&one[from..], &other[from..]);
-    let pairs = one.rchunks_exact(BLOCK).zip(other.rchunks_exact(BLOCK));
+    let (one_blocks, other_blocks) = (one.as_rchunks().1, other.as_rchunks().1);
+    let pairs = one_blocks.iter().rev().zip(other_blocks.iter().rev());
     let mut until = pairs.take_while(blocks).count() * BLOCK;
     until += one[..one.len() - until]
         .iter()
