@@ -14,6 +14,12 @@ pub struct Letter {
     kind: (u16, [u8; 4]),
 }
 
+impl Letter {
+    pub fn at(&self) -> Offset {
+        self.at
+    }
+}
+
 /// The letter of `wanted` or `found` that the other does not have, and the
 /// nearest one that it has.
 pub fn difference(

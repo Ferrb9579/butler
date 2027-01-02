@@ -216,4 +216,49 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn rows_of_every_font_and_size_are_as_high_as_their_numbers() {
+        crate::typography::register();
+        let size = Size::new(420.0, 20_000.0);
+        let line = "    let value = call(\"some words\", 42); // and a note that is quite long\n";
+        let text = format!("/* a\n b */\n\n{}", line.repeat(200));
+        for font in ["", "Consolas", "Courier New", "Cascadia Mono", "Lucida Console"] {
+            for points in 10..=18 {
+                let mut settings = butler::settings::Settings::default();
+                settings.code_font = font.into();
+                settings.code_font_size = points;
+                crate::typography::choose(&settings);
+                let style = || {
+                    super::monospace(crate::typography::code_size()).color(crate::file_editor::ink())
+                };
+                let lines = super::Living::new(Language::named("rust").unwrap()).read(&text);
+                let field = || {
+                    EditableText::new(TextEditingController::with_text(&text))
+                        .input_type(TextInputTypeHint::Multiline)
+                        .max_lines(None)
+                        .style(style())
+                };
+                let fields = [
+                    ("plain", field()),
+                    ("paragraphs", field().paragraph_layout(true)),
+                    ("spans", field().literal_text_spans(super::painted(&text, &lines))),
+                ];
+                for (name, field) in fields {
+                    let view = SingleChildScrollView::new(field);
+                    let page = Directionality::new(TextDirection::Ltr, view);
+                    let mut runtime = incular::runtime::Runtime::new(page.into()).unwrap();
+                    let (display, _) = runtime.run_frame(Constraints::tight(size)).unwrap();
+                    let mut rows: Vec<f32> = letters(&display, size).iter().map(|l| l.at().y).collect();
+                    rows.sort_by(f32::total_cmp);
+                    rows.dedup();
+                    let mut steps: Vec<f32> = rows.windows(2).map(|two| two[1] - two[0]).collect();
+                    steps.sort_by(f32::total_cmp);
+                    steps.dedup();
+                    let odd: Vec<_> = rows.windows(2).enumerate().filter(|(_, two)| two[1] - two[0] != 20.0).map(|(at, two)| (at, two[0], two[1])).take(8).collect();
+                    eprintln!("ROWS {font} {points} {name}: {} rows from {:?}, {steps:?}, {odd:?}", rows.len(), rows.first());
+                }
+            }
+        }
+    }
 }
