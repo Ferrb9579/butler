@@ -97,7 +97,7 @@ class Node:
         self.area = (edges[2] - edges[0]) * (edges[3] - edges[1])
 
     def says(self, pattern):
-        return any(re.search(pattern, words, re.IGNORECASE) for words in self.words if words)
+        return any(re.search(pattern, words, re.IGNORECASE | re.MULTILINE) for words in self.words if words)
 
     def __repr__(self):
         words = " | ".join(words for words in self.words if words)

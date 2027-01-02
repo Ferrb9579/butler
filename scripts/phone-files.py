@@ -30,7 +30,7 @@ def open_project(part):
     shell(f"am force-stop {APP}")
     launch()
     tap("^Projects$", seconds=60)
-    tap("^web-shop$")
+    tap("^web-shop")
     tap(f"^{part}$")
     time.sleep(1)
 
@@ -89,11 +89,13 @@ def pair():
 
 def files():
     """Looks through folders and files."""
+    time.sleep(3)
+    see("No chats yet")
     shot("chats-with-projects")
     tap("^Projects$")
-    see("^web-shop$")
+    see("^web-shop")
     both("projects")
-    tap("^web-shop$")
+    tap("^web-shop")
     see("README")
     both("files")
     tap("^src$")
@@ -140,7 +142,11 @@ def search():
     tap("^Text$")
     see("grid|export type|[.]cart")
     both("search-text")
+    hide_keyboard()
+    back()
+    tap("^Search the files$")
     enter("price")
+    tap("^Text$")
     hide_keyboard()
     tap("name: string")
     see("What the whole cart costs")
@@ -152,7 +158,7 @@ def changes():
     open_project("Changes")
     see("5 files")
     both("changes")
-    tap("queue.rs.*src|^queue.rs")
+    tap("^queue.rs, src")
     see("An empty queue ends the run")
     both("change")
     back()
@@ -183,7 +189,7 @@ def typing():
     until(keyboard_shows, "no keyboard")
     time.sleep(2)
     both("terminal")
-    thumbs("touch hallo\b\bo")
+    thumbs("touch hallo\b\blo")
     shot("typing")
     thumbs(" two\n")
     assert file_says("hallo") == "" and file_says("two") == "", "other files"
@@ -220,7 +226,7 @@ def typing():
 def paging():
     """Reads back, sends arrows to a full-screen program and copies."""
     open_project("Terminals")
-    tap("Terminal 1")
+    tap("^Terminal 1")
     time.sleep(2)
     assert not keyboard_shows(), "the keyboard comes unasked"
     tap_at(360, 700)
@@ -283,7 +289,7 @@ def lost():
     time.sleep(2)
 
     def newest():
-        steps = [int(at) for node in screen() for words in node.words for at in re.findall(r"^step (\d+)", words)]
+        steps = [int(at) for node in screen() for words in node.words for at in re.findall(r"^step (\d+)", words, re.MULTILINE)]
         return max(steps, default=0)
 
     first = newest()
@@ -307,7 +313,7 @@ def lost():
     open_project("Terminals")
     see("Terminal 2")
     both("terminals")
-    tap("Terminal 2")
+    tap("^Terminal 2")
     time.sleep(3)
     third = newest()
     assert third > second, f"step {third} after {second}"
@@ -335,10 +341,11 @@ def from_chat():
     launch()
     tap("^New chat$", seconds=60)
     see("What.s next")
-    tap("^docs-site$")
-    see("Where should it run")
-    tap("^web-shop$")
-    gone("Where should it run")
+    if not any(node.says("^Project: web-shop") for node in screen()):
+        tap("^Project: ")
+        see("Where should it run")
+        tap("^web-shop")
+        gone("Where should it run")
     enter("Fix the queue loop")
     tap("^Send$")
     see("Run this command")
@@ -356,7 +363,7 @@ def from_chat():
 def sideways():
     """Turns sideways."""
     open_project("Terminals")
-    tap("Terminal 1")
+    tap("^Terminal 1")
     time.sleep(2)
     shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1")
     time.sleep(3)
