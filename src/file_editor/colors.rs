@@ -130,7 +130,11 @@ fn painted(text: &str, lines: &[Arc<[Piece]>]) -> TextSpan {
 
 #[cfg(test)]
 mod tests {
-    use crate::{code_colors::Language, file_editor::Editor, painted_letters::letters};
+    use crate::{
+        code_colors::Language,
+        file_editor::Editor,
+        painted_letters::{difference, letters},
+    };
     use incular::{prelude::*, runtime::Application};
     use std::{cell::Cell, fs, path::Path, rc::Rc, time::Instant};
 
@@ -190,7 +194,11 @@ mod tests {
             let [at_once, in_view] = seen;
             for (step, (wanted, found)) in at_once.iter().zip(&in_view).enumerate() {
                 assert!(wanted.len() > 200);
-                assert!(wanted == found, "step {step}, wrapped: {wrap}");
+                let differs = difference(wanted, found);
+                assert!(
+                    differs.is_none(),
+                    "step {step}, wrapped: {wrap}: {differs:?}"
+                );
             }
         }
     }

@@ -1,12 +1,40 @@
 //! What a test sees of a frame.
+use std::collections::HashMap;
+
 use incular::{
     core::Transform,
     prelude::*,
     rendering::{DisplayList, PaintCommand, expand_pictures},
 };
 
+/// A letter that can be seen: where it is, and its glyph and color.
+#[derive(Clone, Copy, Debug)]
+pub struct Letter {
+    at: Offset,
+    kind: (u16, [u8; 4]),
+}
+
+/// The letter of `wanted` or `found` that the other does not have.
+pub fn difference(wanted: &[Letter], found: &[Letter]) -> Option<(&'static str, Letter)> {
+    let missing = |from: &[Letter], other: &[Letter]| {
+        let mut places = HashMap::<_, Vec<Offset>>::new();
+        for letter in other {
+            places.entry(letter.kind).or_default().push(letter.at);
+        }
+        let same = |letter: &Letter, at: &Offset| {
+            (letter.at.x - at.x).abs() < 0.1 && (letter.at.y - at.y).abs() < 0.1
+        };
+        from.iter().copied().find(|letter| {
+            let places = places.get(&letter.kind);
+            places.is_none_or(|places| !places.iter().any(|at| same(letter, at)))
+        })
+    };
+    let lost = missing(wanted, found).map(|letter| ("missing", letter));
+    lost.or_else(|| missing(found, wanted).map(|letter| ("not expected", letter)))
+}
+
 /// Where every letter that can be seen is, and in which color.
-pub fn letters(display: &DisplayList, size: Size) -> Vec<(i32, i32, u16, [u8; 4])> {
+pub fn letters(display: &DisplayList, size: Size) -> Vec<Letter> {
     let mut transforms = vec![Transform::IDENTITY];
     let mut letters = Vec::new();
     for command in expand_pictures(display.commands()) {
@@ -25,15 +53,16 @@ pub fn letters(display: &DisplayList, size: Size) -> Vec<(i32, i32, u16, [u8; 4]
                     if (0.0..size.width).contains(&at.x)
                         && (20.0..size.height - 20.0).contains(&at.y)
                     {
-                        let place = |at: f32| (at * 4.0).round() as i32;
                         let color = [color.red, color.green, color.blue, color.alpha];
-                        letters.push((place(at.y), place(at.x), glyph.id, color));
+                        letters.push(Letter {
+                            at,
+                            kind: (glyph.id, color),
+                        });
                     }
                 }
             }
             _ => {}
         }
     }
-    letters.sort_unstable();
     letters
 }

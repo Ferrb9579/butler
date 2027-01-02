@@ -6,7 +6,42 @@ prints how long these take, and how long large reviews and trees take (see
 the made-up ones. The phone has its own:
 `cargo test --release -p butler-phone -- --ignored --nocapture speed_`.
 
-RESULTS
+On January 2, 2027, on one Linux computer with four cores and no graphics card,
+before and after, by the same program on the same input. Files were in memory
+already. The graphics card's work comes on top of what is drawn.
+
+| Searching in files | Before | After |
+|---|---|---|
+| 5,000 files, 46 MB, words in one file | 123 ms | 11 ms |
+| 20,000 files, 187 MB, words in one file | not found: stopped early after 173 ms | 35 ms |
+| Incular's repository, 9,005 files, 96 MB | stopped early after 171 to 199 ms | 14 to 18 ms |
+| Words in every file, the first 1,000 lines | 1.1 ms | 1.3 ms |
+
+| Finding files by name, for each letter typed | Before | After |
+|---|---|---|
+| 2,000 files | 0.4 to 0.5 ms | 0.1 to 0.3 ms |
+| 25,000 files | 5.3 to 6.1 ms | 1.5 to 2.4 ms |
+
+| A live reply, for each 40 letters | Before | After |
+|---|---|---|
+| 20 KB of words, lists, tables and code | 5.5 ms | 1.8 ms |
+| 100 KB of the same | 37 ms | 7.5 ms |
+| One code block of 100 lines | 19 ms | 0.8 ms |
+| One code block of 1,000 lines | 112 ms | 0.8 ms |
+| One code block of 2,500 lines | 270 ms | 1.0 ms |
+| On the phone's page, 20 KB | 7.9 ms | 2.7 ms |
+| On the phone's page, 100 KB | 70 ms | 15 ms |
+
+| The editor, lines wrapped | One letter, before | After | One line down, before | After |
+|---|---|---|---|---|
+| 500 lines of code | 13 ms | 1.9 ms | 13 ms | 0.8 ms |
+| 2,500 lines of code | 76 ms | 2.5 ms | 76 ms | 1.1 ms |
+| 6,500 lines of code | 207 ms | 4.1 ms | 215 ms | 2.0 ms |
+| 25,000 lines without colors | 283 ms | 12 ms | 224 ms | 5.9 ms |
+
+Opening a file takes about as long as before: 151 ms for 6,500 lines. Without
+wrapping, 25,000 lines open in 340 ms instead of 296, and the caret moves in 4.3
+ms instead of 3.0.
 
 ## What was taken from a library, and what was not
 

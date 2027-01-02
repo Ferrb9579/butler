@@ -271,7 +271,10 @@ pub(super) fn finished(language: &str, text: &str) -> Option<(Pieces, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{painted_letters::letters, thread_details::ClipboardWriter};
+    use crate::{
+        painted_letters::{Letter, difference, letters},
+        thread_details::ClipboardWriter,
+    };
     use incular::runtime::Runtime;
 
     fn reply() -> String {
@@ -281,7 +284,7 @@ mod tests {
         )
     }
 
-    fn seen(view: Widget) -> Vec<(i32, i32, u16, [u8; 4])> {
+    fn seen(view: Widget) -> Vec<Letter> {
         let size = Size::new(500.0, 2_600.0);
         let page = Directionality::new(TextDirection::Ltr, SingleChildScrollView::new(view));
         let mut runtime = Runtime::new(page.into()).unwrap();
@@ -311,7 +314,8 @@ mod tests {
             let written = &source[..end];
             let live = seen(super::super::view(written, true, &page));
             let read = seen(super::super::view(written, false, &page));
-            assert!(live == read, "{written:?}");
+            let differs = difference(&read, &live);
+            assert!(differs.is_none(), "{differs:?} in {written:?}");
         }
     }
 

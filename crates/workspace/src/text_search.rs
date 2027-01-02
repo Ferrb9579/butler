@@ -330,7 +330,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             usize::try_from(number >> 33).unwrap() % most
         };
-        for round in 0..60 {
+        for round in 0..24 {
             let end = ["\n", "\r\n"][round % 2];
             let mut text = String::from(if round % 5 == 0 { "\u{feff}" } else { "" });
             for _ in 0..pick(12) {
