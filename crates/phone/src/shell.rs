@@ -266,8 +266,6 @@ impl Shell {
             return false;
         }
         match &event.key {
-            // These reach the field as edits.
-            KeyboardKey::Named(NamedKey::Enter | NamedKey::Backspace) => false,
             KeyboardKey::Named(key) => self.press_with(phone, *key, event.modifiers),
             KeyboardKey::Character(sign) => {
                 let (ctrl, alt) = (event.modifiers.ctrl(), event.modifiers.alt());

@@ -305,3 +305,11 @@ When a gap affects Butler, record the Incular revision, platform or renderer if 
 **Butler:** The phone's terminal offers the same choices on a sheet at the bottom.
 
 **Acceptance:** A menu of a button in the top right corner looks like Flutter's.
+
+### IG-033: A swipe during a stall becomes a long press
+
+**Status:** Seen twice with Incular `e59b46e` on a busy Android 14 emulator: a swipe of 200 and one of 300 ms over selectable text selected a word and opened the menu with Select all, and nothing scrolled. `pump_text_long_press` in `incular-runtime/src/frame.rs` measures with the time of the frame. If a frame takes half a second, the press counts as long before the moves that already wait are looked at. Flutter handles waiting pointer events before its timers.
+
+**Butler:** Nothing to change; a phone has to stall that long. The emulator checks swipe once more.
+
+**Acceptance:** Down, a frame 600 ms later and then a move that happened after 20 ms scroll, and select nothing.

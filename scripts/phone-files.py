@@ -63,7 +63,7 @@ def run(command):
         write(command)
         time.sleep(1)
         if any(node.says(re.escape(command.split()[0])) and node.says(re.escape(command[-12:])) for node in screen()):
-            shell("input keyevent KEYCODE_ENTER")
+            tap_at(*ENTER)
             time.sleep(1)
             return
         print(f"{command!r} does not show, once more", flush=True)
@@ -107,12 +107,13 @@ def files():
     tap("^Keep long lines in one row$")
     shot("file-without-wrapping")
     tap("^Wrap long lines$")
-    shell("input swipe 360 1200 360 500 200")
+    swipe(1200, 500, lambda nodes: not any(node.says("Jobs that wait for a worker") for node in nodes))
     shot("file-further-down")
     back()
     back()
     tap("^assets$")
     tap("^logo.png$")
+    time.sleep(3)
     both("picture")
     back()
     back()
@@ -216,6 +217,14 @@ def typing():
     thumbs("l")
     time.sleep(1)
     shot("cleared-with-control-l")
+    write("touch cable")
+    time.sleep(1)
+    shell("input keyevent KEYCODE_ENTER")
+    time.sleep(1)
+    made = [file.name for file in SHOP.iterdir() if "b" in file.name and file.stat().st_size == 0]
+    assert made, "Enter on a keyboard with a cable does nothing"
+    for name in made:
+        (SHOP / name).unlink()
     run("git log --oneline --graph")
     on_screen("Sell things")
     run("git diff --stat")
@@ -235,9 +244,7 @@ def paging():
     run("seq 500")
     on_screen("^500$")
     hide_keyboard()
-    shell("input swipe 360 500 360 1200 300")
-    time.sleep(2)
-    assert not any(node.says("^500$") for node in screen()), "it does not scroll back"
+    swipe(500, 1200, lambda nodes: not any(node.says("^500$") for node in nodes))
     shot("reading-back")
     tap_at(360, 700)
     until(keyboard_shows, "no keyboard after a tap")
@@ -246,16 +253,22 @@ def paging():
     hide_keyboard()
     on_screen("Jobs that wait")
     shot("full-screen-program")
-    shell("input swipe 360 1200 360 400 300")
-    time.sleep(2)
+    swipe(1200, 400, lambda nodes: not any(node.says("Jobs that wait for a worker") for node in nodes))
     shot("full-screen-program-scrolled")
-    assert not any(node.says("Jobs that wait for a worker") for node in screen()), "vi does not scroll"
     tap("^Escape$")
     tap_at(360, 700)
     until(keyboard_shows, "no keyboard after a tap")
-    write(":q!")
-    shell("input keyevent KEYCODE_ENTER")
     time.sleep(1)
+    for _ in range(4):
+        write(":q!")
+        time.sleep(1)
+        tap_at(*ENTER)
+        time.sleep(1)
+        if any(node.says("vi src/queue.rs") for node in screen()):
+            break
+        tap("^Escape$")
+    else:
+        raise AssertionError("vi stays")
     hide_keyboard()
     tap("^More$")
     see("^Select text$")

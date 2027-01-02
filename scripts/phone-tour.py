@@ -96,6 +96,8 @@ def tour():
     time.sleep(3)
     shot("reading-back-while-it-works", settle=0)
     tap_at(*send)
+    if not any(node.says("To the newest") for node in screen()):
+        swipe(600, 1100, lambda nodes: any(node.says("To the newest") for node in nodes))
     tap("To the newest")
     see("You stopped this")
     shot("stopped")

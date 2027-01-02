@@ -158,6 +158,21 @@ def tap_at(x, y):
     shell(f"input tap {x} {y}")
 
 
+def swipe(start, end, done, millis=300):
+    """Scrolls until `done`. While the emulator stalls, Incular can take the
+    start of a swipe for a long press, see IG-033 in INCULAR-GAPS.md."""
+    for _ in range(4):
+        shell(f"input swipe 360 {start} 360 {end} {millis}")
+        time.sleep(2)
+        if done(screen()):
+            return
+        print("the swipe did not scroll, once more", flush=True)
+        # Ends the selection.
+        tap_at(360, 180)
+        time.sleep(1)
+    raise AssertionError("it does not scroll")
+
+
 def tap(pattern, **options):
     node = see(pattern, **options)
     tap_at(*node.center)
