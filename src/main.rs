@@ -23,6 +23,7 @@ mod diff_panel;
 mod diff_panel_lookup;
 mod diff_panel_view;
 mod diff_test_paths;
+mod diffs_page;
 mod empty_workspace;
 mod explorer_tree;
 mod file_breadcrumb_menu;
@@ -155,6 +156,7 @@ type CloneTransport = fn(&str, &CloneWorkspace) -> std::io::Result<()>;
 enum SidePage {
     PullRequests,
     Issues,
+    Diffs,
     Usage,
 }
 
@@ -309,6 +311,22 @@ fn application_with_services(
         usage_page::UsagePage::new(places, shelf, chat.programs().clone(), preferences.clone());
     // The page that is open in place of a thread. Choosing a thread leaves it.
     let side_page = Signal::new(None::<(SidePage, Option<uuid::Uuid>)>);
+    let diffs_from_pull = Rc::new(Cell::new(false));
+    let github = {
+        use butler::diff_fetch::GitHub;
+        let tools = chat.programs().tools();
+        if cfg!(test) {
+            // Nothing answers there, which leaves the stand-in for gh.
+            GitHub::at("http://127.0.0.1:9/", tools)
+        } else {
+            GitHub::new(tools)
+        }
+    };
+    let diffs_page = diffs_page::DiffsPage::new(
+        std::sync::Arc::new(github),
+        preferences.clone(),
+        details_clipboard.clone(),
+    );
     let action_controls =
         action_controls::ActionControls::new(preferences.clone(), drawer_terminals.clone());
     let right_persistence = Rc::new(right_panel_layout::Persistence::new(profile.clone()));
@@ -463,7 +481,11 @@ fn application_with_services(
     shell_keys.set_review_find({
         let review = diff_panel.clone();
         let open_checkout = open_checkout.clone();
+        let (side_page, diffs) = (side_page.clone(), diffs_page.clone());
         move |code, shift| {
+            if let Some((page, _)) = side_page.get_untracked() {
+                return page == SidePage::Diffs && diffs.find_shortcut(code, shift);
+            }
             open_checkout.thread().is_some_and(|(thread, root)| {
                 review.active_in(&right_panel_layout::Scope { root, thread })
                     && review.find_shortcut(code, shift)
@@ -1958,11 +1980,12 @@ fn application_with_services(
                     .filter(|(_, from)| *from == here)
                     .map(|(page, _)| page);
                 let page_button = |label, glyph, page| {
-                    let side_page = side_page.clone();
+                    let (side_page, from) = (side_page.clone(), diffs_from_pull.clone());
                     empty_workspace::PageButton {
                         label,
                         glyph,
                         open: Rc::new(move || {
+                            from.set(false);
                             side_page.set(Some((page, here)));
                         }),
                     }
@@ -1973,14 +1996,22 @@ fn application_with_services(
                     pages: vec![
                         page_button("Pull requests", "git-pull-request", SidePage::PullRequests),
                         page_button("Issues", "circle-dot", SidePage::Issues),
+                        page_button("Diffs", "file-diff", SidePage::Diffs),
                         page_button("Usage", "chart-no-axes-column", SidePage::Usage),
                     ],
-                    leave: open_page.map(|_| {
+                    leave: open_page.map(|page| {
+                        // A diff opened from its pull request leads back there.
+                        let back = (page == SidePage::Diffs && diffs_from_pull.get())
+                            .then_some((SidePage::PullRequests, here));
+                        let label = match back {
+                            Some(_) => "Back to pull requests",
+                            None => "Back to threads",
+                        };
                         let side_page = side_page.clone();
                         let leave: Rc<dyn Fn()> = Rc::new(move || {
-                            side_page.set(None);
+                            side_page.set(back);
                         });
-                        leave
+                        (label, leave)
                     }),
                 };
                 let start_with: issues_page::StartThread = {
@@ -2005,12 +2036,22 @@ fn application_with_services(
                         }
                     })
                 };
+                let read_diff: pull_requests_page::ReadDiff = {
+                    let (side_page, diffs) = (side_page.clone(), diffs_page.clone());
+                    let from = diffs_from_pull.clone();
+                    Rc::new(move |link| {
+                        from.set(true);
+                        diffs.open(link);
+                        side_page.set(Some((SidePage::Diffs, here)));
+                    })
+                };
                 let page = open_page.map(|page| match page {
                     SidePage::PullRequests => pull_requests.view(
                         cx,
                         if show_sidebar { 16.0 } else { 52.0 },
                         &clipboard_for_rows,
                         &start_with,
+                        &read_diff,
                     ),
                     SidePage::Issues => {
                         let start = start_with.clone();
@@ -2021,6 +2062,7 @@ fn application_with_services(
                             &start,
                         )
                     }
+                    SidePage::Diffs => diffs_page.view(cx, if show_sidebar { 16.0 } else { 52.0 }),
                     SidePage::Usage => usage_page.view(cx, if show_sidebar { 16.0 } else { 52.0 }),
                 });
                 let run_command: Rc<dyn Fn(Command) -> bool> = {

@@ -3,6 +3,7 @@ pub mod archive_undo;
 pub mod attachments;
 pub mod awake;
 pub mod dev_servers;
+pub mod diff_fetch;
 pub mod diff_selection;
 pub mod editor_host;
 pub mod editor_launch;

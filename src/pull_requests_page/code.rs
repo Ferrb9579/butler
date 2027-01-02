@@ -8,7 +8,7 @@ use crate::{
     chat_markdown_view,
     diff_panel_view::{FileRows, Lane, Look},
     empty_workspace::{ink_color, muted_color},
-    review_file::{Inks, Parsed, ReviewFile, number},
+    review_file::{Between, Inks, Parsed, ReviewFile, number},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
@@ -266,7 +266,8 @@ impl PullRequests {
         }
         kept.entry(key)
             .or_insert_with(|| {
-                let file = ReviewFile::new(Parsed::read(raw.as_bytes().to_vec())?, false);
+                let file =
+                    ReviewFile::new(Parsed::read(raw.as_bytes().to_vec())?, Between::Nothing);
                 if file.rows(Style::Unified).len() <= LONGEST_FILE {
                     let inks = Inks::of(file.diff(), path.as_bytes());
                     file.inks.set(inks.map(Rc::new));

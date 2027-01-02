@@ -133,14 +133,19 @@ impl Inks {
 /// What a patch says of one file, read away from the window's thread.
 #[derive(Debug)]
 pub struct Parsed {
-    pub diff: FileDiff,
+    pub diff: Arc<FileDiff>,
     /// In character cells.
     pub widest: usize,
 }
 
 impl Parsed {
     pub fn new(diff: FileDiff) -> Self {
-        let widest = diff.widest().min(LONGEST + 32);
+        let widest = diff.widest();
+        Self::measured(Arc::new(diff), widest)
+    }
+
+    pub fn measured(diff: Arc<FileDiff>, widest: usize) -> Self {
+        let widest = widest.min(LONGEST + 32);
         Self { diff, widest }
     }
 
@@ -169,10 +174,19 @@ pub struct Around {
     pub inks: Option<Inks>,
 }
 
+/// What is known of the lines between hunks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Between {
+    Nothing,
+    /// Their number.
+    Count,
+    /// They can be read when someone asks.
+    Lines,
+}
+
 /// The rows as they were last asked for.
 struct Table {
     style: Style,
-    gaps: bool,
     rows: Rc<RowTable>,
 }
 
@@ -182,8 +196,7 @@ type Wrap = Option<usize>;
 pub struct ReviewFile {
     pub parsed: Arc<Parsed>,
     pub inks: Signal<Option<Rc<Inks>>>,
-    /// Whether the lines between hunks can be read.
-    pub can_reveal: bool,
+    between: Between,
     around: OnceCell<(Around, u32)>,
     reveals: RefCell<BTreeMap<usize, Reveal>>,
     table: RefCell<Option<Table>>,
@@ -193,11 +206,11 @@ pub struct ReviewFile {
 }
 
 impl ReviewFile {
-    pub fn new(parsed: Parsed, can_reveal: bool) -> Self {
+    pub fn new(parsed: Parsed, between: Between) -> Self {
         Self {
             parsed: Arc::new(parsed),
             inks: Signal::new(None),
-            can_reveal,
+            between,
             around: OnceCell::new(),
             reveals: RefCell::default(),
             table: RefCell::default(),
@@ -253,17 +266,16 @@ impl ReviewFile {
         let mut kept = self.table.borrow_mut();
         if let Some(table) = kept.as_ref()
             && table.style == style
-            && table.gaps == self.can_reveal
         {
             return table.rows.clone();
         }
         let reveals = self.reveals.borrow();
         let gaps = Gaps {
-            shown: self.can_reveal,
+            shown: self.between != Between::Nothing,
             known: self.is_surrounded(),
             reveals: &reveals,
             trailing: match self.around.get() {
-                _ if !self.can_reveal => Trailing::None,
+                _ if self.between != Between::Lines => Trailing::None,
                 Some((_, after)) => Trailing::Lines(*after),
                 None => Trailing::Unknown,
             },
@@ -271,7 +283,6 @@ impl ReviewFile {
         let rows = Rc::new(RowTable::new(self.diff(), style, &gaps));
         *kept = Some(Table {
             style,
-            gaps: self.can_reveal,
             rows: rows.clone(),
         });
         rows

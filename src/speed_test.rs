@@ -367,3 +367,53 @@ fn speed_edits() {
         }
     }
 }
+
+/// One text in place of GitHub's answer.
+struct Canned(Vec<u8>);
+
+impl butler::diff_fetch::Source for Canned {
+    fn open(
+        &self,
+        _: &butler_diffs::hub::Target,
+    ) -> Result<Box<dyn std::io::Read + Send>, butler::diff_fetch::FetchError> {
+        Ok(Box::new(std::io::Cursor::new(self.0.clone())))
+    }
+}
+
+#[test]
+#[ignore = "prints measurements"]
+fn speed_hub() {
+    for (files, hunks) in [(200, 4), (3_000, 25), (20_000, 4)] {
+        let text: Vec<u8> = (0..files)
+            .flat_map(|index| patch(&format!("src/area_{}/file_{index}.rs", index / 50), hunks))
+            .collect();
+        let size = text.len() as f64 / 1e6;
+        let before = resident_mb();
+        let page = crate::diffs_page::DiffsPage::new(
+            Arc::new(Canned(text)),
+            preferences::Preferences::new(None),
+            thread_details::ClipboardWriter::default(),
+        );
+        typography::register();
+        let shown = page.clone();
+        let app = Application::new(move |cx| {
+            Directionality::new(TextDirection::Ltr, shown.view(cx, 16.0)).into()
+        })
+        .expect("window");
+        let mut stage = Stage::new(app);
+        stage.settle(Duration::from_millis(50));
+        page.open("o/r#1");
+        let first = stage.until("report(", Duration::from_secs(25));
+        let wanted: &'static str = format!("{files} files").leak();
+        let all = stage.until(wanted, Duration::from_secs(25));
+        stage.settle(Duration::from_millis(1500));
+        let frames = stage.scroll(240.0, 120);
+        eprintln!(
+            "HUB {files} files, {} lines, {size:.1} MB: first lines {}, all {} later, scrolling {frames}, memory +{:.0} MB",
+            files * hunks * 8,
+            show(first),
+            show(all),
+            resident_mb() - before
+        );
+    }
+}

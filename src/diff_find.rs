@@ -87,16 +87,21 @@ impl Find {
     }
 
     pub fn activate(&self) -> bool {
-        if !self.contains_focus() {
-            return false;
+        let here = self.contains_focus();
+        if here {
+            self.open();
         }
+        here
+    }
+
+    /// Show the search, wherever the keyboard is.
+    pub fn open(&self) {
         if self.state.get().visible {
             self.field.request_focus();
         } else {
             self.pending_focus.set(true);
             self.state.update(|state| state.visible = true);
         }
-        true
     }
 
     pub fn reset(&self) {

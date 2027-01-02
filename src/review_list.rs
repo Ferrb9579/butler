@@ -221,19 +221,17 @@ impl ReviewList {
 
     /// Bring a file's name to the top.
     pub fn show_file(&self, path: &[u8]) {
-        self.go(Target::File(path.to_vec()));
-    }
-
-    /// Bring a line to the middle, once its file is read.
-    pub fn show_line(&self, path: &[u8], side: Side, number: u32) {
-        self.go(Target::Line(path.to_vec(), side, number));
-    }
-
-    fn go(&self, target: Target) {
-        self.0.target.replace(Some(target));
+        self.0.target.replace(Some(Target::File(path.to_vec())));
         self.0
             .revision
             .update(|revision| *revision = revision.wrapping_add(1));
+    }
+
+    /// Bring a line to the middle, once its file is read. This is for the
+    /// build that also makes the view, which then goes there.
+    pub fn aim_at_line(&self, path: &[u8], side: Side, number: u32) {
+        let target = Target::Line(path.to_vec(), side, number);
+        self.0.target.replace(Some(target));
     }
 
     fn landing(&self, laid: &Laid) -> Option<f64> {

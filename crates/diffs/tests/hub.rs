@@ -2,7 +2,7 @@
 //! and `diffsHubDataAccumulator.test.ts` in `apps/diffshub`.
 use butler_diffs::{
     FileChange,
-    hub::{BadLink, Collection, Rest, Splitter, Target},
+    hub::{Arrived, BadLink, Collection, Rest, Splitter, Target},
 };
 
 const SHA: &str = "83fea5e63ef8751ddbcfabe33154bc2e096c3d85";
@@ -131,12 +131,12 @@ fn collect(patch: &str) -> Collection {
     let mut all = Collection::default();
     let mut splitter = Splitter::default();
     for file in splitter.push(patch.as_bytes()) {
-        all.add(file);
+        all.take(Arrived::file(file));
     }
     match splitter.finish() {
         Rest::Nothing => {}
-        Rest::File(file) => all.add(file),
-        Rest::Whole(text) => all.add_whole(text),
+        Rest::File(file) => all.take(Arrived::file(file)),
+        Rest::Whole(text) => all.take(Arrived::whole(text)),
     }
     all
 }

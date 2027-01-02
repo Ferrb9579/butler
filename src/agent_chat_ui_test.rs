@@ -841,6 +841,7 @@ case "$*" in
 "pr view"*) cat "$here/view" ;;
 "api graphql"*reviewThreads*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"path":"src/a.rs","line":1,"diffSide":"RIGHT","comments":{"nodes":[{"databaseId":11,"author":{"login":"ann"},"body":"Why wait here?","createdAt":"2026-12-01T00:00:00Z"}]}}]}}}}}' ;;
 "api repos/o/r/labels"*) echo bug ;;
+"api repos/o/r/pulls/7 -H Accept: application/vnd.github.diff") printf 'diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@ fn run()\n-stop();\n+wait();\n' ;;
 "api repos/o/r/pulls/7/merge-async"*) echo "$@" >> "$here/acts"; echo '{"status":"enqueued"}' ;;
 "api repos/o/r/stacks"*) echo '[{"number":4,"base":"main","pull_requests":[{"number":6,"title":"Ground","head":{"ref":"ground"},"merged_at":"2026-12-01T00:00:00Z"},{"number":7,"title":"Stop the queue","head":{"ref":"b7","sha":"abc"},"state":"open"}]}]' ;;
 "api repos/o/r/assignees"*) echo ann ;;
@@ -897,6 +898,12 @@ esac
     window.wait_for("#6 Ground");
     window.act(|sim| sim.click("#7 Stop the queue").unwrap());
     window.wait("the stack is closed", |labels| !has(labels, "#6 Ground"));
+    window.act(|sim| sim.click("Read the whole diff").unwrap());
+    let labels = window.wait_for("1 file");
+    assert!(has(&labels, "o/r #7"));
+    window.wait_for("wait();");
+    window.act(|sim| sim.click("Back to pull requests").unwrap());
+    window.wait_for("Waits first.");
     window.act(|sim| sim.click("Code (1) · 1 open").unwrap());
     window.act(|sim| sim.click("Expand src/a.rs").unwrap());
     window.wait("the file's lines", |labels| {

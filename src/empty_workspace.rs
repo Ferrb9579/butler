@@ -163,7 +163,7 @@ pub(crate) struct Visits {
     /// Pages that open in place of a thread, beside Settings.
     pub pages: Vec<PageButton>,
     /// Set while such a page is open.
-    pub leave: Option<Rc<dyn Fn()>>,
+    pub leave: Option<(&'static str, Rc<dyn Fn()>)>,
 }
 
 #[derive(Clone)]
@@ -244,10 +244,10 @@ pub(crate) fn sidebar(
         )
     };
     let mut footer: Vec<Widget> = Vec::new();
-    if let Some(leave) = visits.leave {
+    if let Some((label, leave)) = visits.leave {
         footer.push(
             Button::with_child(
-                "Back to threads",
+                label,
                 icon_label("arrow-left", 16.0, "Back", 14.0, ink_color()),
             )
             .style(

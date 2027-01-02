@@ -63,6 +63,9 @@ struct Asked {
     consequence: String,
 }
 
+/// Opens the page that shows the diff behind a link.
+pub type ReadDiff = Rc<dyn Fn(&str)>;
+
 #[derive(Clone)]
 pub struct PullRequests(Rc<Inner>);
 
@@ -179,7 +182,7 @@ pub(crate) fn since(at: &str) -> Option<String> {
     Some(age(u64::try_from(at).ok()?, now_millis()))
 }
 
-fn counts(additions: u64, deletions: u64) -> Widget {
+pub(crate) fn counts(additions: u64, deletions: u64) -> Widget {
     let count = |text: String, color| {
         Widget::from(Text::new(text).style(typography::monospace().font_size(12.0).color(color)))
     };
@@ -344,6 +347,7 @@ struct Parts<'a> {
     stack: Option<&'a Rc<Stack>>,
     clipboard: &'a ClipboardWriter,
     start: &'a StartThread,
+    read: &'a ReadDiff,
 }
 
 impl PullRequests {
@@ -505,6 +509,7 @@ impl PullRequests {
         inset: f32,
         clipboard: &ClipboardWriter,
         start: &StartThread,
+        read_diff: &ReadDiff,
     ) -> Widget {
         self.carry_out(cx);
         let shown = self.0.shown.get();
@@ -614,6 +619,7 @@ impl PullRequests {
                 stack: stack.as_ref(),
                 clipboard,
                 start,
+                read: read_diff,
             },
         );
         beside(list, panel)
@@ -891,6 +897,10 @@ impl PullRequests {
         bar.push(Expanded::new(SizedBox::shrink()).into());
         if let Some(Ok(detail)) = read {
             let url = detail.summary.url.clone();
+            let (open, link) = (with.read.clone(), url.clone());
+            bar.push(ghost("Read the whole diff", "file-diff", move || {
+                open(&link);
+            }));
             bar.push(ghost("Open on GitHub", "external-link", move || {
                 if let Err(error) = open::that_detached(&url) {
                     eprintln!("Butler: could not open the browser: {error}");

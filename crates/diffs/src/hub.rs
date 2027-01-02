@@ -309,6 +309,8 @@ pub struct Entry {
     /// Its place in the tree, with the commit first if there are several.
     pub path: Vec<u8>,
     pub diff: Arc<FileDiff>,
+    /// Its longest line, in character cells.
+    pub widest: usize,
     /// A later entry is about the same file.
     pub replaced: bool,
     /// What to show in the tree, where a change looks like any other file.
@@ -325,33 +327,66 @@ pub struct Collection {
     pub problems: Vec<Problem>,
 }
 
-impl Collection {
-    /// Read one file's text, with what stands above it.
-    pub fn add(&mut self, text: Vec<u8>) {
+/// A part of a patch, read away from the window's thread.
+#[derive(Debug, Default)]
+pub struct Arrived {
+    commit: Option<String>,
+    files: Vec<(FileDiff, usize)>,
+    problems: Vec<Problem>,
+}
+
+impl Arrived {
+    /// One file's text, with what stands above it.
+    pub fn file(text: Vec<u8>) -> Self {
         let start = if text.starts_with(&BOUNDARY[1..]) {
             0
         } else {
             memmem::find(&text, BOUNDARY).map_or(0, |at| at + 1)
         };
-        if let Some(commit) = commit_of(&text[..start]) {
-            self.prefix = Some(commit);
-        }
+        let commit = commit_of(&text[..start]);
         let text: Arc<[u8]> = text.into();
-        let end = text.len();
-        let file = parse_file(&text, start..end, &mut self.problems);
-        self.push(file);
+        let (end, mut problems) = (text.len(), Vec::new());
+        let file = parse_file(&text, start..end, &mut problems);
+        Self {
+            commit,
+            files: vec![measured(file)],
+            problems,
+        }
     }
 
     /// A patch that came without Git's headers.
-    pub fn add_whole(&mut self, text: Vec<u8>) {
-        let mut parsed = crate::parse_patches(&text.into());
-        self.problems.append(&mut parsed.problems);
-        for file in parsed.commits.into_iter().flat_map(|commit| commit.files) {
-            self.push(file);
+    pub fn whole(text: Vec<u8>) -> Self {
+        let parsed = crate::parse_patches(&text.into());
+        let files = parsed.commits.into_iter().flat_map(|commit| commit.files);
+        Self {
+            commit: None,
+            files: files.map(measured).collect(),
+            problems: parsed.problems,
         }
     }
 
-    fn push(&mut self, diff: FileDiff) {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
+fn measured(file: FileDiff) -> (FileDiff, usize) {
+    let widest = file.widest();
+    (file, widest)
+}
+
+impl Collection {
+    pub fn take(&mut self, arrived: Arrived) {
+        if arrived.commit.is_some() {
+            self.prefix = arrived.commit;
+        }
+        self.problems.extend(arrived.problems);
+        for (file, widest) in arrived.files {
+            self.push(file, widest);
+        }
+    }
+
+    fn push(&mut self, diff: FileDiff, widest: usize) {
         self.stats.files += 1;
         self.stats.added += u64::from(diff.added);
         self.stats.removed += u64::from(diff.removed);
@@ -371,6 +406,7 @@ impl Collection {
         self.entries.push(Entry {
             path,
             diff: Arc::new(diff),
+            widest,
             replaced: false,
             change,
         });

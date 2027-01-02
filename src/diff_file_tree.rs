@@ -16,7 +16,7 @@ use incular::{
     widgets::{HitTestBehavior, KeepAlive, internal::ExplicitSemantics},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     path::Path,
     rc::Rc,
@@ -135,7 +135,7 @@ pub struct TreePanel {
     selected: Signal<Option<Vec<u8>>>,
     nodes: Rc<RefCell<BTreeMap<NodeId, FocusNode>>>,
     /// The row that Tab comes to. It stays mounted when it is scrolled away.
-    active: Signal<Option<NodeId>>,
+    active: Rc<Cell<Option<NodeId>>>,
     scroll: ScrollController,
 }
 
@@ -147,7 +147,7 @@ impl TreePanel {
             revision: Signal::new(0),
             selected: Signal::new(None),
             nodes: Rc::default(),
-            active: Signal::new(None),
+            active: Rc::default(),
             scroll: ScrollController::new(),
         }
     }
@@ -190,11 +190,13 @@ impl TreePanel {
             self.scroll.jump_to(top + ROW_HEIGHT - height);
         }
         self.active.set(Some(id));
+        self.changed();
         self.node(id).request_focus();
     }
 
     fn activate(&self, id: NodeId, select: &Select) {
         self.active.set(Some(id));
+        self.changed();
         self.node(id).request_focus();
         let mut model = self.model.borrow_mut();
         let path = model.tree.path(id);
@@ -228,11 +230,16 @@ impl TreePanel {
         KeyEventResult::Handled
     }
 
-    pub fn view(&self, entries: &Rc<[Entry]>, width: f32, on_select: Select) -> Widget {
+    /// The files that the next view shows.
+    pub fn take(&self, entries: &Rc<[Entry]>) {
         if self.model.borrow_mut().take(entries) {
             self.nodes.borrow_mut().clear();
             self.active.set(None);
         }
+    }
+
+    pub fn view(&self, entries: &Rc<[Entry]>, width: f32, on_select: Select) -> Widget {
+        self.take(entries);
         let panel = self.clone();
         // Opening a folder or moving between rows makes only this again.
         let body = Builder::new(move |_| panel.body(&on_select));
@@ -437,16 +444,16 @@ impl TreePanel {
             exited.set(false);
         });
         let (keys, enter) = (self.clone(), activate.clone());
-        let active = self.active.clone();
-        let has_focus = focused.clone();
+        let (panel, has_focus) = (self.clone(), focused.clone());
         let row = Focus::new(region)
             .node(node.clone())
             .skip_traversal(!takes_tab)
             .include_semantics(false)
             .on_focus_change(move |gained| {
                 has_focus.set(gained);
-                if gained && active.get() != Some(id) {
-                    active.set(Some(id));
+                if gained && panel.active.get() != Some(id) {
+                    panel.active.set(Some(id));
+                    panel.changed();
                 }
             })
             .on_key_event(move |_, event| {

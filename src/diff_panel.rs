@@ -9,7 +9,7 @@ use crate::diff_test_paths::is_test_or_mock;
 use crate::empty_workspace::{ink_color, muted_color, page_color, white_color};
 use crate::file_resize::{Bounds, Separator};
 use crate::preferences::Preferences;
-use crate::review_file::{Around, Inks, Parsed, ReviewFile, style};
+use crate::review_file::{Around, Between, Inks, Parsed, ReviewFile, style};
 use crate::review_list::{Body, ListFile, MakeGap, ReviewList, message};
 use crate::settings_icons::icon;
 use crate::ui::{Button, ButtonStyle, ButtonVariant};
@@ -99,11 +99,11 @@ struct PatchFile {
 }
 
 impl PatchFile {
-    fn can_reveal(&self) -> bool {
-        matches!(
-            self.change,
-            Some(ChangeType::Change | ChangeType::RenameChanged)
-        )
+    fn between(&self) -> Between {
+        match self.change {
+            Some(ChangeType::Change | ChangeType::RenameChanged) => Between::Lines,
+            _ => Between::Nothing,
+        }
     }
 
     fn lines(&self) -> u32 {
@@ -533,8 +533,8 @@ impl PatchQueueState {
                 slot.status = match (bytes, parsed) {
                     (Some(bytes), _) if bytes.is_empty() => PatchStatus::Empty,
                     (_, Some(parsed)) => {
-                        let can_reveal = slot.file.can_reveal();
-                        PatchStatus::Ready(Rc::new(ReviewFile::new(parsed, can_reveal)))
+                        let between = slot.file.between();
+                        PatchStatus::Ready(Rc::new(ReviewFile::new(parsed, between)))
                     }
                     _ => PatchStatus::Unreadable,
                 };
@@ -1022,63 +1022,6 @@ impl Pane {
                 flipped.retain(|path| !files.contains(path));
             }
         });
-    }
-
-    fn layout_controls(&self) -> Widget {
-        let selected = self.layout();
-        let choice = |next, name, glyph| {
-            let pane = self.clone();
-            let active = selected == next;
-            Widget::from(
-                Button::with_child(
-                    name,
-                    icon(
-                        glyph,
-                        14.0,
-                        if active { ink_color() } else { muted_color() },
-                    ),
-                )
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .fixed_size(Size::new(HEADER_SEGMENT, 24.0))
-                        .padding(EdgeInsets::ZERO)
-                        .border_radius(6.0)
-                        .background(if active {
-                            white_color()
-                        } else {
-                            Color::TRANSPARENT
-                        }),
-                )
-                .on_click(move || {
-                    pane.preferences
-                        .update(|settings| settings.diff_layout = next);
-                }),
-            )
-            .semantics(
-                ExplicitSemantics::new(SemanticRole::Button)
-                    .label(name)
-                    .state(SemanticState {
-                        toggled: Some(active),
-                        ..SemanticState::default()
-                    }),
-            )
-        };
-        Container::new()
-            .padding(EdgeInsets::all(2.0))
-            .decoration(
-                BoxDecoration::new()
-                    .color(crate::theme::rgba(212, 212, 216, 102))
-                    .border_radius(BorderRadius::circular(8.0)),
-            )
-            .child(
-                Row::new([
-                    choice(DiffLayout::Stacked, "Stacked diff view", "rows-3"),
-                    choice(DiffLayout::Split, "Split diff view", "columns-2"),
-                ])
-                .spacing(2.0),
-            )
-            .into()
     }
 
     fn select_working_scope(&self, thread: Uuid, scope: WorkingScope) {
@@ -2172,7 +2115,7 @@ impl Pane {
                     .into(),
             );
         }
-        controls.push(self.layout_controls());
+        controls.push(layout_controls(&self.preferences));
         let wrapped = self.wraps();
         let wrap = self.wrap.clone();
         let wrap_label = if wrapped {
@@ -2350,7 +2293,7 @@ impl Pane {
                     for hit in hits.iter() {
                         let active = Some(position) == current;
                         if active && self.find.moved_to(path, hit) {
-                            self.list.show_line(path, hit.side, hit.line);
+                            self.list.aim_at_line(path, hit.side, hit.line);
                         }
                         lines
                             .entry((hit.side, hit.line))
@@ -2542,6 +2485,63 @@ impl Pane {
     }
 }
 
+/// Chooses between one and two columns, everywhere at once.
+pub(crate) fn layout_controls(preferences: &Preferences) -> Widget {
+    let selected = preferences.get().diff_layout;
+    let choice = |next, name, glyph| {
+        let preferences = preferences.clone();
+        let active = selected == next;
+        Widget::from(
+            Button::with_child(
+                name,
+                icon(
+                    glyph,
+                    14.0,
+                    if active { ink_color() } else { muted_color() },
+                ),
+            )
+            .style(
+                ButtonStyle::new()
+                    .variant(ButtonVariant::Ghost)
+                    .fixed_size(Size::new(HEADER_SEGMENT, 24.0))
+                    .padding(EdgeInsets::ZERO)
+                    .border_radius(6.0)
+                    .background(if active {
+                        white_color()
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .on_click(move || {
+                preferences.update(|settings| settings.diff_layout = next);
+            }),
+        )
+        .semantics(
+            ExplicitSemantics::new(SemanticRole::Button)
+                .label(name)
+                .state(SemanticState {
+                    toggled: Some(active),
+                    ..SemanticState::default()
+                }),
+        )
+    };
+    Container::new()
+        .padding(EdgeInsets::all(2.0))
+        .decoration(
+            BoxDecoration::new()
+                .color(crate::theme::rgba(212, 212, 216, 102))
+                .border_radius(BorderRadius::circular(8.0)),
+        )
+        .child(
+            Row::new([
+                choice(DiffLayout::Stacked, "Stacked diff view", "rows-3"),
+                choice(DiffLayout::Split, "Split diff view", "columns-2"),
+            ])
+            .spacing(2.0),
+        )
+        .into()
+}
+
 fn context_separator(
     first: bool,
     last: bool,
@@ -2651,6 +2651,29 @@ fn context_separator(
                 .into(),
         );
     }
+    gap_bar(children)
+}
+
+/// What stands for unchanged lines that nobody can read from here.
+pub(crate) fn counted_separator(hidden: Option<u32>) -> Widget {
+    let caption = match hidden {
+        Some(1) => "1 unmodified line".to_owned(),
+        Some(lines) => format!("{lines} unmodified lines"),
+        None => "Unmodified lines".to_owned(),
+    };
+    let text = Text::new(caption)
+        .style(
+            crate::typography::interface()
+                .font_size(11.0)
+                .color(crate::theme::rgba(138, 138, 140, 255)),
+        )
+        .soft_wrap(false)
+        .max_lines(Some(1))
+        .overflow(TextOverflow::Ellipsis);
+    gap_bar(vec![SizedBox::new().width(4.0).into(), text.into()])
+}
+
+fn gap_bar(children: Vec<Widget>) -> Widget {
     Container::new()
         .height(24.0)
         .padding(EdgeInsets::symmetric(8.0, 0.0))
@@ -2824,7 +2847,7 @@ mod tests {
                 for name in ["Refresh", "Collapse files"] {
                     actions.push(test_toolbar_button(name));
                 }
-                actions.push(pane.layout_controls());
+                actions.push(layout_controls(&pane.preferences));
                 for name in ["Wrap", "Whitespace", "Hide test files", "File tree"] {
                     actions.push(test_toolbar_button(name));
                 }
@@ -2963,7 +2986,7 @@ mod tests {
     fn a_stale_context_ticket_cannot_reveal_a_newer_patch_for_the_same_path() {
         let review = Rc::new(ReviewFile::new(
             read("@@ -1 +1 @@\n-old\n+new\n").unwrap(),
-            true,
+            Between::Lines,
         ));
         let around = || {
             let parsed = read("@@ -1,2 +1,2 @@\n-old\n+new\n after\n")?;
@@ -3015,7 +3038,7 @@ mod tests {
         };
         state.files = (0..100).map(named).collect();
         for place in 0..100 {
-            let review = Rc::new(ReviewFile::new(read(&large).unwrap(), true));
+            let review = Rc::new(ReviewFile::new(read(&large).unwrap(), Between::Lines));
             let slot = PatchSlot {
                 file: named(place),
                 ticket: 1,

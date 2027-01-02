@@ -657,6 +657,7 @@ impl FileRows {
     }
 
     /// Every row, for a file that is shown whole.
+    #[cfg(test)]
     pub fn all(&self) -> Widget {
         let pages = self.pages();
         Column::new(
@@ -1062,7 +1063,10 @@ fn mix(base: Color, weight: f32, overlay: Color) -> Color {
 pub fn whole_patch(patch: &[u8], look: Look, width: f32, find: FileFind) -> Widget {
     let parsed = crate::review_file::Parsed::read(patch.to_vec()).expect("a patch");
     FileRows::new(
-        Rc::new(ReviewFile::new(parsed, false)),
+        Rc::new(ReviewFile::new(
+            parsed,
+            crate::review_file::Between::Nothing,
+        )),
         look,
         width,
         [Lane::default(), Lane::default()],
@@ -1075,7 +1079,7 @@ pub fn whole_patch(patch: &[u8], look: Look, width: f32, find: FileFind) -> Widg
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review_file::Parsed;
+    use crate::review_file::{Between, Parsed};
 
     // Other systems have code fonts of another width.
     #[cfg(target_os = "linux")]
@@ -1114,7 +1118,7 @@ mod tests {
     #[test]
     fn changed_words_are_found_for_both_sides_of_a_pair() {
         let patch = b"diff --git a/x b/x\n@@ -1 +1 @@\n-old word\n+new word\n";
-        let file = ReviewFile::new(Parsed::read(patch.to_vec()).unwrap(), false);
+        let file = ReviewFile::new(Parsed::read(patch.to_vec()).unwrap(), Between::Nothing);
         for side in [Side::Old, Side::New] {
             let marks = file.words(side, 0).unwrap();
             assert_eq!((&marks.old[..], &marks.new[..]), (&[0..3][..], &[0..3][..]));
