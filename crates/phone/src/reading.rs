@@ -331,7 +331,7 @@ mod tests {
             let name = path.file_name().unwrap().to_string_lossy();
             let lines: Vec<_> = text.lines().collect();
             let mut patch = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n");
-            for (at, part) in lines.chunks_exact(20).enumerate() {
+            for (at, part) in lines.as_chunks::<20>().0.iter().enumerate() {
                 let first = at * 20 + 1;
                 patch += &format!("@@ -{first},3 +{first},3 @@\n {}\n", part[0]);
                 patch += &format!("-{}\n+{} \n {}\n", part[1], part[1], part[2]);
