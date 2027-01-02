@@ -34,13 +34,13 @@ already. The graphics card's work comes on top of what is drawn.
 
 | The editor, lines wrapped | One letter, before | After | One line down, before | After |
 |---|---|---|---|---|
-| 500 lines of code | 13 ms | 1.9 ms | 13 ms | 0.8 ms |
-| 2,500 lines of code | 76 ms | 2.5 ms | 76 ms | 1.1 ms |
-| 6,500 lines of code | 207 ms | 4.1 ms | 215 ms | 2.0 ms |
-| 25,000 lines without colors | 283 ms | 12 ms | 224 ms | 5.9 ms |
+| 500 lines of code | 13 ms | 2.8 ms | 13 ms | 2.3 ms |
+| 2,500 lines of code | 76 ms | 3.1 ms | 76 ms | 2.2 ms |
+| 6,500 lines of code | 207 ms | 5.1 ms | 215 ms | 3.5 ms |
+| 25,000 lines without colors | 283 ms | 9.7 ms | 224 ms | 5.0 ms |
 
-Opening a file takes about as long as before: 151 ms for 6,500 lines. Without
-wrapping, 25,000 lines open in 340 ms instead of 296, and the caret moves in 4.3
+Opening a file takes about as long as before: 117 ms for 6,500 lines, then 147. Without
+wrapping, 25,000 lines open in 328 ms instead of 296, and the caret moves in 5.8
 ms instead of 3.0.
 
 ## What was taken from a library, and what was not

@@ -5,9 +5,12 @@
 //! that. In a long one the field's own letters are clear, and the lines in
 //! view are drawn over them from here.
 
-use super::{CARET_INSET, EDITOR_BLOCK_PADDING, measures::GutterGeometry, monospace};
+use super::{EDITOR_BLOCK_PADDING, measures::GutterGeometry, monospace};
 use crate::code_colors::{self, Language, Living, Piece};
-use incular::{prelude::*, widgets::IgnorePointer};
+use incular::{
+    prelude::*,
+    widgets::{ExcludeFocus, IgnorePointer},
+};
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 /// Up to this many bytes a letter is quick either way.
@@ -61,7 +64,6 @@ impl Colors {
         geometry: Rc<GutterGeometry>,
         scroll: ScrollController,
         height: f32,
-        wrap: bool,
     ) -> Widget {
         let (text, lines) = (self.text.clone(), self.lines.clone());
         let drawn = RefCell::new(HashMap::<usize, Widget>::new());
@@ -81,22 +83,27 @@ impl Colors {
                         .get(last)
                         .map_or(text.len(), |next| next - 1);
                     let words = &text[geometry.starts[first]..end];
-                    RichText::new(
-                        painted(words, &lines[first..last])
-                            .style(monospace(crate::typography::code_size()).color(super::ink())),
-                    )
-                    .soft_wrap(wrap)
-                    .into()
+                    // A field too, because with some fonts a field's letters
+                    // stand a pixel lower than those of plain text.
+                    EditableText::new(TextEditingController::with_text(words))
+                        .literal_text_spans(painted(words, &lines[first..last]))
+                        .read_only(true)
+                        .show_cursor(false)
+                        .input_type(TextInputTypeHint::Multiline)
+                        .min_lines(Some(1))
+                        .max_lines(None)
+                        .style(monospace(crate::typography::code_size()).color(super::ink()))
+                        .into()
                 });
                 Positioned::new(row.clone())
                     .left(0.0)
-                    .right(if wrap { CARET_INSET } else { 0.0 })
+                    .right(0.0)
                     .top(geometry.ranges[first].0)
                     .into()
             });
             Stack::new(layers.collect::<Vec<Widget>>()).into()
         });
-        IgnorePointer::new(Widget::from(rows).exclude_semantics()).into()
+        IgnorePointer::new(ExcludeFocus::new(Widget::from(rows).exclude_semantics())).into()
     }
 }
 
@@ -150,7 +157,14 @@ mod tests {
         );
         fs::write(root.join("a.rs"), &text).unwrap();
         let size = Size::new(420.0, 300.0);
-        for wrap in [true, false] {
+        let fonts = ["", "Courier 10 Pitch"];
+        for (font, wrap) in fonts
+            .into_iter()
+            .flat_map(|font| [(font, true), (font, false)])
+        {
+            let mut settings = butler::settings::Settings::default();
+            settings.code_font = font.into();
+            crate::typography::choose(&settings);
             let seen = [usize::MAX, 0].map(|at_once| {
                 let snapshot =
                     butler::project_file_edit::open_edit(&root, Path::new("a.rs")).unwrap();
@@ -197,7 +211,7 @@ mod tests {
                 let differs = difference(wanted, found);
                 assert!(
                     differs.is_none(),
-                    "step {step}, wrapped: {wrap}: {differs:?}"
+                    "{font} step {step}, wrapped: {wrap}: {differs:?}"
                 );
             }
         }

@@ -14,8 +14,12 @@ pub struct Letter {
     kind: (u16, [u8; 4]),
 }
 
-/// The letter of `wanted` or `found` that the other does not have.
-pub fn difference(wanted: &[Letter], found: &[Letter]) -> Option<(&'static str, Letter)> {
+/// The letter of `wanted` or `found` that the other does not have, and the
+/// nearest one that it has.
+pub fn difference(
+    wanted: &[Letter],
+    found: &[Letter],
+) -> Option<(&'static str, Letter, Option<Letter>)> {
     let missing = |from: &[Letter], other: &[Letter]| {
         let mut places = HashMap::<_, Vec<Offset>>::new();
         for letter in other {
@@ -24,13 +28,16 @@ pub fn difference(wanted: &[Letter], found: &[Letter]) -> Option<(&'static str, 
         let same = |letter: &Letter, at: &Offset| {
             (letter.at.x - at.x).abs() < 0.1 && (letter.at.y - at.y).abs() < 0.1
         };
-        from.iter().copied().find(|letter| {
+        let lost = from.iter().copied().find(|letter| {
             let places = places.get(&letter.kind);
             places.is_none_or(|places| !places.iter().any(|at| same(letter, at)))
-        })
+        })?;
+        let far = |one: &&Letter| (one.at.x - lost.at.x).hypot(one.at.y - lost.at.y);
+        let near = other.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        Some((lost, near.copied()))
     };
-    let lost = missing(wanted, found).map(|letter| ("missing", letter));
-    lost.or_else(|| missing(found, wanted).map(|letter| ("not expected", letter)))
+    let lost = missing(wanted, found).map(|(letter, near)| ("missing", letter, near));
+    lost.or_else(|| missing(found, wanted).map(|(letter, near)| ("not expected", letter, near)))
 }
 
 /// Where every letter that can be seen is, and in which color.

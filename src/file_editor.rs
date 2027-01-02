@@ -412,12 +412,7 @@ impl Editor {
                     field = field.literal_text_spans(colors.whole());
                 } else if self.field.preedit().is_none() {
                     // An input method's letters are only in the field.
-                    drawn = Some(colors.in_view(
-                        geometry.clone(),
-                        scroll.clone(),
-                        viewport.height,
-                        wrap,
-                    ));
+                    drawn = Some(colors.in_view(geometry.clone(), scroll.clone(), viewport.height));
                 }
             }
         }
