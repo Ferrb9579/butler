@@ -365,20 +365,23 @@ impl Editor {
         let numbers: Widget = if let Some((top, _)) = reveal_range.filter(|_| from_markdown_link) {
             let (before, number, after) =
                 split_gutter_label(&geometry.numbers, (top / 20.0) as usize);
-            RichText::new(
-                TextSpan::empty().style(normal_numbers).children([
+            Text::rich(
+                TextSpan::empty().children([
                     TextSpan::new(before),
                     TextSpan::new(number)
                         .style(TextStyle::new().color(crate::theme::rgba(32, 100, 158, 255))),
                     TextSpan::new(after),
                 ]),
             )
+            .style(normal_numbers)
             .align(TextAlign::End)
+            .strut_style(rows_of_code())
             .soft_wrap(false)
             .into()
         } else {
             Text::new(&geometry.numbers)
                 .align(TextAlign::End)
+                .strut_style(rows_of_code())
                 .soft_wrap(false)
                 .style(normal_numbers)
                 .into()
@@ -421,7 +424,9 @@ impl Editor {
         } else {
             ink()
         };
-        let field = field.style(monospace(crate::typography::code_size()).color(ink));
+        let field = field
+            .style(monospace(crate::typography::code_size()).color(ink))
+            .strut_style(rows_of_code());
         let field = Widget::from(field).accessibility_label(format!("Edit file: {relative}"));
         // The active-line tint belongs to the editor focus, not to an open
         // tab or a search result. This wrapper observes retained focus.
@@ -680,6 +685,19 @@ fn centered_reveal_scroll(
 
 fn ink() -> Color {
     crate::theme::rgba(10, 10, 10, 255)
+}
+
+/// Makes every row of code as high as the editor counts on. Without it, rows
+/// of Consolas on Windows are two pixels higher.
+fn rows_of_code() -> StrutStyle {
+    let size = crate::typography::code_size();
+    StrutStyle::new()
+        .font_family(crate::typography::code_family())
+        .font_size(size)
+        .height(20.0 / size)
+        .leading(0.0)
+        .leading_distribution(TextLeadingDistribution::Even)
+        .force_strut_height(true)
 }
 
 fn monospace(size: f32) -> TextStyle {

@@ -1,8 +1,14 @@
 name: macOS and Windows
 
+# Butler is made on Linux. This builds it elsewhere and runs its tests there.
 on:
   push:
-    paths: [.github/workflows/platforms.yml]
+    paths:
+      - .github/workflows/platforms.yml
+      - Cargo.lock
+      - Cargo.toml
+      - 'crates/**'
+      - 'src/**'
   workflow_dispatch:
 
 permissions:
@@ -14,11 +20,28 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Look at the rows
+      - name: Build
         shell: bash
         run: |
-          cargo test --locked -p butler --bin butler -- file_editor --nocapture --test-threads=1 2>&1 | tail -n 300
+          set -o pipefail
+          cargo build --locked --bins 2>&1 | tail -n 400
+      - name: Test the parts without a window
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p butler -p butler-agent -p butler-protocol -p butler-workspace --lib --no-fail-fast 2>&1 | tail -n 400
+          cargo test --locked -p butler-diffs -p butler-trees --no-fail-fast 2>&1 | tail -n 400
+      - name: Test the window
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --bins 2>&1 | tail -n 400

@@ -93,6 +93,7 @@ impl Colors {
                         .min_lines(Some(1))
                         .max_lines(None)
                         .style(monospace(crate::typography::code_size()).color(super::ink()))
+                        .strut_style(super::rows_of_code())
                         .into()
                 });
                 Positioned::new(row.clone())
@@ -218,45 +219,50 @@ mod tests {
     }
 
     #[test]
-    fn rows_of_every_font_and_size_are_as_high_as_their_numbers() {
+    fn every_row_is_as_high_as_its_number() {
         crate::typography::register();
-        let size = Size::new(420.0, 20_000.0);
-        let line = "    let value = call(\"some words\", 42); // and a note that is quite long\n";
-        let text = format!("/* a\n b */\n\n{}", line.repeat(200));
-        for font in ["", "Consolas", "Courier New", "Cascadia Mono", "Lucida Console"] {
+        let size = Size::new(420.0, 4_000.0);
+        let text = format!(
+            "first\n{}",
+            "    a longer row, \"é\" and 日本語 in it, that wraps\n".repeat(60)
+        );
+        for font in ["", "Courier 10 Pitch", "Courier New"] {
             for points in 10..=18 {
                 let mut settings = butler::settings::Settings::default();
                 settings.code_font = font.into();
                 settings.code_font_size = points;
                 crate::typography::choose(&settings);
-                let style = || {
-                    super::monospace(crate::typography::code_size()).color(crate::file_editor::ink())
-                };
-                let lines = super::Living::new(Language::named("rust").unwrap()).read(&text);
+                let style = super::monospace(f32::from(points)).color(crate::file_editor::ink());
                 let field = || {
                     EditableText::new(TextEditingController::with_text(&text))
                         .input_type(TextInputTypeHint::Multiline)
                         .max_lines(None)
-                        .style(style())
+                        .paragraph_layout(true)
+                        .style(style.clone())
                 };
-                let fields = [
-                    ("plain", field()),
-                    ("paragraphs", field().paragraph_layout(true)),
-                    ("spans", field().literal_text_spans(super::painted(&text, &lines))),
-                ];
-                for (name, field) in fields {
+                let drawn = |field: EditableText| {
                     let view = SingleChildScrollView::new(field);
                     let page = Directionality::new(TextDirection::Ltr, view);
                     let mut runtime = incular::runtime::Runtime::new(page.into()).unwrap();
                     let (display, _) = runtime.run_frame(Constraints::tight(size)).unwrap();
-                    let mut rows: Vec<f32> = letters(&display, size).iter().map(|l| l.at().y).collect();
-                    rows.sort_by(f32::total_cmp);
-                    rows.dedup();
-                    let mut steps: Vec<f32> = rows.windows(2).map(|two| two[1] - two[0]).collect();
-                    steps.sort_by(f32::total_cmp);
-                    steps.dedup();
-                    let odd: Vec<_> = rows.windows(2).enumerate().filter(|(_, two)| two[1] - two[0] != 20.0).map(|(at, two)| (at, two[0], two[1])).take(8).collect();
-                    eprintln!("ROWS {font} {points} {name}: {} rows from {:?}, {steps:?}, {odd:?}", rows.len(), rows.first());
+                    letters(&display, size)
+                };
+                let plain = drawn(field());
+                let letters = drawn(field().strut_style(crate::file_editor::rows_of_code()));
+                if cfg!(target_os = "linux") && font.is_empty() {
+                    // Where rows were right already, nothing moves.
+                    assert!(difference(&plain, &letters).is_none(), "{points}");
+                }
+                let first = letters
+                    .iter()
+                    .map(|letter| letter.at().y)
+                    .fold(f32::MAX, f32::min);
+                for letter in &letters {
+                    let rows = (letter.at().y - first) / 20.0;
+                    assert!(
+                        (rows - rows.round()).abs() < 0.01,
+                        "{font} {points}: {letter:?}, {first}"
+                    );
                 }
             }
         }

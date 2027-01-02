@@ -66,6 +66,12 @@ ms instead of 3.0.
   they change, and only the lines in view are colored (IG-035 in
   [INCULAR-GAPS.md](../INCULAR-GAPS.md)).
 
+## Rows on Windows
+
+Rows of Consolas, the code font on Windows, were 22 pixels high where the
+editor counted on 20, so in a long file the marked line and the end of the page
+were far from where they belong. Every row now has its 20 pixels, in any font.
+
 ## Limits
 
 A search reads up to 512 MB, and up to 64 MB of one file; before, it stopped
