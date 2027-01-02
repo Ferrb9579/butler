@@ -2,10 +2,17 @@
 //! change reads again only the part of the tree that it is in.
 
 use crate::{Ink, LONGEST_LINE, PAINTS, Piece, Pieces};
-use std::{ops::Range, sync::LazyLock};
+use std::{
+    cell::Cell,
+    ops::{ControlFlow, Range},
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 use streaming_iterator::StreamingIterator;
 use syntect::parsing::Scope;
-use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, Tree};
+use tree_sitter::{
+    InputEdit, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions, Tree,
+};
 
 /// A language whose grammar is kept up well.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,6 +220,35 @@ fn point(starts: &[usize], at: usize) -> Point {
     Point::new(row, at - starts[row])
 }
 
+/// How long a reading may take. Code takes about a tenth of this. Text that is
+/// no code at all, like a thousand open brackets, could take minutes.
+struct Patience {
+    until: Instant,
+    over: Cell<bool>,
+}
+
+impl Patience {
+    /// The tests share a busy computer, and compare what a grammar found.
+    const LEAST: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 250 });
+
+    fn with(text: &str) -> Self {
+        let bytes = u32::try_from(text.len()).unwrap_or(u32::MAX);
+        let time = Self::LEAST + Duration::from_micros(2) * bytes;
+        Self {
+            until: Instant::now() + time,
+            over: Cell::new(false),
+        }
+    }
+
+    fn check(&self) -> ControlFlow<()> {
+        if self.over.get() || Instant::now() > self.until {
+            self.over.set(true);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 pub struct Reading {
     grammar: &'static Grammar,
     parser: Parser,
@@ -240,8 +276,11 @@ impl Reading {
     }
 
     /// Brings `pieces`, one for each line that was read, up to `text`, and
-    /// says how many lines at its beginning are as they were.
-    pub fn read(&mut self, text: &str, pieces: &mut Vec<Pieces>) -> usize {
+    /// says how many lines at its beginning are as they were. Gives up with
+    /// `None` on a text that it cannot read in good time; `pieces` are then
+    /// of no use, and neither is this reading.
+    pub fn read(&mut self, text: &str, pieces: &mut Vec<Pieces>) -> Option<usize> {
+        let patience = Patience::with(text);
         let starts = starts(text);
         let old = self.known.take();
         let old = old.map(|mut old| {
@@ -257,10 +296,11 @@ impl Reading {
             old.tree.edit(&edit);
             (old, edit)
         });
-        let tree = self
-            .parser
-            .parse(text, old.as_ref().map(|(old, _)| &old.tree))
-            .expect("a parser with a language and no limit gives a tree");
+        let tree = self.parser.parse_with_options(
+            &mut |at, _| text.as_bytes().get(at..).unwrap_or_default(),
+            old.as_ref().map(|(old, _)| &old.tree),
+            Some(ParseOptions::new().progress_callback(&mut |_| patience.check())),
+        )?;
         let mut changed = Vec::new();
         let mut kept = 0;
         match &old {
@@ -285,14 +325,14 @@ impl Reading {
             }
         }
         for lines in joined(changed) {
-            kept = kept.min(self.paint(text, &starts, &tree, lines, pieces));
+            kept = kept.min(self.paint(text, &starts, &tree, lines, &patience, pieces)?);
         }
         self.known = Some(Known {
             text: text.to_owned(),
             starts,
             tree,
         });
-        kept
+        Some(kept)
     }
 
     /// Gives the first line whose colors are others now.
@@ -302,15 +342,22 @@ impl Reading {
         starts: &[usize],
         tree: &Tree,
         lines: Range<usize>,
+        patience: &Patience,
         pieces: &mut [Pieces],
-    ) -> usize {
+    ) -> Option<usize> {
         let lines = lines.start..lines.end.min(starts.len());
         let end = starts.get(lines.end).copied().unwrap_or(text.len());
         let bytes = starts[lines.start]..end;
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(bytes.clone());
         let mut spans = Vec::new();
-        let mut found = cursor.captures(&self.grammar.query, tree.root_node(), text.as_bytes());
+        let mut check = |_: &_| patience.check();
+        let mut found = cursor.captures_with_options(
+            &self.grammar.query,
+            tree.root_node(),
+            text.as_bytes(),
+            QueryCursorOptions::new().progress_callback(&mut check),
+        );
         while let Some((found, index)) = found.next() {
             let capture = found.captures()[*index];
             spans.push(Span {
@@ -318,6 +365,9 @@ impl Reading {
                 pattern: found.pattern_index,
                 ink: self.grammar.inks[capture.index as usize],
             });
+        }
+        if patience.over.get() {
+            return None;
         }
         // Outer before inner, and for the same words the later pattern last.
         spans.sort_by_key(|span| (span.bytes.start, usize::MAX - span.bytes.end, span.pattern));
@@ -350,7 +400,7 @@ impl Reading {
         while let Some((end, ink)) = within.pop() {
             painter.fill(end, ink);
         }
-        painter.finish()
+        Some(painter.finish())
     }
 }
 
@@ -486,7 +536,7 @@ mod tests {
         assert_eq!(endings.len(), Kind::ALL.len());
         let read = |ending| {
             let path = format!("{}/samples/sample.{ending}", env!("CARGO_MANIFEST_DIR"));
-            let Some(crate::Language(crate::Grammar::Tree(kind))) =
+            let Some(crate::Language(crate::Grammar::Tree(kind, _))) =
                 crate::Language::of_file(Path::new(&path))
             else {
                 panic!("{ending} is not read as a tree");
@@ -499,7 +549,7 @@ mod tests {
 
     fn fresh(kind: Kind, text: &str) -> Vec<Pieces> {
         let mut pieces = Vec::new();
-        Reading::new(kind).read(text, &mut pieces);
+        Reading::new(kind).read(text, &mut pieces).unwrap();
         pieces
     }
 
@@ -583,7 +633,7 @@ mod tests {
         for (kind, mut text) in samples() {
             let mut living = Reading::new(kind);
             let mut pieces = Vec::new();
-            living.read(&text, &mut pieces);
+            living.read(&text, &mut pieces).unwrap();
             for _ in 0..40 {
                 let at = text.floor_char_boundary(random(text.len() + 1));
                 if random(3) == 0 {
@@ -593,7 +643,7 @@ mod tests {
                     text.insert_str(at, WORDS[random(WORDS.len())]);
                 }
                 let before = pieces.clone();
-                let kept = living.read(&text, &mut pieces);
+                let kept = living.read(&text, &mut pieces).unwrap();
                 assert_eq!(pieces, fresh(kind, &text), "{kind:?}: {text}");
                 assert_eq!(before[..kept], pieces[..kept]);
             }

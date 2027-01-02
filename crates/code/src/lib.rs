@@ -161,7 +161,8 @@ pub struct Language(Grammar);
 
 #[derive(Clone, Copy)]
 enum Grammar {
-    Tree(trees::Kind),
+    /// The other grammar is for text that the first cannot read in good time.
+    Tree(trees::Kind, &'static SyntaxReference),
     Lines(&'static SyntaxReference),
 }
 
@@ -195,16 +196,26 @@ impl Language {
     }
 
     fn by(syntax: &'static SyntaxReference) -> Self {
-        Self(trees::Kind::of(&syntax.name).map_or(Grammar::Lines(syntax), Grammar::Tree))
+        Self(match trees::Kind::of(&syntax.name) {
+            Some(kind) => Grammar::Tree(kind, syntax),
+            None => Grammar::Lines(syntax),
+        })
     }
 
     /// The colors of each line.
     pub fn read(self, text: &str) -> Vec<Pieces> {
         let mut pieces = Vec::new();
-        match self.0 {
-            Grammar::Tree(kind) => trees::Reading::new(kind).read(text, &mut pieces),
-            Grammar::Lines(syntax) => lines::Lines::new(syntax).read(text, &mut pieces),
+        let syntax = match self.0 {
+            Grammar::Tree(kind, syntax) => {
+                if trees::Reading::new(kind).read(text, &mut pieces).is_some() {
+                    return pieces;
+                }
+                pieces.clear();
+                syntax
+            }
+            Grammar::Lines(syntax) => syntax,
         };
+        lines::Lines::new(syntax).read(text, &mut pieces);
         pieces
     }
 
@@ -256,7 +267,7 @@ pub fn cut<'text>(
 }
 
 enum Reading {
-    Tree(trees::Reading),
+    Tree(trees::Reading, &'static SyntaxReference),
     Lines(lines::Apart),
 }
 
@@ -272,7 +283,7 @@ impl Living {
     pub fn new(language: Language) -> Self {
         Self {
             reading: match language.0 {
-                Grammar::Tree(kind) => Reading::Tree(trees::Reading::new(kind)),
+                Grammar::Tree(kind, syntax) => Reading::Tree(trees::Reading::new(kind), syntax),
                 Grammar::Lines(syntax) => Reading::Lines(lines::Apart::new(syntax)),
             },
             pieces: Vec::new(),
@@ -282,10 +293,17 @@ impl Living {
 
     /// The colors of each line of `text`.
     pub fn read(&mut self, text: &str) -> &[Pieces] {
-        self.kept = match &mut self.reading {
-            Reading::Tree(reading) => reading.read(text, &mut self.pieces),
-            Reading::Lines(reading) => reading.read(text, &mut self.pieces),
-        };
+        if let Reading::Tree(reading, syntax) = &mut self.reading {
+            if let Some(kept) = reading.read(text, &mut self.pieces) {
+                self.kept = kept;
+                return &self.pieces;
+            }
+            // From here on line by line. All of it can have other colors.
+            self.reading = Reading::Lines(lines::Apart::new(syntax));
+        }
+        if let Reading::Lines(reading) = &mut self.reading {
+            self.kept = reading.read(text, &mut self.pieces);
+        }
         &self.pieces
     }
 
@@ -407,6 +425,25 @@ mod tests {
         ] {
             let fresh = language.read(text);
             assert_eq!(living.read(text), fresh, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_that_is_no_code_is_still_read_in_good_time() {
+        let bad = format!("// note\n{}", "{".repeat(200_000));
+        for name in ["rust", "tsx"] {
+            let language = Language::named(name).unwrap();
+            let start = std::time::Instant::now();
+            let fresh = language.read(&bad);
+            let mut living = Living::new(language);
+            living.read("// note\nlet a = 1;");
+            assert_eq!(living.read(&bad), fresh, "{name}");
+            assert_eq!(living.kept(), 0, "{name}");
+            assert!(start.elapsed().as_secs() < 60, "{name}");
+            assert_eq!(fresh.len(), 2);
+            assert!(!fresh[0].is_empty(), "{name}");
+            living.read("// note\nreturn 1;");
+            assert!(!living.pieces()[1].is_empty(), "{name}");
         }
     }
 
