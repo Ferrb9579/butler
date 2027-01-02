@@ -871,6 +871,7 @@ dependencies = [
 name = "butler-code"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "serde",
  "serde_json",
  "streaming-iterator",

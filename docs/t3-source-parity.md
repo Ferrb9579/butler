@@ -481,5 +481,6 @@ that message. Older records and cross-project indexing are still unported.
 | `src/theme_search.rs`, `src/preferences/theme_panel.rs` | `openVsxThemes.ts`, `ThemeSearchSection.tsx`, `ThemeEditorPanel.tsx` |
 | `src/dev_servers.rs` | `ThreadServersPanel.tsx`; it reads `/proc`, so it finds nothing outside Linux |
 
-T3 Code reads code with other grammars than Butler (bat's, through `two-face`), so
-the colors are the same but a word can now and then get another role.
+T3 Code reads code with other grammars than Butler (Tree-sitter's for 13 languages
+and bat's, through `two-face`, for the others), so the colors are the same but a
+word can now and then get another role.

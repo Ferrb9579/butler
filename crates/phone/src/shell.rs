@@ -593,4 +593,22 @@ mod tests {
         held.update(|held| *held = held.tapped());
         assert!(!let_go(&held));
     }
+
+    #[test]
+    #[ignore = "prints measurements"]
+    fn speed_terminal() {
+        let line = "\x1b[1m\x1b[32m   Compiling\x1b[0m part v1.0 (\x1b[36m/work/part\x1b[0m)\r\n";
+        let text = line.repeat(5_000_000 / line.len());
+        let mut times = [(); 5].map(|()| {
+            let (shell, feed) = shell(40, 50);
+            for piece in text.as_bytes().chunks(4096) {
+                feed.output(piece.to_vec());
+            }
+            let began = Instant::now();
+            while shell.take() {}
+            began.elapsed()
+        });
+        times.sort_unstable();
+        eprintln!("PHONE terminal, 5 MB: {:.1?}", times[2]);
+    }
 }

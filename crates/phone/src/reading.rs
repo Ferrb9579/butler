@@ -317,4 +317,36 @@ mod tests {
         assert!(Patch::new("a.rs", b"nonsense\n").is_err());
         assert_eq!(Patch::new("a.rs", b"").unwrap(), Patch::NoLines);
     }
+
+    /// `BUTLER_SPEED_CODE` names files, between colons.
+    /// `cargo test --release -p butler-phone -- --ignored --nocapture speed_`
+    #[test]
+    #[ignore = "prints measurements"]
+    fn speed_code() {
+        use std::time::Instant;
+        let names = std::env::var_os("BUTLER_SPEED_CODE").unwrap_or_else(|| file!().into());
+        for path in std::env::split_paths(&names) {
+            let text =
+                std::fs::read_to_string(&path).unwrap_or_else(|_| "let a = 1;\n".repeat(999));
+            let name = path.file_name().unwrap().to_string_lossy();
+            let lines: Vec<_> = text.lines().collect();
+            let mut patch = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n");
+            for (at, part) in lines.chunks_exact(20).enumerate() {
+                let first = at * 20 + 1;
+                patch += &format!("@@ -{first},3 +{first},3 @@\n {}\n", part[0]);
+                patch += &format!("-{}\n+{} \n {}\n", part[1], part[1], part[2]);
+            }
+            let mut times = [(); 5].map(|()| {
+                let began = Instant::now();
+                file(&name, &text);
+                let read = began.elapsed();
+                Patch::new(&name, patch.as_bytes()).unwrap();
+                (read, began.elapsed() - read)
+            });
+            times.sort_unstable();
+            let (read, change) = times[2];
+            let count = lines.len();
+            eprintln!("PHONE {name}, {count} lines: {read:.1?}, a change of it {change:.1?}");
+        }
+    }
 }

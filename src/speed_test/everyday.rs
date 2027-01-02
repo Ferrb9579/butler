@@ -1,6 +1,6 @@
 //! Searching a project, reading a reply while it is written, and typing in a
 //! file.
-use super::{Frames, Stage, resident_mb};
+use super::{Frames, Stage, resident_mb, terminal_and_code};
 use crate::{chat_markdown_view, file_editor::Editor, thread_details, typography};
 use butler::{
     project_file_edit::open_edit,
@@ -291,6 +291,13 @@ fn type_in_file(name: &str, text: &str, wrap: bool) {
 #[test]
 #[ignore = "prints measurements"]
 fn speed_editor() {
+    if std::env::var_os("BUTLER_SPEED_CODE").is_some() {
+        for (path, text) in terminal_and_code::files() {
+            let name = path.file_name().expect("name").to_string_lossy();
+            type_in_file(&name, &text, true);
+        }
+        return;
+    }
     for (name, lines) in [
         ("code.rs", 500),
         ("code.rs", 2_500),

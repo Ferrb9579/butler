@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
+memchr = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 streaming-iterator = "0.1.9"

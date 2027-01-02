@@ -204,7 +204,7 @@ struct Span {
 /// Where the lines of a text begin.
 fn starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .chain(memchr::memchr_iter(b'\n', text.as_bytes()).map(|at| at + 1))
         .collect()
 }
 
@@ -377,11 +377,7 @@ impl Painter<'_> {
             let line_end = next.map_or(self.text.len(), |next| next - 1);
             let to = end.min(line_end);
             if to > self.at {
-                let end = to - start;
-                match self.open.last_mut() {
-                    Some(last) if last.inks == inks => last.end = end,
-                    _ => self.open.push(Piece { end, inks }),
-                }
+                self.add(to - start, inks, start);
             }
             self.at = to;
             if end <= line_end {
@@ -389,6 +385,23 @@ impl Painter<'_> {
             }
             self.close();
             self.at = line_end + 1;
+        }
+    }
+
+    /// The fewer pieces, the faster a line is laid out. The color of a space
+    /// is not seen, so it takes the one of its neighbor.
+    fn add(&mut self, end: usize, inks: Ink, start: usize) {
+        let blank = |part: Range<usize>| {
+            self.text[part]
+                .bytes()
+                .all(|letter| matches!(letter, b' ' | b'\t'))
+        };
+        let here = blank(self.at..start + end);
+        let indented = self.open.len() == 1 && blank(start..start + self.open[0].end);
+        match self.open.last_mut() {
+            Some(last) if last.inks == inks || here => last.end = end,
+            Some(last) if indented => *last = Piece { end, inks },
+            _ => self.open.push(Piece { end, inks }),
         }
     }
 
@@ -422,23 +435,29 @@ impl Painter<'_> {
 
 /// How much two texts have in common at their beginning and at their end.
 fn difference(old: &str, new: &str) -> (usize, usize) {
+    /// Comparing this much at once is a lot faster than byte by byte.
+    const BLOCK: usize = 64;
     let same = |(old, new): &(&u8, &u8)| old == new;
+    let blocks = |(old, new): &(&[u8], &[u8])| old == new;
     let (one, other) = (old.as_bytes(), new.as_bytes());
-    let mut from = one.iter().zip(other).take_while(same).count();
-    while !old.is_char_boundary(from) {
-        from -= 1;
-    }
-    let (one, other) = (&one[from..], &other[from..]);
-    let mut until = one
+    let pairs = one.chunks_exact(BLOCK).zip(other.chunks_exact(BLOCK));
+    let mut from = pairs.take_while(blocks).count() * BLOCK;
+    from += one[from..]
         .iter()
-        .rev()
-        .zip(other.iter().rev())
+        .zip(&other[from..])
         .take_while(same)
         .count();
-    while !old.is_char_boundary(old.len() - until) {
-        until -= 1;
-    }
-    (from, until)
+    from = old.floor_char_boundary(from);
+    let (one, other) = (&one[from..], &other[from..]);
+    let pairs = one.rchunks_exact(BLOCK).zip(other.rchunks_exact(BLOCK));
+    let mut until = pairs.take_while(blocks).count() * BLOCK;
+    until += one[..one.len() - until]
+        .iter()
+        .rev()
+        .zip(other[..other.len() - until].iter().rev())
+        .take_while(same)
+        .count();
+    (from, old.len() - old.ceil_char_boundary(old.len() - until))
 }
 
 /// Ranges that touch become one.

@@ -159,7 +159,7 @@ fn speed_shell() {
 }
 
 /// The files that `BUTLER_SPEED_CODE` names, between colons, or made-up code.
-fn files() -> Vec<(PathBuf, String)> {
+pub(super) fn files() -> Vec<(PathBuf, String)> {
     match std::env::var("BUTLER_SPEED_CODE") {
         Ok(names) => std::env::split_paths(&names)
             .map(|path| {
