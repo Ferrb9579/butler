@@ -68,16 +68,20 @@ class ServerProcess:
 server_process = ServerProcess()
 
 
-def prepare():
+def little(project):
+    (project / "src").mkdir(parents=True)
+    (project / "src/main.rs").write_text("fn main() {}\n")
+    subprocess.run(["git", "init", "-q", project], check=True)
+
+
+def prepare(make=little):
     (work / "bin").mkdir()
     agent = work / "bin/claude"
     agent.write_text(f'#!/bin/sh\nexec node "{ROOT}/scripts/stand-in-claude.mjs" "$@"\n')
     agent.chmod(0o755)
     for name in ("docs-site", "web-shop"):
         project = work / "code" / name
-        (project / "src").mkdir(parents=True)
-        (project / "src/main.rs").write_text("fn main() {}\n")
-        subprocess.run(["git", "init", "-q", project], check=True)
+        make(project)
         server("project", "add", str(project))
 
 
@@ -304,10 +308,10 @@ def settle():
     step(f"The emulator is ready, its load is {load}")
 
 
-def use_phone(what):
-    """Starts the server, runs `what` on the phone, and keeps what is needed to
-    understand a failure."""
-    prepare()
+def use_phone(what, make=little):
+    """Starts the server with projects that `make` fills, runs `what` on the
+    phone, and keeps what is needed to understand a failure."""
+    prepare(make)
     server_process.start()
     failed = True
     try:

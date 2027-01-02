@@ -3,7 +3,7 @@ name: Android
 on:
   push:
     branches: [master, 'claude/**']
-    paths: ['crates/phone/**', 'crates/protocol/**', 'crates/server/**', 'crates/agent/**', 'crates/markdown/**', 'crates/workspace/**', Cargo.lock, Cargo.toml, 'scripts/phone*', scripts/other-device.mjs, scripts/stand-in-claude.mjs, .github/workflows/android.yml]
+    paths: ['crates/phone/**', 'crates/protocol/**', 'crates/server/**', 'crates/agent/**', 'crates/code/**', 'crates/markdown/**', 'crates/terminal/**', 'crates/workspace/**', Cargo.lock, Cargo.toml, 'scripts/phone*', scripts/other-device.mjs, scripts/stand-in-claude.mjs, .github/workflows/android.yml]
   workflow_dispatch:
 
 permissions:
@@ -28,9 +28,9 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-          cargo test --locked -p butler-phone -p butler-markdown
+          cargo test --locked -p butler-phone -p butler-markdown -p butler-code -p butler-terminal
       - name: Look for mistakes
-        run: cargo clippy --locked -p butler-phone -p butler-markdown --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked -p butler-phone -p butler-markdown -p butler-code -p butler-terminal --all-targets --no-deps -- -D warnings
 
   apk:
     runs-on: ubuntu-24.04
@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [tour, alerts]
+        what: [tour, alerts, files]
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust

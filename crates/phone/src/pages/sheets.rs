@@ -1,6 +1,6 @@
 //! What rises over a page: choices at the bottom, and questions in the middle.
 
-use super::options;
+use super::{options, terminal};
 use crate::{
     look::{Look, stack},
     phone::{Confirm, Phone, Sheet},
@@ -39,6 +39,7 @@ fn bottom(look: &Look, phone: &Phone, sheet: Sheet) -> Widget {
         let content = match &sheet {
             Sheet::Place(chat) => options::places(&look, &phone, *chat),
             Sheet::Options(chat) => options::choices(&look, &phone, *chat),
+            Sheet::Terminal(desk, id) => terminal::choices(&look, &phone, *desk, *id),
             Sheet::Confirm(_) => SizedBox::shrink().into(),
         };
         let handle = Padding::new(
@@ -53,9 +54,15 @@ fn bottom(look: &Look, phone: &Phone, sheet: Sheet) -> Widget {
             .height_factor(1.0),
         );
         let low = context.view_padding().bottom + 16.0;
+        let content = Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, low), content);
+        let most = Constraints::new(0.0, 640.0, 0.0, context.viewport().height * 0.75);
         let content = ConstrainedBox::new(
-            Constraints::new(0.0, 640.0, 0.0, context.viewport().height * 0.75),
-            SingleChildScrollView::new(Padding::new(EdgeInsets::only(0.0, 0.0, 0.0, low), content)),
+            most,
+            match sheet {
+                // A list that can scroll is as tall as it may be.
+                Sheet::Terminal(..) => content.into(),
+                _ => Widget::from(SingleChildScrollView::new(content)),
+            },
         );
         let panel = Material::new(stack([handle.into(), content.into()], 0.0))
             .color(look.colors.surface_container_low)

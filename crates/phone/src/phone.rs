@@ -176,6 +176,7 @@ pub struct Picks {
 pub enum Sheet {
     Place(Chat),
     Options(Chat),
+    Terminal(Desk, TerminalId),
     Confirm(Confirm),
 }
 
@@ -372,6 +373,10 @@ impl Phone {
         if matches!(page, Page::Search(_)) {
             self.0.shelf.forget_searches();
             self.0.query.text.clear();
+            // Its page is there after the next frame.
+            self.later(Duration::from_millis(180), |phone| {
+                phone.query().focus.request_focus();
+            });
         }
         self.ask_for(&page);
         self.0.pages.update(|pages| {

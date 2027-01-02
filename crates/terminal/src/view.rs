@@ -182,6 +182,8 @@ fn font(size: f32, color: Color, bold: bool, italic: bool) -> TextStyle {
             FontStyle::Normal
         })
         .line_height_absolute((size * 1.35).round())
+        // A theme's own spacing would push the letters out of their cells.
+        .letter_spacing(0.0)
         .color(color)
 }
 
@@ -392,10 +394,7 @@ pub fn viewport(
             let from = col;
             let mut text = String::new();
             let mut wide = cell.is_wide();
-            loop {
-                let Some(next) = screen.cell(row, col) else {
-                    break;
-                };
+            while let Some(next) = screen.cell(row, col) {
                 if !next.has_contents()
                     || ink(next, theme) != current
                     || Separator::from_text(next.contents()).is_some()
@@ -427,8 +426,9 @@ pub fn viewport(
                             } else {
                                 TextAlign::Start
                             })
-                            // A font without this weight can be wider than its cells.
-                            .soft_wrap(false)
+                            // A font without this weight can be wider than its cells,
+                            // and text that may not wrap has no middle to be in.
+                            .soft_wrap(wide)
                             .max_lines(Some(1))
                             .overflow(TextOverflow::Clip),
                     )

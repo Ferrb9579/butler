@@ -178,6 +178,9 @@ fn title(look: &Look, words: impl Into<String>) -> Widget {
 /// A title with where it is under it.
 fn headline(look: &Look, name: &str, under: &str) -> Widget {
     let name = Text::new(name).style(look.style(17.0, FontWeight::W600, look.colors.on_surface));
+    if under.is_empty() {
+        return line(name).into();
+    }
     stack([line(name).into(), line(look.muted(under)).into()], 0.0)
 }
 

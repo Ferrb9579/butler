@@ -441,6 +441,7 @@ mod local {
     use crate::clone_runner::local::{anchor_process, wait_bounded};
     use crate::folder::{Folder, Kind, git_path};
     use std::{
+        collections::BTreeMap,
         ffi::{OsStr, OsString},
         io::{Read, Write},
         process::{Command, Stdio},
@@ -844,6 +845,57 @@ mod local {
         }
     }
 
+    /// The files that are still what the index has, by mode and id. That is
+    /// told from sizes and times alone, as Git does it, so nothing is read
+    /// and no filter runs. Every file that is in doubt is left out.
+    #[cfg(unix)]
+    fn untouched(git: &Path, directory: &Folder) -> Option<BTreeMap<Vec<u8>, (u32, String)>> {
+        use rustix::fs::{AtFlags, statat};
+        let here = directory.handle().ok()?;
+        let index = output_line(run(git, directory, &["rev-parse", "--git-path", "index"])?)?;
+        let written = statat(&here, &*index, AtFlags::empty()).ok()?.st_mtime;
+        let raw = run_with_limit(
+            git,
+            directory,
+            &["ls-files", "--stage", "--debug", "-z"],
+            DIFF_STAT_LIMIT * 4,
+            DIFF_TIMEOUT,
+        )?;
+        let mut found = BTreeMap::new();
+        for entry in crate::review_index::parse_index_times(&raw)? {
+            // One as new as the index may have changed since without a trace.
+            if entry.stage != 0 || entry.mtime.0 >= written {
+                continue;
+            }
+            let Ok(now) = statat(&here, entry.path, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            let same = |(seconds, nanos): (i64, i64), now: (i64, i64)| {
+                // A Git that was built without them has no nanoseconds.
+                seconds == now.0 && (nanos == 0 || nanos == now.1)
+            };
+            #[allow(clippy::useless_conversion, reason = "they differ between systems")]
+            let (changed, modified) = (
+                (now.st_ctime.into(), now.st_ctime_nsec as i64),
+                (now.st_mtime.into(), now.st_mtime_nsec as i64),
+            );
+            // Git keeps only the lower half of the longer numbers.
+            if same(entry.ctime, changed)
+                && same(entry.mtime, modified)
+                && entry.size == now.st_size as u32
+                && entry.inode == now.st_ino as u32
+            {
+                found.insert(entry.path.to_vec(), (entry.mode, entry.oid.to_owned()));
+            }
+        }
+        Some(found)
+    }
+
+    #[cfg(windows)]
+    fn untouched(_: &Path, _: &Folder) -> Option<BTreeMap<Vec<u8>, (u32, String)>> {
+        None
+    }
+
     // The pinned T3 review index will not restage files that the user
     // explicitly deleted from the index, even if a disk copy still exists.
     // Compare only immutable HEAD and the real index; no working-file
@@ -903,8 +955,19 @@ mod local {
         ignore_whitespace: bool,
     ) -> Option<WorkingReview> {
         use crate::{diff_metadata::ChangeType, review_index::WorktreeSummary};
-        let plan = review_worktree_plan(git, root, scope, base)?;
+        let mut plan = review_worktree_plan(git, root, scope, base)?;
         let directory = worktree(git, root)?;
+        // Only so many files are read, so none of them should be one that Git
+        // knows to be as it was.
+        if let Some(untouched) = untouched(git, &directory) {
+            plan.candidates.retain(|path, candidate| {
+                let known = untouched.get(path);
+                let same = candidate.baseline.as_ref().is_some_and(|old| {
+                    known.is_some_and(|(mode, oid)| (old.mode, &old.oid) == (*mode, oid))
+                });
+                !same
+            });
+        }
         let trust_mode = trust_executable_bit(git, &directory)?;
         let removed_from_index = staged_deletions(git, &directory, &plan.head, &[])?;
         let mut files = Vec::new();
@@ -2948,6 +3011,34 @@ mod local {
                 crate::review_patch::parse_file_patch(&bytes).unwrap().hunks[0].lines[0].text,
                 b"context"
             );
+        }
+
+        #[test]
+        fn a_large_project_is_reviewed_to_its_last_file() {
+            let git = Path::new(GIT);
+            if !git.is_file() {
+                return;
+            }
+            let fixture = Fixture::new();
+            let root = &fixture.0;
+            fixture_git(root, &["init", "--initial-branch=main", "--template="]);
+            for number in 0..700 {
+                fs::write(root.join(format!("{number:03}.txt")), b"as it was\n").unwrap();
+            }
+            fs::write(root.join("large.csv"), vec![b'x'; 2 * DIFF_FILE_LIMIT]).unwrap();
+            fixture_git(root, &["add", "--all"]);
+            fixture_git(root, &["commit", "-m", "Many files"]);
+            // Git looks again at files that are as new as its index.
+            thread::sleep(Duration::from_millis(1100));
+            fixture_git(root, &["update-index", "--really-refresh"]);
+            fs::write(root.join("000.txt"), b"IS IT WAS\n").unwrap();
+            fs::write(root.join("699.txt"), b"other\n").unwrap();
+            fs::write(root.join("new.txt"), b"new\n").unwrap();
+            let review =
+                review_worktree_changes(git, root, WorkingScope::Uncommitted, None).unwrap();
+            let found: Vec<_> = review.files.iter().map(|file| &*file.path).collect();
+            assert_eq!(found, [&b"000.txt"[..], b"699.txt", b"new.txt"]);
+            assert_eq!(review.omitted, 0);
         }
 
         #[test]

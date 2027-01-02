@@ -16,7 +16,7 @@ use butler_workspace::{
 use incular::{
     material::{
         ChoiceChip, FloatingActionButton, IconButton, Icons, InkWell, MaterialIcon, Scaffold, Tab,
-        TabBar,
+        TabAlignment, TabBar,
     },
     prelude::*,
 };
@@ -146,6 +146,7 @@ pub fn view(look: &Look, phone: &Phone, desk: Desk) -> Widget {
     ];
     let showing = phone.clone();
     let tabs = TabBar::new(PARTS.map(|(_, name)| Tab::text(name)))
+        .tab_alignment(TabAlignment::Fill)
         .selected_index(PARTS.iter().position(|(one, _)| *one == part).unwrap_or(0))
         .on_tap(move |at| showing.show_part(PARTS[at].0));
     let content = match part {

@@ -21,7 +21,6 @@ pub fn view(look: &Look, phone: &Phone, desk: Desk) -> Widget {
     let hunt = phone.hunt();
     let field = TextField::new(query.text.clone())
         .focus_node(query.focus.clone())
-        .autofocus(true)
         .input_decoration(
             InputDecoration::new()
                 .hint_text(match hunt {

@@ -254,9 +254,33 @@ impl Shell {
         }
     }
 
+    /// A key of a keyboard that is plugged in and is no letter. False if the
+    /// shell has no use for it.
+    pub fn plugged_in(&self, phone: &Phone, event: &KeyboardEvent) -> bool {
+        if !event.state.is_down() {
+            return false;
+        }
+        match &event.key {
+            // These reach the field as edits.
+            KeyboardKey::Named(NamedKey::Enter | NamedKey::Backspace) => false,
+            KeyboardKey::Named(key) => self.press_with(phone, *key, event.modifiers),
+            KeyboardKey::Character(sign) => {
+                let (ctrl, alt) = (event.modifiers.ctrl(), event.modifiers.alt());
+                if ctrl {
+                    self.send(phone, &with_modifiers(sign, ctrl, alt));
+                }
+                ctrl
+            }
+        }
+    }
+
     /// One of the keys that Android's keyboard does not have.
     pub fn press(&self, phone: &Phone, key: NamedKey) {
-        let mut modifiers = Modifiers::empty();
+        self.press_with(phone, key, Modifiers::empty());
+    }
+
+    /// False for a key that means nothing to a shell.
+    fn press_with(&self, phone: &Phone, key: NamedKey, mut modifiers: Modifiers) -> bool {
         if let_go(&self.ctrl) {
             modifiers |= Modifiers::CONTROL;
         }
@@ -268,9 +292,11 @@ impl Shell {
             let screen = grid.screen();
             (screen.application_cursor(), screen.application_keypad())
         };
-        if let Some(bytes) = keys::encode(key, modifiers, cursor, keypad) {
-            self.send(phone, &bytes);
+        let bytes = keys::encode(key, modifiers, cursor, keypad);
+        if let Some(bytes) = &bytes {
+            self.send(phone, bytes);
         }
+        bytes.is_some()
     }
 
     pub fn type_sign(&self, phone: &Phone, sign: &str) {

@@ -82,6 +82,62 @@ pub fn parse_index(raw: &[u8]) -> Option<Vec<IndexEntry>> {
     Some(entries)
 }
 
+/// What Git noted of a file when it last looked at it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexTimes<'a> {
+    pub mode: u32,
+    pub oid: &'a str,
+    pub stage: u8,
+    pub path: &'a [u8],
+    /// Seconds and nanoseconds.
+    pub ctime: (i64, i64),
+    pub mtime: (i64, i64),
+    pub inode: u32,
+    pub size: u32,
+}
+
+/// Reads `git ls-files --stage --debug -z`. Git does not promise that format,
+/// so whatever is not understood gives nothing at all.
+pub fn parse_index_times(raw: &[u8]) -> Option<Vec<IndexTimes<'_>>> {
+    fn line<'a>(rest: &mut &'a [u8], name: &str) -> Option<&'a str> {
+        let end = rest.iter().position(|byte| *byte == b'\n')?;
+        let line = std::str::from_utf8(&rest[..end]).ok()?;
+        *rest = &rest[end + 1..];
+        line.trim_start().strip_prefix(name)
+    }
+    fn time(text: &str) -> Option<(i64, i64)> {
+        let (seconds, nanos) = text.trim().split_once(':')?;
+        Some((seconds.parse().ok()?, nanos.parse().ok()?))
+    }
+    let mut entries = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let end = rest.iter().position(|byte| *byte == 0)?;
+        let (entry, after) = (&rest[..end], &rest[end + 1..]);
+        rest = after;
+        let tab = entry.iter().position(|byte| *byte == b'\t')?;
+        let mut head = std::str::from_utf8(&entry[..tab]).ok()?.split(' ');
+        let mode = u32::from_str_radix(head.next()?, 8).ok()?;
+        let (oid, stage) = (head.next()?, head.next()?.parse().ok()?);
+        let ctime = time(line(&mut rest, "ctime:")?)?;
+        let mtime = time(line(&mut rest, "mtime:")?)?;
+        let (_, inode) = line(&mut rest, "dev:")?.split_once("ino:")?;
+        line(&mut rest, "uid:")?;
+        let (size, _) = line(&mut rest, "size:")?.split_once("flags:")?;
+        entries.push(IndexTimes {
+            mode,
+            oid,
+            stage,
+            path: &entry[tab + 1..],
+            ctime,
+            mtime,
+            inode: inode.trim().parse().ok()?,
+            size: size.trim().parse().ok()?,
+        });
+    }
+    Some(entries)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Attribute {
     Unspecified,
@@ -423,5 +479,19 @@ mod tests {
             bounded_line_totals(&b"x\n".repeat(1001), &b"y\n".repeat(1001)),
             None
         );
+    }
+
+    #[test]
+    fn times_of_the_index_are_read_whole_or_not_at_all() {
+        let raw = b"100755 abc 0\ta b\n.sh\0  ctime: 12:34\n  mtime: 56:0\n  \
+            dev: 65024\tino: 7\n  uid: 0\tgid: 0\n  size: 9\tflags: 0\n";
+        let found = parse_index_times(raw).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].mode, found[0].oid), (0o100755, "abc"));
+        assert_eq!(found[0].path, b"a b\n.sh");
+        assert_eq!((found[0].ctime, found[0].mtime), ((12, 34), (56, 0)));
+        assert_eq!((found[0].inode, found[0].size), (7, 9));
+        assert!(parse_index_times(&raw[..raw.len() - 4]).is_none());
+        assert!(parse_index_times(b"100644 abc 0\ta\0  changed: 1\n").is_none());
     }
 }

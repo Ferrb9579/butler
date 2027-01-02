@@ -3,8 +3,8 @@
 
 use super::{bar, framed, headline, project, strip, trouble};
 use crate::{
-    look::{Look, code_font, named, option},
-    phone::{Page, Phone},
+    look::{Look, code_font, named, option, stack},
+    phone::{Page, Phone, Sheet},
     shelf::Desk,
     shell::{Held, Shell, is_open},
 };
@@ -12,10 +12,7 @@ use butler_protocol::{TerminalId, TerminalSize, client::Status};
 use butler_terminal::view::{Geometry, Theme, choose_font, viewport};
 use butler_workspace::terminal_worker::SessionStatus;
 use incular::{
-    material::{
-        Icons, InkWell, MaterialIcon, PopupMenuButton, PopupMenuItem, Scaffold, SelectionArea,
-        TextButton,
-    },
+    material::{IconButton, Icons, InkWell, MaterialIcon, Scaffold, SelectionArea, TextButton},
     prelude::*,
     widgets::{EditableText, HitTestBehavior, StackFit, TextInputTypeHint},
 };
@@ -62,33 +59,70 @@ pub fn view(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
         .into()
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Choice {
-    Text,
-    Larger,
-    Smaller,
-    Close,
+fn menu(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
+    let phone = phone.clone();
+    let more = IconButton::new(look.icon(Icons::MORE_VERT, 24.0, look.colors.on_surface_variant))
+        .on_click(move || {
+            if let Some(shell) = phone.shell_if_open(id) {
+                shell.focus.unfocus();
+            }
+            phone.open_sheet(Sheet::Terminal(desk, id));
+        });
+    named(more, "More")
 }
 
-fn menu(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
-    let items = [
-        ("Select text", Choice::Text),
-        ("Larger text", Choice::Larger),
-        ("Smaller text", Choice::Smaller),
-        ("Close the terminal", Choice::Close),
-    ]
-    .map(|(name, choice)| PopupMenuItem::label(name).value(choice));
-    let phone = phone.clone();
-    PopupMenuButton::from_items(items)
-        .icon(look.icon(Icons::MORE_VERT, 24.0, look.colors.on_surface_variant))
-        .tooltip("More")
-        .on_selected(move |choice| match choice {
-            Choice::Text => phone.show(Page::TerminalText(desk, id)),
-            Choice::Larger => phone.set_terminal_font(phone.terminal_font() + 1.0),
-            Choice::Smaller => phone.set_terminal_font(phone.terminal_font() - 1.0),
-            Choice::Close => phone.open_sheet(project::ask_to_close(&phone, desk, id)),
-        })
-        .into()
+/// What else there is to do with a terminal.
+pub fn choices(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
+    let choice = |icon, words: &'static str, ink, act: Box<dyn Fn(&Phone)>| {
+        let phone = phone.clone();
+        let inside = Row::new([look.icon(icon, 24.0, ink), look.text(words).into()]).spacing(16.0);
+        let row = InkWell::new(Padding::new(EdgeInsets::symmetric(24.0, 14.0), inside))
+            .on_tap(move || act(&phone));
+        option(row, words, false)
+    };
+    let quiet = look.colors.on_surface_variant;
+    let size = phone.terminal_font();
+    let step = |icon, words: &'static str, by: f32| {
+        let phone = phone.clone();
+        let button = IconButton::new(look.icon(icon, 24.0, look.colors.on_surface))
+            .on_click(move || phone.set_terminal_font(size + by));
+        named(button, words)
+    };
+    let sizes = Row::new([
+        look.icon(Icons::FORMAT_SIZE, 24.0, quiet),
+        SizedBox::new().width(16.0).into(),
+        Expanded::new(look.text("Text size")).into(),
+        step(Icons::REMOVE, "Smaller text", -1.0),
+        SizedBox::new()
+            .width(32.0)
+            .child(look.text(format!("{size:.0}")).align(TextAlign::Center))
+            .into(),
+        step(Icons::ADD, "Larger text", 1.0),
+    ]);
+    stack(
+        [
+            SizedBox::new().height(12.0).into(),
+            choice(
+                Icons::SELECT_ALL,
+                "Select text",
+                quiet,
+                Box::new(move |phone| {
+                    phone.close_sheet();
+                    phone.show(Page::TerminalText(desk, id));
+                }),
+            ),
+            Padding::new(EdgeInsets::only(24.0, 2.0, 12.0, 2.0), sizes).into(),
+            choice(
+                Icons::CLOSE,
+                "Close the terminal",
+                quiet,
+                Box::new(move |phone| {
+                    phone.open_sheet(project::ask_to_close(phone, desk, id));
+                }),
+            ),
+        ],
+        0.0,
+    )
 }
 
 fn screen(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
@@ -120,6 +154,17 @@ fn screen(look: &Look, phone: &Phone, desk: Desk, id: TerminalId) -> Widget {
             .enable_suggestions(false)
             .show_cursor(false)
             .style(TextStyle::new().font_size(1.0).color(Color::TRANSPARENT));
+        let (typing, server) = (shell.clone(), phone.clone());
+        let field = Focus::new(field)
+            .can_request_focus(false)
+            .skip_traversal(true)
+            .on_key_event(move |_, event| {
+                if typing.plugged_in(&server, &event) {
+                    KeyEventResult::Handled
+                } else {
+                    KeyEventResult::Ignored
+                }
+            });
         let field = Positioned::new(ClipRect::new(field))
             .left(0.0)
             .bottom(0.0)
@@ -252,7 +297,7 @@ fn keys(look: &Look, phone: &Phone, id: TerminalId, shell: &Rc<Shell>) -> Widget
         })
     };
     let held = |words, name: &str, held: &Signal<Held>| {
-        let (now, held) = (held.get(), held.clone());
+        let (now, held, focus) = (held.get(), held.clone(), shell.focus.clone());
         let state = match now {
             Held::No => "",
             Held::Once => ", for the next key",
@@ -260,7 +305,11 @@ fn keys(look: &Look, phone: &Phone, id: TerminalId, shell: &Rc<Shell>) -> Widget
         };
         let key = InkWell::new(face(look, Words(words), now))
             .border_radius(BorderRadius::circular(8.0))
-            .on_tap(move || held.update(|held| *held = held.tapped()));
+            .on_tap(move || {
+                held.update(|held| *held = held.tapped());
+                // The letter that goes with it comes from the keyboard.
+                focus.request_focus();
+            });
         option(key, format!("{name}{state}"), now != Held::No)
     };
     let (pasting, stopping) = (phone.clone(), (phone.clone(), shell.clone()));
