@@ -290,15 +290,13 @@ fn kernel_paths(limit: usize) -> Vec<Vec<u8>> {
 #[ignore = "prints measurements"]
 fn speed_change_trees() {
     for count in [2_000, 10_000, 90_000] {
-        let entries: Rc<Vec<_>> = Rc::new(
-            kernel_paths(count)
-                .into_iter()
-                .map(|path| diff_file_tree::Entry {
-                    path,
-                    change: Some(ChangeType::Change),
-                })
-                .collect(),
-        );
+        let entries: Rc<[_]> = kernel_paths(count)
+            .into_iter()
+            .map(|path| diff_file_tree::Entry {
+                path,
+                change: Some(ChangeType::Change),
+            })
+            .collect();
         let before = resident_mb();
         let panel = diff_file_tree::TreePanel::new(true);
         typography::register();

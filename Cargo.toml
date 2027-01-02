@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/agent", "crates/code", "crates/markdown", "crates/phone", "crates/protocol", "crates/server", "crates/terminal", "crates/trees", "crates/workspace"]
+members = ["crates/agent", "crates/code", "crates/diffs", "crates/markdown", "crates/phone", "crates/protocol", "crates/server", "crates/terminal", "crates/trees", "crates/workspace"]
 
 [workspace.dependencies]
 agent-client-protocol-schema = { version = "1.26", default-features = false }
@@ -21,6 +21,7 @@ vt100 = "=0.18.1"
 which = "7.0.3"
 butler-agent = { path = "crates/agent" }
 butler-code = { path = "crates/code" }
+butler-diffs = { path = "crates/diffs" }
 butler-markdown = { path = "crates/markdown" }
 butler-protocol = { path = "crates/protocol" }
 butler-terminal = { path = "crates/terminal" }
@@ -36,9 +37,11 @@ rust-version = "1.99"
 [dependencies]
 butler-agent = { workspace = true }
 butler-code = { workspace = true }
+butler-diffs = { workspace = true }
 butler-markdown = { workspace = true }
 butler-protocol = { workspace = true, features = ["client"] }
 butler-terminal = { workspace = true }
+butler-trees = { workspace = true }
 butler-workspace = { workspace = true }
 incular = { workspace = true, features = ["desktop"] }
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }

@@ -4,7 +4,6 @@ use butler::review_search::{FindOptions, Hit, step};
 use incular::{
     prelude::*,
     widgets::{
-        EnsureVisible, GlobalKey, Scrollable,
         internal::{
             ActionInteractionController, ActionPolicy, ActionSplashPolicy, ActionSurface,
             ExplicitSemantics,
@@ -41,7 +40,8 @@ fn find_active_color() -> Color {
     crate::theme::rgba(0, 159, 255, 255)
 }
 
-type ScrollTarget = (Vec<u8>, Hit, GlobalKey);
+/// The current match, by its file.
+type ScrollTarget = (Vec<u8>, Hit);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FindState {
@@ -153,35 +153,14 @@ impl Find {
         }
     }
 
-    pub fn reveal(&self, cx: &BuildContext, path: &[u8], hit: &Hit) -> GlobalKey {
-        if let Some((previous_path, previous_hit, key)) = self.target.borrow().as_ref()
-            && previous_path == path
-            && previous_hit == hit
-        {
-            return *key;
+    /// Whether the current match is another one than before.
+    pub fn moved_to(&self, path: &[u8], hit: &Hit) -> bool {
+        let mut target = self.target.borrow_mut();
+        let same = matches!(&*target, Some((known, at)) if known == path && at == hit);
+        if !same {
+            *target = Some((path.to_vec(), hit.clone()));
         }
-        let key = GlobalKey::new();
-        self.target.replace(Some((path.to_vec(), hit.clone(), key)));
-        // Resolve the exact mounted code line after its layout. A result
-        // superseded by typing or stepping no longer owns a mounted key.
-        cx.dispatch(move |runtime| {
-            let owner = runtime.dispatcher();
-            add_post_frame_callback(move |_| {
-                owner.dispatch(move |runtime| {
-                    if let Some(element) = runtime.tree().element_with_key(&key.into())
-                        && Scrollable::ensure_visible(
-                            runtime.tree(),
-                            element,
-                            EnsureVisible::new().alignment(0.5),
-                        ) > 0
-                    {
-                        runtime.request_frame();
-                    }
-                });
-            });
-            runtime.request_frame();
-        });
-        key
+        !same
     }
 
     pub fn overlay(

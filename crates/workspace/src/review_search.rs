@@ -1,6 +1,6 @@
 //! Read-only search over code review lines. Row order and separators follow
 //! the pinned Pierre CodeView. Search does not mutate any reviewed file.
-use crate::review_patch::{DiffLayout, Hunk, Line, LineKind};
+pub use butler_diffs::Side;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 
@@ -14,16 +14,10 @@ pub struct FindOptions {
     pub regex: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Side {
-    Before,
-    After,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hit {
     pub side: Side,
-    pub line: u64,
+    pub line: u32,
     pub range: Range<usize>,
 }
 
@@ -39,8 +33,15 @@ enum Pattern {
 
 #[derive(Clone)]
 pub struct Query {
+    text: String,
+    options: FindOptions,
     pattern: Pattern,
-    whole_word: bool,
+}
+
+impl PartialEq for Query {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.text, self.options) == (&other.text, other.options)
+    }
 }
 
 // A JS non-u case-insensitive literal applies a one-word canonical mapping:
@@ -98,8 +99,9 @@ impl Query {
             Pattern::Folded { units, prefix }
         };
         Ok(Self {
+            text: text.to_owned(),
+            options,
             pattern,
-            whole_word: options.whole_word,
         })
     }
 
@@ -111,7 +113,7 @@ impl Query {
         }
         let separator = |ch: char| ch <= ' ' || ch == '\u{7f}' || WORD_SEPARATORS.contains(ch);
         let whole = |range: &Range<usize>| {
-            !self.whole_word
+            !self.options.whole_word
                 || line[..range.start]
                     .chars()
                     .next_back()
@@ -172,73 +174,6 @@ impl Query {
             }
         }
     }
-
-    pub fn hunks(&self, hunks: &[Hunk<'_>], layout: DiffLayout, limit: usize) -> Vec<Hit> {
-        self.hunks_with_context(hunks, &[], layout, limit)
-    }
-
-    pub fn hunks_with_context(
-        &self,
-        hunks: &[Hunk<'_>],
-        context: &[(&[Line<'_>], &[Line<'_>])],
-        layout: DiffLayout,
-        limit: usize,
-    ) -> Vec<Hit> {
-        let limit = limit.min(MAX_MATCHES);
-        let mut hits = Vec::new();
-        let mut visit = |value: Option<&Line<'_>>, side| {
-            if hits.len() >= limit {
-                return;
-            }
-            let Some(value) = value else {
-                return;
-            };
-            let line = match side {
-                Side::Before => value.old,
-                Side::After => value.new,
-            };
-            if let Some(line) = line {
-                let text = String::from_utf8_lossy(value.text);
-                hits.extend(
-                    self.line_ranges(&text, limit - hits.len())
-                        .into_iter()
-                        .map(move |range| Hit { side, line, range }),
-                );
-            }
-        };
-        for index in 0..=hunks.len() {
-            if let Some((before, after)) = context.get(index) {
-                for line in before.iter().chain(*after) {
-                    if layout == DiffLayout::Split {
-                        visit(Some(line), Side::Before);
-                    }
-                    visit(Some(line), Side::After);
-                }
-            }
-            let Some(hunk) = hunks.get(index) else { break };
-            match layout {
-                DiffLayout::Stacked => {
-                    for line in &hunk.lines {
-                        visit(
-                            Some(line),
-                            if line.kind == LineKind::Deletion {
-                                Side::Before
-                            } else {
-                                Side::After
-                            },
-                        );
-                    }
-                }
-                DiffLayout::Split => {
-                    for row in hunk.split_rows() {
-                        visit(row.old, Side::Before);
-                        visit(row.new, Side::After);
-                    }
-                }
-            }
-        }
-        hits
-    }
 }
 
 pub fn step(current: Option<usize>, total: usize, previous: bool) -> Option<usize> {
@@ -256,7 +191,6 @@ pub fn step(current: Option<usize>, total: usize, previous: bool) -> Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review_patch::parse_file_patch;
 
     #[test]
     fn honors_literal_case_and_pierre_word_boundaries_at_exact_byte_offsets() {
@@ -321,31 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn visits_the_same_line_sides_and_order_as_the_reference_layout() {
-        let p = parse_file_patch(
-            b"diff --git a/x b/x\n@@ -1,2 +1,2 @@\n context mark\n-old mark\n+new mark\n",
-        )
-        .unwrap();
-        let q = Query::new("mark", Default::default()).unwrap();
-        let sides = |layout| {
-            q.hunks(&p.hunks, layout, 100)
-                .into_iter()
-                .map(|h| (h.side, h.line))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            sides(DiffLayout::Stacked),
-            [(Side::After, 1), (Side::Before, 2), (Side::After, 2)]
-        );
-        assert_eq!(
-            sides(DiffLayout::Split),
-            [
-                (Side::Before, 1),
-                (Side::After, 1),
-                (Side::Before, 2),
-                (Side::After, 2)
-            ]
-        );
+    fn steps_go_round_in_both_directions() {
         assert_eq!(step(None, 0, false), None);
         assert_eq!(step(Some(2), 3, false), Some(0));
         assert_eq!(step(Some(0), 3, true), Some(2));

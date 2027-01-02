@@ -1,23 +1,28 @@
-//! Compact path navigator for the diff view. Selection opens and reveals
-//! a diff header, not a file editor or a workspace write.
+//! Compact path navigator for a list of changed files. Selection opens and
+//! reveals a diff header, not a file editor or a workspace write.
+//!
+//! Only the rows on screen are made, whatever the number of files. The rows
+//! come from `butler_trees`.
 use crate::{
     empty_workspace::{ink_color, muted_color, page_color},
     settings_icons::{file_tree_chevron, file_tree_file, icon},
     ui::{Button, ButtonStyle, ButtonVariant},
 };
 use butler::diff_metadata::ChangeType;
+use butler_trees::{Entry as TreeEntry, Expansion, NodeId, Options, Order, Row as TreeRow, Tree};
 use incular::{
     gestures::MouseCursor,
     prelude::*,
-    widgets::{EnsureVisible, GlobalKey, HitTestBehavior, Scrollable, internal::ExplicitSemantics},
+    widgets::{HitTestBehavior, KeepAlive, internal::ExplicitSemantics},
 };
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
     rc::Rc,
-    sync::{Arc, OnceLock},
 };
+
+const ROW_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
@@ -25,69 +30,74 @@ pub struct Entry {
     pub change: Option<ChangeType>,
 }
 
-#[derive(Default)]
-struct Directory<'a> {
-    folders: Vec<(usize, &'a [u8], Directory<'a>)>,
-    leaves: Vec<(usize, &'a [u8], &'a Entry)>,
+/// The tree of one list of files, in the order Git gave them.
+struct Model {
+    entries: Rc<[Entry]>,
+    tree: Tree<Option<ChangeType>>,
+    /// Closed folders by path, so that they stay closed in the next list.
+    folded: BTreeSet<Vec<u8>>,
 }
 
-fn groups(entries: &[Entry]) -> Directory<'_> {
-    let mut root = Directory::default();
-    for (index, entry) in entries.iter().enumerate() {
-        let mut segments = entry.path.split(|byte| *byte == b'/').peekable();
-        let mut dir = &mut root;
-        while let Some(part) = segments.next() {
-            if segments.peek().is_none() {
-                dir.leaves.push((index, part, entry));
-                break;
-            }
-            let at = dir
-                .folders
-                .iter()
-                .position(|(_, name, _)| *name == part)
-                .unwrap_or_else(|| {
-                    dir.folders.push((index, part, Directory::default()));
-                    dir.folders.len() - 1
-                });
-            dir = &mut dir.folders[at].2;
-        }
-    }
-    root
-}
+const OPTIONS: Options = Options {
+    order: Order::AsGiven,
+    expansion: Expansion::Open,
+    flatten: true,
+};
 
-fn join(prefix: &[u8], leaf: &[u8]) -> Vec<u8> {
-    if prefix.is_empty() {
-        return leaf.to_vec();
-    }
-    [prefix, &[b'/'], leaf].concat()
-}
-
-struct TreeRow<'a> {
-    prefix: Vec<u8>,
-    label: Vec<u8>,
-    depth: usize,
-    file: Option<&'a Entry>,
-}
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct RowKey {
-    path: Vec<u8>,
-    file: bool,
-}
-
-impl TreeRow<'_> {
-    fn key(&self) -> RowKey {
-        RowKey {
-            path: self.prefix.clone(),
-            file: self.file.is_some(),
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            entries: Rc::new([]),
+            tree: Tree::new(OPTIONS),
+            folded: BTreeSet::new(),
         }
     }
 }
 
-struct NavRow {
-    key: RowKey,
-    depth: usize,
-    expanded: bool,
+impl Model {
+    /// Whether the rows now are others than before.
+    fn take(&mut self, entries: &Rc<[Entry]>) -> bool {
+        if Rc::ptr_eq(&self.entries, entries) || self.entries == *entries {
+            return false;
+        }
+        self.entries = entries.clone();
+        self.rebuild();
+        true
+    }
+
+    fn rebuild(&mut self) {
+        // Git names each path once. A list that repeats one shows it once.
+        let mut seen = BTreeSet::new();
+        let files = self
+            .entries
+            .iter()
+            .filter(|entry| seen.insert(entry.path.as_slice()))
+            .map(|entry| TreeEntry::File(&entry.path, entry.change));
+        self.tree = Tree::build(OPTIONS, files).unwrap_or_else(|_| Tree::new(OPTIONS));
+        for folder in &self.folded {
+            let _ = self.tree.collapse(folder);
+        }
+    }
+
+    fn set_expanded(&mut self, folder: NodeId, expanded: bool) {
+        let path = self.tree.path(folder);
+        if expanded {
+            self.folded.remove(&path);
+        } else {
+            self.folded.insert(path);
+        }
+        self.tree.set_expanded(folder, expanded);
+    }
+
+    fn set_all_expanded(&mut self, expanded: bool) {
+        self.folded = if expanded {
+            BTreeSet::new()
+        } else {
+            let folders = self.tree.row_folders();
+            folders.map(|id| self.tree.path(id)).collect()
+        };
+        self.rebuild();
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -97,192 +107,149 @@ enum Nav {
     Stay,
 }
 
-fn navigation(rows: &[NavRow], current: usize, code: Code) -> Option<Nav> {
-    let row = rows.get(current)?;
+fn navigation<T>(tree: &Tree<T>, current: usize, code: Code) -> Option<Nav> {
+    let row = tree.row_at(current)?;
+    let last = tree.visible_len() - 1;
     Some(match code {
         Code::Home => Nav::Focus(0),
-        Code::End => Nav::Focus(rows.len() - 1),
-        Code::ArrowLeft if row.expanded => Nav::SetFolder(false),
-        Code::ArrowLeft => rows[..current]
-            .iter()
-            .rposition(|parent| parent.depth < row.depth && !parent.key.file)
+        Code::End => Nav::Focus(last),
+        Code::ArrowLeft if row.is_expanded() => Nav::SetFolder(false),
+        Code::ArrowLeft => tree
+            .context(current)
+            .and_then(|context| Some(context.ancestors.last()?.index))
             .map_or(Nav::Stay, Nav::Focus),
-        Code::ArrowRight if !row.key.file && !row.expanded => Nav::SetFolder(true),
-        Code::ArrowRight | Code::ArrowDown => Nav::Focus((current + 1).min(rows.len() - 1)),
+        Code::ArrowRight if row.is_folder() && !row.is_expanded() => Nav::SetFolder(true),
+        Code::ArrowRight | Code::ArrowDown => Nav::Focus((current + 1).min(last)),
         Code::ArrowUp => Nav::Focus(current.saturating_sub(1)),
         _ => return None,
     })
 }
 
-#[derive(Clone)]
-struct RowFocus {
-    node: FocusNode,
-    element: GlobalKey,
-}
-
-impl Default for RowFocus {
-    fn default() -> Self {
-        Self {
-            node: FocusNode::new(),
-            element: GlobalKey::default(),
-        }
-    }
-}
-
-fn rows<'a>(
-    dir: &'a Directory<'a>,
-    prefix: &[u8],
-    depth: usize,
-    folded: &BTreeSet<Vec<u8>>,
-    result: &mut Vec<TreeRow<'a>>,
-) {
-    let order = dir
-        .folders
-        .iter()
-        .enumerate()
-        .map(|(slot, &(position, _, _))| (position, true, slot))
-        .chain(
-            dir.leaves
-                .iter()
-                .enumerate()
-                .map(|(slot, &(position, _, _))| (position, false, slot)),
-        );
-    let mut order: Vec<_> = order.collect();
-    order.sort_unstable_by_key(|(position, _, _)| *position);
-    for (_, folder, slot) in order {
-        if folder {
-            let (_, name, first_child) = &dir.folders[slot];
-            let mut child = first_child;
-            let mut label = name.to_vec();
-            // Merge only a chain of otherwise-empty directories.
-            while child.folders.len() == 1 && child.leaves.is_empty() {
-                let (_, next, descendants) = &child.folders[0];
-                label = join(&label, next);
-                child = descendants;
-            }
-            let path = join(prefix, &label);
-            result.push(TreeRow {
-                prefix: path.clone(),
-                depth,
-                label,
-                file: None,
-            });
-            if !folded.contains(&path) {
-                rows(child, &path, depth + 1, folded, result);
-            }
-        } else {
-            let (_, label, entry) = dir.leaves[slot];
-            result.push(TreeRow {
-                prefix: entry.path.clone(),
-                depth,
-                label: label.to_vec(),
-                file: Some(entry),
-            });
-        }
-    }
-}
-
-pub type RevealBridge = Arc<OnceLock<UiDispatcher>>;
+type Select = Rc<dyn Fn(&[u8])>;
 
 #[derive(Clone)]
 pub struct TreePanel {
     pub shown: Signal<bool>,
-    folded: Signal<BTreeSet<Vec<u8>>>,
+    model: Rc<RefCell<Model>>,
+    revision: Signal<u64>,
     selected: Signal<Option<Vec<u8>>>,
-    keys: Rc<RefCell<BTreeMap<Vec<u8>, GlobalKey>>>,
-    tree_rows: Rc<RefCell<BTreeMap<RowKey, RowFocus>>>,
-    active_row: Signal<Option<RowKey>>,
-    focused: Signal<Option<RowKey>>,
-    hovered: Signal<Option<RowKey>>,
-    bridge: RevealBridge,
+    nodes: Rc<RefCell<BTreeMap<NodeId, FocusNode>>>,
+    /// The row that Tab comes to. It stays mounted when it is scrolled away.
+    active: Signal<Option<NodeId>>,
+    scroll: ScrollController,
 }
 
 impl TreePanel {
     pub fn new(shown: bool) -> Self {
         Self {
             shown: Signal::new(shown),
-            folded: Signal::new(BTreeSet::new()),
+            model: Rc::default(),
+            revision: Signal::new(0),
             selected: Signal::new(None),
-            keys: Default::default(),
-            tree_rows: Default::default(),
-            active_row: Signal::new(None),
-            focused: Signal::new(None),
-            hovered: Signal::new(None),
-            bridge: Default::default(),
+            nodes: Rc::default(),
+            active: Signal::new(None),
+            scroll: ScrollController::new(),
         }
-    }
-
-    pub fn bridge(&self) -> RevealBridge {
-        self.bridge.clone()
     }
 
     pub fn reset_selection(&self) {
-        self.folded.set(BTreeSet::new());
+        *self.model.borrow_mut() = Model::default();
         self.selected.set(None);
-        self.keys.borrow_mut().clear();
-        self.tree_rows.borrow_mut().clear();
-        self.active_row.set(None);
-        self.focused.set(None);
-        self.hovered.set(None);
+        self.nodes.borrow_mut().clear();
+        self.active.set(None);
+        self.scroll.jump_to(0.0);
+        self.changed();
     }
 
-    pub fn key_for(&self, path: &[u8]) -> GlobalKey {
-        *self.keys.borrow_mut().entry(path.to_vec()).or_default()
+    fn changed(&self) {
+        self.revision
+            .update(|revision| *revision = revision.wrapping_add(1));
     }
 
-    fn row_focus(&self, key: &RowKey) -> RowFocus {
-        self.tree_rows
-            .borrow_mut()
-            .entry(key.clone())
-            .or_default()
-            .clone()
-    }
-
-    fn focus_row(&self, key: &RowKey, scroll: bool) {
-        let target = self.row_focus(key);
-        self.active_row.set(Some(key.clone()));
-        target.node.request_focus();
-        if scroll {
-            self.ensure_visible(target.element);
+    /// Show which file is being read, without moving the keyboard.
+    pub fn mark(&self, path: &[u8]) {
+        if self.selected.get().as_deref() != Some(path) {
+            self.selected.set(Some(path.to_vec()));
         }
     }
 
-    fn ensure_visible(&self, key: GlobalKey) {
-        if let Some(dispatcher) = self.bridge.get() {
-            dispatcher.dispatch(move |runtime| {
-                if let Some(element) = runtime.tree().element_with_key(&key.into()) {
-                    Scrollable::ensure_visible(runtime.tree(), element, EnsureVisible::new());
-                }
-            });
+    fn node(&self, id: NodeId) -> FocusNode {
+        self.nodes.borrow_mut().entry(id).or_default().clone()
+    }
+
+    fn focus_row(&self, index: usize) {
+        let id = self.model.borrow().tree.row_at(index).map(|row| row.id);
+        let Some(id) = id else {
+            return;
+        };
+        let top = index as f32 * ROW_HEIGHT;
+        let (offset, height) = (self.scroll.offset(), self.scroll.viewport_extent());
+        if top < offset {
+            self.scroll.jump_to(top);
+        } else if height > 0.0 && top + ROW_HEIGHT > offset + height {
+            self.scroll.jump_to(top + ROW_HEIGHT - height);
+        }
+        self.active.set(Some(id));
+        self.node(id).request_focus();
+    }
+
+    fn activate(&self, id: NodeId, select: &Select) {
+        self.active.set(Some(id));
+        self.node(id).request_focus();
+        let mut model = self.model.borrow_mut();
+        let path = model.tree.path(id);
+        if model.tree.is_folder(id) {
+            let open = model.tree.is_expanded(id);
+            model.set_expanded(id, !open);
+            drop(model);
+            self.changed();
+        } else {
+            drop(model);
+            self.mark(&path);
+            select(&path);
         }
     }
 
-    fn reveal(&self, path: &[u8]) {
-        self.selected.set(Some(path.to_vec()));
-        self.ensure_visible(self.key_for(path));
+    fn key(&self, id: NodeId, code: Code) -> KeyEventResult {
+        let step = {
+            let model = self.model.borrow();
+            let index = model.tree.index_of(id);
+            index.and_then(|index| navigation(&model.tree, index, code))
+        };
+        match step {
+            Some(Nav::Focus(next)) => self.focus_row(next),
+            Some(Nav::SetFolder(expanded)) => {
+                self.model.borrow_mut().set_expanded(id, expanded);
+                self.changed();
+            }
+            Some(Nav::Stay) => {}
+            None => return KeyEventResult::Ignored,
+        }
+        KeyEventResult::Handled
     }
 
-    pub fn view(&self, entries: &[Entry], width: f32, on_select: Rc<dyn Fn(&[u8])>) -> Widget {
-        let model = groups(entries);
-        let mut showing = Vec::new();
-        let mut all = Vec::new();
-        let folded = self.folded.get();
-        let selected = self.selected.get();
-        rows(&model, &[], 0, &folded, &mut showing);
-        rows(&model, &[], 0, &BTreeSet::new(), &mut all);
-        let all_keys: BTreeSet<_> = all.iter().map(TreeRow::key).collect();
-        self.tree_rows
-            .borrow_mut()
-            .retain(|key, _| all_keys.contains(key));
-        let directories: BTreeSet<_> = all
-            .into_iter()
-            .filter(|row| row.file.is_none())
-            .map(|row| row.prefix)
-            .collect();
+    pub fn view(&self, entries: &Rc<[Entry]>, width: f32, on_select: Select) -> Widget {
+        if self.model.borrow_mut().take(entries) {
+            self.nodes.borrow_mut().clear();
+            self.active.set(None);
+        }
+        let panel = self.clone();
+        // Opening a folder or moving between rows makes only this again.
+        let body = Builder::new(move |_| panel.body(&on_select));
+        Container::new()
+            .width(width)
+            .color(page_color())
+            .child(body)
+            .into()
+    }
+
+    fn body(&self, on_select: &Select) -> Widget {
+        self.revision.get();
+        let model = self.model.borrow();
         let mut controls: Vec<Widget> = vec![
             crate::empty_workspace::label("Files", 12.0, FontWeight::W500, ink_color()),
             Expanded::new(SizedBox::shrink()).into(),
-            Text::new(entries.len().to_string())
+            Text::new(model.entries.len().to_string())
                 .style(
                     crate::typography::interface()
                         .font_size(12.0)
@@ -290,47 +257,29 @@ impl TreePanel {
                 )
                 .into(),
         ];
-        if !directories.is_empty() {
-            let all_open = !directories
-                .iter()
-                .any(|directory| folded.contains(directory));
-            let fold = self.folded.clone();
+        if model.tree.has_folders() {
+            let all_open = !model.tree.any_collapsed();
+            let panel = self.clone();
+            let (label, glyph) = if all_open {
+                ("Collapse all diff folders", "chevrons-down-up")
+            } else {
+                ("Expand all diff folders", "chevrons-up-down")
+            };
             controls.push(
-                Button::with_child(
-                    if all_open {
-                        "Collapse all diff folders"
-                    } else {
-                        "Expand all diff folders"
-                    },
-                    icon(
-                        if all_open {
-                            "chevrons-down-up"
-                        } else {
-                            "chevrons-up-down"
-                        },
-                        14.0,
-                        muted_color(),
-                    ),
-                )
-                .style(
-                    ButtonStyle::new()
-                        .variant(ButtonVariant::Ghost)
-                        .fixed_size(Size::new(24.0, 24.0))
-                        .padding(EdgeInsets::ZERO),
-                )
-                .on_click(move || {
-                    fold.update(|paths| {
-                        if directories
-                            .iter()
-                            .any(|directory| paths.contains(directory))
-                        {
-                            paths.retain(|path| !directories.contains(path));
-                        } else {
-                            paths.extend(directories.iter().cloned());
-                        }
-                    });
-                })
-                .into(),
+                Button::with_child(label, icon(glyph, 14.0, muted_color()))
+                    .style(
+                        ButtonStyle::new()
+                            .variant(ButtonVariant::Ghost)
+                            .fixed_size(Size::new(24.0, 24.0))
+                            .padding(EdgeInsets::ZERO),
+                    )
+                    .on_click(move || {
+                        panel.model.borrow_mut().set_all_expanded(!all_open);
+                        panel.nodes.borrow_mut().clear();
+                        panel.active.set(None);
+                        panel.changed();
+                    })
+                    .into(),
             );
         }
         let header = Container::new()
@@ -341,222 +290,204 @@ impl TreePanel {
                     .spacing(4.0)
                     .cross_axis_alignment(CrossAxisAlignment::Center),
             );
-        let navigation_rows: Rc<Vec<_>> = Rc::new(
-            showing
-                .iter()
-                .map(|row| NavRow {
-                    key: row.key(),
-                    depth: row.depth,
-                    expanded: row.file.is_none() && !folded.contains(&row.prefix),
-                })
-                .collect(),
-        );
-        let active_row = self.active_row.get();
-        let focused_row = self.focused.get();
-        let hovered_row = self.hovered.get();
-        let tab_index = active_row
-            .as_ref()
-            .and_then(|active| navigation_rows.iter().position(|row| &row.key == active))
-            .unwrap_or(0);
-        let mut widgets = Vec::with_capacity(showing.len());
-        for (index, row) in showing.into_iter().enumerate() {
-            let key = row.key();
-            let path = row.prefix;
-            let label = String::from_utf8_lossy(&row.label);
-            let is_selected = row.file.is_some() && selected.as_deref() == Some(path.as_slice());
-            let name = String::from_utf8_lossy(&path);
-            let open = !folded.contains(&path);
-            let color = match row.file.and_then(|entry| entry.change) {
-                Some(ChangeType::New) => crate::theme::added(Color::rgba(4, 120, 87, 255)),
-                Some(ChangeType::Deleted) => crate::theme::removed(Color::rgba(185, 28, 28, 255)),
-                Some(ChangeType::Change | ChangeType::RenameChanged | ChangeType::RenamePure) => {
-                    crate::theme::rgba(113, 113, 122, 255)
-                }
-                _ => ink_color(),
-            };
-            let action = if row.file.is_some() {
-                format!("Reveal {name} in diff")
-            } else {
-                format!(
-                    "{} diff folder {name}",
-                    if open { "Collapse" } else { "Expand" }
-                )
-            };
-            let leading = if row.file.is_some() {
-                file_tree_file(Path::new(label.as_ref()), 16.0, muted_color())
-            } else {
-                file_tree_chevron(open, 16.0, muted_color())
-            };
-            let aligned = Container::new()
-                .padding(EdgeInsets::only(
-                    11.0 + (row.depth.min(16) as f32) * 18.7,
-                    0.0,
-                    4.0,
-                    0.0,
-                ))
-                .child(
-                    Row::new([
-                        leading,
-                        Expanded::new(
-                            Text::new(label.as_ref())
-                                .style(
-                                    crate::typography::interface()
-                                        .font_size(12.0)
-                                        .line_height_absolute(20.0)
-                                        .color(color),
-                                )
-                                .max_lines(Some(1))
-                                .overflow(TextOverflow::Ellipsis),
-                        )
-                        .into(),
-                    ])
-                    .spacing(4.8)
-                    .cross_axis_alignment(CrossAxisAlignment::Center),
-                );
-            let panel = self.clone();
-            let callback = on_select.clone();
-            let is_file = row.file.is_some();
-            let target = self.row_focus(&key);
-            let click_key = key.clone();
-            let activate = Rc::new(move || {
-                panel.focus_row(&click_key, false);
-                if is_file {
-                    callback(&path);
-                    panel.reveal(&path);
-                } else {
-                    panel.folded.update(|folded| {
-                        if !folded.remove(&path) {
-                            folded.insert(path.clone());
-                        }
-                    });
-                }
-            });
-            let hover_in = self.hovered.clone();
-            let hover_out = self.hovered.clone();
-            let entered_key = key.clone();
-            let exited_key = key.clone();
-            let focused = focused_row.as_ref() == Some(&key);
-            let hover = hovered_row.as_ref() == Some(&key);
-            let appearance = Container::new()
-                .height(24.0)
-                .decoration(
-                    BoxDecoration::new()
-                        .color(if is_selected {
-                            crate::theme::rgba(24, 24, 27, 31)
-                        } else if hover {
-                            crate::theme::rgba(24, 24, 27, 18)
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .border(if focused {
-                            Border::new(1.0, crate::theme::rgba(0, 159, 255, 255))
-                        } else {
-                            Border::new(1.0, Color::TRANSPARENT)
-                        })
-                        .border_radius(BorderRadius::all(Radius::circular(8.0))),
-                )
-                .child(aligned);
-            let tap = activate.clone();
-            let region = MouseRegion::new(
-                GestureDetector::new(appearance)
-                    .behavior(HitTestBehavior::Opaque)
-                    .on_tap(move || tap()),
+        let count = model.tree.visible_len();
+        let active = self
+            .active
+            .get()
+            .filter(|id| model.tree.index_of(*id).is_some())
+            .or_else(|| Some(model.tree.row_at(0)?.id));
+        drop(model);
+        let panel = self.clone();
+        let select = on_select.clone();
+        let list = ListView::builder(count, move |index| {
+            let model = panel.model.borrow();
+            match model.tree.row_at(index) {
+                Some(row) => panel.row(&row, active == Some(row.id), &select),
+                None => SizedBox::shrink().into(),
+            }
+        })
+        .item_extent(ROW_HEIGHT)
+        .controller(self.scroll.clone());
+        Column::new([
+            Widget::from(header),
+            Expanded::new(
+                Widget::from(list).semantics(
+                    ExplicitSemantics::new(SemanticRole::List).label("Changes files"),
+                ),
             )
-            .cursor(MouseCursor::Click)
-            .on_enter(move |_| {
-                hover_in.set(Some(entered_key.clone()));
-            })
-            .on_exit(move |_| {
-                if hover_out.get().as_ref() == Some(&exited_key) {
-                    hover_out.set(None);
-                }
-            });
-            let focus_changed = self.focused.clone();
-            let focus_active = self.active_row.clone();
-            let focus_key = key.clone();
-            let key_panel = self.clone();
-            let key_nav = navigation_rows.clone();
-            let enter = activate.clone();
-            let row = Focus::new(region)
-                .node(target.node.clone())
-                .skip_traversal(index != tab_index)
-                .include_semantics(false)
-                .on_focus_change(move |focused| {
-                    if focused {
-                        focus_active.set(Some(focus_key.clone()));
-                        focus_changed.set(Some(focus_key.clone()));
-                    } else if focus_changed.get().as_ref() == Some(&focus_key) {
-                        focus_changed.set(None);
-                    }
-                })
-                .on_key_event(move |_, event| {
-                    if !event.state.is_down()
-                        || event.is_composing
-                        || event.modifiers.alt()
-                        || event.modifiers.ctrl()
-                        || event.modifiers.meta()
-                        || event.modifiers.shift()
-                    {
-                        return KeyEventResult::Ignored;
-                    }
-                    if matches!(event.code, Code::Enter | Code::Space) {
-                        if !event.repeat {
-                            enter();
-                        }
-                        return KeyEventResult::Handled;
-                    }
-                    match navigation(&key_nav, index, event.code) {
-                        Some(Nav::Focus(next)) => key_panel.focus_row(&key_nav[next].key, true),
-                        Some(Nav::SetFolder(expanded)) => key_panel.folded.update(|folded| {
-                            let path = &key_nav[index].key.path;
-                            if expanded {
-                                folded.remove(path);
-                            } else {
-                                folded.insert(path.clone());
-                            }
-                        }),
-                        Some(Nav::Stay) => {}
-                        None => return KeyEventResult::Ignored,
-                    }
-                    KeyEventResult::Handled
-                });
-            let semantic_focus = target.node.clone();
-            let mut semantics = Semantics::new(row)
-                .role(SemanticRole::ListItem)
-                .label(action)
-                .enabled(true)
-                .focusable(true)
-                .focused(focused)
-                .on_focus(move || {
-                    semantic_focus.request_focus();
-                })
-                .on_tap(move || activate());
-            semantics = if is_file {
-                semantics.selected(is_selected)
-            } else {
-                semantics.expanded(open)
-            };
-            widgets.push(Widget::from(semantics).with_key(target.element));
-        }
-        Container::new()
-            .width(width)
-            .color(page_color())
+            .into(),
+        ])
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .into()
+    }
+
+    fn row(
+        &self,
+        row: &TreeRow<'_, Option<ChangeType>>,
+        takes_tab: bool,
+        on_select: &Select,
+    ) -> Widget {
+        let id = row.id;
+        let path = row.path();
+        let name = String::from_utf8_lossy(path.strip_suffix(b"/").unwrap_or(&path)).into_owned();
+        let label = String::from_utf8_lossy(&row.label()).into_owned();
+        let (is_file, open) = (!row.is_folder(), row.is_expanded());
+        let change = match row.kind {
+            butler_trees::RowKind::File(change) => *change,
+            butler_trees::RowKind::Folder { .. } => None,
+        };
+        let color = match change {
+            Some(ChangeType::New) => crate::theme::added(Color::rgba(4, 120, 87, 255)),
+            Some(ChangeType::Deleted) => crate::theme::removed(Color::rgba(185, 28, 28, 255)),
+            Some(ChangeType::Change | ChangeType::RenameChanged | ChangeType::RenamePure) => {
+                crate::theme::rgba(113, 113, 122, 255)
+            }
+            None => ink_color(),
+        };
+        let action = if is_file {
+            format!("Reveal {name} in diff")
+        } else if open {
+            format!("Collapse diff folder {name}")
+        } else {
+            format!("Expand diff folder {name}")
+        };
+        let leading = if is_file {
+            file_tree_file(Path::new(&label), 16.0, muted_color())
+        } else {
+            file_tree_chevron(open, 16.0, muted_color())
+        };
+        let aligned = Container::new()
+            .padding(EdgeInsets::only(
+                11.0 + (row.depth.min(16) as f32) * 18.7,
+                0.0,
+                4.0,
+                0.0,
+            ))
             .child(
-                Column::new([
-                    Widget::from(header),
+                Row::new([
+                    leading,
                     Expanded::new(
-                        Widget::from(SingleChildScrollView::new(
-                            Column::new(widgets).cross_axis_alignment(CrossAxisAlignment::Stretch),
-                        ))
-                        .semantics(
-                            ExplicitSemantics::new(SemanticRole::List).label("Changes files"),
-                        ),
+                        Text::new(&label)
+                            .style(
+                                crate::typography::interface()
+                                    .font_size(12.0)
+                                    .line_height_absolute(20.0)
+                                    .color(color),
+                            )
+                            .max_lines(Some(1))
+                            .overflow(TextOverflow::Ellipsis),
                     )
                     .into(),
                 ])
-                .cross_axis_alignment(CrossAxisAlignment::Stretch),
-            )
-            .into()
+                .spacing(4.8)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
+            );
+        let (hovered, focused) = (Signal::new(false), Signal::new(false));
+        let node = self.node(id);
+        let is_selected = {
+            let selected = self.selected.clone();
+            let path = path.clone();
+            move || is_file && selected.get().as_deref() == Some(path.as_slice())
+        };
+        let appearance = {
+            let (hovered, focused) = (hovered.clone(), focused.clone());
+            let is_selected = is_selected.clone();
+            let aligned = Widget::from(aligned);
+            Builder::new(move |_| {
+                Container::new()
+                    .height(ROW_HEIGHT)
+                    .decoration(
+                        BoxDecoration::new()
+                            .color(if is_selected() {
+                                crate::theme::rgba(24, 24, 27, 31)
+                            } else if hovered.get() {
+                                crate::theme::rgba(24, 24, 27, 18)
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .border(Border::new(
+                                1.0,
+                                if focused.get() {
+                                    crate::theme::rgba(0, 159, 255, 255)
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                            ))
+                            .border_radius(BorderRadius::all(Radius::circular(8.0))),
+                    )
+                    .child(aligned.clone())
+                    .into()
+            })
+        };
+        let activate = {
+            let (panel, select) = (self.clone(), on_select.clone());
+            Rc::new(move || panel.activate(id, &select))
+        };
+        let tap = activate.clone();
+        let exited = hovered.clone();
+        let region = MouseRegion::new(
+            GestureDetector::new(appearance)
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move || tap()),
+        )
+        .cursor(MouseCursor::Click)
+        .on_enter(move |_| {
+            hovered.set(true);
+        })
+        .on_exit(move |_| {
+            exited.set(false);
+        });
+        let (keys, enter) = (self.clone(), activate.clone());
+        let active = self.active.clone();
+        let has_focus = focused.clone();
+        let row = Focus::new(region)
+            .node(node.clone())
+            .skip_traversal(!takes_tab)
+            .include_semantics(false)
+            .on_focus_change(move |gained| {
+                has_focus.set(gained);
+                if gained && active.get() != Some(id) {
+                    active.set(Some(id));
+                }
+            })
+            .on_key_event(move |_, event| {
+                if !event.state.is_down()
+                    || event.is_composing
+                    || event.modifiers.alt()
+                    || event.modifiers.ctrl()
+                    || event.modifiers.meta()
+                    || event.modifiers.shift()
+                {
+                    return KeyEventResult::Ignored;
+                }
+                if matches!(event.code, Code::Enter | Code::Space) {
+                    if !event.repeat {
+                        enter();
+                    }
+                    return KeyEventResult::Handled;
+                }
+                keys.key(id, event.code)
+            });
+        let row = Widget::from(row);
+        let described = Builder::new(move |_| {
+            let (node, activate) = (node.clone(), activate.clone());
+            let semantics = Semantics::new(row.clone())
+                .role(SemanticRole::ListItem)
+                .label(&action)
+                .enabled(true)
+                .focusable(true)
+                .focused(focused.get())
+                .on_focus(move || {
+                    node.request_focus();
+                })
+                .on_tap(move || activate());
+            if is_file {
+                semantics.selected(is_selected()).into()
+            } else {
+                semantics.expanded(open).into()
+            }
+        });
+        KeepAlive::new(takes_tab, described).into()
     }
 }
 
@@ -564,82 +495,79 @@ impl TreePanel {
 mod tests {
     use super::*;
 
-    #[test]
-    fn keyboard_parent_is_the_compact_folder_even_when_a_file_shares_its_path() {
-        let row = |path: &[u8], file, depth, expanded| NavRow {
-            key: RowKey {
-                path: path.to_vec(),
-                file,
-            },
-            depth,
-            expanded,
-        };
-        let mut visible = vec![
-            row(b"src/nested", false, 0, true),
-            row(b"src/nested/child.rs", true, 1, false),
-            row(b"src/nested", true, 0, false),
-        ];
-        assert_ne!(visible[0].key, visible[2].key);
-        assert_eq!(
-            navigation(&visible, 1, Code::ArrowLeft),
-            Some(Nav::Focus(0))
-        );
-        assert_eq!(
-            navigation(&visible, 0, Code::ArrowLeft),
-            Some(Nav::SetFolder(false))
-        );
-        assert_eq!(
-            navigation(&visible, 0, Code::ArrowRight),
-            Some(Nav::Focus(1))
-        );
-        assert_eq!(navigation(&visible, 2, Code::Home), Some(Nav::Focus(0)));
-        assert_eq!(navigation(&visible, 0, Code::End), Some(Nav::Focus(2)));
-        visible[0].expanded = false;
-        visible.remove(1);
-        assert_eq!(
-            navigation(&visible, 0, Code::ArrowRight),
-            Some(Nav::SetFolder(true))
-        );
-        assert_eq!(
-            navigation(&visible, 1, Code::ArrowDown),
-            Some(Nav::Focus(1))
-        );
-        assert_eq!(navigation(&visible, 1, Code::Escape), None);
-    }
-
-    #[test]
-    fn paths_remain_distinct_when_a_file_and_a_folder_share_a_name() {
-        let entries: Vec<_> = [b"README.md".as_slice(), b"src/nested/a.rs", b"src"]
-            .into_iter()
+    fn entries(paths: &[&[u8]]) -> Rc<[Entry]> {
+        paths
+            .iter()
             .map(|path| Entry {
                 path: path.to_vec(),
                 change: None,
             })
-            .collect();
-        let model = groups(&entries);
-        let mut visible = Vec::new();
-        rows(&model, &[], 0, &BTreeSet::new(), &mut visible);
+            .collect()
+    }
+
+    fn rows(model: &Model) -> Vec<(Vec<u8>, usize, bool)> {
+        let rows = model.tree.rows(0..usize::MAX);
+        rows.iter()
+            .map(|row| (row.path(), row.depth, !row.is_folder()))
+            .collect()
+    }
+
+    #[test]
+    fn keyboard_parent_is_the_compact_folder_even_when_a_file_shares_its_path() {
+        let mut model = Model::default();
+        assert!(model.take(&entries(&[b"src/nested/child.rs", b"src/nested"])));
+        // A folder called src now holds a folder and a file called nested.
+        let src = model.tree.find(b"src/").unwrap();
+        model.set_expanded(src, true);
+        assert_eq!(navigation(&model.tree, 2, Code::ArrowLeft), Some(Nav::Focus(1)));
+        assert_eq!(navigation(&model.tree, 1, Code::ArrowLeft), Some(Nav::SetFolder(false)));
+        assert_eq!(navigation(&model.tree, 1, Code::ArrowRight), Some(Nav::Focus(2)));
+        assert_eq!(navigation(&model.tree, 3, Code::Home), Some(Nav::Focus(0)));
+        assert_eq!(navigation(&model.tree, 0, Code::End), Some(Nav::Focus(3)));
+        assert_eq!(navigation(&model.tree, 3, Code::ArrowDown), Some(Nav::Focus(3)));
+        let nested = model.tree.find(b"src/nested/").unwrap();
+        model.set_expanded(nested, false);
+        assert_eq!(navigation(&model.tree, 1, Code::ArrowRight), Some(Nav::SetFolder(true)));
+        assert_eq!(navigation(&model.tree, 1, Code::ArrowDown), Some(Nav::Focus(2)));
+        assert_eq!(navigation(&model.tree, 0, Code::ArrowUp), Some(Nav::Focus(0)));
+        assert_eq!(navigation(&model.tree, 1, Code::Escape), None);
+    }
+
+    #[test]
+    fn paths_remain_distinct_when_a_file_and_a_folder_share_a_name() {
+        let mut model = Model::default();
+        model.take(&entries(&[b"README.md", b"src/nested/a.rs", b"src"]));
         assert_eq!(
-            visible
-                .iter()
-                .map(|row| (row.prefix.as_slice(), row.depth, row.file.is_some()))
-                .collect::<Vec<_>>(),
+            rows(&model),
             [
-                (b"README.md".as_slice(), 0, true),
-                (b"src/nested".as_slice(), 0, false),
-                (b"src/nested/a.rs".as_slice(), 1, true),
-                (b"src".as_slice(), 0, true),
+                (b"README.md".to_vec(), 0, true),
+                (b"src/nested/".to_vec(), 0, false),
+                (b"src/nested/a.rs".to_vec(), 1, true),
+                (b"src".to_vec(), 0, true),
             ]
         );
-        visible.clear();
-        rows(
-            &model,
-            &[],
-            0,
-            &BTreeSet::from([b"src/nested".to_vec()]),
-            &mut visible,
-        );
-        assert_eq!(visible.len(), 3);
-        assert_eq!(visible.last().unwrap().file.unwrap().path, b"src");
+        let nested = model.tree.find(b"src/nested/").unwrap();
+        model.set_expanded(nested, false);
+        assert_eq!(rows(&model).len(), 3);
+        assert_eq!(rows(&model)[2].0, b"src");
+    }
+
+    #[test]
+    fn closed_folders_stay_closed_in_the_next_list() {
+        let mut model = Model::default();
+        let first = entries(&[b"a/1", b"a/2", b"b/1"]);
+        assert!(model.take(&first) && !model.take(&first));
+        let folder = model.tree.find(b"a/").unwrap();
+        model.set_expanded(folder, false);
+        model.take(&entries(&[b"b/1"]));
+        model.take(&entries(&[b"b/1", b"a/3"]));
+        assert_eq!(rows(&model).len(), 3);
+        model.set_all_expanded(false);
+        assert_eq!(rows(&model).len(), 2);
+        // Folders that come later are open.
+        model.take(&entries(&[b"b/1", b"a/3", b"c/1"]));
+        assert_eq!(rows(&model).len(), 4);
+        model.set_all_expanded(true);
+        assert_eq!(rows(&model).len(), 6);
     }
 }

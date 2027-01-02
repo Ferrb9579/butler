@@ -470,6 +470,11 @@ impl<T> Tree<T> {
             .filter(|id| self.node(*id).is_folder())
     }
 
+    /// Every folder that has a row of its own when those above it are open.
+    pub fn row_folders(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.folder_ids().filter(|id| self.row_folder(*id) == *id)
+    }
+
     /// Folders whose state was chosen against the default, by path.
     pub fn chosen_folders(&self, expanded: bool) -> Vec<Vec<u8>> {
         self.folder_ids()
@@ -483,8 +488,7 @@ impl<T> Tree<T> {
 
     /// Whether any folder is closed, seen or not.
     pub fn any_collapsed(&self) -> bool {
-        self.folder_ids()
-            .any(|id| self.row_folder(id) == id && !self.is_expanded(id))
+        self.row_folders().any(|id| !self.is_expanded(id))
     }
 
     pub fn has_folders(&self) -> bool {

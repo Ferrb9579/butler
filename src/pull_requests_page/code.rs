@@ -6,23 +6,22 @@ use super::{
 };
 use crate::{
     chat_markdown_view,
-    diff_panel_view::{DiffPalette, PreparedMarks, stacked_rows},
+    diff_panel_view::{FileRows, Lane, Look},
     empty_workspace::{ink_color, muted_color},
+    review_file::{Inks, Parsed, ReviewFile, number},
     settings_icons::icon,
     ui::{Button, ButtonStyle, ButtonVariant},
 };
-use butler::{
-    pull_requests::{Act, ChangedFile, Changes, Detail, Reply, Spot, Thread},
-    review_patch::parse_file_patch,
-};
+use butler::pull_requests::{Act, ChangedFile, Changes, Detail, Reply, Spot, Thread};
+use butler_diffs::{Side, Style};
 use incular::{
     prelude::*,
     widgets::{GestureDetector, internal::ExplicitSemantics},
 };
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 /// More than this in one file is left to GitHub's own page.
-const LONGEST_FILE: usize = 3_000;
+const LONGEST_FILE: u32 = 3_000;
 
 /// Where the open comment field stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +37,27 @@ pub(super) struct Code<'a> {
     pub changes: Option<&'a Result<Changes, String>>,
     pub threads: Option<&'a Result<Vec<Thread>, String>>,
     pub markdown: &'a chat_markdown_view::Page<'a>,
+}
+
+/// One line of a file, as wide as there is room.
+fn one_row(file: &Rc<ReviewFile>, row: u32) -> Widget {
+    let file = file.clone();
+    LayoutBuilder::new(move |_, bounds| {
+        let look = Look {
+            style: Style::Unified,
+            wrap: true,
+        };
+        FileRows::new(
+            file.clone(),
+            look,
+            bounds.max_width(),
+            [Lane::default(), Lane::default()],
+            Rc::default(),
+            Rc::new(|_, _| SizedBox::shrink().into()),
+        )
+        .page(row..row + 1)
+    })
+    .into()
 }
 
 impl PullRequests {
@@ -126,23 +146,17 @@ impl PullRequests {
             Some(Err(problem)) => return problem_line(problem),
             Some(Ok(changes)) => changes.file(path),
         };
-        let Some((raw, patch)) =
-            patch.and_then(|raw| Some((raw, parse_file_patch(raw.as_bytes()).ok()?)))
-        else {
+        let Some(file) = patch.and_then(|raw| self.review(code.chosen, path, raw)) else {
             return prose("GitHub gave no readable lines for this file.");
         };
-        if patch.binary {
+        if file.diff().binary {
             return prose("This is a binary file.");
         }
-        let lines = patch
-            .hunks
-            .iter()
-            .map(|hunk| hunk.lines.len())
-            .sum::<usize>();
-        if lines == 0 {
+        let table = file.rows(Style::Unified);
+        if table.is_empty() {
             return prose("Only the file's name or mode changed.");
         }
-        if lines > LONGEST_FILE {
+        if table.len() > LONGEST_FILE {
             return prose("This file has too many changed lines to show here.");
         }
         let threads = code.threads.and_then(|threads| threads.as_ref().ok());
@@ -152,47 +166,48 @@ impl PullRequests {
             .enumerate()
             .filter(|(_, thread)| thread.path == path)
             .collect::<Vec<_>>();
-        let ends = patch
-            .hunks
-            .iter()
-            .map(|hunk| (hunk.old_start + hunk.old_count).max(hunk.new_start + hunk.new_count));
-        let digits = ends.max().unwrap_or(1).max(1).ilog10() + 1;
-        let marks = self.marks(code.chosen, path, raw);
         let writing = self.0.writing.get();
         let open = code.detail.summary.state == butler::pull_requests::State::Open;
         let mut rows = Vec::new();
-        for (index, hunk) in patch.hunks.iter().enumerate() {
-            rows.push(
-                Container::new()
-                    .padding(EdgeInsets::symmetric(8.0, 4.0))
-                    .child(small(&format!(
-                        "Line {}  {}",
-                        hunk.new_start,
-                        String::from_utf8_lossy(hunk.heading).trim()
-                    )))
-                    .into(),
-            );
-            let painted = stacked_rows(hunk, index, digits, DiffPalette::current(), &marks);
-            for (line, row) in hunk.lines.iter().zip(painted) {
-                let Some(number) = line.new.or(line.old) else {
-                    rows.push(row);
+        let mut hunk = None;
+        for (at, row) in (0..).zip(table.rows(0..table.len())) {
+            if hunk.replace(row.hunk) != Some(row.hunk) {
+                let hunk = &file.diff().hunks[row.hunk];
+                rows.push(
+                    Container::new()
+                        .padding(EdgeInsets::symmetric(8.0, 4.0))
+                        .child(small(&format!(
+                            "Line {}  {}",
+                            hunk.new.start,
+                            String::from_utf8_lossy(file.diff().heading(hunk)).trim()
+                        )))
+                        .into(),
+                );
+            }
+            {
+                let painted = one_row(&file, at);
+                let (old, new) = (number(&row.kind, Side::Old), number(&row.kind, Side::New));
+                let Some(number) = new.or(old) else {
+                    rows.push(painted);
                     continue;
                 };
+                let side = if new.is_some() { Side::New } else { Side::Old };
+                let text = file.text(&row.kind, side).unwrap_or_default();
                 let spot = Spot {
                     path: path.to_owned(),
-                    line: number,
-                    before: line.new.is_none(),
+                    line: u64::from(number),
+                    before: new.is_none(),
                 };
                 rows.push(if open {
-                    self.pressable(row, &spot, line.text)
+                    self.pressable(painted, &spot, &text)
                 } else {
-                    row
+                    painted
                 });
                 threads.retain(|(place, thread)| {
                     // A context line has a number on both sides.
                     let here = thread.spot.as_ref() == Some(&spot)
                         || thread.spot.as_ref().is_some_and(|at| {
-                            at.before && line.new.is_some() && line.old == Some(at.line)
+                            at.before && new.is_some() && old.map(u64::from) == Some(at.line)
                         });
                     if here {
                         rows.push(self.thread(*place, thread, code));
@@ -237,31 +252,36 @@ impl PullRequests {
             .into()
     }
 
-    /// Reading a file's code for its colors is done once for each patch.
-    fn marks(&self, chosen: &Chosen, path: &str, raw: &str) -> std::rc::Rc<PreparedMarks> {
+    /// A file's patch is read, and its code colored, once.
+    fn review(&self, chosen: &Chosen, path: &str, raw: &str) -> Option<Rc<ReviewFile>> {
         let key = (
             chosen.clone(),
             path.to_owned(),
             raw.len(),
             self.0.revision.get(),
         );
-        let mut kept = self.0.marks.borrow_mut();
+        let mut kept = self.0.reviews.borrow_mut();
         if kept.len() > 64 {
             kept.clear();
         }
         kept.entry(key)
             .or_insert_with(|| {
-                std::rc::Rc::new(PreparedMarks::from_patch(raw.as_bytes(), Path::new(path)))
+                let file = ReviewFile::new(Parsed::read(raw.as_bytes().to_vec())?, false);
+                if file.rows(Style::Unified).len() <= LONGEST_FILE {
+                    let inks = Inks::of(file.diff(), path.as_bytes());
+                    file.inks.set(inks.map(Rc::new));
+                }
+                Some(Rc::new(file))
             })
             .clone()
     }
 
-    fn pressable(&self, row: Widget, spot: &Spot, text: &[u8]) -> Widget {
+    fn pressable(&self, row: Widget, spot: &Spot, text: &str) -> Widget {
         let label = format!(
             "Comment on {}line {}: {}",
             if spot.before { "removed " } else { "" },
             spot.line,
-            String::from_utf8_lossy(text).trim()
+            text.trim()
         );
         let (page, at) = (self.clone(), spot.clone());
         let write = move || page.write(Some(Writing::New(at.clone())));

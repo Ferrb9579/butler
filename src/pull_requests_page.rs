@@ -3,10 +3,10 @@
 //! and PullRequestDetailPanel.tsx.
 
 use crate::{
+    review_file::ReviewFile,
     archive_settings::destructive_confirmation_overlay,
     chat_markdown_view,
     diff_panel::Lookup,
-    diff_panel_view::PreparedMarks,
     empty_workspace::{ink_color, muted_color, rule_color, white_color},
     git_controls::{GitControls, primary_footer_style},
     issues_page::StartThread,
@@ -53,7 +53,7 @@ enum Tab {
     Code,
 }
 
-type MarkKey = (Chosen, String, usize, u64);
+type ReviewKey = (Chosen, String, usize, u64);
 
 /// Why the buttons rest, or what one of them asks first.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +102,7 @@ struct Inner {
     note: TextEditingController,
     /// Resolved conversations that are shown all the same.
     unfolded: Signal<BTreeSet<usize>>,
-    marks: RefCell<HashMap<MarkKey, Rc<PreparedMarks>>>,
+    reviews: RefCell<HashMap<ReviewKey, Option<Rc<ReviewFile>>>>,
     comment: TextEditingController,
     asked: Signal<Option<Asked>>,
     focus: (FocusNode, FocusNode),
@@ -394,7 +394,7 @@ impl PullRequests {
             writing: Signal::new(None),
             note: TextEditingController::new(),
             unfolded: Signal::new(BTreeSet::new()),
-            marks: RefCell::default(),
+            reviews: RefCell::default(),
             comment: TextEditingController::new(),
             asked: Signal::new(None),
             focus: (FocusNode::new(), FocusNode::new()),

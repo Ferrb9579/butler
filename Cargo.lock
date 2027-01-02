@@ -788,10 +788,12 @@ dependencies = [
  "base64 0.22.1",
  "butler-agent",
  "butler-code",
+ "butler-diffs",
  "butler-markdown",
  "butler-protocol",
  "butler-server",
  "butler-terminal",
+ "butler-trees",
  "butler-workspace",
  "csscolorparser",
  "dunce",
@@ -855,6 +857,14 @@ dependencies = [
  "serde_json",
  "syntect",
  "two-face",
+]
+
+[[package]]
+name = "butler-diffs"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -960,6 +970,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "butler-agent",
+ "butler-diffs",
  "dunce",
  "portable-pty",
  "regex",

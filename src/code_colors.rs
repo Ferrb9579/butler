@@ -1,6 +1,6 @@
 //! The colors of code on this app's themes. `butler_code` reads the code.
 
-pub use butler_code::{LARGEST_TEXT, Language, Living, Piece};
+pub use butler_code::{LARGEST_PATCH, LARGEST_TEXT, Language, Living, Piece};
 
 use butler_code::Rgb;
 use incular::prelude::Color;

@@ -19,6 +19,8 @@ use syntect::{
 const LONGEST_LINE: usize = 4_000;
 /// Past this a file keeps its plain color.
 pub const LARGEST_TEXT: usize = 256 * 1024;
+/// The same for a patch, which is read after it is already on screen.
+pub const LARGEST_PATCH: usize = 1024 * 1024;
 
 static GRAMMARS: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 

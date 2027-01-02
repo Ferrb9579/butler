@@ -56,6 +56,8 @@ mod provider_programs;
 mod provider_settings;
 mod pull_requests_page;
 mod question;
+mod review_file;
+mod review_list;
 mod review_word_marks;
 mod right_panel_layout;
 mod root_palette;
@@ -366,7 +368,6 @@ fn application_with_services(
         let files = files.clone();
         Rc::new(move |turn: &Conversation| persistence.prepare(turn, &layout, &files))
     };
-    let diff_tree_bridge = diff_panel.tree_bridge();
     let local_browse = LocalBrowse::new();
     let path = TextEditingController::new();
     let new_project = NewProject::new();
@@ -3211,7 +3212,6 @@ fn application_with_services(
         details_clipboard.bind(runtime.dispatcher());
         account_clipboard.bind(runtime.dispatcher());
         terminal_clipboard.bind(runtime.dispatcher());
-        let _ = diff_tree_bridge.set(runtime.dispatcher());
     });
     Ok(app)
 }
@@ -5910,17 +5910,20 @@ mod ui_tests {
             "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-{old}\n+{new}\n"
         );
         let mut app = Application::new(move |_| {
-            let patch = butler::review_patch::parse_file_patch(diff.as_bytes()).unwrap();
+            let look = diff_panel_view::Look {
+                style: butler_diffs::Style::Split,
+                wrap: false,
+            };
             Directionality::new(
                 TextDirection::Ltr,
                 Align::new(
                     Alignment::TOP_LEFT,
                     SizedBox::new().width(520.0).height(60.0).child(
-                        diff_panel_view::unwrapped_patch(
-                            &patch.hunks,
-                            butler::review_patch::DiffLayout::Split,
-                            1,
-                            diff_panel_view::DiffPalette::current(),
+                        diff_panel_view::whole_patch(
+                            diff.as_bytes(),
+                            look,
+                            520.0,
+                            diff_panel_view::FileFind::new(),
                         ),
                     ),
                 ),
