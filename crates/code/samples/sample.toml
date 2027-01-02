@@ -1,0 +1,14 @@
+# What is built.
+[package]
+name = "butler"
+version = "0.1.0"
+authors = ["One", "Two\n"]
+
+[dependencies.serde]
+version = "1"
+optional = true
+
+[[bin]]
+size = 42
+made = 2027-01-02
+"quoted key" = 1.5

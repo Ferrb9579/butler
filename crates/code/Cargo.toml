@@ -7,8 +7,22 @@ rust-version = "1.99"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
-two-face = { version = "0.5", default-features = false, features = ["syntect-default-fancy"] }
+streaming-iterator = "0.1.9"
+syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-yaml = "0.8"
+two-face = { version = "0.5", default-features = false, features = ["syntect-default-onig"] }
 
 [lints.rust]
 unsafe_code = "forbid"

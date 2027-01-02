@@ -1,0 +1,15 @@
+@media (min-width: 40rem) {
+  :root {
+    --gap: 8px;
+  }
+}
+
+/* One card. */
+.card > #title::before,
+a:hover {
+  color: #106a2b;
+  margin: 0 auto;
+  padding: calc(var(--gap) * 2) 50%;
+  font-family: "Inter", sans-serif;
+  display: none !important;
+}

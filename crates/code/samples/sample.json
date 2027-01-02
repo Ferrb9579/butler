@@ -1,0 +1,7 @@
+{
+  "name": "butler",
+  "version": 3,
+  "private": true,
+  "files": ["src", "docs\n"],
+  "nested": { "nothing": null, "size": -1.5e3 }
+}

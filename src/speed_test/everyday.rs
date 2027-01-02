@@ -18,19 +18,19 @@ use std::{
 };
 
 /// Whether `BUTLER_SPEED_ONLY` asks for this one, as it does when unset.
-fn wanted(name: &str) -> bool {
+pub(super) fn wanted(name: &str) -> bool {
     std::env::var("BUTLER_SPEED_ONLY").map_or(true, |only| name.contains(&only))
 }
 
 /// The middle one of several runs.
-fn median(runs: usize, mut run: impl FnMut() -> Duration) -> Duration {
+pub(super) fn median(runs: usize, mut run: impl FnMut() -> Duration) -> Duration {
     let mut times: Vec<_> = (0..runs).map(|_| run()).collect();
     times.sort_unstable();
     times[runs / 2]
 }
 
 /// Code that no two files share, about 40 bytes to a line.
-fn code(seed: usize, lines: usize) -> String {
+pub(super) fn code(seed: usize, lines: usize) -> String {
     let mut text = String::new();
     for line in 0..lines {
         let _ = match line % 8 {

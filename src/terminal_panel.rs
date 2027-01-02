@@ -5,7 +5,7 @@ use crate::{
 use butler::RealPath;
 use butler::{
     remote::{self, Reach, TerminalPlace},
-    terminal_grid::TerminalGrid,
+    terminal_grid::{Screen, TerminalGrid},
     terminal_surface::{
         CloseMember, MAX_TERMINALS_PER_GROUP, SplitDirection, TerminalSurface, next_terminal_id,
         terminal_label,
@@ -213,18 +213,13 @@ impl CursorBlink {
     }
 }
 
-fn cursor_blinks(screen: &vt100::Screen, focused: bool, reduced_motion: bool, sized: bool) -> bool {
+fn cursor_blinks(screen: Screen<'_>, focused: bool, reduced_motion: bool, sized: bool) -> bool {
     focused
         && !reduced_motion
         && sized
         && !screen.hide_cursor()
         && screen.scrollback() == 0
-        && matches!(
-            screen.cursor_style(),
-            vt100::CursorStyle::BlinkBlock
-                | vt100::CursorStyle::BlinkUnderline
-                | vt100::CursorStyle::BlinkVerticalBar
-        )
+        && screen.cursor_style().blinking
 }
 
 struct Session {
@@ -423,7 +418,7 @@ impl Session {
                 track,
                 screen.scrollback_len(),
                 screen.scrollback(),
-                screen.size().0.get(),
+                screen.size().0,
             )?
         };
         let color = if self.scrollbar_hover.get() || self.scrollbar_highlight.get() {
@@ -547,7 +542,7 @@ impl Session {
             let grid = self.grid.borrow();
             let term = grid.screen();
             (
-                term.mouse_protocol_mode() != vt100::MouseProtocolMode::None,
+                term.mouse_reporting(),
                 term.alternate_screen(),
                 term.application_cursor(),
             )
@@ -580,7 +575,7 @@ impl Session {
         } else {
             modifiers.ctrl() && !modifiers.meta()
         };
-        let height = i32::from(self.grid.borrow().screen().size().0.get());
+        let height = i32::from(self.grid.borrow().screen().size().0);
         match event.key {
             KeyboardKey::Named(NamedKey::PageUp) if !modifiers.ctrl() && !modifiers.meta() => {
                 self.scroll_rows(-height)

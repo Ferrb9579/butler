@@ -1,5 +1,6 @@
 //! Incular primitive viewport for a terminal cell grid, translated from
 //! the pinned T3Code Ghostty terminal's geometry and theme defaults.
+use butler_workspace::terminal_grid::{self, Cell, CursorShape, CursorStyle, Screen};
 use incular::prelude::*;
 use incular::{
     rendering::{Brush, Canvas, FillRule, Path},
@@ -48,14 +49,14 @@ impl Theme {
         }
     }
 
-    fn color(self, value: vt100::Color, fallback: Color) -> Color {
+    fn color(self, value: terminal_grid::Color, fallback: Color) -> Color {
         match value {
-            vt100::Color::Default => fallback,
-            vt100::Color::Rgb(r, g, b) => Color::rgba(r, g, b, 255),
-            vt100::Color::Idx(index) if index < 16 => {
+            terminal_grid::Color::Default => fallback,
+            terminal_grid::Color::Rgb(r, g, b) => Color::rgba(r, g, b, 255),
+            terminal_grid::Color::Indexed(index) if index < 16 => {
                 rgb((if self.dark { DARK } else { LIGHT })[usize::from(index)])
             }
-            vt100::Color::Idx(index) if index < 232 => {
+            terminal_grid::Color::Indexed(index) if index < 232 => {
                 let index = index - 16;
                 let component = |part| if part == 0 { 0 } else { 55 + 40 * part };
                 Color::rgba(
@@ -65,7 +66,7 @@ impl Theme {
                     255,
                 )
             }
-            vt100::Color::Idx(index) => {
+            terminal_grid::Color::Indexed(index) => {
                 let gray = 8 + 10 * (index - 232);
                 Color::rgba(gray, gray, gray, 255)
             }
@@ -111,12 +112,12 @@ impl Geometry {
         )
     }
 
-    fn origin_y(self, screen: &vt100::Screen, viewport_height: f32) -> f32 {
+    fn origin_y(self, screen: Screen<'_>, viewport_height: f32) -> f32 {
         if !viewport_height.is_finite() || screen.alternate_screen() || screen.scrollback_len() == 0
         {
             return PADDING;
         }
-        let rows = f32::from(screen.size().0.get());
+        let rows = f32::from(screen.size().0);
         let slack = viewport_height - 2.0 * PADDING - rows * self.cell.height;
         // The acknowledged PTY viewport can briefly lag behind the layout.
         // Until then keep overflow clipped; do not move the row origin up.
@@ -196,7 +197,7 @@ struct Ink {
     underline: bool,
 }
 
-fn ink(cell: &vt100::Cell, theme: Theme) -> Ink {
+fn ink(cell: Cell<'_>, theme: Theme) -> Ink {
     let fg = theme.color(cell.fgcolor(), theme.foreground);
     let bg = theme.color(cell.bgcolor(), theme.background);
     let (foreground, background) = if cell.inverse() { (bg, fg) } else { (fg, bg) };
@@ -244,12 +245,12 @@ enum Separator {
 }
 
 impl Separator {
-    fn from_text(text: &str) -> Option<Self> {
-        match text {
-            "\u{e0b0}" => Some(Self::TriangleRight),
-            "\u{e0b2}" => Some(Self::TriangleLeft),
-            "\u{e0b4}" => Some(Self::RoundRight),
-            "\u{e0b6}" => Some(Self::RoundLeft),
+    fn of(cell: Cell<'_>) -> Option<Self> {
+        match cell.letter() {
+            '\u{e0b0}' => Some(Self::TriangleRight),
+            '\u{e0b2}' => Some(Self::TriangleLeft),
+            '\u{e0b4}' => Some(Self::RoundRight),
+            '\u{e0b6}' => Some(Self::RoundLeft),
             _ => None,
         }
     }
@@ -295,26 +296,11 @@ impl Separator {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CursorShape {
-    Outline,
-    Block,
-    Underline,
-    Bar,
-}
-
-fn cursor_shape(style: vt100::CursorStyle, focused: bool) -> CursorShape {
-    if !focused {
-        return CursorShape::Outline;
-    }
-    match style {
-        vt100::CursorStyle::BlinkUnderline | vt100::CursorStyle::SteadyUnderline => {
-            CursorShape::Underline
-        }
-        vt100::CursorStyle::BlinkVerticalBar | vt100::CursorStyle::SteadyVerticalBar => {
-            CursorShape::Bar
-        }
-        _ => CursorShape::Block,
+fn cursor_shape(style: CursorStyle, focused: bool) -> CursorShape {
+    if focused {
+        style.shape
+    } else {
+        CursorShape::HollowBlock
     }
 }
 
@@ -322,7 +308,7 @@ fn cursor_shape(style: vt100::CursorStyle, focused: bool) -> CursorShape {
 /// Scroll position and focus come from the owner. The model never executes
 /// anything recorded in the grid.
 pub fn viewport(
-    screen: &vt100::Screen,
+    screen: Screen<'_>,
     geometry: Geometry,
     theme: Theme,
     cursor_on: bool,
@@ -331,22 +317,20 @@ pub fn viewport(
 ) -> Widget {
     let origin_y = geometry.origin_y(screen, viewport_height);
     let (rows, cols) = screen.size();
-    let (rows, cols) = (rows.get(), cols.get());
     let mut layers = Vec::<Widget>::new();
     let paint_cell = |color| Container::new().color(color);
     for row in 0..rows {
+        let Some(cells) = screen.row(row) else {
+            break;
+        };
         let mut col = 0;
-        while col < cols {
-            let Some(cell) = screen.cell(row, col) else {
-                break;
-            };
+        while let Some(cell) = cells.cell(col) {
             let current = ink(cell, theme).background;
             let from = col;
             col += 1;
-            while col < cols
-                && screen
-                    .cell(row, col)
-                    .is_some_and(|next| ink(next, theme).background == current)
+            while cells
+                .cell(col)
+                .is_some_and(|next| ink(next, theme).background == current)
             {
                 col += 1;
             }
@@ -360,16 +344,14 @@ pub fn viewport(
             }
         }
         col = 0;
-        while col < cols {
-            let Some(cell) = screen.cell(row, col) else {
-                break;
-            };
-            if !cell.has_contents() {
+        let filled = cells.filled();
+        while let Some(cell) = cells.cell(col).filter(|_| col < filled) {
+            if cell.is_blank() || cell.is_wide_continuation() {
                 col += 1;
                 continue;
             }
             let current = ink(cell, theme);
-            if let Some(shape) = Separator::from_text(cell.contents()) {
+            if let Some(shape) = Separator::of(cell) {
                 let bounds = geometry.rect(origin_y, row, col, col + 1);
                 layers.push(positioned(
                     shape.paint(bounds.size, current.foreground, 1.0),
@@ -394,15 +376,15 @@ pub fn viewport(
             let from = col;
             let mut text = String::new();
             let mut wide = cell.is_wide();
-            while let Some(next) = screen.cell(row, col) {
-                if !next.has_contents()
+            while let Some(next) = cells.cell(col).filter(|_| col < filled) {
+                if next.is_wide_continuation()
                     || ink(next, theme) != current
-                    || Separator::from_text(next.contents()).is_some()
+                    || Separator::of(next).is_some()
                     || (col > from && (wide || next.is_wide()))
                 {
                     break;
                 }
-                text.push_str(next.contents());
+                next.write_to(&mut text);
                 wide = next.is_wide();
                 col = (col + if wide { 2 } else { 1 }).min(cols);
                 if col == cols || wide {
@@ -455,7 +437,7 @@ pub fn viewport(
     if cursor_on && !screen.hide_cursor() && screen.scrollback() == 0 {
         let (row, col) = screen.cursor_position();
         let col = col.min(cols.saturating_sub(1));
-        let wide = screen.cell(row, col).is_some_and(vt100::Cell::is_wide);
+        let wide = screen.cell(row, col).is_some_and(Cell::is_wide);
         let cursor = geometry.rect(
             origin_y,
             row,
@@ -464,14 +446,14 @@ pub fn viewport(
         );
         let shape = cursor_shape(screen.cursor_style(), cursor_focused);
         match shape {
-            CursorShape::Outline => layers.push(positioned(
+            CursorShape::HollowBlock => layers.push(positioned(
                 Container::new()
                     .decoration(BoxDecoration::new().border(Border::new(1.0, theme.cursor))),
                 cursor,
                 Layer::Cursor,
                 (row, col),
             )),
-            CursorShape::Bar => layers.push(positioned(
+            CursorShape::Beam => layers.push(positioned(
                 paint_cell(theme.cursor),
                 Rect::from_origin_size(cursor.origin, Size::new(2.0, cursor.size.height)),
                 Layer::Cursor,
@@ -486,6 +468,7 @@ pub fn viewport(
                 Layer::Cursor,
                 (row, col),
             )),
+            CursorShape::Hidden => {}
             CursorShape::Block => {
                 layers.push(positioned(
                     paint_cell(theme.cursor),
@@ -493,9 +476,9 @@ pub fn viewport(
                     Layer::Cursor,
                     (row, col),
                 ));
-                if let Some(cell) = screen.cell(row, col).filter(|cell| cell.has_contents()) {
+                if let Some(cell) = screen.cell(row, col).filter(|cell| !cell.is_blank()) {
                     let current = ink(cell, theme);
-                    if let Some(shape) = Separator::from_text(cell.contents()) {
+                    if let Some(shape) = Separator::of(cell) {
                         layers.push(positioned(
                             shape.paint(cursor.size, theme.background, 0.0),
                             cursor,
@@ -557,20 +540,20 @@ mod tests {
         let dark = Theme::default_for(true);
         for (theme, expected) in [(light, rgb(0x107c10)), (dark, rgb(0x0dbc79))] {
             assert_eq!(
-                theme.color(vt100::Color::Idx(2), theme.foreground),
+                theme.color(terminal_grid::Color::Indexed(2), theme.foreground),
                 expected
             );
         }
         assert_eq!(
-            dark.color(vt100::Color::Idx(196), dark.foreground),
+            dark.color(terminal_grid::Color::Indexed(196), dark.foreground),
             rgb(0xff0000)
         );
         assert_eq!(
-            light.color(vt100::Color::Idx(255), light.background),
+            light.color(terminal_grid::Color::Indexed(255), light.background),
             rgb(0xeeeeee)
         );
         assert_eq!(
-            light.color(vt100::Color::Rgb(12, 34, 56), light.foreground),
+            light.color(terminal_grid::Color::Rgb(12, 34, 56), light.foreground),
             rgb(0x0c2238)
         );
     }

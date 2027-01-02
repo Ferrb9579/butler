@@ -141,7 +141,7 @@ impl Shell {
         self.changed.get();
         let (rows, cols) = self.grid.borrow().screen().size();
         let fits = self.asked.get();
-        (rows.get(), cols.get()) != (fits.rows, fits.cols)
+        (rows, cols) != (fits.rows, fits.cols)
     }
 
     fn change(&self) {
@@ -339,32 +339,7 @@ impl Shell {
 
     /// All that the phone has of it, oldest first, to select and copy.
     pub fn text(&self) -> String {
-        let mut grid = self.grid.borrow_mut();
-        let back = grid.screen().scrollback();
-        let (rows, cols) = grid.screen().size();
-        let (rows, cols) = (usize::from(rows.get()), cols.get());
-        let all = grid.screen().scrollback_len() + rows;
-        let mut text = String::new();
-        let mut seen = 0;
-        while seen < all {
-            // The last screen can begin with lines that were seen.
-            grid.scrollback((all - rows).saturating_sub(seen));
-            let screen = grid.screen();
-            let first = all - rows - screen.scrollback();
-            for (at, line) in screen.rows(0, cols).enumerate().skip(seen - first) {
-                let wrapped = u16::try_from(at).is_ok_and(|at| screen.row_wrapped(at));
-                if wrapped {
-                    text.push_str(&line);
-                } else {
-                    text.push_str(line.trim_end());
-                    text.push('\n');
-                }
-            }
-            seen = first + rows;
-        }
-        grid.scrollback(back);
-        text.truncate(text.trim_end().len());
-        text
+        self.grid.borrow().screen().text()
     }
 }
 

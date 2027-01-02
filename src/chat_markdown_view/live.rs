@@ -5,7 +5,7 @@
 use super::{
     FileLinks, HIGHLIGHT_LIMIT, Page, Paper, WRAP, block, code_panel, code_text, gap, paint, row,
 };
-use crate::code_colors::{Language, Reader};
+use crate::code_colors::{Language, Living};
 use butler::chat_markdown::{Block, Growing, Replies};
 use incular::prelude::*;
 use std::{
@@ -147,9 +147,11 @@ impl Codes {
 
 type Pieces = Vec<(String, Color)>;
 
-/// Lines that will not change any more.
+/// Lines that are followed by others.
 struct Part {
     pieces: Pieces,
+    /// Where the next part begins in the text.
+    end: usize,
     /// Not wrapped, and wrapped.
     shown: RefCell<[Option<Widget>; 2]>,
 }
@@ -162,22 +164,16 @@ impl Part {
     }
 }
 
-/// A code block, read as far as its lines are complete.
+/// A code block, as far as it is written.
 struct Code {
     language: String,
     wrap: Signal<bool>,
     text: String,
-    /// How much of `text` is in complete lines, with their ends. The end
-    /// before a closing fence is not part of the text, so this can turn out
-    /// to be one letter more than there is.
-    read: usize,
     colored: bool,
-    reader: Option<Reader>,
+    living: Option<Living>,
+    /// All but the last lines. New words can color earlier ones otherwise, and
+    /// then these begin anew from there.
     parts: Vec<Rc<Part>>,
-    /// The lines after the last part.
-    open: Pieces,
-    lines: usize,
-    /// The same with the line that is being written.
     last: Pieces,
 }
 
@@ -187,56 +183,71 @@ impl Code {
             language: language.to_owned(),
             wrap: wrap.unwrap_or_else(|| Signal::new(WRAP.get())),
             text: String::new(),
-            read: 0,
             colored,
-            reader: Language::named(language)
+            living: Language::named(language)
                 .filter(|_| colored)
-                .map(Language::reader),
+                .map(Living::new),
             parts: Vec::new(),
-            open: Pieces::new(),
-            lines: 0,
             last: Pieces::new(),
         }
     }
 
+    /// The lines of it that are complete, with their ends.
+    fn complete(&self) -> &str {
+        &self.text[..self.text.rfind('\n').map_or(0, |end| end + 1)]
+    }
+
     fn goes_on(&self, language: &str, text: &str, colored: bool) -> bool {
-        let mut read = self.text.get(..self.read).unwrap_or(&self.text);
-        if text.len() < self.read {
+        let mut read = self.complete();
+        if text.len() < read.len() {
+            // The end before a closing fence is not part of the text.
             read = read.strip_suffix('\n').unwrap_or(read);
         }
-        self.language == language
-            && self.colored == colored
-            && text.len() + 1 >= self.read
-            && text.starts_with(read)
+        self.language == language && self.colored == colored && text.starts_with(read)
     }
 
     fn read(&mut self, text: &str) {
-        text.clone_into(&mut self.text);
-        while let Some(length) = text.get(self.read..).and_then(|rest| rest.find('\n')) {
-            let line = &text[self.read..self.read + length];
-            let inks = self.reader.as_mut().map(|reader| reader.line(line));
-            if self.lines == LINES {
+        let before = self.complete().matches('\n').count();
+        let (inks, kept) = match &mut self.living {
+            Some(living) => {
+                living.read(text);
+                (living.pieces(), living.kept().min(before))
+            }
+            None => (&[][..], before),
+        };
+        self.parts.truncate(kept / LINES);
+        let start = self.parts.last().map_or(0, |part| part.end);
+        let first = self.parts.len() * LINES;
+        let lines: Vec<_> = text[start..].split('\n').collect();
+        // The last part has an end that is still open, or a line too few.
+        let whole = lines.len().saturating_sub(2) / LINES;
+        let mut end = start;
+        for at in 0..=whole {
+            let until = if at == whole {
+                lines.len()
+            } else {
+                (at + 1) * LINES
+            };
+            let mut pieces = Pieces::new();
+            for line in at * LINES..until {
+                if line > at * LINES {
+                    paint(&mut pieces, "\n", &[]);
+                }
+                let inks = inks.get(first + line).map_or(&[][..], |inks| &inks[..]);
+                paint(&mut pieces, lines[line], inks);
+                end += lines[line].len() + 1;
+            }
+            if at == whole {
+                self.last = pieces;
+            } else {
                 self.parts.push(Rc::new(Part {
-                    pieces: std::mem::take(&mut self.open),
+                    pieces,
+                    end,
                     shown: RefCell::default(),
                 }));
-                self.lines = 0;
             }
-            if self.lines > 0 {
-                paint(&mut self.open, "\n", &[]);
-            }
-            paint(&mut self.open, line, &inks.unwrap_or_default());
-            self.lines += 1;
-            self.read += length + 1;
         }
-        self.last = self.open.clone();
-        if let Some(line) = text.get(self.read..) {
-            let inks = self.reader.clone().map(|mut reader| reader.line(line));
-            if self.lines > 0 {
-                paint(&mut self.last, "\n", &[]);
-            }
-            paint(&mut self.last, line, &inks.unwrap_or_default());
-        }
+        text.clone_into(&mut self.text);
     }
 
     fn pieces(&self) -> Pieces {

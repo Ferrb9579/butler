@@ -715,11 +715,10 @@ fn paint(pieces: &mut Vec<(String, Color)>, text: &str, inks: &[Piece]) {
 fn highlight(language: &str, text: &str) -> Vec<(String, Color)> {
     let mut pieces: Vec<(String, Color)> = Vec::new();
     let language = Language::named(language).filter(|_| text.len() <= HIGHLIGHT_LIMIT);
-    let Some(mut reader) = language.map(Language::reader) else {
+    let Some(language) = language else {
         return vec![(text.to_owned(), ink_color())];
     };
-    for line in text.split_inclusive('\n') {
-        let inks = reader.line(line.trim_end_matches('\n'));
+    for (line, inks) in text.split_inclusive('\n').zip(language.read(text)) {
         paint(&mut pieces, line, &inks);
     }
     pieces

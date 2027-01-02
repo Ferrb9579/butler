@@ -1,5 +1,9 @@
-//! Reads code for its colors: bat's grammars painted with the Pierre themes T3
-//! Code uses, in light and dark at once.
+//! Reads code for its colors: Tree-sitter's grammars, and bat's for the other
+//! languages, painted with the Pierre themes T3 Code uses, in light and dark at
+//! once.
+
+mod lines;
+mod trees;
 
 use serde::Deserialize;
 use std::{
@@ -9,10 +13,9 @@ use std::{
 };
 use syntect::{
     highlighting::{
-        Color as Slot, HighlightIterator, HighlightState, Highlighter, ScopeSelectors,
-        StyleModifier, Theme, ThemeItem, ThemeSettings,
+        Color as Slot, Highlighter, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSettings,
     },
-    parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
+    parsing::{Scope, SyntaxReference},
 };
 
 /// A longer line is generated code; reading it would hold the window up.
@@ -21,8 +24,6 @@ const LONGEST_LINE: usize = 4_000;
 pub const LARGEST_TEXT: usize = 256 * 1024;
 /// The same for a patch, which is read after it is already on screen.
 pub const LARGEST_PATCH: usize = 1024 * 1024;
-
-static GRAMMARS: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 #[derive(Deserialize)]
 struct Rule {
@@ -34,9 +35,26 @@ struct Rule {
 /// Red, green and blue.
 pub type Rgb = [u8; 3];
 
+/// In light and in dark. `None` leaves the color of the text around it.
+type Ink = Option<[Rgb; 2]>;
+
 struct Paints {
     theme: Theme,
     inks: Vec<[Rgb; 2]>,
+}
+
+impl Paints {
+    fn ink(&self, Slot { r, g, a, .. }: Slot) -> Ink {
+        (a != 0).then(|| self.inks[usize::from(u16::from_be_bytes([r, g]))])
+    }
+
+    fn of_scope(&self, scope: Scope) -> Ink {
+        self.ink(
+            Highlighter::new(&self.theme)
+                .style_for_stack(&[scope])
+                .foreground,
+        )
+    }
 }
 
 /// Every color that code can have, in light and in dark.
@@ -91,6 +109,9 @@ pub struct Piece {
     pub inks: Option<[Rgb; 2]>,
 }
 
+/// The parts of one line.
+pub type Pieces = Arc<[Piece]>;
+
 /// The gray of brackets, commas and dots. Comments are the other gray, so
 /// this one is kept further from the page than they are.
 pub const PUNCTUATION: [Rgb; 2] = [[0x4b; 3], [0x63; 3]];
@@ -136,21 +157,27 @@ pub fn contrast(one: Rgb, other: Rgb) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-pub struct Language(&'static SyntaxReference);
+pub struct Language(Grammar);
+
+#[derive(Clone, Copy)]
+enum Grammar {
+    Tree(trees::Kind),
+    Lines(&'static SyntaxReference),
+}
 
 impl Language {
     pub fn of_file(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?;
         let ending = path.extension().and_then(|ending| ending.to_str());
-        GRAMMARS
+        lines::GRAMMARS
             .find_syntax_by_extension(name)
             .or_else(|| Self::token(ending?))
-            .map(Self)
+            .map(Self::by)
     }
 
     /// The word after a code fence.
     pub fn named(name: &str) -> Option<Self> {
-        Self::token(&name.to_ascii_lowercase()).map(Self)
+        Self::token(&name.to_ascii_lowercase()).map(Self::by)
     }
 
     fn token(token: &str) -> Option<&'static SyntaxReference> {
@@ -162,53 +189,51 @@ impl Language {
             "shell" | "console" | "zsh" | "shellscript" => "sh",
             other => other,
         };
-        GRAMMARS
+        lines::GRAMMARS
             .find_syntax_by_token(token)
             .filter(|syntax| syntax.name != "Plain Text")
     }
 
-    pub fn reader(self) -> Reader {
-        Reader {
-            grammar: ParseState::new(self.0),
-            paint: HighlightState::new(&Highlighter::new(&PAINTS.theme), ScopeStack::new()),
-        }
+    fn by(syntax: &'static SyntaxReference) -> Self {
+        Self(trees::Kind::of(&syntax.name).map_or(Grammar::Lines(syntax), Grammar::Tree))
     }
-}
 
-/// Where the reading of a text stands after some of its lines.
-#[derive(Clone, PartialEq)]
-pub struct Reader {
-    grammar: ParseState,
-    paint: HighlightState,
-}
-
-impl Reader {
-    /// `line` comes without its line break.
-    pub fn line(&mut self, line: &str) -> Vec<Piece> {
-        if line.len() > LONGEST_LINE {
-            return Vec::new();
-        }
-        let line = format!("{line}\n");
-        let Ok(steps) = self.grammar.parse_line(&line, &GRAMMARS) else {
-            return Vec::new();
+    /// The colors of each line.
+    pub fn read(self, text: &str) -> Vec<Pieces> {
+        let mut pieces = Vec::new();
+        match self.0 {
+            Grammar::Tree(kind) => trees::Reading::new(kind).read(text, &mut pieces),
+            Grammar::Lines(syntax) => lines::Lines::new(syntax).read(text, &mut pieces),
         };
-        let painter = Highlighter::new(&PAINTS.theme);
-        let mut pieces: Vec<Piece> = Vec::new();
-        for (style, part) in HighlightIterator::new(&mut self.paint, &steps, &line, &painter) {
-            let Slot { r, g, a, .. } = style.foreground;
-            let inks = (a != 0).then(|| PAINTS.inks[usize::from(u16::from_be_bytes([r, g]))]);
-            let start = pieces.last().map_or(0, |piece| piece.end);
-            let end = (start + part.len()).min(line.len() - 1);
-            match pieces.last_mut() {
-                Some(last) if last.inks == inks || start == end => last.end = end,
-                _ => pieces.push(Piece { end, inks }),
-            }
-        }
-        if pieces.iter().all(|piece| piece.inks.is_none()) {
-            pieces.clear();
-        }
         pieces
     }
+
+    /// The colors of the lines of a change. What was there and what is there
+    /// are each read as code of their own.
+    pub fn read_change(self, lines: &[(Change, impl AsRef<str>)]) -> Vec<Pieces> {
+        let side = |other: Change| {
+            let of_it = lines.iter().filter(|(change, _)| *change != other);
+            let text: Vec<_> = of_it.map(|(_, text)| text.as_ref()).collect();
+            self.read(&text.join("\n")).into_iter()
+        };
+        let goes = lines.iter().any(|(change, _)| *change == Change::Removed);
+        let mut before = goes.then(|| side(Change::Added)).into_iter().flatten();
+        let mut after = side(Change::Removed);
+        let pieces = lines.iter().map(|(change, _)| {
+            let was = (*change != Change::Added).then(|| before.next()).flatten();
+            let is = (*change != Change::Removed).then(|| after.next()).flatten();
+            is.or(was).unwrap_or_default()
+        });
+        pieces.collect()
+    }
+}
+
+/// What a change does to a line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    Kept,
+    Added,
+    Removed,
 }
 
 /// `text` cut where its color changes.
@@ -230,68 +255,49 @@ pub fn cut<'text>(
     parts.into_iter()
 }
 
-struct ReadLine {
-    text: String,
-    pieces: Arc<[Piece]>,
-    after: Reader,
+enum Reading {
+    Tree(trees::Reading),
+    Lines(lines::Apart),
 }
 
-/// The colors of a text that is being edited. A change reads again only from
-/// its first line to where the reading meets the old one.
+/// The colors of a text that is being edited or still written. Only what a
+/// change can have colored otherwise is read again.
 pub struct Living {
-    language: Language,
-    lines: Vec<ReadLine>,
+    reading: Reading,
+    pieces: Vec<Pieces>,
+    kept: usize,
 }
 
 impl Living {
     pub fn new(language: Language) -> Self {
         Self {
-            language,
-            lines: Vec::new(),
+            reading: match language.0 {
+                Grammar::Tree(kind) => Reading::Tree(trees::Reading::new(kind)),
+                Grammar::Lines(syntax) => Reading::Lines(lines::Apart::new(syntax)),
+            },
+            pieces: Vec::new(),
+            kept: 0,
         }
     }
 
-    pub fn read(&mut self, text: &str) -> Vec<Arc<[Piece]>> {
-        let wanted = text.split('\n').collect::<Vec<_>>();
-        let same = |(line, text): &(&ReadLine, &&str)| line.text == **text;
-        let head = self.lines.iter().zip(&wanted).take_while(same).count();
-        let tail = self.lines[head..]
-            .iter()
-            .rev()
-            .zip(wanted[head..].iter().rev())
-            .take_while(same)
-            .count();
-        let mut old = self.lines.split_off(head);
-        let end = old.split_off(old.len() - tail);
-        // What the old reading knew where the unchanged end begins.
-        let known = old.last().map(|line| line.after.clone());
-        let mut reader = self
-            .lines
-            .last()
-            .map_or_else(|| self.language.reader(), |line| line.after.clone());
-        let known = known.unwrap_or_else(|| reader.clone());
-        for text in &wanted[head..wanted.len() - tail] {
-            self.push(&mut reader, text);
-        }
-        let mut meets = reader == known;
-        for line in end {
-            if meets {
-                self.lines.push(line);
-            } else {
-                self.push(&mut reader, &line.text);
-                meets = reader == line.after;
-            }
-        }
-        self.lines.iter().map(|line| line.pieces.clone()).collect()
+    /// The colors of each line of `text`.
+    pub fn read(&mut self, text: &str) -> &[Pieces] {
+        self.kept = match &mut self.reading {
+            Reading::Tree(reading) => reading.read(text, &mut self.pieces),
+            Reading::Lines(reading) => reading.read(text, &mut self.pieces),
+        };
+        &self.pieces
     }
 
-    fn push(&mut self, reader: &mut Reader, text: &str) {
-        let pieces = reader.line(text).into();
-        self.lines.push(ReadLine {
-            text: text.to_owned(),
-            pieces,
-            after: reader.clone(),
-        });
+    /// The colors of each line, as they were read last.
+    pub fn pieces(&self) -> &[Pieces] {
+        &self.pieces
+    }
+
+    /// How many lines at the beginning have the words and the colors that they
+    /// had before the last reading. New words can change what came before them.
+    pub fn kept(&self) -> usize {
+        self.kept
     }
 }
 
@@ -309,9 +315,8 @@ mod tests {
     }
 
     fn inks(name: &str, line: &str) -> Vec<(String, Option<[Rgb; 2]>)> {
-        let mut reader = Language::named(name).unwrap().reader();
-        let pieces = reader.line(line);
-        cut(line, &pieces)
+        let pieces = Language::named(name).unwrap().read(line);
+        cut(line, &pieces[0])
             .map(|(part, color)| (part.to_owned(), color))
             .collect()
     }
@@ -383,7 +388,12 @@ mod tests {
 
     #[test]
     fn an_edit_gives_the_same_colors_as_a_fresh_reading() {
-        let language = Language::named("rust").unwrap();
+        for name in ["rust", "swift"] {
+            edit(Language::named(name).unwrap());
+        }
+    }
+
+    fn edit(language: Language) {
         let mut living = Living::new(language);
         let first = "fn a() {}\nlet b = 1;\nlet c = \"x\";\n// end\nfn d() {}";
         for text in [
@@ -395,8 +405,44 @@ mod tests {
             first,
             "fn a() {}\nlet b = 1;\nlet b = 1;\nlet c = \"x\";\n// end\nfn d() {}",
         ] {
-            let fresh = Living::new(language).read(text);
+            let fresh = language.read(text);
             assert_eq!(living.read(text), fresh, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_editor_moves_between_threads() {
+        fn sent<T: Send>(value: T) -> T {
+            value
+        }
+        for name in ["rust", "ruby"] {
+            let mut living = sent(Living::new(Language::named(name).unwrap()));
+            assert!(!living.read("return 1\nlast")[0].is_empty(), "{name}");
+            living.read("return 1\nlast\nmore");
+            assert!(living.kept() >= 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_change_is_read_as_what_was_and_what_is() {
+        use Change::{Added, Kept, Removed};
+        let lines = [
+            (Kept, "let a = 1;"),
+            (Removed, "/* let b = 2;"),
+            (Removed, "*/"),
+            (Added, "let b = 2;"),
+            (Kept, "let c = 3;"),
+        ];
+        for name in ["rust", "swift"] {
+            let language = Language::named(name).unwrap();
+            let pieces = language.read_change(&lines);
+            let after = language.read("let a = 1;\nlet b = 2;\nlet c = 3;");
+            assert_eq!(
+                [&pieces[0], &pieces[3], &pieces[4]],
+                [&after[0], &after[1], &after[2]]
+            );
+            let comment = language.read("// note")[0][0].inks;
+            assert_eq!(pieces[1][0].inks, comment, "{name}");
         }
     }
 }

@@ -1,5 +1,5 @@
 //! One file of a review, ready to be shown a part at a time.
-use crate::code_colors::{self, Language, Piece};
+use crate::code_colors::{self, Change, Language, Piece};
 use crate::review_word_marks::{Marked, changed_spans};
 use butler::review_patch::DiffLayout;
 use butler::review_search::{Hit, Query};
@@ -81,22 +81,14 @@ impl Inks {
         let text = |side, index| String::from_utf8_lossy(file.line(side, index));
         let mut inks = Self::default();
         for hunk in &file.hunks {
-            let (mut before, mut after) = (language.reader(), language.reader());
-            let blocks = file.hunk_blocks(hunk);
-            // What was there reads like what is there until a line goes away.
-            let goes = blocks
-                .iter()
-                .rposition(|block| matches!(block, Block::Change { removed, .. } if *removed > 0));
-            for (place, block) in blocks.iter().enumerate() {
-                match *block {
-                    Block::Context { old, new, lines } => {
-                        for line in 0..lines {
-                            if goes.is_some_and(|last| place < last) {
-                                before.line(&text(Side::Old, old + line));
-                            }
-                            inks.old.push(&[]);
-                            inks.new.push(&after.line(&text(Side::New, new + line)));
-                        }
+            let mut lines = Vec::new();
+            for &block in file.hunk_blocks(hunk) {
+                match block {
+                    Block::Context {
+                        new, lines: all, ..
+                    } => {
+                        let kept = new..new + all;
+                        lines.extend(kept.map(|line| (Change::Kept, text(Side::New, line))));
                     }
                     Block::Change {
                         old,
@@ -105,13 +97,20 @@ impl Inks {
                         added,
                         ..
                     } => {
-                        for line in old..old + removed {
-                            inks.old.push(&before.line(&text(Side::Old, line)));
-                        }
-                        for line in new..new + added {
-                            inks.new.push(&after.line(&text(Side::New, line)));
-                        }
+                        let (old, new) = (old..old + removed, new..new + added);
+                        lines.extend(old.map(|line| (Change::Removed, text(Side::Old, line))));
+                        lines.extend(new.map(|line| (Change::Added, text(Side::New, line))));
                     }
+                }
+            }
+            for ((change, _), pieces) in lines.iter().zip(language.read_change(&lines)) {
+                match change {
+                    Change::Kept => {
+                        inks.old.push(&[]);
+                        inks.new.push(&pieces);
+                    }
+                    Change::Removed => inks.old.push(&pieces),
+                    Change::Added => inks.new.push(&pieces),
                 }
             }
         }

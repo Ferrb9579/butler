@@ -712,7 +712,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             grid.screen().cell(row as u16, 0).unwrap().fgcolor(),
-            vt100::Color::Idx(2)
+            crate::terminal_grid::Color::Indexed(2)
         );
         assert_eq!(worker.send(b"not allowed"), Err(RejectedInput::Closed));
     }

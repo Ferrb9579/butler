@@ -23,6 +23,7 @@ use std::{
 };
 
 mod everyday;
+mod terminal_and_code;
 
 fn window_size() -> Size {
     // What a simulated window has, so that nothing is laid out twice.
