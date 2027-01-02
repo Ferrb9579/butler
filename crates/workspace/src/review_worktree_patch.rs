@@ -1,6 +1,7 @@
 //! Bounded in-memory unified patches. Only descriptor-read bytes and verified
 //! commit blobs reach this formatter. It does not call Git or materialize a
 //! copy of the user's files on disk.
+use crate::line_edits::LineEdits;
 use crate::review_index::{FileComparison, WorktreeSummary, WorktreeSummaryUnavailable};
 use std::io::Write;
 
@@ -101,8 +102,8 @@ pub(super) fn working_patch_with_context(
         .normalized_working()
         .map_err(WorktreeSummaryUnavailable::Normalization)?;
     let new = normalized.as_deref().unwrap_or_default();
-    let edits =
-        compute_edits(old, new, hide_whitespace).ok_or(WorktreeSummaryUnavailable::LargeText)?;
+    let compared = LineEdits::new(old, new, hide_whitespace);
+    let edits = edits(&compared);
     if edits.iter().all(|edit| !edit.changed()) {
         // An empty file can still be added or removed.
         return Ok(out);
@@ -185,76 +186,32 @@ fn count(edits: &[Edit<'_>], start: (usize, usize)) -> (usize, usize) {
     })
 }
 
-fn compute_edits<'a>(old: &'a [u8], new: &'a [u8], hide_whitespace: bool) -> Option<Vec<Edit<'a>>> {
-    let old: Vec<_> = old.split_inclusive(|b| *b == b'\n').collect();
-    let new: Vec<_> = new.split_inclusive(|b| *b == b'\n').collect();
-    let keys = hide_whitespace.then(|| crate::review_index::whitespace_line_ids(&old, &new));
-    let equal = |i: usize, j: usize| match &keys {
-        Some((old, new)) => old[i] == new[j],
-        None => old[i] == new[j],
-    };
-    let common = old.len().min(new.len());
-    let leading = (0..common).take_while(|&i| equal(i, i)).count();
-    let trailing = (0..common - leading)
-        .take_while(|&i| equal(old.len() - 1 - i, new.len() - 1 - i))
-        .count();
-    let middle_old = &old[leading..old.len() - trailing];
-    let middle_new = &new[leading..new.len() - trailing];
-    let mut edits = Vec::new();
-    edits.extend(new[..leading].iter().copied().map(Edit::Context));
-    if middle_old.is_empty() {
-        edits.extend(middle_new.iter().copied().map(Edit::Add));
-    } else if middle_new.is_empty() {
-        edits.extend(middle_old.iter().copied().map(Edit::Delete));
-    } else {
-        if middle_old.len().checked_mul(middle_new.len())? > 1_000_000 {
-            return None;
-        }
-        let stride = middle_new.len() + 1;
-        let mut table = vec![0u32; (middle_old.len() + 1).checked_mul(stride)?];
-        for i in (0..middle_old.len()).rev() {
-            for j in (0..middle_new.len()).rev() {
-                let at = i * stride + j;
-                table[at] = if equal(leading + i, leading + j) {
-                    table[at + stride + 1] + 1
-                } else {
-                    table[at + stride].max(table[at + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < middle_old.len() || j < middle_new.len() {
-            if i < middle_old.len() && j < middle_new.len() && equal(leading + i, leading + j) {
-                edits.push(Edit::Context(middle_new[j]));
-                i += 1;
-                j += 1;
-            } else if i < middle_old.len()
-                && (j == middle_new.len()
-                    || table[(i + 1) * stride + j] >= table[i * stride + j + 1])
-            {
-                edits.push(Edit::Delete(middle_old[i]));
-                i += 1;
-            } else {
-                edits.push(Edit::Add(middle_new[j]));
-                j += 1;
-            }
-        }
+/// Every line in the order a patch has it. Lines that stay are shown as they
+/// are now.
+fn edits<'a>(compared: &LineEdits<'a>) -> Vec<Edit<'a>> {
+    let mut edits = Vec::with_capacity(compared.old.len().max(compared.new.len()));
+    let mut at = 0;
+    for (old, new) in &compared.changes {
+        edits.extend(
+            compared.new[at..new.start]
+                .iter()
+                .copied()
+                .map(Edit::Context),
+        );
+        edits.extend(compared.old[old.clone()].iter().copied().map(Edit::Delete));
+        edits.extend(compared.new[new.clone()].iter().copied().map(Edit::Add));
+        at = new.end;
     }
-    edits.extend(
-        new[new.len() - trailing..]
-            .iter()
-            .copied()
-            .map(Edit::Context),
-    );
-    Some(edits)
+    edits.extend(compared.new[at..].iter().copied().map(Edit::Context));
+    edits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
+        patch_lines::read,
         review_index::{Attribute, FileVersion, ReviewAttributes},
-        review_patch::parse_file_patch,
     };
 
     fn comparison(old: Option<&[u8]>, new: Option<&[u8]>) -> FileComparison {
@@ -281,11 +238,11 @@ mod tests {
         assert!(working_patch(&clean).unwrap().is_empty());
         let changed = comparison(Some(b"alpha\nbeta\n"), Some(b"alpha\r\ngamma\r\n"));
         let bytes = working_patch(&changed).unwrap();
-        let patch = parse_file_patch(&bytes).unwrap();
-        assert_eq!(patch.hunks[0].lines[1].text, b"beta");
-        assert_eq!(patch.hunks[0].lines[1].old, Some(2));
-        assert_eq!(patch.hunks[0].lines[2].text, b"gamma");
-        assert_eq!(patch.hunks[0].lines[2].new, Some(2));
+        let patch = read(&bytes);
+        assert_eq!(patch.lines[1].text, b"beta");
+        assert_eq!(patch.lines[1].old, Some(2));
+        assert_eq!(patch.lines[2].text, b"gamma");
+        assert_eq!(patch.lines[2].new, Some(2));
     }
 
     #[test]
@@ -293,14 +250,14 @@ mod tests {
         let old = b"old\n1\n2\n3\n4\n5\n6\n7\n8\nlast\n";
         let new = b"new\n1\n2\n3\n4\n5\n6\n7\n8\nend";
         let bytes = working_patch(&comparison(Some(old), Some(new))).unwrap();
-        let patch = parse_file_patch(&bytes).unwrap();
-        assert_eq!(patch.hunks.len(), 2);
-        assert_eq!(patch.hunks[1].new_start, 7);
-        assert!(patch.hunks[1].lines.last().unwrap().no_newline_at_end);
+        let patch = read(&bytes);
+        assert_eq!(patch.file.hunks.len(), 2);
+        assert_eq!(patch.file.hunks[1].new.start, 7);
+        assert!(patch.file.hunks[1].new.no_newline);
         let added = working_patch(&comparison(None, Some(b"hello"))).unwrap();
-        let patch = parse_file_patch(&added).unwrap();
-        assert_eq!(patch.hunks[0].old_start, 0);
-        assert_eq!(patch.hunks[0].lines[0].new, Some(1));
-        assert!(patch.hunks[0].lines[0].no_newline_at_end);
+        let patch = read(&added);
+        assert_eq!(patch.file.hunks[0].old.start, 0);
+        assert_eq!(patch.lines[0].new, Some(1));
+        assert!(patch.file.hunks[0].new.no_newline);
     }
 }

@@ -17,6 +17,10 @@ use std::{
     sync::Arc,
 };
 
+/// More of one line is not shown. It is made by a program, and laying out
+/// megabytes in one row would hold the window up.
+const LONGEST: usize = 5_000;
+
 pub const LINE: u32 = 20;
 pub const GAP: u32 = 24;
 const METRICS: Metrics = Metrics {
@@ -136,7 +140,7 @@ pub struct Parsed {
 
 impl Parsed {
     pub fn new(diff: FileDiff) -> Self {
-        let widest = diff.widest();
+        let widest = diff.widest().min(LONGEST + 32);
         Self { diff, widest }
     }
 
@@ -311,7 +315,7 @@ impl ReviewFile {
             (RowKind::Revealed { new, .. }, _) => {
                 let (around, _) = self.around.get()?;
                 let line = around.parsed.diff.line(Side::New, new - 1);
-                return Some(String::from_utf8_lossy(line));
+                return Some(shown(line));
             }
             (RowKind::Context { old, .. } | RowKind::Pair { old, .. }, Side::Old)
             | (RowKind::Removed(old), Side::Old) => old.index,
@@ -319,7 +323,7 @@ impl ReviewFile {
             | (RowKind::Added(new), Side::New) => new.index,
             _ => return None,
         };
-        Some(String::from_utf8_lossy(self.diff().line(side, index)))
+        Some(shown(self.diff().line(side, index)))
     }
 
     /// The code colors of a row on one side.
@@ -399,6 +403,15 @@ impl ReviewFile {
         *kept = Some((query.clone(), rows.clone(), hits.clone()));
         hits
     }
+}
+
+fn shown(line: &[u8]) -> Cow<'_, str> {
+    if line.len() <= LONGEST {
+        return String::from_utf8_lossy(line);
+    }
+    let text = String::from_utf8_lossy(&line[..LONGEST]);
+    let text = text.trim_end_matches('\u{fffd}');
+    format!("{text}… {} more bytes", line.len() - LONGEST).into()
 }
 
 /// The line number of a row on one side.

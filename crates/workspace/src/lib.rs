@@ -14,7 +14,10 @@ pub mod git_commit_selection;
 pub mod git_partial_commit;
 pub mod issues;
 pub mod large_text;
+mod line_edits;
 pub mod local_pty;
+#[cfg(test)]
+mod patch_lines;
 pub mod project_file_edit;
 pub mod project_file_views;
 pub mod pull_request_host;
@@ -24,7 +27,6 @@ pub mod pull_requests;
 pub mod remote;
 pub mod remote_projects;
 pub mod repository;
-pub mod review_context;
 pub mod review_index;
 pub mod review_patch;
 pub mod review_search;

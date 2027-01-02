@@ -1073,7 +1073,7 @@ mod tests {
             ("p.png", picture),
         ] {
             assert_eq!(changes.file(path), Some(piece));
-            crate::review_patch::parse_file_patch(piece.as_bytes()).unwrap();
+            crate::patch_lines::read(piece.as_bytes());
         }
     }
 

@@ -17,6 +17,28 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// The same for lines with words in other scripts, which jsdiff would cut into
+/// letters. Scripts that put no space between words go by character, each with
+/// its marks. From `computeLineDiffRanges.ts` in Pierre's `packages/diffs`.
+static UNICODE_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+    const UNSPACED: &str = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}";
+    Regex::new(&format!(
+        "{}{}{}",
+        format_args!(r"\r?\n|[{UNSPACED}]\p{{M}}*"),
+        format_args!(r"|[[_\u{{AD}}\u{{2DE}}-\u{{2FF}}\p{{L}}\p{{M}}\p{{N}}]--[{UNSPACED}]]+"),
+        r"|[[\s\u{FEFF}]--[\r\n\u{85}]]+|(?s:.)",
+    ))
+    .expect("the pattern is valid")
+});
+
+static OTHER_SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"[[\p{L}\p{M}\p{N}]--[a-zA-Z0-9_\u{AD}\u{C0}-\u{D6}\u{D8}-\u{F6}",
+        r"\u{F8}-\u{2C6}\u{2C8}-\u{2D7}\u{2DE}-\u{2FF}\u{1E00}-\u{1EFF}]]"
+    ))
+    .expect("the pattern is valid")
+});
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
     Keep,
@@ -147,8 +169,14 @@ pub fn changed_spans(before: &str, after: &str) -> Marked {
     {
         return Marked::default();
     }
-    let old: Vec<_> = TOKENS.find_iter(before).map(|m| m.as_str()).collect();
-    let new: Vec<_> = TOKENS.find_iter(after).map(|m| m.as_str()).collect();
+    let other = |text: &str| !text.is_ascii() && OTHER_SCRIPT.is_match(text);
+    let tokens = if other(before) || other(after) {
+        &UNICODE_TOKENS
+    } else {
+        &TOKENS
+    };
+    let old: Vec<_> = tokens.find_iter(before).map(|m| m.as_str()).collect();
+    let new: Vec<_> = tokens.find_iter(after).map(|m| m.as_str()).collect();
     let steps = edit_parts(&old, &new);
     let side = |tokens: &[&str], edited: Step| {
         let mut entries: Vec<(bool, Range<usize>)> = Vec::new();
@@ -235,5 +263,28 @@ mod tests {
             );
         }
         assert_eq!(changed_spans(&"🐈".repeat(501), "new"), Marked::default());
+    }
+
+    #[test]
+    fn words_of_other_scripts_stay_whole() {
+        for (before, after, old, new) in [
+            ("привет мир", "привет друг", "мир", "друг"),
+            // Both words start with the same letter, each with its own sign.
+            ("नमस्ते दुनिया", "नमस्ते दोस्त", "दुनिया", "दोस्त"),
+            (
+                "const greeting = \"नमस्ते\";",
+                "const greeting = \"धन्यवाद\";",
+                "नमस्ते",
+                "धन्यवाद",
+            ),
+            ("今日は雨", "今日は雪", "雨", "雪"),
+        ] {
+            let marks = changed_spans(before, after);
+            let [old_mark, new_mark] = [&marks.old[..], &marks.new[..]].map(|marks| match marks {
+                [mark] => mark.clone(),
+                other => panic!("{other:?}"),
+            });
+            assert_eq!((&before[old_mark], &after[new_mark]), (old, new));
+        }
     }
 }

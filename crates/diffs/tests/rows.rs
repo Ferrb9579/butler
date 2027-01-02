@@ -471,3 +471,18 @@ fn a_whole_file_is_taken_only_for_the_same_change() {
     assert_eq!(part.lines_after(&whole), Some(1));
     assert_eq!(part.lines_after(&part), None);
 }
+
+#[test]
+fn removed_surplus_moves_as_added_surplus_does() {
+    let file = file("@@ -8,2 +3 @@\n-XXXXX\n-call(zebra);\n+call( zebras );\n");
+    assert_eq!(
+        kinds(&file, Style::Split, &Gaps::HIDDEN),
+        [
+            RowKind::Removed(at(0, 8)),
+            RowKind::Pair {
+                old: at(1, 9),
+                new: at(0, 3)
+            },
+        ]
+    );
+}

@@ -268,7 +268,6 @@ pub enum WorktreeSummary {
 pub enum WorktreeSummaryUnavailable {
     Normalization(ReviewNormalizationUnsupported),
     NamedDiffDriver,
-    LargeText,
 }
 
 impl FileComparison {
@@ -308,18 +307,8 @@ impl FileComparison {
             Unspecified if binary(old) || binary(new) => return Ok(Binary),
             _ => {}
         }
-        let (added, removed) = if hide_whitespace {
-            let (old, new) = whitespace_line_ids(
-                &old.split_inclusive(|byte| *byte == b'\n')
-                    .collect::<Vec<_>>(),
-                &new.split_inclusive(|byte| *byte == b'\n')
-                    .collect::<Vec<_>>(),
-            );
-            bounded_totals(&old, &new)
-        } else {
-            bounded_line_totals(old, new)
-        }
-        .ok_or(WorktreeSummaryUnavailable::LargeText)?;
+        let (added, removed) =
+            crate::line_edits::LineEdits::new(old, new, hide_whitespace).totals();
         if added == 0
             && removed == 0
             && let (Some(before), Some(after)) = (&self.committed, &self.working)
@@ -355,54 +344,6 @@ pub(crate) fn whitespace_line_ids(old: &[&[u8]], new: &[&[u8]]) -> (Vec<usize>, 
             .collect()
     };
     (index(old), index(new))
-}
-
-fn bounded_line_totals(old: &[u8], new: &[u8]) -> Option<(usize, usize)> {
-    // Keep newlines to distinguish the missing newline case. First peel
-    // the common edges, since an edit to a huge file is usually localized.
-    let old: Vec<_> = old.split_inclusive(|b| *b == b'\n').collect();
-    let new: Vec<_> = new.split_inclusive(|b| *b == b'\n').collect();
-    bounded_totals(&old, &new)
-}
-
-fn bounded_totals<T: Eq>(old: &[T], new: &[T]) -> Option<(usize, usize)> {
-    let leading = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let old = &old[leading..];
-    let new = &new[leading..];
-    let trailing = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let old = &old[..old.len() - trailing];
-    let new = &new[..new.len() - trailing];
-    if old.is_empty() || new.is_empty() {
-        return Some((new.len(), old.len()));
-    }
-    if old.len().checked_mul(new.len())? > 1_000_000 {
-        return None;
-    }
-    let (iterated, indexed) = if old.len() >= new.len() {
-        (old, new)
-    } else {
-        (new, old)
-    };
-    let mut row = vec![0usize; indexed.len() + 1];
-    for element in iterated {
-        let mut previous = 0;
-        for (i, candidate) in indexed.iter().enumerate() {
-            let above = row[i + 1];
-            row[i + 1] = if element == candidate {
-                previous + 1
-            } else {
-                row[i].max(above)
-            };
-            previous = above;
-        }
-    }
-    let common = row[indexed.len()];
-    Some((new.len() - common, old.len() - common))
 }
 
 #[cfg(test)]
@@ -462,22 +403,21 @@ mod tests {
 
     #[test]
     fn edit_totals_preserve_newline_and_trim_large_unchanged_context() {
-        assert_eq!(bounded_line_totals(b"a\nb", b"a\nb\n"), Some((1, 1)));
-        assert_eq!(
-            bounded_line_totals(b"a\nold\nend\n", b"a\nnew\nend\n"),
-            Some((1, 1))
-        );
-        assert_eq!(bounded_line_totals(b"", b"a\n"), Some((1, 0)));
-        assert_eq!(bounded_line_totals(b"a\n", b""), Some((0, 1)));
+        let totals =
+            |old: &[u8], new: &[u8]| crate::line_edits::LineEdits::new(old, new, false).totals();
+        assert_eq!(totals(b"a\nb", b"a\nb\n"), (1, 1));
+        assert_eq!(totals(b"a\nold\nend\n", b"a\nnew\nend\n"), (1, 1));
+        assert_eq!(totals(b"", b"a\n"), (1, 0));
+        assert_eq!(totals(b"a\n", b""), (0, 1));
         let prefix = b"same\n".repeat(5_000);
         let mut old = prefix.clone();
         let mut new = prefix;
         old.extend(b"old\n");
         new.extend(b"new\n");
-        assert_eq!(bounded_line_totals(&old, &new), Some((1, 1)));
+        assert_eq!(totals(&old, &new), (1, 1));
         assert_eq!(
-            bounded_line_totals(&b"x\n".repeat(1001), &b"y\n".repeat(1001)),
-            None
+            totals(&b"x\n".repeat(1001), &b"y\n".repeat(1001)),
+            (1001, 1001)
         );
     }
 

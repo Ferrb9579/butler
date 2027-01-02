@@ -20,6 +20,7 @@ mobile = ["incular/mobile"]
 async-channel = { workspace = true }
 butler-agent = { workspace = true }
 butler-code = { workspace = true }
+butler-diffs = { workspace = true }
 butler-markdown = { workspace = true }
 butler-protocol = { workspace = true, features = ["client"] }
 butler-terminal = { workspace = true }

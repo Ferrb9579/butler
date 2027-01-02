@@ -453,7 +453,7 @@ mod local {
     const TIMEOUT: Duration = Duration::from_secs(2);
     const COMMIT_OBJECT_LIMIT: usize = 1024 * 1024;
     const DIFF_STAT_LIMIT: usize = 16 * 1024 * 1024;
-    const DIFF_FILE_LIMIT: usize = 1024 * 1024;
+    const DIFF_FILE_LIMIT: usize = 4 * 1024 * 1024;
     const DIFF_TIMEOUT: Duration = Duration::from_secs(8);
 
     fn worktree(git: &Path, root: &Path) -> Option<Folder> {
@@ -2264,8 +2264,8 @@ mod local {
 
         #[test]
         fn complete_context_reads_keep_the_git_baseline_and_reject_a_stale_working_patch() {
-            use crate::review_context::expanded_gaps;
-            use crate::review_patch::parse_file_patch;
+            use crate::patch_lines::read;
+            use butler_diffs::Side;
             let git = Path::new(GIT);
             if !git.is_file() {
                 return;
@@ -2297,14 +2297,11 @@ mod local {
             fs::write(&path, &local).unwrap();
             let full =
                 file_patch_with_context(git, root, &commit, NAME.as_bytes(), false, true).unwrap();
-            let full = parse_file_patch(&full).unwrap();
-            let old = parse_file_patch(&partial).unwrap();
-            let gaps = expanded_gaps(&old, &full).unwrap();
-            assert_eq!(
-                gaps.iter().map(|gap| gap.lines.len()).collect::<Vec<_>>(),
-                [5, 10, 7]
-            );
-            assert_eq!(gaps[1].lines[5].text, b"original line 18");
+            let (full, old) = (read(&full).file, read(&partial).file);
+            let hidden = old.hunks.iter().map(|hunk| hunk.hidden_before);
+            assert_eq!(hidden.collect::<Vec<_>>(), [5, 10]);
+            assert_eq!(old.lines_after(&full), Some(7));
+            assert_eq!(full.line(Side::New, 17), b"original line 18");
             assert!(
                 file_patch_with_context(git, root, &commit, b"not registered", false, true)
                     .is_none()
@@ -2331,11 +2328,9 @@ mod local {
                 true,
             )
             .unwrap();
-            let first = parse_file_patch(&first).unwrap();
-            let live = parse_file_patch(&full_live).unwrap();
-            let working_gaps = expanded_gaps(&first, &live).unwrap();
-            assert!(!working_gaps.is_empty());
-            assert_eq!(working_gaps[0].lines[0].text, b"original line 01");
+            let (first, live) = (read(&first).file, read(&full_live).file);
+            assert!(first.lines_after(&live).is_some());
+            assert_eq!(live.line(Side::New, 0), b"original line 01");
             let second = local.replace("original line 34", "new external edit");
             fs::write(&path, &second).unwrap();
             let stale = working_review_patch_with_context(
@@ -2349,7 +2344,7 @@ mod local {
                 true,
             )
             .unwrap();
-            assert!(expanded_gaps(&first, &parse_file_patch(&stale).unwrap()).is_none());
+            assert!(first.lines_after(&read(&stale).file).is_none());
             assert_eq!(fs::read(&path).unwrap(), second.as_bytes());
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         }
@@ -2449,9 +2444,9 @@ mod local {
                 None,
             )
             .unwrap();
-            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
-            assert_eq!(parsed.hunks[0].lines[0].text, b"base");
-            assert_eq!(parsed.hunks[0].lines[1].text, b"dirty worktree");
+            let parsed = crate::patch_lines::read(&patch);
+            assert_eq!(parsed.lines[0].text, b"base");
+            assert_eq!(parsed.lines[1].text, b"dirty worktree");
             assert!(
                 working_review_patch(git, root, &first, &changes.baseline, b"renamed", None)
                     .is_none()
@@ -2520,16 +2515,9 @@ mod local {
             let patch = String::from_utf8(file_patch(git, root, &info, b"renamed", false).unwrap())
                 .unwrap();
             assert!(patch.contains("rename from same\nrename to renamed"));
-            assert!(
-                crate::review_patch::parse_file_patch(patch.as_bytes())
-                    .unwrap()
-                    .hunks
-                    .is_empty()
-            );
+            assert!(crate::patch_lines::read(patch.as_bytes()).file.is_empty());
             let root_patch = file_patch(git, root, &added, b"same", false).unwrap();
-            let root_hunk = &crate::review_patch::parse_file_patch(&root_patch)
-                .unwrap()
-                .hunks[0];
+            let root_hunk = crate::patch_lines::read(&root_patch);
             assert_eq!(root_hunk.lines[0].old, None);
             assert_eq!(root_hunk.lines[0].new, Some(1));
             assert_eq!(root_hunk.lines[0].text, b"base");
@@ -2577,23 +2565,20 @@ mod local {
             assert_eq!((mode_only.additions, mode_only.deletions), (0, 0));
             assert_eq!(mode_only.change, Some(ChangeType::Change));
             let bytes = file_patch(git, root, &info, b"tool.sh", false).unwrap();
-            let patch = crate::review_patch::parse_file_patch(&bytes).unwrap();
+            let patch = crate::patch_lines::read(&bytes);
             assert_eq!(
-                patch.mode_change,
-                Some(crate::review_patch::ModeChange {
-                    old: 0o100644,
-                    new: 0o100755
-                })
+                (patch.file.old_mode, patch.file.new_mode),
+                (Some(0o100644), Some(0o100755))
             );
-            assert!(patch.hunks.is_empty());
+            assert!(patch.file.is_empty());
             let gitlink = file_patch(git, root, &info, b"nested", false).unwrap();
-            let parsed = crate::review_patch::parse_file_patch(&gitlink).unwrap();
+            let parsed = crate::patch_lines::read(&gitlink);
             assert_eq!(
-                parsed.hunks[0].lines[0].text,
+                parsed.lines[0].text,
                 format!("Subproject commit {first}").as_bytes()
             );
             assert_eq!(
-                parsed.hunks[0].lines[1].text,
+                parsed.lines[1].text,
                 format!("Subproject commit {main}").as_bytes()
             );
             assert!(!root.join("nested").exists());
@@ -2980,12 +2965,12 @@ mod local {
                 true,
             )
             .unwrap();
-            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
+            let parsed = crate::patch_lines::read(&patch);
             assert_eq!(
-                parsed.hunks[0]
+                parsed
                     .lines
                     .iter()
-                    .map(|line| line.text)
+                    .map(|line| &line.text[..])
                     .collect::<Vec<_>>(),
                 [b"context".as_slice(), b"before", b"after",]
             );
@@ -3007,10 +2992,7 @@ mod local {
                 [b"blank.txt".as_slice(), b"mixed.txt"]
             );
             let bytes = file_patch(git, root, &hidden, b"mixed.txt", true).unwrap();
-            assert_eq!(
-                crate::review_patch::parse_file_patch(&bytes).unwrap().hunks[0].lines[0].text,
-                b"context"
-            );
+            assert_eq!(crate::patch_lines::read(&bytes).lines[0].text, b"context");
         }
 
         #[test]
@@ -3076,12 +3058,9 @@ mod local {
                 let patch =
                     working_review_patch(git, root, &review.head, &review.baseline, path, None)
                         .unwrap();
-                let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
-                assert_eq!(
-                    parsed.hunks[0].lines[0].kind,
-                    crate::review_patch::LineKind::Addition
-                );
-                assert_eq!(parsed.hunks[0].lines[0].text, text);
+                let parsed = crate::patch_lines::read(&patch);
+                assert_eq!(parsed.lines[0].old, None);
+                assert_eq!(parsed.lines[0].text, text);
             }
             assert!(review_worktree_changes(git, root, WorkingScope::Changes, None).is_none());
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
@@ -3176,9 +3155,9 @@ mod local {
             let patch =
                 working_review_patch(git, root, &head, &head, b"after name", Some(b"before"))
                     .unwrap();
-            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
-            assert_eq!(parsed.mode_change.unwrap().new, 0o100755);
-            assert!(parsed.hunks.is_empty());
+            let parsed = crate::patch_lines::read(&patch);
+            assert_eq!(parsed.file.new_mode, Some(0o100755));
+            assert!(parsed.file.is_empty());
             assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
 
             fixture_git(root, &["add", "--all"]);
@@ -3261,12 +3240,9 @@ mod local {
             assert_eq!(changes.files.len(), 1);
             assert_eq!(changes.files[0].path, b"untracked.txt");
             let patch = working_review_patch(git, root, &head, &head, b"remove.txt", None).unwrap();
-            let parsed = crate::review_patch::parse_file_patch(&patch).unwrap();
-            assert_eq!(parsed.hunks[0].lines[0].text, b"old recorded line");
-            assert_eq!(
-                parsed.hunks[0].lines[0].kind,
-                crate::review_patch::LineKind::Deletion
-            );
+            let parsed = crate::patch_lines::read(&patch);
+            assert_eq!(parsed.lines[0].text, b"old recorded line");
+            assert_eq!(parsed.lines[0].new, None);
             assert_eq!(
                 fs::read(root.join("remove.txt")).unwrap(),
                 b"retained disk copy\n"

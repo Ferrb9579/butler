@@ -2,10 +2,8 @@
 //! away from the window's thread, since a file can be long.
 
 use butler_code::{LARGEST_TEXT, Language, Living, Piece};
-use butler_workspace::{
-    project_file_views::Preview,
-    review_patch::{FilePatch, LineKind, parse_file_patch},
-};
+use butler_diffs::{Gaps, ProblemKind, RowKind, RowTable, Side, Style, parse_file};
+use butler_workspace::project_file_views::Preview;
 use std::{ops::Range, path::Path, sync::Arc};
 
 /// A longer line is cut, or laying it out would hold the screen up.
@@ -176,43 +174,59 @@ pub struct Unreadable;
 
 impl Patch {
     pub fn new(path: &str, bytes: &[u8]) -> Result<Self, Unreadable> {
-        let FilePatch { binary, hunks, .. } = parse_file_patch(bytes).map_err(|_| Unreadable)?;
-        if binary {
+        if bytes.is_empty() {
+            return Ok(Self::NoLines);
+        }
+        let mut problems = Vec::new();
+        let file = parse_file(&bytes.into(), 0..bytes.len(), &mut problems);
+        // The names in the patch are not used, so they may be of any kind.
+        if problems.iter().any(|at| at.kind != ProblemKind::GitHeader) {
+            return Err(Unreadable);
+        }
+        if file.binary {
             return Ok(Self::Binary);
         }
-        if hunks.is_empty() {
+        if file.is_empty() {
             return Ok(Self::NoLines);
         }
         let language = Language::of_file(Path::new(path)).filter(|_| bytes.len() <= LARGEST_TEXT);
         let mut code = Code::default();
-        let mut next = 1;
-        for hunk in &hunks {
-            if hunk.new_start > next {
-                let heading = String::from_utf8_lossy(hunk.heading);
-                code.push(Mark::Gap, None, heading.trim(), &[]);
+        let (mut hunk, mut old, mut new) = (None, None, None);
+        let rows = RowTable::new(&file, Style::Unified, &Gaps::COUNTED);
+        for row in rows.rows(0..rows.len()) {
+            if hunk.replace(row.hunk) != Some(row.hunk) {
+                // What was and what is are each read as code of their own.
+                old = language.map(Language::reader);
+                new = language.map(Language::reader);
             }
-            next = hunk.new_start + hunk.new_count;
-            // What was and what is are each read as code of their own.
-            let mut old = language.map(Language::reader);
-            let mut new = language.map(Language::reader);
-            for line in &hunk.lines {
-                let text = String::from_utf8_lossy(line.text);
-                let text = text.strip_suffix('\r').unwrap_or(&text);
-                let was = old.as_mut().filter(|_| line.kind != LineKind::Addition);
-                let was = was.map(|reader| reader.line(text));
-                let is = new.as_mut().filter(|_| line.kind != LineKind::Deletion);
-                let is = is.map(|reader| reader.line(text));
-                let pieces = is.or(was).unwrap_or_default();
-                let (mark, number) = match line.kind {
-                    LineKind::Context => (Mark::Plain, line.new),
-                    LineKind::Addition => (Mark::Added, line.new),
-                    LineKind::Deletion => (Mark::Removed, line.old),
-                };
-                code.push(mark, number, text, &pieces);
-                if line.no_newline_at_end {
-                    code.push(Mark::Note, None, "No line break at the end", &[]);
+            let text = |side, index| {
+                let text = String::from_utf8_lossy(file.line(side, index)).into_owned();
+                text.strip_suffix('\r').map(str::to_owned).unwrap_or(text)
+            };
+            let (mark, number, text) = match row.kind {
+                RowKind::Context { new, .. } => {
+                    (Mark::Plain, new.number, text(Side::New, new.index))
                 }
-            }
+                RowKind::Added(new) => (Mark::Added, new.number, text(Side::New, new.index)),
+                RowKind::Removed(old) => (Mark::Removed, old.number, text(Side::Old, old.index)),
+                RowKind::Gap { .. } => {
+                    let heading = String::from_utf8_lossy(file.heading(&file.hunks[row.hunk]));
+                    code.push(Mark::Gap, None, heading.trim(), &[]);
+                    continue;
+                }
+                RowKind::NoNewline { .. } => {
+                    code.push(Mark::Note, None, "No line break at the end", &[]);
+                    continue;
+                }
+                // Only in a split view, or with more of the file at hand.
+                RowKind::Pair { .. } | RowKind::Revealed { .. } => continue,
+            };
+            let was = old.as_mut().filter(|_| mark != Mark::Added);
+            let was = was.map(|reader| reader.line(&text));
+            let is = new.as_mut().filter(|_| mark != Mark::Removed);
+            let is = is.map(|reader| reader.line(&text));
+            let pieces = is.or(was).unwrap_or_default();
+            code.push(mark, Some(number.into()), &text, &pieces);
         }
         Ok(Self::Lines(Arc::new(code)))
     }

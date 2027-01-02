@@ -10,6 +10,7 @@ base64 = { workspace = true }
 butler-agent = { workspace = true }
 butler-diffs = { workspace = true }
 dunce = { workspace = true }
+imara-diff = { version = "0.2", default-features = false }
 portable-pty = "=0.9.0"
 regex = "1.12"
 serde = { workspace = true }
