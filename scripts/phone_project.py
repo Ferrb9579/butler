@@ -197,6 +197,7 @@ def fill(project, env):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(words if isinstance(words, bytes) else words.encode())
 
+    project.mkdir(parents=True, exist_ok=True)
     git("init", "-q", "-b", "main")
     for name, words in FILES.items():
         write(name, words)

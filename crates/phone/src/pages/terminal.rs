@@ -270,7 +270,10 @@ fn foreign(look: &Look, shell: &Rc<Shell>) -> Widget {
         EdgeInsets::only(16.0, 4.0, 8.0, 4.0),
         Row::new([
             Expanded::new(look.muted("Another device gave it its own size.")).into(),
-            Widget::from(TextButton::new("Fit to this phone").on_click(move || shell.claim())),
+            Widget::from(TextButton::new("Fit to this phone").on_click(move || {
+                shell.claim();
+                shell.focus.request_focus();
+            })),
         ])
         .cross_axis_alignment(CrossAxisAlignment::Center),
     )
